@@ -72,6 +72,11 @@ fn apart(mark: char) -> bool {
     mark.is_whitespace() || "\"'!=:;,<>()".contains(mark)
 }
 
+/// The part of a word before a shell reads from or writes to a file.
+fn before_redirect(word: &str) -> &str {
+    word.split(REDIRECTS).next().unwrap_or_default()
+}
+
 /// A command with the server that `ssh -W` is told written without brackets.
 fn without_brackets(text: &str) -> String {
     let mut told = false;
@@ -223,7 +228,7 @@ fn paths_of(words: &[String], trust: &Trust<'_>) -> Vec<PathBuf> {
         .collect();
     paths.extend(within);
     let helper = words.first().map(|name| format!("git-credential-{name}"));
-    let between = |mark: char| mark.is_whitespace() || "=:\"'".contains(mark);
+    let between = |mark: char| mark.is_whitespace() || "=:\"'<>".contains(mark);
     let names = words.iter().flat_map(|word| word.split(between));
     let names = names.chain(helper.as_deref());
     let names = names.filter(|name| !name.is_empty() && !name.contains('/'));
@@ -298,12 +303,22 @@ pub(super) fn judged(text: &str, by: By, trust: &Trust<'_>) -> Result<More, Why>
     if by_name && words.first().is_some_and(|name| name.contains('/')) {
         return Err(Why::Short);
     }
-    let is_ssh = |word: &String| word == "ssh" || word.ends_with("/ssh");
+    let is_ssh = |word: &String| {
+        let name = before_redirect(word).rsplit('/').next();
+        name.is_some_and(|name| name.eq_ignore_ascii_case("ssh"))
+    };
     let ssh = match by {
         By::Ssh => Some(0),
         By::Helper | By::Another => words.iter().position(is_ssh),
     };
-    let mut more = More::default();
+    let started = words.iter().enumerate();
+    let started = started.filter(|(at, word)| ssh == Some(*at) || is_ssh(word));
+    let mut more = More {
+        programs: started
+            .map(|(_, word)| before_redirect(word).into())
+            .collect(),
+        ..More::default()
+    };
     let mut jumps = by != By::Ssh;
     let mut at = 0;
     while let Some(word) = words.get(at) {
@@ -312,7 +327,7 @@ pub(super) fn judged(text: &str, by: By, trust: &Trust<'_>) -> Result<More, Why>
             .strip_prefix('-')
             .filter(|_| ssh.is_some_and(|ssh| ssh <= at));
         let followed = options.and_then(|options| {
-            let end = options.find(|option| SSH_FOLLOWED.contains(option))?;
+            let end = before_redirect(options).find(|option| SSH_FOLLOWED.contains(option))?;
             let option = options[end..].chars().next()?;
             Some((option, &options[end + 1..]))
         });
@@ -326,6 +341,9 @@ pub(super) fn judged(text: &str, by: By, trust: &Trust<'_>) -> Result<More, Why>
                 }
                 attached => attached,
             };
+            if value.starts_with(REDIRECTS) || value.ends_with(REDIRECTS) {
+                return Err(Why::Unclear);
+            }
             match option {
                 'F' if value.eq_ignore_ascii_case("none") => {}
                 'F' => more.settings.push(whole(value)?.to_owned()),
@@ -345,9 +363,13 @@ pub(super) fn judged(text: &str, by: By, trust: &Trust<'_>) -> Result<More, Why>
             true => more.add(judged(word, By::Another, trust)?),
             false => plain(word, next, by)?,
         }
-        if jumps && ssh.is_some_and(|ssh| ssh + 1 < at) && !word.starts_with('-') {
+        let name = before_redirect(word);
+        let redirects = name.len() < word.len() && name.bytes().all(|mark| mark.is_ascii_digit());
+        let redirected = before.is_some_and(|word| word.ends_with(REDIRECTS));
+        let is_server = !word.starts_with('-') && !redirects && !redirected;
+        if jumps && ssh.is_some_and(|ssh| ssh + 1 < at) && is_server {
             jumps = false;
-            more.jumps.push(word.clone());
+            more.jumps.push(name.to_owned());
         }
     }
     Ok(more)

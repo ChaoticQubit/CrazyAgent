@@ -32,6 +32,8 @@ pub(super) struct More {
     pub settings: Vec<PathBuf>,
     /// Servers another ssh is started for on the way, as they are written.
     pub jumps: Vec<String>,
+    /// The programs of ssh that are started, as they are written.
+    pub programs: Vec<PathBuf>,
     /// What `HostName` says.
     pub names: Vec<String>,
     /// Whether ssh may look for blocks of settings by a name that no setting has.
@@ -42,6 +44,7 @@ impl More {
     pub(super) fn add(&mut self, more: Self) {
         self.settings.extend(more.settings);
         self.jumps.extend(more.jumps);
+        self.programs.extend(more.programs);
         self.names.extend(more.names);
         self.renamed |= more.renamed;
     }

@@ -3,11 +3,12 @@
 
 use std::cell::RefCell;
 use std::fs;
-use std::path::PathBuf;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::super::editor::address::address;
-use super::super::editor::sign_in::{SignIn, Trust};
+use super::super::editor::sign_in::{Found, SignIn, Trust, kept};
 use super::Case;
 use super::editor_reach::taken;
 
@@ -196,6 +197,39 @@ fn a_server_named_by_numbers_may_be_any_and_a_bracket_is_itself() {
     assert_eq!(to("far.invalid"), Ok(()));
 }
 
+#[test]
+fn an_ssh_that_reads_from_a_file_is_seen_as_ssh() {
+    let case = Case::following();
+    let jump = "Host jump.invalid\n IdentityFile key\n";
+    let far = "Host far.invalid\n ProxyCommand";
+    for command in [
+        "ssh</dev/null -W %h:%p jump.invalid",
+        "ssh </dev/null -W %h:%p jump.invalid",
+        "ssh < /dev/null jump.invalid -W %h:%p",
+        "ssh 2>/dev/null jump.invalid -W %h:%p",
+        "ssh -T</dev/null jump.invalid",
+        "ssh -W %h:%p jump.invalid</dev/null",
+        "/usr/bin/ssh>/dev/null jump.invalid",
+        "SSH jump.invalid",
+    ] {
+        let refused = case.with_ssh_settings(&format!("{jump}{far} {command}\n"));
+        let refused = refused.expect(command);
+        assert!(refused.starts_with("Line 2 of"), "{command}: {refused}");
+        assert!(refused.contains(SHORT), "{refused}");
+        let used = case.with_ssh_settings(&format!("Host 2\n IdentityFile key\n{far} {command}\n"));
+        assert_eq!(used, None, "{command}");
+    }
+    for command in [
+        "ssh</dev/null -F conf a.invalid",
+        "ssh -p2< /dev/null a.invalid",
+    ] {
+        assert!(
+            case.with_ssh_settings(&format!("{far} {command}\n"))
+                .is_some()
+        );
+    }
+}
+
 /// The owner of a case. Inputs: the usual file of ssh settings for the whole computer, when those
 /// count, and the folders a program is looked for in.
 fn owner(case: &Case, all_ssh: Option<PathBuf>, looked_in: Vec<PathBuf>) -> Trust<'static> {
@@ -208,4 +242,119 @@ fn owner(case: &Case, all_ssh: Option<PathBuf>, looked_in: Vec<PathBuf>) -> Trus
         known: RefCell::default(),
         all_ssh,
     }
+}
+
+/// How a sign-in to `github.com` goes with one git setting.
+fn signs_in(trust: &Trust<'_>, https: bool, key: &str, value: &str) -> Result<(), String> {
+    let found = Found {
+        file: trust.home.join(".gitconfig"),
+        key: key.into(),
+        value: Some(value.into()),
+    };
+    let sign_in = kept(vec![found], trust)?;
+    let there = address(match https {
+        true => "https://github.com/o/x.git",
+        false => "git@github.com:o/x.git",
+    })?;
+    sign_in.fits(&there)?;
+    trust.unasked(&there, &sign_in)
+}
+
+#[test]
+fn the_ssh_settings_are_judged_for_a_helper_that_starts_ssh() {
+    let case = Case::following();
+    let all = case.home().join("all");
+    let trust = owner(&case, Some(all.clone()), Vec::new());
+    let config = case.home().join(".ssh/config");
+    let goes = |helper: &str| signs_in(&trust, true, "credential.helper", helper);
+    let starts = [
+        "!ssh o@a.invalid token",
+        "!sh -c 'ssh a.invalid token'",
+        "/usr/bin/ssh a",
+    ];
+    for (own, every) in [("IdentityFile key\n", ""), ("", "IdentityFile key\n")] {
+        fs::write(&config, own).unwrap();
+        fs::write(&all, every).unwrap();
+        for helper in starts {
+            let refused = goes(helper).expect_err(helper);
+            assert!(refused.starts_with("Line 1 of"), "{refused}");
+            assert!(refused.contains(SHORT), "{refused}");
+        }
+        assert_eq!(goes("!own token"), Ok(()));
+    }
+    fs::write(&all, "").unwrap();
+    for helper in starts {
+        assert_eq!(goes(helper), Ok(()), "{helper}");
+    }
+}
+
+/// Writes a program `ssh` that has the name of its settings file in it. Output: the program and
+/// that file.
+fn made_with_settings(folder: &Path) -> (PathBuf, PathBuf) {
+    let (program, settings) = (folder.join("bin/ssh"), folder.join("etc/ssh/ssh_config"));
+    for file in [&program, &settings] {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+    }
+    let text = format!("\u{1}\0%s/ssh_config\0{}\0\u{2}", settings.display());
+    fs::write(&program, text).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    (program, settings)
+}
+
+#[test]
+fn an_ssh_from_elsewhere_is_judged_with_the_settings_file_it_reads() {
+    let case = Case::following();
+    let all = case.home().join("all");
+    let (program, settings) = made_with_settings(&case.home().join("brew"));
+    let bin = program.parent().unwrap().to_owned();
+    let own = case.home().join(".ssh/config");
+    let by_name = owner(&case, Some(all.clone()), vec![bin]);
+    let by_path = owner(&case, Some(all.clone()), Vec::new());
+    let path = program.display();
+    let connect = format!("ProxyCommand {path} -W %h:%p a.invalid\n");
+    fs::create_dir(settings.with_file_name("more")).unwrap();
+    let included = settings.with_file_name("more/1.conf");
+    for (trust, ssh, config) in [
+        (&by_name, "ssh -4".to_owned(), ""),
+        (&by_path, format!("{path} -4"), ""),
+        (&by_path, "ssh -4".to_owned(), connect.as_str()),
+    ] {
+        fs::write(&own, config).unwrap();
+        let goes = || signs_in(trust, false, "core.sshcommand", &ssh);
+        fs::write(&settings, "Include more/*\n").unwrap();
+        fs::write(&all, "").unwrap();
+        fs::write(&included, "").unwrap();
+        assert_eq!(goes(), Ok(()), "{ssh}");
+        fs::write(&included, "IdentityFile key\n").unwrap();
+        let refused = goes().expect_err(&ssh);
+        assert!(refused.contains("brew/etc/ssh/more/1.conf`"), "{refused}");
+        fs::write(&included, "").unwrap();
+        fs::write(&all, "IdentityFile key\n").unwrap();
+        assert!(goes().unwrap_err().contains("Line 1 of `~/all`"));
+    }
+    let helper = format!("!{path} a.invalid token");
+    fs::write(&all, "").unwrap();
+    fs::write(&settings, "IdentityFile key\n").unwrap();
+    fs::write(&own, "").unwrap();
+    assert!(signs_in(&by_path, true, "credential.helper", &helper).is_err());
+    let none = owner(&case, None, Vec::new());
+    assert_eq!(
+        signs_in(&none, false, "core.sshcommand", &format!("{path} -4")),
+        Ok(())
+    );
+}
+
+#[test]
+fn the_text_of_this_computers_ssh_names_its_settings_file() {
+    let case = Case::following();
+    let trust = owner(
+        &case,
+        Some(case.home().join("all")),
+        vec!["/usr/bin".into()],
+    );
+    let there = address("git@github.com:o/x.git").unwrap();
+    let _either_way = trust.unasked(&there, &SignIn::default());
+    let known = trust.known.borrow();
+    let read = |file: &str| known.keys().any(|step| step.at == Path::new(file));
+    assert!(read("/etc/ssh/ssh_config") || read("/private/etc/ssh/ssh_config"));
 }
