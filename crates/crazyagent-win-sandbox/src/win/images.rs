@@ -549,9 +549,10 @@ fn names(text: &str, spellings: &[Spelling]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::owner::user_sid;
     use super::{
-        CURRENT_DIRECTORY, HOSTS, Seen, Spelling, arguments, counted, host, lowered, part,
-        resolved, runs_under, scan, script, unread,
+        COMMAND_WORDS, CURRENT_DIRECTORY, HOSTS, IMAGE_UNITS_MAX, Seen, Spelling, arguments,
+        counted, host, lowered, part, resolved, runs_under, scan, script, seen, spellings, unread,
     };
     use std::ffi::{OsStr, OsString};
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -664,14 +665,31 @@ mod tests {
             })
     }
 
-    /// Takes the lock every row that scans the real processes holds, since a script host one
-    /// row starts can count for another row's folder. Output: the held lock, also after a
-    /// row that held it failed.
-    fn serial() -> std::sync::MutexGuard<'static, ()> {
-        static SCANS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        SCANS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    /// Judges one process as the walk judges each, so no other process of the computer changes
+    /// the answer. Inputs: the process id and the folders. Output: why it counts with its
+    /// command-line read status, none when it does not count, or the Windows error.
+    fn judged(id: u32, folders: &[PathBuf]) -> Result<Option<(Seen, i32)>, u32> {
+        let user = user_sid()?;
+        let wanted: Vec<Spelling> = folders
+            .iter()
+            .map(PathBuf::as_path)
+            .flat_map(spellings)
+            .collect();
+        let mut units = vec![0u16; IMAGE_UNITS_MAX];
+        let mut command = vec![0u64; COMMAND_WORDS];
+        Ok(seen(id, &user, &wanted, &mut units, &mut command))
+    }
+
+    /// Walks every process and checks that the given one is not what counted: nothing counts,
+    /// or another script host does, as one whose relative script is missing counts for every
+    /// folder. No other process names a fresh folder by its program file or command line.
+    /// Inputs: the folders and the process id. Output: Ok, or the error naming the hit.
+    fn walk_passes_by(folders: &[PathBuf], own: u32) -> Result<(), String> {
+        match scan(folders) {
+            Ok(None) => Ok(()),
+            Ok(Some((id, Seen::Hosted | Seen::Unread, _))) if id != own => Ok(()),
+            hit => Err(format!("walk beside process {own}: {hit:?}")),
+        }
     }
 
     /// Writes an empty file. Input: the file. Output: Ok, or the error naming it.
@@ -749,12 +767,13 @@ mod tests {
 
     /// A program started from a folder outside any runtime, held suspended so it never needs
     /// its language files, runs under that folder and as that file, not under another
-    /// folder, and under none once it has ended.
+    /// folder, and not once it has ended, also while a script host elsewhere counts for
+    /// every folder.
     #[test]
     fn a_program_started_from_a_folder_runs_under_it_until_it_ends() -> Result<(), String> {
-        let _serial = serial();
         let made = temporary()?;
         let other = temporary()?;
+        let made_work = temporary()?;
         let folder = plain(made.path())?;
         let ping = system32()?.join("PING.EXE");
         let copy = folder.join("PING.EXE");
@@ -762,14 +781,22 @@ mod tests {
             .map_err(|error| format!("copy {} to {}: {error}", ping.display(), copy.display()))?;
         let arguments = [OsStr::new("-n"), OsStr::new("60"), OsStr::new("127.0.0.1")];
         let mut child = held(&copy, &arguments)?;
+        let mine = child.0.id();
         let here = [folder.clone()];
+        let image = Ok(Some((Seen::Image, 0)));
         assert_eq!(runs_under(&here), Ok(true));
-        assert_eq!(runs_under(std::slice::from_ref(&copy)), Ok(true));
-        assert_eq!(runs_under(&[plain(other.path())?]), Ok(false));
+        assert_eq!(judged(mine, &here), image);
+        assert_eq!(judged(mine, std::slice::from_ref(&copy)), image);
+        assert_eq!(judged(mine, &[plain(other.path())?]), Ok(None));
+        let _stranger = host_in(
+            &[OsStr::new("/d"), OsStr::new("/c"), OsStr::new(r".\cli.js")],
+            &plain(made_work.path())?,
+        )?;
         child.end()?;
+        assert_eq!(judged(mine, &here), Ok(None));
         drop(child);
-        assert_eq!(runs_under(&here), Ok(false));
-        Ok(())
+        assert_eq!(runs_under(&here), Ok(true), "the stranger counts");
+        walk_passes_by(&here, mine)
     }
 
     /// A program whose file lies elsewhere runs under a folder while its command line names a
@@ -778,7 +805,6 @@ mod tests {
     #[test]
     fn a_program_whose_command_line_names_a_file_under_a_folder_runs_under_it() -> Result<(), String>
     {
-        let _serial = serial();
         let made = temporary()?;
         let folder = plain(made.path())?;
         let script = folder.join("node_modules").join("tool").join("cli.js");
@@ -787,6 +813,7 @@ mod tests {
             .join("tool")
             .join("cli.js");
         let here = [folder.clone()];
+        let command = Ok(Some((Seen::Command, 0)));
         for named in [
             script.clone().into_os_string(),
             respelled(&script, upper),
@@ -795,12 +822,16 @@ mod tests {
         ] {
             let mut child = naming(&named)?;
             assert_eq!(runs_under(&here), Ok(true), "{}", named.display());
+            assert_eq!(judged(child.0.id(), &here), command, "{}", named.display());
             child.end()?;
         }
-        let mut sibling = folder.into_os_string();
-        sibling.push(r"old\cli.js");
-        let _sibling = naming(&sibling)?;
-        assert_eq!(runs_under(&here), Ok(false));
+        let mut beside = folder.into_os_string();
+        beside.push("old");
+        let mut script = beside.clone();
+        script.push(r"\cli.js");
+        let sibling = naming(&script)?;
+        assert_eq!(judged(sibling.0.id(), &[PathBuf::from(beside)]), command);
+        assert_eq!(judged(sibling.0.id(), &here), Ok(None));
         Ok(())
     }
 
@@ -812,11 +843,10 @@ mod tests {
     }
 
     /// A program that named a folder and has ended counts as running it no more while its
-    /// handle is still held, scanned many times so a process that only sometimes counts is
-    /// named with why.
+    /// handle is still held, judged and walked many times so a process that only sometimes
+    /// counts is named with why.
     #[test]
     fn an_ended_program_whose_handle_is_held_runs_under_nothing() -> Result<(), String> {
-        let _serial = serial();
         let made = temporary()?;
         let folder = plain(made.path())?;
         let script = folder.join("node_modules").join("tool").join("cli.js");
@@ -825,21 +855,21 @@ mod tests {
         child.end()?;
         let here = [folder.clone()];
         for round in 0..50 {
-            let hit = scan(&here);
-            assert_eq!(hit, Ok(None), "round {round}, ended child {mine}");
+            assert_eq!(judged(mine, &here), Ok(None), "round {round}");
+            walk_passes_by(&here, mine)?;
         }
         drop(child);
         Ok(())
     }
 
     /// A script host started elsewhere runs under a folder while a relative argument of its
-    /// command line resolves into it from its working directory, as `node ..\x\cli.js` does;
-    /// a relative argument that resolves elsewhere does not.
+    /// command line resolves into it from its working directory, as `node ..\x\cli.js` does,
+    /// and not under a third folder; a relative argument that resolves elsewhere does not.
     #[test]
     fn a_script_host_naming_a_relative_script_under_a_folder_runs_under_it() -> Result<(), String> {
-        let _serial = serial();
         let made_folder = temporary()?;
         let made_outside = temporary()?;
+        let made_third = temporary()?;
         let folder = plain(made_folder.path())?;
         let outside = plain(made_outside.path())?;
         assert_eq!(
@@ -851,19 +881,27 @@ mod tests {
         let mut into = OsString::from(r"..\");
         into.push(name);
         into.push(r"\cli.js");
+        written(&folder.join("cli.js"))?;
         let here = [folder.clone()];
+        let hosted = Ok(Some((Seen::Hosted, 0)));
         let mut child = host_in(
             &[OsStr::new("/d"), OsStr::new("/c"), into.as_os_str()],
             &outside,
         )?;
         assert_eq!(runs_under(&here), Ok(true), "{}", into.display());
+        assert_eq!(judged(child.0.id(), &here), hosted, "{}", into.display());
+        assert_eq!(judged(child.0.id(), &[plain(made_third.path())?]), Ok(None));
         child.end()?;
         written(&outside.join("cli.js"))?;
-        let _beside = host_in(
+        let beside = host_in(
             &[OsStr::new("/d"), OsStr::new("/c"), OsStr::new(r".\cli.js")],
             &outside,
         )?;
-        assert_eq!(scan(&here), Ok(None));
+        assert_eq!(
+            judged(beside.0.id(), std::slice::from_ref(&outside)),
+            hosted
+        );
+        assert_eq!(judged(beside.0.id(), &here), Ok(None));
         Ok(())
     }
 
@@ -873,18 +911,19 @@ mod tests {
     #[test]
     fn a_script_host_whose_relative_script_is_missing_where_it_works_counts() -> Result<(), String>
     {
-        let _serial = serial();
         let made_folder = temporary()?;
         let made_work = temporary()?;
         let work = plain(made_work.path())?;
         let here = [plain(made_folder.path())?];
-        let _moved = host_in(
+        let moved = host_in(
             &[OsStr::new("/d"), OsStr::new("/c"), OsStr::new(r".\cli.js")],
             &work,
         )?;
-        assert!(matches!(scan(&here), Ok(Some(_))), "{}", work.display());
+        let counts = Ok(Some((Seen::Hosted, 0)));
+        assert_eq!(judged(moved.0.id(), &here), counts, "{}", work.display());
+        assert_eq!(runs_under(&here), Ok(true));
         written(&work.join("cli.js"))?;
-        assert_eq!(scan(&here), Ok(None));
+        assert_eq!(judged(moved.0.id(), &here), Ok(None));
         Ok(())
     }
 
@@ -893,17 +932,23 @@ mod tests {
     /// working elsewhere with no argument does not.
     #[test]
     fn a_script_host_working_in_a_folder_runs_under_it_whatever_it_runs() -> Result<(), String> {
-        let _serial = serial();
         let made_folder = temporary()?;
         let made_outside = temporary()?;
         let folder = plain(made_folder.path())?;
+        let outside = plain(made_outside.path())?;
         let tool = made(folder.join("node_modules").join("tool"))?;
         let here = [folder.clone()];
+        let hosted = Ok(Some((Seen::Hosted, 0)));
         let mut child = host_in(&[], &tool)?;
         assert_eq!(runs_under(&here), Ok(true));
+        assert_eq!(judged(child.0.id(), &here), hosted);
         child.end()?;
-        let _elsewhere = host_in(&[], &plain(made_outside.path())?)?;
-        assert_eq!(scan(&here), Ok(None));
+        let elsewhere = host_in(&[], &outside)?;
+        assert_eq!(
+            judged(elsewhere.0.id(), std::slice::from_ref(&outside)),
+            hosted
+        );
+        assert_eq!(judged(elsewhere.0.id(), &here), Ok(None));
         Ok(())
     }
 
@@ -913,7 +958,6 @@ mod tests {
     #[test]
     fn a_sibling_whose_name_only_starts_with_the_folder_and_a_space_is_not_under_it()
     -> Result<(), String> {
-        let _serial = serial();
         let made_root = temporary()?;
         let root = plain(made_root.path())?;
         let folder = made(root.join("harness"))?;
@@ -923,12 +967,23 @@ mod tests {
         std::fs::copy(&ping, &copy)
             .map_err(|error| format!("copy {} to {}: {error}", ping.display(), copy.display()))?;
         let here = [folder.clone()];
+        let there = [sibling.clone()];
         let arguments = [OsStr::new("-n"), OsStr::new("60"), OsStr::new("127.0.0.1")];
-        let _program = held(&copy, &arguments)?;
-        assert_eq!(scan(&here), Ok(None), "{}", copy.display());
-        let _named = naming(sibling.join("cli.js").as_os_str())?;
-        assert_eq!(scan(&here), Ok(None));
-        let _under = naming(folder.join("cli.js").as_os_str())?;
+        let program = held(&copy, &arguments)?;
+        let image = Ok(Some((Seen::Image, 0)));
+        assert_eq!(judged(program.0.id(), &there), image, "{}", copy.display());
+        assert_eq!(
+            judged(program.0.id(), &here),
+            Ok(None),
+            "{}",
+            copy.display()
+        );
+        let command = Ok(Some((Seen::Command, 0)));
+        let named = naming(sibling.join("cli.js").as_os_str())?;
+        assert_eq!(judged(named.0.id(), &there), command);
+        assert_eq!(judged(named.0.id(), &here), Ok(None));
+        let under = naming(folder.join("cli.js").as_os_str())?;
+        assert_eq!(judged(under.0.id(), &here), command);
         assert_eq!(runs_under(&here), Ok(true));
         Ok(())
     }
