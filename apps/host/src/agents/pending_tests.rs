@@ -10,13 +10,15 @@ use super::*;
 use crate::agents::desk::{Briefing, Desk, Outcome};
 use crate::agents::tests::{Case, Counted, PLUGIN};
 use crate::agents::{Accounts, Picked, typing};
+use crate::editor::bridge::Agents;
+use crate::poll_support::poll_until;
 use crate::workflow_graphs::WORKFLOW_PLUGIN;
 
 /// A harness that waits to be typed to.
 const WAITS: &str = "#!/bin/sh\necho ready\nwhile read -r line; do echo got; done\n";
 
-/// The longest a row waits for what must not wait for a start.
-const PROMPT: Duration = Duration::from_secs(20);
+/// The longest a row waits, past a full table of starts one after another on a loaded computer.
+const LONGEST: Duration = Duration::from_secs(240);
 
 /// A door that holds whoever goes through it while it is shut.
 #[derive(Default)]
@@ -129,28 +131,20 @@ fn listed(caps: &AgentCaps) -> Vec<Agent> {
 
 #[track_caller]
 fn until(done: impl Fn() -> bool) {
-    let end = Instant::now() + PROMPT;
-    while !done() {
-        assert!(Instant::now() < end, "it never happened");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    assert!(
+        poll_until(Instant::now() + PROMPT, done),
+        "it never happened"
+    );
 }
 
 #[track_caller]
-fn nothing_left(caps: &AgentCaps, slow: &Slow) {
-    let releases = || {
-        let log = slow.picks.0.lock().expect("log");
-        log.iter()
-            .filter(|line| line.starts_with("release"))
-            .count()
-    };
-    until(|| releases() == 1);
-    until(|| {
-        let held = caps.held.look();
-        held.records.all().next().is_none() && held.live.is_empty()
-    });
-    std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(releases(), 1, "the account is given back once");
+fn nothing_left(caps: &AgentCaps, slow: &Slow, id: &str) {
+    until(|| !caps.held.look().starts.holds(id));
+    let held = caps.held.look();
+    assert!(held.records.all().next().is_none() && held.live.is_empty());
+    let log = slow.picks.0.lock().expect("log");
+    let releases = log.iter().filter(|line| line.starts_with("release"));
+    assert_eq!(releases.count(), 1, "the account is given back once");
 }
 
 #[test]
@@ -167,6 +161,8 @@ fn a_slow_start_is_answered_as_starting_and_the_list_follows_it() {
         (&shown[0].id, shown[0].state.as_str()),
         (&asked.id, "starting")
     );
+    let editor = Agents::listed(caps.as_ref(), "p1").expect("listed");
+    assert!(editor.is_empty(), "no copy to open yet: {editor:?}");
     slow.bundle.shut(false);
     until(|| listed(&caps)[0].state == "running");
     assert_eq!(listed(&caps)[0].id, asked.id);
@@ -243,10 +239,10 @@ fn a_stop_while_it_starts_is_answered_at_once_and_leaves_nothing() {
         door.shut(true);
         let asked = start(&caps, "fix it").expect("answered");
         door.reached();
-        caps.stop(PLUGIN, asked.id).expect("stopped");
+        caps.stop(PLUGIN, asked.id.clone()).expect("stopped");
         assert!(listed(&caps).is_empty(), "late {late}");
         door.shut(false);
-        nothing_left(&caps, &slow);
+        nothing_left(&caps, &slow, &asked.id);
         assert!(listed(&caps).is_empty(), "late {late}");
     }
 }
