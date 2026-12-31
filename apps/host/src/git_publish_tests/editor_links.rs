@@ -6,10 +6,14 @@ use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 
 use super::super::editor::address::address;
-use super::super::editor::remote::Scheme;
-use super::super::editor::sign_in::{Found, Trust, kept};
+use super::super::editor::sign_in::{Found, SignIn, Trust, kept};
 use super::Case;
 use super::editor_reach::Left;
+
+/// Judges what is used without being named on the way to an address.
+fn unasked(trust: &Trust<'_>, to: &str) -> Result<(), String> {
+    trust.unasked(&address(to)?, &SignIn::default())
+}
 
 /// Points a link somewhere else, or makes it.
 fn led(link: &Path, to: &Path) {
@@ -197,6 +201,7 @@ fn a_program_found_by_name_through_a_link_into_the_project_is_not_used() {
         home: case.home(),
         looked_in: vec![looked.clone(), further],
         known: RefCell::default(),
+        all_ssh: None,
     };
     let one = |key: &str, value: &str| Found {
         file: case.home().join(".gitconfig"),
@@ -221,16 +226,16 @@ fn a_program_found_by_name_through_a_link_into_the_project_is_not_used() {
     };
     for (key, value, name) in settings {
         taken(key, value).expect(name);
-        trust.unasked(Scheme::Ssh).unwrap();
+        unasked(&trust, "ssh://a.invalid/x").unwrap();
         led(&looked.join(name), &case.project.join("theirs"));
         let refused = taken(key, value).expect_err(name);
         assert!(refused.contains("an agent may change it"), "{refused}");
-        assert_eq!(trust.unasked(Scheme::Ssh).is_err(), name == "ssh");
-        trust.unasked(Scheme::Https).unwrap();
+        assert_eq!(unasked(&trust, "ssh://a.invalid/x").is_err(), name == "ssh");
+        unasked(&trust, "https://a.invalid/x").unwrap();
         fs::remove_file(looked.join(name)).unwrap();
     }
     led(&case.home().join(".netrc"), &case.project.join("netrc"));
-    let refused = trust.unasked(Scheme::Https).unwrap_err();
+    let refused = unasked(&trust, "https://a.invalid/x").unwrap_err();
     assert!(
         refused.starts_with("Your file `~/.netrc` is in"),
         "{refused}"
@@ -274,10 +279,11 @@ fn a_settings_file_with_a_second_name_is_not_used() {
         home: case.home(),
         looked_in: Vec::new(),
         known: RefCell::default(),
+        all_ssh: None,
     };
-    let refused = || trust.unasked(Scheme::Https).unwrap_err();
+    let refused = || unasked(&trust, "https://a.invalid/x").unwrap_err();
     doubled(&case, &case.home().join(".netrc"), &refused);
-    trust.unasked(Scheme::Https).unwrap();
+    unasked(&trust, "https://a.invalid/x").unwrap();
 }
 
 #[cfg(target_os = "macos")]
@@ -293,6 +299,7 @@ fn a_settings_file_that_only_the_system_can_change_may_have_more_names() {
         home: "/home/o".into(),
         looked_in: Vec::new(),
         known: RefCell::default(),
+        all_ssh: None,
     };
     let found = Found {
         file: shared.into(),

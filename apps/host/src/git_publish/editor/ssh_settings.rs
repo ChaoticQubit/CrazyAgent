@@ -10,14 +10,19 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::FileTypeExt as _;
 use std::path::{Path, PathBuf};
 
+use super::command::Why;
+use super::hosts::{Hosts, More};
 use super::pattern::{fits, is_pattern};
 use super::sign_in::{Trust, shown, theirs};
+use super::ssh_names;
 
 /// The most files one after the other that ssh follows from the first one.
 const DEEP_MAX: usize = 16;
 /// The most files that are followed, and the most bytes one may have.
 const FILES_MAX: usize = 1024;
 const FILE_BYTES_MAX: u64 = 1 << 20;
+/// What decodes to no character.
+pub(super) const UNREAD: char = '\u{fffd}';
 /// What ssh takes for a space between the words of a line.
 const SPACES: [char; 4] = [' ', '\t', '\r', '\n'];
 
@@ -26,6 +31,11 @@ struct Named {
     file: PathBuf,
     by: Option<Line>,
     deep: usize,
+    /// The folder ssh looks in for a file it includes by a short name.
+    beside: PathBuf,
+    /// Whether the block it is included from may apply. When it does not, ssh runs the commands
+    /// of the file's `Match` lines and uses nothing else of it.
+    applies: bool,
 }
 
 /// A line of a file of settings, for the owner to find.
@@ -38,6 +48,14 @@ struct Line {
 impl Line {
     fn words(&self) -> String {
         format!("line {} of `{}`", self.number, self.file)
+    }
+
+    /// The sentence for a line that names something which is not used.
+    fn refused(&self, why: Why) -> String {
+        match why {
+            Why::Theirs => theirs(&format!("What {} names", self.words())),
+            why => why.said(&format!("Line {} of `{}`", self.number, self.file)),
+        }
     }
 
     /// The sentence for a line whose files are not certain.
@@ -73,9 +91,18 @@ fn first_word(line: &str) -> Option<(String, &str)> {
     Some((word.to_owned(), after.trim_start_matches(SPACES)))
 }
 
+/// The keyword of a line and what follows it. Output: none when a quote is left open.
+pub(super) fn keyword_of(line: &str) -> Option<(String, &str)> {
+    let (word, rest) = first_word(line)?;
+    match word.is_empty() {
+        true => first_word(rest),
+        false => Some((word, rest)),
+    }
+}
+
 /// The words after a line's first, as ssh takes them apart, up to a comment. Output: none when a
 /// quote is left open.
-fn further_words(text: &str) -> Option<Vec<String>> {
+pub(super) fn further_words(text: &str) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut marks = text.chars().peekable();
     while let Some(&start) = marks.peek() {
@@ -106,71 +133,92 @@ fn further_words(text: &str) -> Option<Vec<String>> {
     Some(words)
 }
 
-/// The names a line includes. Output: nothing for any other line, or an error for an `Include`
-/// whose names only ssh can work out.
-fn included(line: &[u8]) -> Result<Vec<String>, ()> {
-    let ends = |mark: &u8| *mark == 0;
-    let read = line.split(ends).next().unwrap_or_default();
+/// The part of a line that ssh reads: up to a zero byte and without the spaces at its end.
+fn read_of(line: &[u8]) -> String {
+    let read = line.split(|mark| *mark == 0).next().unwrap_or_default();
     let text = String::from_utf8_lossy(read);
-    let text = text.trim_end_matches([' ', '\t', '\r', '\n', '\u{c}']);
-    let first = first_word(text).and_then(|(word, rest)| match word.is_empty() {
-        true => first_word(rest),
-        false => Some((word, rest)),
-    });
+    text.trim_end_matches([' ', '\t', '\r', '\n', '\u{c}'])
+        .to_owned()
+}
+
+/// The names a line includes. Inputs: the part ssh reads and whether that is all of the line.
+/// Output: nothing for any other line, or an error for an `Include` whose names only ssh can work
+/// out.
+fn included(text: &str, whole: bool) -> Result<Vec<String>, ()> {
+    let first = keyword_of(text);
     let Some((_, rest)) = first.filter(|(word, _)| word.eq_ignore_ascii_case("include")) else {
         return Ok(Vec::new());
     };
     let names = further_words(rest).ok_or(())?;
     let of_another = |name: &str| name.starts_with('~') && name != "~" && !name.starts_with("~/");
     let unclear = |name: &String| {
-        name.is_empty() || name.contains(['%', '$', '\\', '\u{fffd}']) || of_another(name)
+        name.is_empty() || name.contains(['%', '$', '\\', UNREAD]) || of_another(name)
     };
-    let whole = read.len() == line.len();
     (whole && !names.iter().any(unclear))
         .then_some(names)
         .ok_or(())
 }
 
-/// The files one name leads to. Each folder a pattern is looked for in is judged, since who
-/// writes there can add a file that fits. Inputs: the name, its line and what decides. Output:
-/// the files, those that are not there among them when no pattern names them, or the sentence.
-fn files_of(name: &str, line: &Line, trust: &Trust<'_>) -> Result<Vec<PathBuf>, String> {
-    let from = match name.strip_prefix('~') {
-        Some(rest) => trust.home.join(rest.trim_start_matches('/')),
-        None => trust.home.join(".ssh").join(name),
-    };
-    let from = from.to_str().ok_or_else(|| line.unclear())?;
+/// The files a pattern fits, those that are not there among them when it is a plain name. Each
+/// folder it is looked for in is judged, since who writes there can add a file that fits. Inputs:
+/// the pattern, a whole path, and what decides. Output: the files, or the folder that stops it
+/// with why it is not used, none when it cannot be read or too much fits there.
+pub(super) fn matching(
+    pattern: &str,
+    trust: &Trust<'_>,
+) -> Result<Vec<PathBuf>, (Option<Why>, Option<PathBuf>)> {
     let mut found = vec![PathBuf::from("/")];
-    for part in from.split('/').filter(|part| !part.is_empty()) {
+    for part in pattern.split('/').filter(|part| !part.is_empty()) {
         if !is_pattern(part) {
             found.iter_mut().for_each(|path| path.push(part));
             continue;
         }
         let mut next = Vec::new();
         for folder in found {
-            let what = || {
-                let folder = shown(&folder, &trust.home);
-                format!("The folder `{folder}`, which {} looks in,", line.words())
-            };
             if trust.changeable(&folder) {
-                return Err(theirs(&what()));
+                return Err((Some(Why::Theirs), Some(folder)));
             }
             let entries = match fs::read_dir(&folder) {
                 Err(error) if [NotFound, NotADirectory].contains(&error.kind()) => continue,
                 entries => entries.and_then(Iterator::collect::<Result<Vec<_>, _>>),
             };
-            let entries = entries.map_err(|_| unread(&what()))?;
+            let Ok(entries) = entries else {
+                return Err((None, Some(folder)));
+            };
             let names = entries.iter().map(fs::DirEntry::file_name);
             let names = names.chain([".", ".."].map(Into::into));
             let fitting = names.filter(|name| fits(part, name.as_bytes()));
             next.extend(fitting.map(|name| folder.join(name)));
             if next.len() > FILES_MAX {
-                return Err(too_many());
+                return Err((None, None));
             }
         }
         found = next;
     }
     Ok(found)
+}
+
+/// The files one included name leads to. Inputs: the name, the folder of a short one, its line and
+/// what decides. Output: the files as [`matching`] finds them, or the sentence.
+fn files_of(
+    name: &str,
+    beside: &Path,
+    line: &Line,
+    trust: &Trust<'_>,
+) -> Result<Vec<PathBuf>, String> {
+    let from = match name.strip_prefix('~') {
+        Some(rest) => trust.home.join(rest.trim_start_matches('/')),
+        None => beside.join(name),
+    };
+    let from = from.to_str().ok_or_else(|| line.unclear())?;
+    matching(from, trust).map_err(|(why, folder)| {
+        let Some(folder) = folder else {
+            return too_many();
+        };
+        let folder = shown(&folder, &trust.home);
+        let what = format!("The folder `{folder}`, which {} looks in,", line.words());
+        why.map_or_else(|| unread(&what), |why| why.said(&what))
+    })
 }
 
 /// The sentence for something of the owner's that cannot be read.
@@ -206,17 +254,52 @@ fn text_of(file: &Path) -> Option<Vec<u8>> {
     (text.len() as u64 <= FILE_BYTES_MAX).then_some(text)
 }
 
-/// Judges a file of ssh settings and every file it includes, the nearest first, each once.
-/// Inputs: the file and what decides whether an agent can change something. Output: nothing,
-/// or the sentence for the first that an agent can change or that is not certain.
-pub(super) fn judged(first: PathBuf, trust: &Trust<'_>) -> Result<(), String> {
-    let mut seen = HashSet::from([first.clone()]);
-    let mut waiting = VecDeque::from([Named {
-        file: first,
-        by: None,
-        deep: 0,
-    }]);
-    while let Some(Named { file, by, deep }) = waiting.pop_front() {
+/// The folder in which ssh looks for what a file of settings includes by a short name, when it is
+/// not itself included: its own for the settings of the whole computer, else the owner's.
+fn beside(file: &Path, trust: &Trust<'_>) -> PathBuf {
+    let all = trust.all_ssh.as_deref().filter(|all| *all == file);
+    let own = all.and_then(Path::parent).map(Path::to_owned);
+    own.unwrap_or_else(|| trust.home.join(".ssh"))
+}
+
+/// Judges files of ssh settings and every file they include: the files themselves and what is
+/// named in them by the blocks that may apply to a server. Inputs: the files, the servers and
+/// what decides whether an agent can change something. Output: nothing, or the sentence for the
+/// first that an agent can change or that is not certain.
+pub(super) fn judged(first: &[PathBuf], mut hosts: Hosts, trust: &Trust<'_>) -> Result<(), String> {
+    loop {
+        let before = hosts.clone();
+        judged_once(first, &mut hosts, trust)?;
+        if hosts == before {
+            return Ok(());
+        }
+    }
+}
+
+/// As [`judged`], once through the files. The servers they lead to are counted among the given
+/// ones, for whom a block that was passed over may apply after all.
+fn judged_once(first: &[PathBuf], hosts: &mut Hosts, trust: &Trust<'_>) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    let mut waiting = VecDeque::new();
+    for file in first {
+        if seen.insert((file.clone(), true)) {
+            waiting.push_back(Named {
+                file: file.clone(),
+                by: None,
+                deep: 0,
+                beside: beside(file, trust),
+                applies: true,
+            });
+        }
+    }
+    while let Some(Named {
+        file,
+        by,
+        deep,
+        beside: folder,
+        applies: included_for,
+    }) = waiting.pop_front()
+    {
         let name = shown(&file, &trust.home);
         let what = match &by {
             Some(line) => format!("Your file `{name}`, which {} includes,", line.words()),
@@ -227,24 +310,79 @@ pub(super) fn judged(first: PathBuf, trust: &Trust<'_>) -> Result<(), String> {
         if let Some(line) = by.filter(|_| deep > DEEP_MAX && file.exists()) {
             return Err(line.too_deep());
         }
+        let mut applies = included_for;
         for (at, text) in text.split(|byte| *byte == b'\n').enumerate() {
             let line = Line {
                 file: name.clone(),
                 number: at + 1,
             };
-            for include in included(text).map_err(|()| line.unclear())? {
-                let mut files = files_of(&include, &line, trust)?;
-                files.retain(|file| seen.insert(file.clone()));
-                if seen.len() > FILES_MAX {
-                    return Err(too_many());
-                }
-                waiting.extend(files.into_iter().map(|file| Named {
-                    file,
-                    by: Some(line.clone()),
-                    deep: deep + 1,
-                }));
+            let read = read_of(text);
+            let more = named_on(&read, &mut applies, included_for, hosts, trust)
+                .map_err(|why| line.refused(why))?;
+            hosts.add(&more);
+            let settings = more.settings.into_iter().map(|file| {
+                let folder = beside(&file, trust);
+                (file, 0, folder, true)
+            });
+            let mut next: Vec<_> = settings.collect();
+            let whole = !text.contains(&0);
+            for include in included(&read, whole).map_err(|()| line.unclear())? {
+                let files = files_of(&include, &folder, &line, trust)?;
+                next.extend(
+                    files
+                        .into_iter()
+                        .map(|file| (file, deep + 1, folder.clone(), applies)),
+                );
             }
+            next.retain(|(file, _, _, applies)| seen.insert((file.clone(), *applies)));
+            if seen.len() > FILES_MAX {
+                return Err(too_many());
+            }
+            waiting.extend(next.into_iter().map(|(file, deep, beside, applies)| Named {
+                file,
+                by: Some(line.clone()),
+                deep,
+                beside,
+                applies,
+            }));
         }
     }
     Ok(())
+}
+
+/// Judges one line where it stands. Inputs: the line, whether its block may apply, which a line
+/// that starts a block changes, whether any block of the file may, the servers and what decides.
+/// Output: what the line leads ssh to, or why it is not used.
+fn named_on(
+    text: &str,
+    applies: &mut bool,
+    any_may: bool,
+    hosts: &Hosts,
+    trust: &Trust<'_>,
+) -> Result<More, Why> {
+    let Some((keyword, rest)) = keyword_of(text) else {
+        return if *applies {
+            Err(Why::Unclear)
+        } else {
+            Ok(More::default())
+        };
+    };
+    if keyword.eq_ignore_ascii_case("host") {
+        *applies = any_may && hosts.on_host_line(rest);
+        return Ok(More::default());
+    }
+    if keyword.eq_ignore_ascii_case("match") {
+        let words = further_words(rest).ok_or(Why::Unclear)?;
+        let (commands, may) = hosts.on_match_line(&words);
+        *applies = any_may && may;
+        let mut more = More::default();
+        for command in commands {
+            more.add(ssh_names::run(command, trust)?);
+        }
+        return Ok(more);
+    }
+    match *applies {
+        true => ssh_names::line(text, trust),
+        false => Ok(More::default()),
+    }
 }

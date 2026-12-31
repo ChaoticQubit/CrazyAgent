@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use kernel_processes::finding::links::{self, Part, Step};
 
 use super::address::Address;
+use super::command::{self, By, Why};
+use super::hosts::{Hosts, More};
 use super::remote::{Scheme, Settings};
 use super::ssh_settings;
 
@@ -27,10 +29,19 @@ const TOLD_THE_SERVER: [&str; 2] = [".useragent", ".extraheader"];
 const MORE: [&str; 2] = ["include.", "includeif."];
 /// The end of the settings that send git from the server the owner was shown to another.
 const ELSEWHERE: &str = ".followredirects";
-/// Stands for the owner's home while a shell's words are taken apart.
-const HOME_MARK: &str = "\u{1}";
-/// The options of ssh that something follows, all but the `F` that a file of settings follows.
-const SSH_FOLLOWED: &str = "bceilmopBDEIJLOPQRSWw";
+/// The end of the settings for https that name a file, each with whether git puts the owner's home
+/// for a `~` in it.
+const HTTPS_FILES: [(&str, bool); 9] = [
+    ("sslcert", true),
+    ("sslkey", true),
+    ("sslcainfo", true),
+    ("sslcapath", true),
+    ("cookiefile", true),
+    ("pinnedpubkey", true),
+    ("proxysslcert", false),
+    ("proxysslkey", false),
+    ("proxysslcainfo", false),
+];
 
 /// What decides whether an agent can change something the owner's git uses.
 pub(crate) struct Trust<'t> {
@@ -43,6 +54,8 @@ pub(crate) struct Trust<'t> {
     pub looked_in: Vec<PathBuf>,
     /// What was found out of each place.
     pub known: RefCell<HashMap<Step, bool>>,
+    /// The file ssh takes settings for the whole computer from, when they count.
+    pub all_ssh: Option<PathBuf>,
 }
 
 impl Trust<'_> {
@@ -93,7 +106,7 @@ impl Trust<'_> {
 
     /// The files that may be started for a program's name: each of that name in the folders
     /// looked in, up to the first that can be started.
-    fn started(&self, name: &str) -> Vec<PathBuf> {
+    pub(super) fn started(&self, name: &str) -> Vec<PathBuf> {
         let mut files = Vec::new();
         for file in self.looked_in.iter().map(|folder| folder.join(name)) {
             if file.symlink_metadata().is_err() {
@@ -110,13 +123,18 @@ impl Trust<'_> {
     }
 
     /// Whether what git and its programs use of the owner without being told to is out of
-    /// every agent's reach. Input: how the remote is reached. Output: nothing, or the sentence
-    /// that says what is not.
-    pub(crate) fn unasked(&self, scheme: Scheme) -> Result<(), String> {
-        if scheme == Scheme::Https {
+    /// every agent's reach. Inputs: the remote's address and the settings git is given. Output:
+    /// nothing, or the sentence that says what is not.
+    pub(crate) fn unasked(&self, address: &Address, sign_in: &SignIn) -> Result<(), String> {
+        if address.scheme() == Scheme::Https {
             return self.settings_file(&self.home.join(".netrc"), "Your file `~/.netrc`");
         }
-        ssh_settings::judged(self.home.join(".ssh/config"), self)?;
+        let mut files = vec![self.home.join(".ssh/config")];
+        files.extend_from_slice(&sign_in.ssh.settings);
+        files.extend(self.all_ssh.clone());
+        let mut hosts = Hosts::of(address.server());
+        hosts.add(&sign_in.ssh);
+        ssh_settings::judged(&files, hosts, self)?;
         match self.started("ssh").iter().any(|file| self.changeable(file)) {
             true => Err(theirs("Your program `ssh`")),
             false => Ok(()),
@@ -126,10 +144,7 @@ impl Trust<'_> {
 
 /// The sentence for something of the owner's that an agent may change.
 pub(super) fn theirs(what: &str) -> String {
-    format!(
-        "{what} is in a project's folder or a temp folder, or uses something there, where an \
-         agent may change it. Use your own terminal."
-    )
+    Why::Theirs.said(what)
 }
 
 /// A path as the owner knows it, with `~` for their home.
@@ -144,6 +159,8 @@ pub(super) fn shown(path: &Path, home: &Path) -> String {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct SignIn {
     kept: Vec<(String, Option<String>)>,
+    /// What the command that starts ssh leads it to.
+    ssh: More,
     /// The sign-in settings git is not given, each with the sentence that says why.
     left_out: Vec<(String, String)>,
 }
@@ -209,140 +226,64 @@ pub(crate) fn added_for(found: &[Found], git: &Path, home: &Path) -> Vec<PathBuf
         .collect()
 }
 
-/// Whether git has a shell read a setting's value.
-fn in_shell(key: &str) -> bool {
-    key == "core.sshcommand" || (key.starts_with("credential.") && key.ends_with(".helper"))
-}
-
-/// Whether a mark in a setting may stand between a path and what is before or after it.
-fn apart(mark: char) -> bool {
-    mark.is_whitespace() || "\"'!=:;,<>()".contains(mark)
-}
-
-/// The words a shell makes of one plain command, with the owner's home where `$HOME` or `~` says
-/// it. Inputs: the text and the home. Output: the words, or none when the text holds a pattern, a
-/// second command, a way back up, a space that is none to a shell or anything else that the shell alone can work out.
-fn words_of(text: &str, home: &str) -> Option<Vec<String>> {
-    let unclear = |mark: char| {
-        "`\\*?[]{}();|&\n\r".contains(mark) || (mark.is_whitespace() && !" \t".contains(mark))
+/// Judges the file a setting for https names. Inputs: the setting and what decides whether an
+/// agent can change something. Output: nothing, or why it is not used.
+fn https_file(key: &str, value: &str, trust: &Trust<'_>) -> Result<(), Why> {
+    let name = key.rsplit('.').next().unwrap_or_default();
+    let Some((_, expands)) = HTTPS_FILES.iter().find(|(file, _)| *file == name) else {
+        return Ok(());
     };
-    if text.contains(HOME_MARK) {
-        return None;
-    }
-    let mut parts = text.split('$');
-    let mut whole = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        let named = part
-            .strip_prefix("HOME")
-            .filter(|rest| !rest.starts_with(|next: char| next == '_' || next.is_alphanumeric()));
-        match (
-            part.strip_prefix("{HOME}").or(named),
-            part.strip_prefix('@'),
-        ) {
-            (Some(rest), _) => whole.extend([HOME_MARK, rest]),
-            (None, Some(rest)) => whole.push_str(rest),
-            (None, None) => return None,
-        }
-    }
-    let of_another = whole
-        .split('~')
-        .skip(1)
-        .any(|rest| rest.starts_with(|next: char| !next.is_whitespace() && !"/\"'".contains(next)));
-    if whole.contains(unclear) || of_another {
-        return None;
-    }
-    let (mut words, mut word, mut quote) = (Vec::new(), String::new(), None);
-    for mark in whole.chars() {
-        match quote {
-            Some(open) if mark == open => quote = None,
-            None if mark == '"' || mark == '\'' => quote = Some(mark),
-            None if mark.is_whitespace() => words.push(std::mem::take(&mut word)),
-            _ => word.push(mark),
-        }
-    }
-    words.push(word);
-    let back_up = |word: &String| {
-        let mut parts = word.split(|mark| mark == '/' || apart(mark));
-        parts.any(|part| part.ends_with(".."))
+    let path = match expands {
+        true => value.strip_prefix(":(optional)").unwrap_or(value),
+        false => value,
     };
-    if words.iter().any(back_up) {
-        return None;
+    let no_file = path.is_empty() || (name == "pinnedpubkey" && path.starts_with("sha256//"));
+    if no_file {
+        return Ok(());
     }
-    let words = words.iter().map(|word| word.replace(HOME_MARK, home));
-    quote.is_none().then(|| words.collect())
-}
-
-/// The paths a text may name. A path starts at the first slash after a space or a mark, or at the
-/// owner's home, and ends at the next space or mark, or goes on to the end of the text, since a
-/// folder's name may have spaces in it. Inputs: the text and the owner's home.
-fn named_in(text: &str, home: &Path) -> Vec<PathBuf> {
-    let first = |at: &usize| {
-        let before = text[..*at].rsplit(apart).next();
-        text[*at..].starts_with("~/") || !before.unwrap_or_default().contains('/')
+    let path = match path.strip_prefix("~/").filter(|_| *expands) {
+        Some(rest) => trust.home.join(rest),
+        None => command::whole(path)?.to_owned(),
     };
-    let starts = text.match_indices(['/', '~']).map(|(at, _)| at);
-    let paths = starts.filter(first).flat_map(|at| {
-        let whole = &text[at..];
-        [whole.split(apart).next().unwrap_or_default(), whole]
-    });
-    paths
-        .filter_map(|path| match path.strip_prefix('~') {
-            Some("") => Some(home.to_owned()),
-            Some(rest) => Some(home.join(rest.strip_prefix('/')?)),
-            None => Some(PathBuf::from(path)),
-        })
-        .collect()
+    match trust.changeable(&path) {
+        true => Err(Why::Theirs),
+        false => Ok(()),
+    }
 }
 
-/// The files of settings a command gives ssh with `-F`. Inputs: the command and the owner's home.
-fn ssh_settings_in(command: &str, home: &Path) -> Vec<PathBuf> {
-    let words = home.to_str().and_then(|home| words_of(command, home));
-    let words = words.unwrap_or_default();
-    let mut files = Vec::new();
-    for (at, word) in words.iter().enumerate() {
-        let options = word.strip_prefix('-').unwrap_or_default();
-        let end = options.find(|option| option == 'F' || SSH_FOLLOWED.contains(option));
-        let named = end.and_then(|end| options[end..].strip_prefix('F'));
-        let next = || words.get(at + 1).map(String::as_str);
-        let named = named.and_then(|rest| Some(rest).filter(|rest| !rest.is_empty()).or_else(next));
-        files.extend(named.into_iter().flat_map(|name| named_in(name, home)));
+/// Judges what a setting names. Inputs: the setting and what decides whether an agent can change
+/// something. Output: what it leads ssh to, which is still to be judged, or why the setting is not
+/// used.
+fn named_by(key: &str, value: &str, trust: &Trust<'_>) -> Result<More, Why> {
+    let https = key.starts_with("http.");
+    if https && TOLD_THE_SERVER.iter().any(|end| key.ends_with(end)) {
+        return Ok(More::default());
     }
-    files
-}
-
-/// The paths a setting may have git or a shell open, those of the programs it names among them.
-/// Inputs: the setting and what is known of the owner. Output: the paths, or none when only the
-/// shell or the system's list of users can say them.
-fn paths_of(key: &str, value: &str, trust: &Trust<'_>) -> Option<Vec<PathBuf>> {
-    let home = trust.home.as_path();
-    if key.starts_with("http.") && TOLD_THE_SERVER.iter().any(|end| key.ends_with(end)) {
-        return Some(Vec::new());
+    if key == "core.sshcommand" {
+        return command::judged(value, By::Ssh, trust);
     }
-    if !in_shell(key) {
-        let path = value.strip_prefix(":(optional)").unwrap_or(value);
-        let of_another = path.starts_with('~') && !path.starts_with("~/");
-        return (!key.starts_with("http.") || !of_another).then(|| named_in(value, home));
+    if key.starts_with("credential.") && key.ends_with(".helper") {
+        return command::judged(value, By::Helper, trust);
     }
-    let words = words_of(value.strip_prefix('!').unwrap_or(value), home.to_str()?)?;
-    let mut paths: Vec<_> = words.iter().flat_map(|word| named_in(word, home)).collect();
-    let within: Vec<_> = paths
-        .iter()
-        .flat_map(|folder| words.iter().map(|word| folder.join(word)))
-        .collect();
-    paths.extend(within);
-    let helper = words.first().map(|name| format!("git-credential-{name}"));
-    let between = |mark: char| mark.is_whitespace() || "=\"'".contains(mark);
-    let names = words.iter().flat_map(|word| word.split(between));
-    let names = names.chain(helper.as_deref());
-    let names = names.filter(|name| !name.is_empty() && !name.contains('/'));
-    paths.extend(names.flat_map(|name| trust.started(name)));
-    Some(paths)
+    let path = value.strip_prefix(":(optional)").unwrap_or(value);
+    if https && path.starts_with('~') && !path.starts_with("~/") {
+        return Err(Why::Unclear);
+    }
+    let named = command::named_in(value, &trust.home);
+    if named.iter().any(|path| trust.changeable(path)) {
+        return Err(Why::Theirs);
+    }
+    if https {
+        https_file(key, value, trust)?;
+    }
+    Ok(More::default())
 }
 
 /// Judges what one setting names. Inputs: the setting and what decides whether an agent can
-/// change something. Output: nothing, or the sentence for one that names a place an agent can
-/// write or runs shell code whose paths cannot be known.
-fn judged(key: &str, value: &str, trust: &Trust<'_>) -> Result<(), String> {
+/// change something. Output: what the command that starts ssh leads it to, which only counts for a
+/// remote over ssh, or the sentence for a setting that names a place an agent can write, a file by
+/// less than its whole path, or shell code whose paths cannot be known.
+fn judged(key: &str, value: &str, trust: &Trust<'_>) -> Result<More, String> {
     let named = |folder: &PathBuf| {
         let whole = folder.to_string_lossy().into_owned();
         let short = folder.strip_prefix(&trust.home).ok();
@@ -350,21 +291,17 @@ fn judged(key: &str, value: &str, trust: &Trust<'_>) -> Result<(), String> {
         let mut spelled = [Some(whole), short].into_iter().flatten();
         spelled.any(|folder| key.contains(&folder) || value.contains(&folder))
     };
-    let Some(paths) = paths_of(key, value, trust) else {
-        return Err(format!(
-            "Your git setting `{key}` is more than one plain command or path, so the editor \
-             cannot be sure that no agent may change what it uses. Use your own terminal."
-        ));
-    };
-    if trust.theirs.iter().any(named) || paths.iter().any(|path| trust.changeable(path)) {
-        return Err(theirs(&format!("Your git setting `{key}`")));
+    let what = format!("Your git setting `{key}`");
+    let more = named_by(key, value, trust);
+    if more != Err(Why::Unclear) && trust.theirs.iter().any(named) {
+        return Err(theirs(&what));
     }
+    let more = more.map_err(|why| why.said(&what))?;
     if key == "core.sshcommand" {
-        for file in ssh_settings_in(value, &trust.home) {
-            ssh_settings::judged(file, trust)?;
-        }
+        return Ok(more);
     }
-    Ok(())
+    ssh_settings::judged(&more.settings, Hosts::any(), trust)?;
+    Ok(More::default())
 }
 
 /// Keeps what decides how a remote is reached. Inputs: the owner's settings in order and what
@@ -373,7 +310,7 @@ fn judged(key: &str, value: &str, trust: &Trust<'_>) -> Result<(), String> {
 /// is left out, for [`SignIn::fits`] to say so. A file an agent can write may not name more
 /// files of settings either.
 pub(crate) fn kept(found: Vec<Found>, trust: &Trust<'_>) -> Result<SignIn, String> {
-    let (mut kept, mut left_out) = (Vec::new(), Vec::new());
+    let (mut kept, mut left_out, mut ssh) = (Vec::new(), Vec::new(), More::default());
     for Found { file, key, value } in found {
         let starts = |all: &[&str]| all.iter().any(|start| key.starts_with(start));
         let taken = starts(&TAKEN) && !key.ends_with(ELSEWHERE);
@@ -391,12 +328,16 @@ pub(crate) fn kept(found: Vec<Found>, trust: &Trust<'_>) -> Result<SignIn, Strin
         match judged(&key, value.as_deref().unwrap_or_default(), trust) {
             Err(why) if key.starts_with("credential.") => left_out.push((key, why)),
             judged => {
-                judged?;
+                ssh.add(judged?);
                 kept.push((key, value));
             }
         }
     }
-    Ok(SignIn { kept, left_out })
+    Ok(SignIn {
+        kept,
+        ssh,
+        left_out,
+    })
 }
 
 impl SignIn {
