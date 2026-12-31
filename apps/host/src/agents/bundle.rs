@@ -509,7 +509,7 @@ impl Servers {
             if !keyed.is_empty() {
                 let file = home.join(CODEX_SETTINGS);
                 files.0.push(file.clone());
-                private(&file, keys::codex_tables(&keyed).as_slice())
+                in_home(home, &file, keys::codex_tables(&keyed).as_slice())
                     .map_err(|_| Unapplied::Unwritten)?;
             }
             return Ok(files);
@@ -518,7 +518,8 @@ impl Servers {
         if !keyed.is_empty() {
             files.0.push(file.clone());
         }
-        private(&file, self.claude_servers(&keyed).as_slice()).map_err(|_| Unapplied::Unwritten)?;
+        in_home(home, &file, self.claude_servers(&keyed).as_slice())
+            .map_err(|_| Unapplied::Unwritten)?;
         words[at + 1] = file.to_str().ok_or(Unapplied::Unwritten)?.to_owned();
         let denied: Vec<String> = self
             .given
@@ -669,6 +670,12 @@ fn claude_tool(tool: &str) -> String {
             },
         )
         .collect()
+}
+
+/// Writes a new file in an agent's home, in place of any there, that only the owner's account
+/// and, on Windows, the agent's own container read.
+fn in_home(home: &Path, file: &Path, text: impl AsRef<[u8]>) -> io::Result<()> {
+    private_files::fresh_in_home(home, file, text.as_ref())
 }
 
 /// Writes a new file that only the owner's account reads, in place of any there.

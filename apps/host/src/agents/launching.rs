@@ -701,7 +701,7 @@ fn relayed(saved: &SavedKey, home: &Path) -> Result<(relay::Relay, Account), &'s
     const UNWRITTEN: &str = "agents_home_unwritten";
     let relay = relay::Relay::start(&saved.upstream, Arc::clone(&saved.value))?;
     let file = home.join(TOKEN_FILE);
-    private_files::fresh(&file, relay.token().as_bytes()).map_err(|_| UNWRITTEN)?;
+    private_files::fresh_in_home(home, &file, relay.token().as_bytes()).map_err(|_| UNWRITTEN)?;
     let account = Account::Keyed {
         key_file: file.to_str().ok_or("agents_path_not_text")?.to_owned(),
         base_url: Some(relay.base_url()),

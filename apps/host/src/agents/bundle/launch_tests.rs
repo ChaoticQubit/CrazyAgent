@@ -38,18 +38,25 @@ fn a_launch_file_is_new_private_and_never_written_through_a_link() {
     std::fs::write(&other, b"theirs").expect("another file");
     let file = dir.path().join("file");
     symlink(&other, &file).expect("a link");
-    private(&file, b"mine").expect("written");
+    in_home(dir.path(), &file, b"mine").expect("written");
     let made = std::fs::symlink_metadata(&file).expect("made");
     assert!(made.is_file());
     assert_eq!(made.permissions().mode() & 0o777, 0o600);
     assert_eq!(std::fs::read(&other).expect("kept"), b"theirs");
-    private(&file, "again").expect("over itself");
-    assert_eq!(std::fs::read(&file).expect("read"), b"again");
+    for text in ["again", "and again"] {
+        private(&file, text).expect("over itself");
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), text);
+    }
     let folder = dir.path().join("folder");
     std::fs::create_dir(&folder).expect("a folder");
-    assert!(private(&folder, b"x").is_err());
-    let nowhere = private(&dir.path().join("no/file"), b"x");
-    assert_eq!(nowhere.map_err(|e| e.kind()), Err(io::ErrorKind::NotFound));
+    let nowhere = dir.path().join("no/file");
+    let refusals = [&folder, &nowhere].map(|file| {
+        let refused = private(file, b"x").expect_err("refused").kind();
+        let in_home = in_home(dir.path(), file, b"x").expect_err("refused").kind();
+        assert_eq!(refused, in_home);
+        refused
+    });
+    assert_eq!(refusals[1], io::ErrorKind::NotFound);
 }
 
 #[test]

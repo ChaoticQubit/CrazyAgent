@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use sdk::launch::{FolderId, Hook, Skill, hook_fault, takes_matcher};
 use serde_json::{Map, Value, json};
 
-use super::{Unapplied, codex_hooks, private};
+use super::{Unapplied, codex_hooks, in_home, private};
 use crate::agents::briefed::{WORD_BYTES_MAX, toml_text};
 use crate::layout::{HostLayout, NoHookFolder};
 use crate::sdk_folders::{self, Tree};
@@ -105,7 +105,7 @@ impl Packs {
         for skill in skills {
             let target = into.join(&skill.name);
             let copied = stored(state_root, &skill.folder)
-                .and_then(|from| copy_skill(skill, &from, &target, &mut budget));
+                .and_then(|from| copy_skill(skill, &from, home, &target, &mut budget));
             packs.lines.push(match copied {
                 Ok(()) => {
                     packs.skills = true;
@@ -291,7 +291,13 @@ fn stored(state_root: &Path, folder: &FolderId) -> io::Result<Tree> {
 /// the skill, and Codex's `agents/openai.yaml`, which can ask for a server of its own, are
 /// not copied, by any name the disk takes for theirs. A skill marked as started by hand only
 /// is marked so for both harnesses.
-fn copy_skill(skill: &Skill, from: &Tree, to: &Path, budget: &mut Budget) -> io::Result<()> {
+fn copy_skill(
+    skill: &Skill,
+    from: &Tree,
+    home: &Path,
+    to: &Path,
+    budget: &mut Budget,
+) -> io::Result<()> {
     copy(from, to, budget, &|path| {
         path.split('/').any(|name| {
             name.eq_ignore_ascii_case("SKILL.md")
@@ -324,7 +330,11 @@ fn copy_skill(skill: &Skill, from: &Tree, to: &Path, budget: &mut Budget) -> io:
     }
     if by_hand {
         fs::create_dir_all(to.join("agents"))?;
-        private(&policy, "policy:\n  allow_implicit_invocation: false\n")?;
+        in_home(
+            home,
+            &policy,
+            "policy:\n  allow_implicit_invocation: false\n",
+        )?;
     }
     let text = format!(
         "---\nname: {}\ndescription: {}\n{}---\n{body}",
@@ -336,7 +346,7 @@ fn copy_skill(skill: &Skill, from: &Tree, to: &Path, budget: &mut Budget) -> io:
             ""
         },
     );
-    private(&to.join("SKILL.md"), &text)
+    in_home(home, &to.join("SKILL.md"), &text)
 }
 
 /// Whether a header line says the model may not start the skill: the field with any value but

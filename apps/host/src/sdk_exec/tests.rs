@@ -4,7 +4,7 @@ use super::AGENT_GIT_NEEDS_TOOLS;
 use super::LAUNCH_TAKEN;
 use super::{
     ExecCaps, PROGRAM_MISSING, PROGRAM_REFUSED, RUN_UNBOUND, RunBinding, SANDBOX_REFUSED,
-    TERMINAL_UNSERVED, sweep_leftovers,
+    TERMINAL_UNSERVED, sweep_leftovers, torn_down,
 };
 use crate::gateway::HostRefusals;
 #[cfg(unix)]
@@ -18,16 +18,17 @@ use kernel_common::names::ENGINE_DATABASE;
 use kernel_exec_cap::UNCONFINED_REFUSED;
 use kernel_exec_cap::{ENV_REFUSED, OUTSIDE_GRANT};
 use kernel_plugin_host::generated::permissions::PERMISSIONS;
-use kernel_processes::exec::RUN_UNKNOWN;
 #[cfg(target_os = "macos")]
 use kernel_processes::exec::{
     NOT_TERMINAL, READ_BYTES_MAX as READ_MAX, RUNS_FULL, RUNS_PER_OWNER_MAX as RUNS_MAX,
     WRITE_BYTES_MAX as WRITE_MAX, WRITE_TOO_LARGE,
 };
+use kernel_processes::exec::{Owner, RUN_UNKNOWN};
 use kernel_processes::finding::Places;
 use kernel_sandbox::profile::consts::ENGINE_SECRET_FILES;
 #[cfg(unix)]
 use kernel_sandbox::toolchains::{TMP_PARENT, make_tmp, tmp_path};
+use kernel_storage::private_files::fresh_in_home;
 #[cfg(target_os = "macos")]
 use sdk::LIST_ITEMS_MAX as LIST_MAX;
 use sdk::generated::exec::{self, EnvVar, Launch, LaunchKind, Output, Run};
@@ -379,6 +380,29 @@ fn an_unconfined_boundary_is_refused() {
     case.bind(A);
     let started = case.start(A, pipe("env", &[], &case.worktree));
     assert_eq!(started.err(), Some(failed(UNCONFINED_REFUSED)));
+    assert_eq!(case.leaves(), (0, 0));
+}
+
+/// The home made for a run is one that takes the files an agent reads there, at its top and in a
+/// folder below, each written anew over the last.
+#[test]
+fn a_runs_home_takes_the_files_its_agent_reads() {
+    let case = Case::new();
+    let leaves = case.caps.reserve("files", Owner(1)).expect("reserved");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&leaves.home).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+    fs::create_dir_all(leaves.home.join("skills/one")).unwrap();
+    for file in ["sign-in", "skills/one/SKILL.md"].map(|name| leaves.home.join(name)) {
+        for words in ["first", "second"] {
+            fresh_in_home(&leaves.home, &file, words.as_bytes()).expect("written");
+            assert_eq!(fs::read_to_string(&file).unwrap(), words);
+        }
+    }
+    assert!(torn_down(&leaves.folder, &leaves.profile));
     assert_eq!(case.leaves(), (0, 0));
 }
 
