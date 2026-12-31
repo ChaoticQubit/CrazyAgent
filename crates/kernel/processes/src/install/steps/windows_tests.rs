@@ -58,8 +58,27 @@ fn a_download_on_windows_runs_the_system_folders_curl_and_tar() {
         .into_iter()
         .map(|step| step.program)
         .collect();
+    assert_eq!(programs, [system.join("curl.exe"), system.join("tar.exe")]);
+}
+
+/// The system's curl on Windows is the system folder's `curl.exe` with nothing inherited:
+/// only the Windows folder Winsock reads and the system folder as `PATH`.
+#[test]
+fn the_system_curl_on_windows_has_only_the_windows_folder_and_path() {
+    let system = crazyagent_win_sandbox::system_folder().expect("the system folder");
+    let windows = system.parent().expect("inside Windows");
+    let command = system_curl();
+    assert_eq!(command.get_program(), system.join("curl.exe"));
+    let mut envs: Vec<_> = command.get_envs().collect();
+    envs.sort();
     assert_eq!(
-        programs,
-        [system.join("curl.exe"), system.join("tar.exe")]
+        envs,
+        [
+            (std::ffi::OsStr::new("PATH"), Some(system.as_os_str())),
+            (
+                std::ffi::OsStr::new("SystemRoot"),
+                Some(windows.as_os_str())
+            ),
+        ]
     );
 }

@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 #[cfg(all(test, unix))]
 use address::TARGET_BYTES_MAX;
 #[cfg(all(test, unix))]
-use forward::{CURL, upstream_command, upstream_config};
+use forward::{upstream_command, upstream_config};
 #[cfg(all(test, unix))]
 use ports::{closing_bound, first_bound};
 #[cfg(all(test, unix))]

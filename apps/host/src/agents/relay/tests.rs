@@ -1,5 +1,6 @@
 use super::*;
 use kernel_common::relay_names::{KEY_BYTES_MAX, LOCAL_PLACEHOLDER, TOKEN_PREFIX};
+use kernel_processes::install::curl_path;
 use std::ffi::OsStr;
 use std::io::Cursor;
 use std::sync::Mutex;
@@ -639,7 +640,7 @@ fn curl_arguments_and_environment_hold_no_key_url_or_token() {
     assert!(!config.contains("gzip"));
     assert!(!config.contains("127.0.0.1:9"));
     let command = upstream_command(&target);
-    assert_eq!(command.get_program(), CURL);
+    assert_eq!(command.get_program(), curl_path());
     let arguments: Vec<String> = command
         .get_args()
         .map(|argument| argument.to_string_lossy().into_owned())

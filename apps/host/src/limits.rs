@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use kernel_processes::install::system_curl;
 use kernel_sandbox::egress::{BODY_BYTES_MAX, ExchangeError, Reply, exchange};
 use kernel_security::secret::Piece::{Escaped, Plain};
 use kernel_security::secret::sized;
@@ -266,7 +267,7 @@ fn parse_codex(body: &[u8], now_ms: u64) -> Option<Usage> {
 /// empty environment and the request only on stdin. Input: whether the address is a test's
 /// loopback one, which alone allows plain http. Output: the command.
 fn command(loopback: bool) -> Command {
-    let mut command = Command::new("/usr/bin/curl");
+    let mut command = system_curl();
     command
         .arg("-q")
         .args(["--silent", "--globoff"])
@@ -277,8 +278,6 @@ fn command(loopback: bool) -> Command {
         .args(["--max-filesize", &BODY_BYTES_MAX.to_string()])
         .args(["--write-out", "\n%header{x-oauth-scopes}\n%{http_code}"])
         .args(["--config", "-"])
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
         .current_dir("/")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

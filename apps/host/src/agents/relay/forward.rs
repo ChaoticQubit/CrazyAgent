@@ -2,6 +2,7 @@ use super::address::Upstream;
 use super::connections::stop;
 use super::request::{Incoming, KeyHeader};
 use super::{Model, Refused, Shared};
+use kernel_processes::install::system_curl;
 use kernel_security::secret::Piece::{self, Escaped, Plain};
 use kernel_security::secret::{SecretString, sized, wipe};
 use std::io::{PipeReader, PipeWriter, Write};
@@ -10,7 +11,6 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 
 /// The refusal of a request that does not fit a curl config.
 const REQUEST_REFUSED: &str = "agents_key_relay_request";
-pub(super) const CURL: &str = "/usr/bin/curl";
 const UPSTREAM_CONNECT_SECS: &str = "15";
 const UPSTREAM_TIME_SECS: &str = "1800";
 const REQUEST_DROPPED: [&str; 15] = [
@@ -113,9 +113,8 @@ pub(super) fn curl_command(scheme: &str, seconds: &str) -> Command {
         "--config",
         "-",
     ];
-    let mut curl = Command::new(CURL);
+    let mut curl = system_curl();
     curl.args(arguments).current_dir("/");
-    curl.env_clear().env("PATH", "/usr/bin:/bin");
     curl.stdin(Stdio::piped()).stdout(Stdio::piped());
     curl.stderr(Stdio::null());
     curl
