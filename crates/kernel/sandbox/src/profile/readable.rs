@@ -6,18 +6,22 @@ use crate::net::SandboxNetwork;
 use crate::profile::consts::PROFILE_BYTES_MAX;
 #[cfg(unix)]
 use crate::profile::seatbelt::sbpl_overlong;
+#[cfg(unix)]
 use std::path::Path;
+#[cfg(unix)]
 use std::time::Duration;
 
 /// The refusal of hidden folders whose sandbox profile the system cannot read.
 pub const UNREAD: &str = "hidden_path_profile_refused";
 
 /// How long the system may take to read a profile before it counts as unreadable.
+#[cfg(unix)]
 pub(super) const READ_TIME: Duration = Duration::from_secs(10);
 
 /// Whether the system reads a Seatbelt profile: `sandbox-exec` runs `true` under it in a
 /// process of its own, ended after `time`. Inputs: the profile file and the time. Output: true
 /// when it ran; true on a system without Seatbelt.
+#[cfg(unix)]
 pub(super) fn read_by_seatbelt(profile: &Path, time: Duration) -> bool {
     #[cfg(not(target_os = "macos"))]
     {
