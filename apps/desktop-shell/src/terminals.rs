@@ -35,6 +35,9 @@ const OPENING_GAP: Duration = Duration::from_millis(250);
 
 /// The most typed bytes held for a host that was not reached, four requests' worth.
 const HELD_BYTES_MAX: usize = 64 * 1024;
+/// The longest typing waits for the host, which is as long as lost reads are borne. Keys sent
+/// any later would reach a program the owner no longer looks at.
+const HELD_FOR: Duration = LOST_WAIT.saturating_mul(LOST_READS_MAX);
 
 /// The most typed bytes one request carries; hex doubles them inside one request frame.
 const INPUT_CHUNK_BYTES: usize = 16 * 1024;
@@ -664,6 +667,8 @@ struct Typing {
     held: VecDeque<Typed>,
     /// When what is held is sent again, none while nothing waits for the host.
     again: Option<tokio::time::Instant>,
+    /// Since when the host has not been reached for what is held.
+    since: Option<tokio::time::Instant>,
     /// The Enter of the last paste and when it is due.
     entering: Option<(tokio::time::Instant, Vec<u8>)>,
 }
@@ -688,7 +693,8 @@ impl Typing {
     ///
     /// # Errors
     ///
-    /// The view's end, also for more than [`HELD_BYTES_MAX`] waiting for the host.
+    /// The view's end, also for more than [`HELD_BYTES_MAX`] waiting for the host or for
+    /// waiting past [`HELD_FOR`].
     async fn send(&mut self, session: &Session, terminal: &str) -> Result<(), Ending> {
         while self.again.is_none() && self.entering.is_none() {
             let Some(next) = self.held.front_mut() else {
@@ -696,19 +702,22 @@ impl Typing {
             };
             match type_bytes(session, terminal, next.verb, &next.bytes).await {
                 Ok(()) => {
+                    self.since = None;
                     if let Some(enter) = self.held.pop_front().and_then(|typed| typed.enter) {
                         self.entering = Some((tokio::time::Instant::now() + ENTER_REST, enter));
                     }
                 }
                 Err(Stopped::Unsent(from)) => {
                     next.bytes.drain(..from);
+                    self.since.get_or_insert_with(tokio::time::Instant::now);
                     self.again = Some(tokio::time::Instant::now() + LOST_WAIT);
                 }
                 Err(Stopped::Ended(ending)) => return Err(ending),
             }
         }
         let held: usize = self.held.iter().map(|typed| typed.bytes.len()).sum();
-        if self.again.is_some() && held > HELD_BYTES_MAX {
+        let late = self.since.is_some_and(|since| since.elapsed() >= HELD_FOR);
+        if self.again.is_some() && (late || held > HELD_BYTES_MAX) {
             return Err(Ending::Lost);
         }
         Ok(())

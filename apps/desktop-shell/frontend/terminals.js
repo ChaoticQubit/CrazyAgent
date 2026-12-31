@@ -165,7 +165,8 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
   const items = new Map();
   let selected = null;
   let pending = null;
-  let opening = null;
+  const opening = new Map();
+  let asks = 0;
   let message = "";
   let fix = null;
   let wanted = null;
@@ -176,6 +177,12 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
   const keys = () => input() !== "box";
 
   const here = () => [...items.values()].filter((item) => wanted === null || item.project === wanted.project);
+
+  /** Whether an opening asked for where the box now is still goes on. */
+  const going = () => [...opening.values()].some((token) => token.round === round);
+
+  /** What two requests for the same start have in common. */
+  const keyOf = (target) => JSON.stringify(target);
 
   function state() {
     const listed = here().map(({ terminal, title, view }) => ({ terminal, title, live: view !== null }));
@@ -190,8 +197,8 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
       named: wanted !== null && !["", "shell"].includes(wanted.handle),
       fix: again ?? (current?.gone ? RETRY : fix),
       behind: current?.behind === true && current.view !== null,
-      opening: pending !== null || opening !== null,
-      used: listed.length > 0 || pending !== null || opening !== null || waiting !== null,
+      opening: pending !== null || going(),
+      used: listed.length > 0 || pending !== null || going() || waiting !== null,
     };
   }
 
@@ -217,9 +224,9 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     tries += 1;
   }
 
-  /** Makes the waiting request once its pause is over and nothing else is opening. */
+  /** Makes the waiting request once its pause is over and no other request waits. */
   function retry() {
-    if (waiting === null || pending !== null || opening !== null || Date.now() < waiting.at) return;
+    if (waiting === null || pending !== null || Date.now() < waiting.at) return;
     if (waiting.round === round) pending = waiting.request;
     waiting = null;
   }
@@ -303,7 +310,8 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     pending = { target: { kind: "agent", id }, title };
   }
 
-  /** Opens a target in the box, once the box has a place. */
+  /** Opens a target in the box, once the box has a place. A start that already goes on is
+   * not asked for a second time; its request waits for it. */
   async function launch() {
     if (pending?.again && Date.now() - pending.since > RUN_WAIT_MS) {
       pending = null;
@@ -311,13 +319,16 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
       changed();
     }
     const at = measure();
-    if (pending === null || opening !== null || at === null || at.rect[2] < 1 || at.rect[3] < 1) return;
+    if (pending === null || opening.has(keyOf(pending.target)) || at === null || at.rect[2] < 1 || at.rect[3] < 1) return;
     const request = pending;
     const { target, title: asked, again } = request;
     pending = null;
     const mine = round;
-    const token = { since: Date.now(), round: mine };
-    opening = token;
+    const key = keyOf(target);
+    asks += 1;
+    const token = { since: Date.now(), round: mine, turn: asks, late: false };
+    opening.set(key, token);
+    const latest = () => mine === round && token.turn === asks;
     const project = target.project ?? wanted?.project ?? null;
     const known = target.kind === "open" ? items.get(target.terminal) : undefined;
     const runs = target.kind === "command";
@@ -333,7 +344,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
       Object.assign(item, { terminal: opened.terminal, view, note: "", sent: "", gone: false, behind: false, since: Date.now() });
       if (target.kind !== "open") tries = 0;
       items.set(item.terminal, item);
-      if (mine !== round) leave(item);
+      if (!latest()) leave(item);
       else {
         selected = item.terminal;
         message = "";
@@ -342,7 +353,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     } catch (error) {
       const code = String(error);
       if (known !== undefined && code === "terminal_unknown") items.delete(target.terminal);
-      if (mine === round) {
+      if (latest()) {
         if (code === UNSENT_CODE || (code === UNANSWERED_CODE && SAFE_TWICE.has(target.kind))) {
           [message, fix] = [WAITING, null];
           later(request);
@@ -354,10 +365,10 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
         if (message !== WAITING && known !== undefined) known.note = "";
       }
     } finally {
-      if (opening === token) opening = null;
+      opening.delete(key);
     }
     changed();
-    const shown = view !== null && mine === round;
+    const shown = view !== null && latest();
     if (shown && !typing()) reveal();
     const placed = place();
     if (shown && selected === item.terminal && keys() && !typing()) {
@@ -367,16 +378,17 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     await launch();
   }
 
-  /** Stops an opening that has taken a minute from holding up the next one, and says that it
-   * still goes on when the box is where it was asked for. What it answers later is taken. */
+  /** Says once that an opening which has taken a minute still goes on, where the box waits
+   * for it. What it answers later is taken. */
   function overdue() {
-    if (opening === null || Date.now() - opening.since < LATE_MS) return;
-    const here = opening.round === round;
-    opening = null;
-    if (!here) return;
-    message = LATE;
-    fix = null;
-    changed();
+    for (const [key, token] of opening) {
+      const awaited = (token.round === round && token.turn === asks) || (pending !== null && keyOf(pending.target) === key);
+      if (token.late || !awaited || Date.now() - token.since < LATE_MS) continue;
+      token.late = true;
+      message = LATE;
+      fix = null;
+      changed();
+    }
   }
 
   /** Puts each view where it belongs: the one in front over the box, every other one, and all
@@ -434,6 +446,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     round += 1;
     wanted = at === null ? null : { ...at, key };
     if (pending?.auto || (pending?.again && at?.project !== pending.target.project)) pending = null;
+    for (const token of opening.values()) token.late = false;
     forget();
     message = "";
     fix = null;
@@ -462,7 +475,6 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     if (offered.go !== undefined) return void go(offered.go);
     message = "";
     fix = null;
-    opening = null;
     forget();
     round += 1;
     const current = items.get(selected);

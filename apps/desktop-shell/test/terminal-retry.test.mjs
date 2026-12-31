@@ -203,3 +203,44 @@ test("a start that takes over a minute says it is still opening, with no button,
   assert.equal(page.targets().length, 1);
   assert.equal(page.asked("focus").length, 1);
 });
+
+test("a start that goes on in one project does not hold up another project's terminal", async () => {
+  const page = rig({ answer: (made, target) => (target.project === "p1" ? new Promise(() => {}) : made) });
+  page.show("session");
+  await page.pass(2);
+  page.go("#/project/p2/agents");
+  page.drop();
+  page.show("session");
+  await page.pass(3);
+  assert.deepEqual(page.targets().map((target) => target.project), ["p1", "p2"]);
+});
+
+test("the same start is not asked for twice while it goes on, also after the owner came back", async (context) => {
+  const wait = clock(context);
+  const answers = [];
+  const page = rig({ answer: (made, target) => (target.project === "p1" ? new Promise((done) => answers.push(() => done(made))) : made) });
+  const visit = async (project) => {
+    page.go(`#/project/${project}/agents`);
+    page.drop();
+    page.show("session");
+    await page.pass(3);
+  };
+  page.show("session");
+  await page.pass(2);
+  await visit("p2");
+  await visit("p1");
+  await wait(page, 61);
+  assert.equal(answers.length, 1);
+  assert.equal(page.status(), STILL);
+  answers[0]();
+  await page.pass(3);
+  assert.equal(answers.length, 2, "asked again once the first one ended, as its view was for a place left");
+});
+
+test("the view of a new opening is placed uncovered before the keyboard is given to it", async () => {
+  const page = rig();
+  page.show("session");
+  await page.pass(3);
+  assert.equal(page.sent("terminal_place")[0].covered, false);
+  assert.equal(page.asked("focus").length, 1);
+});

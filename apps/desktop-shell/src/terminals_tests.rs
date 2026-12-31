@@ -927,3 +927,37 @@ fn more_keys_than_are_held_end_the_view_and_none_is_typed() {
         assert_eq!(typed_hex(&stub), Vec::<String>::new());
     });
 }
+
+#[test]
+fn keys_held_too_long_end_the_view_and_are_never_typed() {
+    block_on(async {
+        let shown = AtomicUsize::new(0);
+        let stub = Stub::start(move |request| match did(request) {
+            "read" if shown.fetch_add(1, Ordering::SeqCst) == 0 => {
+                Reply::Text(output("6f6b", 2, false, "null"))
+            }
+            "read" => Reply::Text(output("", 2, false, "null")),
+            _ => Reply::Say(DONE),
+        })
+        .await;
+        let away = stub.endpoint.with_extension("away");
+        let mut run = Run::start(&stub, false);
+        assert!(matches!(run.next().await, Fed::Output { .. }));
+        std::fs::rename(&stub.endpoint, &away).unwrap();
+        run.wire.send(Wire::Input(b"a".to_vec())).await.unwrap();
+        let told = tokio::time::timeout(Duration::from_secs(9), run.fed.recv()).await;
+        assert!(
+            matches!(
+                told,
+                Ok(Some(Fed::Ended {
+                    ending: Ending::Lost,
+                    ..
+                }))
+            ),
+            "{told:?}"
+        );
+        std::fs::rename(&away, &stub.endpoint).unwrap();
+        run.finish().await;
+        assert_eq!(typed_hex(&stub), Vec::<String>::new());
+    });
+}
