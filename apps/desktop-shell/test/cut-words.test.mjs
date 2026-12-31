@@ -23,3 +23,7 @@ test("a program that could not be set up has its sentence everywhere", () => {
 test("a change of files that was not done in time has its sentence on every page", () => {
   says("agents_change_took_long", "This took too long, so it was stopped and nothing was accepted, undone, discarded or restored. Files it had moved were put back, or the project's Activity says where they are. Close other programs that are using the disk, then try again.", false);
 });
+
+test("a start that was not done in time has its sentence on every page", () => {
+  says("agents_start_took_long", "Checking this agent's copy took too long, so the agent didn't start and the copy is as it was. Close other programs that are using the disk, then start it again.", true);
+});

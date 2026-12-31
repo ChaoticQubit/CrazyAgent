@@ -3247,6 +3247,7 @@ const WORDS                                      = {
     "A terminal of this project, in the app or in the project's editor, runs below Full access, so the agent didn't start at Full access. Close the project's terminals and the editor's, then try again.",
   agents_copy_terminal_unended:
     "The app can't tell whether everything a closed terminal of this project started has ended, so the agent didn't start at Full access. Restart this computer, then try again.",
+  agents_start_took_long: "Checking this agent's copy took too long, so the agent didn't start and the copy is as it was. Close other programs that are using the disk, then start it again.",
   agents_copy_unsafe:
     "This agent's copy has Git files the app can't make safe for Full access, so the agent didn't start. Set the project back to its earlier access level, or start a new agent.",
   agents_proxy_unavailable: "The agent's network couldn't be set up, so it didn't start.",

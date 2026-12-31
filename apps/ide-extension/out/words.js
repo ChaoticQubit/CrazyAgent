@@ -134,6 +134,7 @@ const SENTENCES = {
     agents_unknown: "That agent is no longer listed.",
     ide_agents_unavailable: "CrazyAgent could not reach its agents.",
     exec_launch_taken: "CrazyAgent couldn't start a program it needs for this, so it stopped before finishing. Try again in a moment. If this stays, check that the disk has room, then restart CrazyAgent.",
+    agents_start_took_long: "Checking this agent's copy took too long, so the agent didn't start and the copy is as it was. Close other programs that are using the disk, then start it again.",
     ide_reply_too_large: "There are more than fit in one answer.",
     ide_request_invalid: "The editor and CrazyAgent do not agree. Restart CrazyAgent.",
     host_reply_unreadable: "CrazyAgent gave an answer the editor could not read.",

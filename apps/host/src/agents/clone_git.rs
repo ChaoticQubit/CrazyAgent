@@ -65,10 +65,13 @@ pub(super) struct Copy<'a> {
     pub(super) over: &'a dyn Fn() -> bool,
 }
 
-/// Refuses work whose time is over.
+/// The failure of a start whose look through the copy was not done in its time.
+const TOOK_LONG: &str = "agents_start_took_long";
+
+/// Refuses work whose time is over, with [`TOOK_LONG`].
 fn in_time(over: &dyn Fn() -> bool) -> Result<(), &'static str> {
     match over() {
-        true => Err(UNSAFE),
+        true => Err(TOOK_LONG),
         false => Ok(()),
     }
 }
@@ -90,7 +93,7 @@ impl Copy<'_> {
     ///
     /// # Errors
     ///
-    /// The code of what was found, or `agents_copy_unsafe` when it cannot be told in time.
+    /// The code of what was found, or `agents_start_took_long` when it cannot be told in time.
     pub(super) fn judged(&self) -> Result<(), &'static str> {
         alone(self.folder()?.as_fd(), FOLDERS_MAX, None, self.over)?;
         under_way::keep(self.admin()?.as_fd(), None)
