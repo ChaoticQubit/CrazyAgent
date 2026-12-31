@@ -37,6 +37,7 @@ fn owned() -> (Case, PathBuf, Lease) {
     (case, path.clone(), Lease { gitdir, path })
 }
 
+#[cfg(target_os = "macos")]
 fn pipe(at: &Path) {
     let made = Command::new("/usr/bin/mkfifo").arg(at).status();
     assert!(made.expect("mkfifo runs").success(), "{at:?}");
