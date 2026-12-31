@@ -19,6 +19,11 @@ thread_local! {
     static ACCEPT_WAITS: Cell<usize> = const { Cell::new(0) };
 }
 
+#[cfg(all(test, unix))]
+thread_local! {
+    static CONNECT_WAITS: Cell<Option<std::sync::mpsc::Sender<()>>> = const { Cell::new(None) };
+}
+
 /// Test helper: how many times this thread's blocking accepts have waited for a client, so a
 /// row can bound the wakeups one accept takes. Output: the count.
 #[cfg(all(test, unix))]
@@ -526,9 +531,60 @@ pub fn connect_tcp_std(address: impl std::net::ToSocketAddrs) -> io::Result<std:
     guarded(|| std::net::TcpStream::connect(address))
 }
 
+/// Connects a blocking TCP stream within `timeout`, with only the socket made inside the gate,
+/// so no child start waits for the connect; use it for loopback peers only.
+/// Input: the address and a timeout above zero. Output: the stream, `TimedOut` or the connect
+/// error.
+#[cfg(unix)]
+pub fn connect_tcp_std_timeout(
+    address: &std::net::SocketAddr,
+    timeout: std::time::Duration,
+) -> io::Result<std::net::TcpStream> {
+    use rustix::event::{PollFd, PollFlags};
+    use rustix::net::{AddressFamily, SocketType};
+
+    if timeout.is_zero() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let family = match address {
+        std::net::SocketAddr::V4(_) => AddressFamily::INET,
+        std::net::SocketAddr::V6(_) => AddressFamily::INET6,
+    };
+    let socket = guarded(|| -> io::Result<_> {
+        let socket = rustix::net::socket(family, SocketType::STREAM, None)?;
+        rustix::io::fcntl_setfd(&socket, rustix::io::FdFlags::CLOEXEC)?;
+        Ok(socket)
+    })?;
+    #[cfg(target_vendor = "apple")]
+    rustix::net::sockopt::set_socket_nosigpipe(&socket, true)?;
+    let stream = std::net::TcpStream::from(socket);
+    stream.set_nonblocking(true)?;
+    let until = std::time::Instant::now().checked_add(timeout);
+    match rustix::net::connect(&stream, address) {
+        Ok(()) => {}
+        Err(rustix::io::Errno::INPROGRESS | rustix::io::Errno::INTR) => {
+            #[cfg(test)]
+            if let Some(waits) = CONNECT_WAITS.take() {
+                let _ = waits.send(());
+            }
+            let mut fds = [PollFd::new(&stream, PollFlags::OUT)];
+            if crate::fd_wait::ready(&mut fds, until)? == 0 {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            if let Some(error) = stream.take_error()? {
+                return Err(error);
+            }
+        }
+        Err(error) => return Err(error.into()),
+    }
+    stream.set_nonblocking(false)?;
+    Ok(stream)
+}
+
 /// Connects a blocking TCP stream within `timeout` inside the gate, holding it
 /// for at most that long; use it for loopback peers only.
 /// Input: the address and timeout. Output: the stream.
+#[cfg(not(unix))]
 #[allow(clippy::disallowed_methods)]
 pub fn connect_tcp_std_timeout(
     address: &std::net::SocketAddr,
