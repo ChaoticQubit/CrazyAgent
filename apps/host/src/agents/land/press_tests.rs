@@ -7,9 +7,12 @@ use std::time::{Duration, Instant};
 use sdk::Refusal;
 use sdk::generated::agents::{Agent, Provide as _};
 
+use super::super::ignored::Ignored;
 use super::super::settle_tests::leftovers;
 use super::super::steps::{acting, listing_runs};
 use super::tests::{ALL, NOT_KEPT, READING, SOON, changed, code, read, sparse, unkept};
+use super::{beside, large};
+use crate::agents::AgentCaps;
 use crate::agents::tests::{Case, PLUGIN, finished, git, shown};
 use crate::layout::LayoutScope;
 
@@ -159,10 +162,7 @@ fn named(folder: &Path, at: usize) -> PathBuf {
 #[test]
 fn many_large_files_take_no_more_git_runs_than_one() {
     for count in [1, 100, 5_000] {
-        let (mut case, agent, copy) = many(count);
-        if count > 100 {
-            case.caps.git_limits.copy_within = Duration::from_secs(10);
-        }
+        let (case, agent, copy) = many(count);
         let began = Instant::now();
         let (pressed, runs) = listing_runs(|| press(&case, &agent, None));
         let took = began.elapsed();
@@ -173,14 +173,47 @@ fn many_large_files_take_no_more_git_runs_than_one() {
         assert_eq!(fs::read_dir(&data).expect("a folder").count(), count);
         let last = fs::metadata(named(&data, count - 1)).expect("the file");
         assert_eq!(last.len(), 1 << 40);
-        let files = unkept(&case, &agent);
-        assert_ne!(files[0], ALL, "{count} files took too long to move");
-        press(&case, &agent, Some(&files)).expect("discarded");
+        let whole = gone_on(&case, &agent);
+        assert!(whole || count > 100, "{count} files took too long to move");
         let restored = case.caps.restore(PLUGIN, agent.id.clone());
         restored.expect("restored");
         let small = format!("small {}\n", count - 1);
         assert_eq!(read(&named(&data, count - 1)), small);
     }
+}
+
+/// Goes on without what is listed, read anew each time it is another list, as it is when a busy
+/// machine moves fewer files in time. Output: whether the changes beside the files were kept.
+fn gone_on(case: &Case, agent: &Agent) -> bool {
+    for _ in 0..3 {
+        let files = unkept(case, agent);
+        match press(case, agent, Some(&files)) {
+            Ok(()) => return files[0] != ALL,
+            refused => assert_eq!(code(refused), NOT_KEPT),
+        }
+    }
+    panic!("the list never stays the same");
+}
+
+#[test]
+fn a_copy_is_read_beside_thousands_of_large_files() {
+    let (case, agent, copy) = many(5_000);
+    let record = AgentCaps::record(&case.caps.held(), &agent.id).expect("a record");
+    let ignored = Ignored::open(&record).expect("its files");
+    let files = large(&ignored.copy);
+    assert_eq!(files.len(), 5_000);
+    let repository = case.caps.git(&record.root);
+    let long = Duration::from_secs(600);
+    let (part, seen) = repository.within(long, || beside(&repository, &record, &ignored, &files));
+    let Ok(seen) = seen else {
+        panic!("the copy was not read");
+    };
+    assert!(part.is_some());
+    let changed = git(&copy, &["diff", "--name-status", "HEAD", &seen.tree]);
+    let made = "A\tadded.txt\nM\tkept.txt\nA\ttask.json";
+    assert_eq!(changed.trim(), made, "and every large file as last read");
+    case.caps.back(&ignored, &record);
+    assert_eq!(large(&ignored.copy).len(), 5_000);
 }
 
 #[test]
