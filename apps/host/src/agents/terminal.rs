@@ -794,9 +794,9 @@ impl AgentCaps {
             .apart(|| project_shell(&self.layout, project, root, &shell, &paths, reach.network));
         let mut command = installed.map_err(|error| {
             eprintln!("terminal_shell_refused {error}");
-            let unread = crate::project_policy::refusal(&error)
-                .filter(|code| *code == kernel_sandbox::profile::readable::UNREAD);
-            failed(unread.unwrap_or("terminal_shell_refused"))
+            let hidden = crate::project_policy::refusal(&error)
+                .filter(|code| code.starts_with("hidden_path"));
+            failed(hidden.unwrap_or("terminal_shell_refused"))
         })?;
         if let Some(proxy) = &reach.proxy {
             command.envs(model_proxy::variables(proxy.port()));
