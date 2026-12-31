@@ -295,6 +295,9 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
       Object.assign(item, { terminal: opened.terminal, view, note: "", sent: "", gone: false, behind: false, since: Date.now() });
       if (target.kind !== "open") tries = 0;
       items.set(item.terminal, item);
+      if (target.kind === "shell" && pending?.auto && keyOf(pending.target) === key) {
+        pending = { target: { kind: "open", terminal: item.terminal }, title: item.title, auto: true };
+      }
       if (!latest()) leave(item);
       else {
         selected = item.terminal;
