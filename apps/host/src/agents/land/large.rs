@@ -12,7 +12,7 @@ use super::below::{Below, Stood};
 use super::ignored::Ignored;
 use super::left_lock::LOCKED;
 use super::lost::{Loss, Lost};
-use super::removal::Apart;
+use super::removal::{Apart, REMOVING};
 use super::steps::at;
 use super::{MOVED, links, subject};
 
@@ -187,7 +187,7 @@ impl AgentCaps {
         let mut held = self.held();
         if !shown.is_empty() {
             let record = self.discarded(&mut held, id, shown, without)?;
-            let apart = Apart::new(self, &mut held, id);
+            let apart = Apart::new(self, &mut held, id, REMOVING);
             drop(held);
             drop(deciding);
             return self.deleted(apart, &record).1.map_err(failed);
@@ -195,7 +195,7 @@ impl AgentCaps {
         self.may_discard(&mut held, id, shown)?;
         let record = Self::record(&held, id)?;
         let ignored = Ignored::open(&record).map_err(failed)?;
-        let apart = Apart::new(self, &mut held, id);
+        let apart = Apart::new(self, &mut held, id, READING);
         drop(held);
         drop(deciding);
         let git = self.git(&record.root);
@@ -216,6 +216,7 @@ impl AgentCaps {
             });
             let lost = lost.map_err(failed)?;
             let record = self.discard_rest(&mut held, id, &rest, lost, without)?;
+            apart.removing(&mut held);
             Ok((rest.part, record))
         });
         match done {

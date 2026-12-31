@@ -124,6 +124,8 @@ pub(super) enum Told<'a> {
     /// The agent's copy was written to since its accept, or not all of it can be looked at, so
     /// it is not removed.
     CopyStays,
+    /// The deletion of the agent's copy failed, and a part of it may be gone.
+    CopyInPart,
     /// The agent merged these from outside the project's branch, so nothing was accepted.
     Merged(&'a [Outside]),
     /// Git holds a link in place of these folders of the agent's copy, whose files or commits an
@@ -190,7 +192,7 @@ impl Told<'_> {
             Self::Settled { done: true, .. } => "landing_finished",
             Self::Settled { done: false, .. } => "landing_undone",
             Self::Kept(_) | Self::CopyStays | Self::LeftOut(_) => "files_kept",
-            Self::Left(_) | Self::Unlinked => "files_left",
+            Self::Left(_) | Self::Unlinked | Self::CopyInPart => "files_left",
             Self::OldIndex => "index_left",
             Self::Merged(_) | Self::Behind(_) => "not_accepted",
         }
@@ -234,6 +236,10 @@ impl Told<'_> {
             ),
             Self::CopyStays => format!(
                 "Files in the agent's copy for \"{goal}\" changed after you accepted it, or could not all be checked, so the copy was kept. It is in {}/worktrees/{agent} in the project's folder. Remove copy on the agent deletes it",
+                kernel_common::names::CRAZYAGENT_DIRECTORY
+            ),
+            Self::CopyInPart => format!(
+                "Only a part of the agent's copy for \"{goal}\" could be deleted. The rest is in {}/worktrees/{agent} in the project's folder. Remove copy on the agent deletes it",
                 kernel_common::names::CRAZYAGENT_DIRECTORY
             ),
             Self::Unlinked => format!(

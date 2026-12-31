@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use super::{Record, Records, State};
+use super::{Record, Records, Removal, State};
 
 fn record(id: &str, project: &str, state: State) -> Record {
     Record {
@@ -23,7 +23,7 @@ fn record(id: &str, project: &str, state: State) -> Record {
         accepted: None,
         accepted_at_ms: 0,
         copy_changed: false,
-        copy_goes: false,
+        removal: Removal::None,
         landed_on: None,
         started_from: None,
         brought: Vec::new(),
@@ -66,6 +66,33 @@ fn a_record_without_a_terminal_or_a_start_time_loads_as_headless_at_an_unknown_t
     assert_eq!((task.terminal, task.started_ms), (false, 0));
     let session = records.get("ag-2").expect("a session loads");
     assert_eq!((session.terminal, session.started_ms), (true, 0));
+}
+
+#[test]
+fn how_far_a_deletion_is_outlives_a_reopen_and_an_old_begun_one_counts_as_failed() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let mut records = Records::open(folder.path()).expect("opens");
+    let all = [Removal::None, Removal::Going, Removal::Failed];
+    for (at, removal) in all.into_iter().enumerate() {
+        let mut made = record(&format!("ag-{at}"), "one", State::Accepted);
+        made.removal = removal;
+        records.put(made).expect("written");
+    }
+    let new = fs::read_to_string(folder.path().join("ag-1.json")).expect("the record");
+    let old = [
+        ("ag-3", r#""copy_goes":true"#),
+        ("ag-4", r#""copy_goes":false"#),
+    ];
+    for (id, begun) in old {
+        let text = new.replace("ag-1", id);
+        let text = text.replace(r#""removal":"going""#, begun);
+        assert!(text.contains(begun), "{text}");
+        fs::write(folder.path().join(format!("{id}.json")), text).expect("written");
+    }
+    let records = Records::open(folder.path()).expect("opens again");
+    let read = |at: usize| records.get(&format!("ag-{at}")).expect("kept").removal;
+    assert_eq!([0, 1, 2].map(read), all);
+    assert_eq!([3, 4].map(read), [Removal::Failed, Removal::None]);
 }
 
 #[test]

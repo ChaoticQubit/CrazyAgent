@@ -1,5 +1,5 @@
 use began::Began;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -101,7 +101,7 @@ use diff::Read;
 use git::Git;
 use hold::Hold;
 use page::{at_work, paged};
-use records::{Record, Records, State};
+use records::{Record, Records, Removal, State};
 use refusals::{failed, rejected, start_refused, stopped, unstarted};
 use writer::{Writer, boot};
 
@@ -248,10 +248,9 @@ struct Held {
     heads: BTreeSet<String>,
     /// What the last refused discard of an agent could not set aside, by the agent's id.
     unkept: HashMap<String, land::lost::Lost>,
-    /// The agents whose copies are read for a discard or deleted while the others go on.
-    apart: BTreeSet<String>,
-    /// The agents whose copy could not be deleted while this host runs.
-    undeleted: BTreeSet<String>,
+    /// The agents whose copies are read for a decision or deleted while the others go on, each with
+    /// what its calls are refused with meanwhile.
+    apart: BTreeMap<String, &'static str>,
 }
 
 /// The `agents` provider: it gives each agent a git worktree of its project on a branch of
@@ -319,8 +318,7 @@ impl AgentCaps {
                 closing: false,
                 heads: BTreeSet::new(),
                 unkept: HashMap::new(),
-                apart: BTreeSet::new(),
-                undeleted: BTreeSet::new(),
+                apart: BTreeMap::new(),
             }),
         };
         caps.settle_cut_off();
@@ -352,7 +350,7 @@ impl AgentCaps {
         let held = self.held();
         held.records.all().any(|record| {
             let closed = matches!(record.state, State::Accepted | State::Discarded);
-            record.project == project && (!closed || held.apart.contains(&record.id))
+            record.project == project && (!closed || held.apart.contains_key(&record.id))
         })
     }
 
@@ -1394,7 +1392,7 @@ impl AgentCaps {
             accepted: None,
             accepted_at_ms: 0,
             copy_changed: false,
-            copy_goes: false,
+            removal: Removal::None,
             landed_on: None,
             started_from: Some(base),
             brought: Vec::new(),

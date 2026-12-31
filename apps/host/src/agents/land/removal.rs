@@ -5,17 +5,17 @@ use std::path::Path;
 use landing::Verb;
 use sdk::Refusal;
 
+use super::super::activity::{self, Told};
 use super::super::git;
 use super::super::hold::Hold;
-use super::super::reads::READING;
-use super::super::records::Record;
-use super::super::{AgentCaps, Held, failed};
+use super::super::records::{Record, Removal};
+use super::super::{AgentCaps, Held, failed, now_ms};
 use super::steps::at;
 use super::{UNSAFE, remove_real_folder};
 use crate::project_policy::caches;
 
 /// The refusal of a change of an agent whose copy is being deleted.
-const REMOVING: &str = "agents_copy_removing";
+pub(in super::super) const REMOVING: &str = "agents_copy_removing";
 
 /// Keeps an agent apart while its copy is read or deleted outside the hold on all agents: until
 /// this is dropped nothing starts in the copy, reads it or decides on it. It is never dropped
@@ -27,14 +27,27 @@ pub(in super::super) struct Apart<'a> {
 }
 
 impl<'a> Apart<'a> {
-    pub(in super::super) fn new(caps: &'a AgentCaps, held: &mut Held, id: &str) -> Self {
-        let new = held.apart.insert(id.to_owned());
-        assert!(new, "an agent is kept apart by one at a time");
+    /// Begins it. Inputs: the provider, what is held, the agent and what its calls are refused with
+    /// meanwhile.
+    pub(in super::super) fn new(
+        caps: &'a AgentCaps,
+        held: &mut Held,
+        id: &str,
+        refusal: &'static str,
+    ) -> Self {
+        let before = held.apart.insert(id.to_owned(), refusal);
+        assert!(before.is_none(), "an agent is kept apart by one at a time");
         Self {
             caps,
             id: id.to_owned(),
             over: false,
         }
+    }
+
+    /// Has the agent's calls be told from now on that its copy is being deleted.
+    pub(in super::super) fn removing(&self, held: &mut Held) {
+        let before = held.apart.insert(self.id.clone(), REMOVING);
+        assert!(before.is_some(), "it is still kept apart");
     }
 
     /// Ends it. Output: the hold on all agents, which nothing had in between.
@@ -55,52 +68,71 @@ impl Drop for Apart<'_> {
 }
 
 impl AgentCaps {
-    /// Refuses an agent whose copy is read for a discard that goes on, or is being deleted.
+    /// Refuses an agent whose copy is read for a decision that goes on, or is being deleted.
     pub(in super::super) fn not_apart(held: &Held, id: &str) -> Result<(), Refusal> {
-        if !held.apart.contains(id) {
-            return Ok(());
-        }
-        let deleting = held.records.get(id).is_none_or(|of| of.copy_goes);
-        Err(failed(if deleting { REMOVING } else { READING }))
+        held.apart.get(id).map_or(Ok(()), |code| Err(failed(code)))
     }
 
-    /// Notes in a closed agent's record whether its copy is being deleted, so that a host that
-    /// stops meanwhile goes on with it at its next look. A disk without room for the note does
-    /// not keep the copy.
-    pub(in super::super) fn noted_going(held: &mut Held, id: &str, going: bool) {
-        let noted = held.records.get(id).filter(|of| of.copy_goes != going);
-        let Some(mut record) = noted.cloned() else {
-            return;
-        };
-        record.copy_goes = going;
+    /// Notes in a closed agent's record how far the deletion of its copy is. A disk without room
+    /// for the note does not keep the copy.
+    pub(in super::super) fn noted_removal(held: &mut Held, id: &str, removal: Removal) {
+        let noted = held.records.get(id).filter(|of| of.removal != removal);
+        if let Some(mut record) = noted.cloned() {
+            record.removal = removal;
+            Self::kept_noted(held, record);
+        }
+    }
+
+    /// Saves a note in a record, which this host keeps when the disk does not take it.
+    pub(in super::super) fn kept_noted(held: &mut Held, record: Record) {
         if Self::put(held, record.clone()).is_err() {
             held.records.hold(record);
         }
     }
 
     /// Deletes the copy of a closed agent, or all that is left of one, while every other agent goes
-    /// on. One that fails with a part gone stays marked as being deleted and is not tried again by
-    /// itself while this host runs. Inputs: what keeps it apart and its record as it was before the
-    /// press. Output: the hold on all agents, and how it went.
+    /// on. One that fails is not tried again by itself, and Activity says so when a part may be
+    /// gone; one git could not start for stays as it was. Inputs: what keeps it apart and its record
+    /// as it was before the press. Output: the hold on all agents, and how it went.
     pub(in super::super) fn deleted<'a>(
         &'a self,
         apart: Apart<'a>,
         record: &Record,
     ) -> (Hold<'a>, Result<(), &'static str>) {
         at("copy goes");
+        let copy = Self::lease(record).path;
         let may = self.git(&record.root).may_change();
-        let began = may.is_ok() && looked_at(&Self::lease(record).path);
+        let began = may.is_ok() && looked_at(&copy);
         let removed = may.and_then(|()| self.remove_folders(record));
         let mut held = apart.over();
         let removed = removed.and_then(|()| self.remove_branch(record));
-        let in_part = removed.is_err_and(|code| began && code != UNSAFE);
-        let stays = removed.is_err() && (record.copy_goes || in_part);
-        Self::noted_going(&mut held, &record.id, stays);
-        match removed {
-            Err(code) if !git::unstarted(code) => held.undeleted.insert(record.id.clone()),
-            _ => held.undeleted.remove(&record.id),
+        let whole = record.removal == Removal::None;
+        let now = match removed {
+            Ok(()) => Removal::None,
+            Err(code) if git::unstarted(code) => record.removal,
+            Err(code) if whole && (!began || code == UNSAFE) => Removal::None,
+            Err(_) => Removal::Failed,
         };
+        Self::noted_removal(&mut held, &record.id, now);
+        let Err(code) = removed else {
+            return (held, removed);
+        };
+        if now == Removal::None && !git::unstarted(code) {
+            Self::only_by_owner(&mut held, &record.id);
+        }
+        if now == Removal::Failed && record.removal != now && code != UNSAFE && copy.exists() {
+            let told = Told::CopyInPart;
+            activity::tell(self.layout.state_root(), record, told, now_ms());
+        }
         (held, removed)
+    }
+
+    /// Has a copy stay until the owner removes it.
+    pub(in super::super) fn only_by_owner(held: &mut Held, id: &str) {
+        if let Some(mut record) = held.records.get(id).cloned() {
+            record.copy_changed = true;
+            Self::kept_noted(held, record);
+        }
     }
 
     /// Removes an agent's worktree, its admin folder, its branch and its own tool caches. Each

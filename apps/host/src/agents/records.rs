@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::terminal::SESSION_TASK;
 use super::writer::Writer;
@@ -59,6 +59,35 @@ impl State {
     }
 }
 
+/// How far the deletion of an agent's copy is.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Removal {
+    /// None has begun, or one is over with the copy as it was or made again.
+    #[default]
+    None,
+    /// It goes on, and the next host finishes it when this one stops.
+    Going,
+    /// It failed, and a part of the copy may be gone. Only the owner has it tried again.
+    Failed,
+}
+
+/// Reads how far a deletion is. A record that says only that one had begun does not tell one that
+/// was cut short from one that failed, so it counts as failed.
+fn removal<'de, D: Deserializer<'de>>(from: D) -> Result<Removal, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Read {
+        Begun(bool),
+        Is(Removal),
+    }
+    Ok(match Read::deserialize(from)? {
+        Read::Begun(true) => Removal::Failed,
+        Read::Begun(false) => Removal::None,
+        Read::Is(removal) => removal,
+    })
+}
+
 /// What the host keeps about one agent across restarts. `root` is the project folder the
 /// host resolved, never a caller's text.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -97,12 +126,13 @@ pub(crate) struct Record {
     /// When the changes were accepted, in milliseconds since the epoch.
     #[serde(default)]
     pub(crate) accepted_at_ms: u64,
-    /// Whether the agent's copy was written to after its accept, so only the owner removes it.
+    /// Whether the agent's copy was written to after its accept or could not be deleted, so only the
+    /// owner removes it.
     #[serde(default)]
     pub(crate) copy_changed: bool,
-    /// Whether the agent's copy is being deleted, which the next host finishes when this one stops.
-    #[serde(default)]
-    pub(crate) copy_goes: bool,
+    /// How far the deletion of the agent's copy is.
+    #[serde(default, alias = "copy_goes", deserialize_with = "removal")]
+    pub(crate) removal: Removal,
     /// The chosen branch an accept landed on, none when it went to `target`.
     #[serde(default)]
     pub(crate) landed_on: Option<String>,

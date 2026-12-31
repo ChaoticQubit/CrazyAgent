@@ -25,7 +25,7 @@ const MIDDLE: Duration = Duration::from_secs(40);
 
 /// How a copy comes to be deleted.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Way {
+pub(super) enum Way {
     Discard,
     DiscardUnread,
     Accept,
@@ -41,12 +41,12 @@ const WAYS: [Way; 5] = [
     Way::Days,
 ];
 
-fn cleaned(case: &Case, mode: CleanupMode) {
+pub(super) fn cleaned(case: &Case, mode: CleanupMode) {
     let settings = CleanupSettings { mode, days: 1 };
     case.caps.save_cleanup(PLUGIN, settings).expect("saved");
 }
 
-fn accept(case: &Case, agent: &Agent) {
+pub(super) fn accept(case: &Case, agent: &Agent) {
     let (id, tree) = (agent.id.clone(), shown(case, agent));
     let done = case.caps.accept(PLUGIN, id, tree, "agent: work".into());
     done.expect("accepted");
@@ -61,7 +61,7 @@ fn long_ago(case: &Case, agent: &Agent) {
 }
 
 /// What a way needs before the press that deletes the copy. Output: the press.
-fn ready<'a>(
+pub(super) fn ready<'a>(
     case: &'a Case,
     agent: &'a Agent,
     way: Way,
@@ -106,7 +106,7 @@ fn ready<'a>(
 
 /// Has another thread do `work` at the point where the copy is about to be deleted. Output:
 /// whether that ended before the copy went on being deleted, and what the press gave.
-fn while_deleted<T>(
+pub(super) fn while_deleted<T>(
     case: &Case,
     at: &'static str,
     press: impl FnOnce() -> T,
@@ -140,7 +140,7 @@ fn while_deleted<T>(
 }
 
 /// Whether nothing of an agent's copy is left: its folder, its admin folder and its branch.
-fn gone(case: &Case, agent: &Agent, copy: &Path) -> bool {
+pub(super) fn gone(case: &Case, agent: &Agent, copy: &Path) -> bool {
     let admin = case.project.join(".git/worktrees").join(&agent.id);
     let branches = git(&case.project, &["branch", "--list"]);
     !copy.exists() && !admin.exists() && !branches.contains(&agent.id)
@@ -204,7 +204,7 @@ fn no_project_moves_while_a_copy_is_deleted() {
 const STOPS: [&str; 2] = ["copy goes", "copy removed"];
 
 /// Stops at a point as a killed host does, with nothing cleaned up. Input: the point and the press.
-fn killed_at<T>(stop: &'static str, press: impl FnOnce() -> T) {
+pub(super) fn killed_at<T>(stop: &'static str, press: impl FnOnce() -> T) {
     let act = move |point: &str| {
         if point == stop {
             resume_unwind(Box::new("stopped"));
@@ -286,7 +286,7 @@ fn a_leftover_is_deleted_while_others_go_on() {
 
 /// Sets or clears the flag that lets nobody delete a file.
 #[cfg(target_os = "macos")]
-fn locked(path: &Path, on: bool) {
+pub(super) fn locked(path: &Path, on: bool) {
     let flag = if on { "uchg" } else { "nouchg" };
     let done = std::process::Command::new("chflags")
         .arg(flag)
@@ -297,7 +297,7 @@ fn locked(path: &Path, on: bool) {
 
 /// Gives an agent's copy a git folder of its own, as an own branch has.
 #[cfg(target_os = "macos")]
-fn own_git(case: &Case, agent: &Agent, copy: &Path) {
+pub(super) fn own_git(case: &Case, agent: &Agent, copy: &Path) {
     let mut held = case.caps.held();
     let mut record = AgentCaps::record(&held, &agent.id).expect("a record");
     record.own_branch = true;
@@ -348,7 +348,7 @@ fn a_removal_that_failed_half_way_loses_nothing_and_says_nothing_untrue() {
         if own {
             case.caps = case.restarted();
             case.caps.list(PLUGIN, "p1".into(), 0).expect("a list");
-            assert!(!copy.exists(), "{label}");
+            assert!(copy.exists(), "{label}");
         }
         case.caps.undo(PLUGIN, agent.id.clone()).expect("undone");
         case.caps

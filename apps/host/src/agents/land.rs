@@ -11,8 +11,8 @@ use sdk::generated::agents::{Accepted, CleanupMode, LandingMode};
 
 use super::activity::{self, Told};
 use super::diff::{Read, may_land};
-use super::git::{Git, OwnerIndex};
-use super::records::{Record, State};
+use super::git::{Git, OwnerIndex, unstarted};
+use super::records::{Record, Removal, State};
 use super::{AgentCaps, Held, discarded_git, failed, now_ms, own_branch, rejected, writer};
 use below::Below;
 use ignored::{Ignored, NOT_KEPT};
@@ -461,7 +461,7 @@ impl AgentCaps {
         record.accepted = None;
         record.landed_on = None;
         let copy = Self::worktree(&record).try_exists();
-        if copy.map_err(|_| failed("agents_copy_unreadable"))? && !record.copy_goes {
+        if copy.map_err(|_| failed("agents_copy_unreadable"))? && record.removal == Removal::None {
             record.kept = None;
             record.kept_head = None;
             record.state = State::Stopped;
@@ -560,7 +560,7 @@ impl AgentCaps {
             new: rest.snapshot.clone(),
         });
         record.state = State::Discarded;
-        record.copy_goes = true;
+        record.removal = Removal::Going;
         record.kept = Some(rest.snapshot.clone());
         record.kept_head = rest.head.clone();
         let copy = Self::worktree(&record);
@@ -611,7 +611,8 @@ impl AgentCaps {
     /// Makes a discarded agent's copy again with its changes and its ignored files in it. The
     /// record says so before the first ignored file is moved, so a stop leaves the agent either
     /// discarded, with all of them aside, or open, with the rest moved at the next start. What
-    /// an earlier try left of the copy is removed first. Activity names the folder of files
+    /// an earlier try left of the copy is removed first, after which the record says that no deletion
+    /// goes on, so that no other one takes the copy that is made. Activity names the folder of files
     /// whose place is taken.
     pub(super) fn restored(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
         self.settled_for(held, id)?;
@@ -626,12 +627,19 @@ impl AgentCaps {
         if record.own_branch {
             discarded_git::keep_left(&record, &Self::worktree(&record)).map_err(failed)?;
         }
-        self.remove_copy(&record).map_err(failed)?;
+        if let Err(code) = self.remove_copy(&record) {
+            if record.removal == Removal::Going && !unstarted(code) {
+                Self::noted_removal(held, id, Removal::Failed);
+            }
+            return Err(failed(code));
+        }
+        if record.removal != Removal::None {
+            record.removal = Removal::None;
+            Self::put(held, record.clone())?;
+        }
         let made = self.copy_again(&git, &record, &kept).map_err(failed);
         let ignored = made.and_then(|()| Ignored::open(&record).map_err(failed));
         record.state = State::Stopped;
-        record.copy_goes = false;
-        held.undeleted.remove(id);
         record.kept = None;
         record.kept_head = None;
         record.writer = record

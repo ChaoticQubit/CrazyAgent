@@ -11,11 +11,11 @@ use serde_json::{Value, json};
 use super::activity::{self, Told};
 use super::hold::Hold;
 use super::land::ignored::ignored_since;
-use super::land::removal::Apart;
+use super::land::removal::{Apart, REMOVING};
 use super::land::steps::at;
 use super::land::{links, remove_real_folder};
-use super::reads::Changing;
-use super::records::{Record, State};
+use super::reads::{Changing, READING};
+use super::records::{Record, Removal, State};
 use super::{AgentCaps, Held, briefed, discarded_git, failed, git, kept, now_ms, rejected, typing};
 
 /// The file of the cleanup choice, beside the records and never read as one.
@@ -85,10 +85,11 @@ impl AgentCaps {
             let expired = by_days
                 && record.state == State::Accepted
                 && !record.copy_changed
+                && record.removal == Removal::None
                 && record.accepted_at_ms <= before
                 && Self::worktree(record).exists();
-            let waits = held.apart.contains(&record.id) || held.undeleted.contains(&record.id);
-            (record.copy_goes || expired) && !waits
+            let goes = record.removal == Removal::Going || expired;
+            goes && !held.apart.contains_key(&record.id)
         };
         let all = held.records.all().filter(|record| over(&held, record));
         let ids: Vec<String> = all.map(|record| record.id.clone()).collect();
@@ -101,8 +102,8 @@ impl AgentCaps {
             let Some(record) = record.filter(|record| over(&held, record)).cloned() else {
                 continue;
             };
-            if record.copy_goes {
-                let apart = Apart::new(self, &mut held, &id);
+            if record.removal == Removal::Going {
+                let apart = Apart::new(self, &mut held, &id, REMOVING);
                 drop(held);
                 let (now, removed) = self.deleted(apart, &record);
                 held = now;
@@ -125,8 +126,8 @@ impl AgentCaps {
     /// included, holds a repository or files git does not look at, or cannot all be looked at
     /// within `check_within`. Such a copy stays until the owner removes it: it is not looked at
     /// again, and Activity says once that it stays and why. One whose removal failed is not tried
-    /// again by itself while this host runs, and where git cannot start at all the copy waits for
-    /// the next call. The copy is looked at and removed while every other agent goes on.
+    /// again by itself, and where git cannot start at all the copy waits for the next call. The copy
+    /// is looked at and removed while every other agent goes on.
     /// Inputs: the hold on all agents, the leave to change the copy when there is one, the agent's
     /// record and the tree of its files as accepted. Output: the hold, taken anew.
     pub(super) fn clean_up<'a>(
@@ -136,7 +137,7 @@ impl AgentCaps {
         record: Record,
         accepted: &str,
     ) -> Hold<'a> {
-        let apart = Apart::new(self, &mut held, &record.id);
+        let apart = Apart::new(self, &mut held, &record.id, READING);
         drop(held);
         drop(still);
         at("copy looked");
@@ -165,12 +166,7 @@ impl AgentCaps {
             Err(_) if !Self::worktree(&record).exists() => {}
             Ok(false) | Err(_) => {
                 activity::tell(self.layout.state_root(), &record, Told::CopyStays, now_ms());
-                if let Some(mut record) = held.records.get(&record.id).cloned() {
-                    record.copy_changed = true;
-                    if Self::put(&mut held, record.clone()).is_err() {
-                        held.records.hold(record);
-                    }
-                }
+                Self::only_by_owner(&mut held, &record.id);
             }
         }
         held
@@ -186,11 +182,14 @@ impl AgentCaps {
         if !matches!(record.state, State::Accepted | State::Discarded) {
             return Err(rejected("agents_still_open"));
         }
-        let apart = Apart::new(self, &mut held, id);
+        let apart = Apart::new(self, &mut held, id, REMOVING);
         drop(held);
         drop(still);
-        let (_held, removed) = self.remove_landed(apart, &record);
+        let (mut held, removed) = self.remove_landed(apart, &record);
         removed.map_err(failed)?;
+        let _apart = Apart::new(self, &mut held, id, REMOVING);
+        drop(held);
+        at("copy gone");
         discarded_git::forget(&record).map_err(failed)?;
         kept::forget(self.layout.state_root(), &record.id);
         let _ = std::fs::remove_file(briefed::kept_file(self.layout.state_root(), &record.id));
@@ -212,9 +211,13 @@ impl AgentCaps {
         {
             return (apart.over(), Err(code));
         }
-        Self::noted_going(&mut self.held(), &record.id, true);
+        let mut held = self.held();
+        apart.removing(&mut held);
+        Self::noted_removal(&mut held, &record.id, Removal::Going);
+        drop(held);
         let (held, removed) = self.deleted(apart, record);
-        let whole = !held.records.get(&record.id).is_some_and(|of| of.copy_goes);
+        let left = held.records.get(&record.id);
+        let whole = left.is_none_or(|of| of.removal == Removal::None);
         if record.own_branch && removed.is_err() && whole && copy.exists() {
             discarded_git::back_if_missing(record, &copy);
         }
@@ -252,7 +255,7 @@ impl AgentCaps {
         if !Self::orphans(&held, root).iter().any(|have| have == name) {
             return Err(rejected("agents_leftover_unknown"));
         }
-        let _apart = Apart::new(self, &mut held, name);
+        let _apart = Apart::new(self, &mut held, name, REMOVING);
         drop(held);
         at("copy goes");
         let folders = [
