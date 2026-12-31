@@ -22,6 +22,10 @@ pub(super) struct State {
     pub(super) pending: VecDeque<Pending>,
     pub(super) viewers: Vec<Viewer>,
     pub(super) closed: bool,
+    /// Whether the client said it left its server, which one that cannot run never does.
+    pub(super) left: bool,
+    /// Whether the reader took the client's last line, so `left` is final.
+    pub(super) read_out: bool,
 }
 
 pub(super) struct Viewer {
@@ -62,56 +66,41 @@ const ERROR_LINES: usize = 1;
 /// Empties the environment of a server no connect emptied yet, as [`clear_environment`]
 /// does, then marks it emptied; a reattach to a marked server keeps what a lead's
 /// environment set there. Either way no attaching client's variables are copied.
-/// Input: the control client. Output: Ok, or `terminal_environment_unclean`.
+/// Input: the control client. Output: Ok, `terminal_environment_unclean` for one still not
+/// empty, or the code a command failed with.
 pub(super) fn clear_unmarked_environment(control: &Control) -> Result<(), HostError> {
-    let unclean = || failure("terminal_environment_unclean");
-    control
-        .run("set-option -g update-environment \"\"")
-        .map_err(|_| unclean())?;
-    let mark = control
-        .run(&format!("show-options -gqv {EMPTIED}"))
-        .map_err(|_| unclean())?;
+    control.run("set-option -g update-environment \"\"")?;
+    let mark = control.run(&format!("show-options -gqv {EMPTIED}"))?;
     if mark.iter().any(|line| line.as_slice() == b"on") {
         return Ok(());
     }
     clear_environment(control)?;
-    control
-        .run(&format!("set-option -g {EMPTIED} on"))
-        .map_err(|_| unclean())?;
+    control.run(&format!("set-option -g {EMPTIED} on"))?;
     Ok(())
 }
 
 /// Empties the private server's environment so nothing reaches a pane from it: no
 /// variables copied from an attaching client (`update-environment` empty) and none left in
 /// the global or session environment, then checks both are empty.
-/// Input: the control client. Output: Ok, or `terminal_environment_unclean`.
+/// Input: the control client. Output: Ok, `terminal_environment_unclean` for one still not
+/// empty, or the code a command failed with.
 pub(super) fn clear_environment(control: &Control) -> Result<(), HostError> {
     let unclean = || failure("terminal_environment_unclean");
-    control
-        .run("set-option -g update-environment \"\"")
-        .map_err(|_| unclean())?;
+    control.run("set-option -g update-environment \"\"")?;
     for (scope, unset) in [
         ("-g".to_owned(), "-gu".to_owned()),
         (format!("-t {SESSION}"), format!("-t {SESSION} -u")),
     ] {
-        let shown = control
-            .run(&format!("show-environment {scope}"))
-            .map_err(|_| unclean())?;
+        let shown = control.run(&format!("show-environment {scope}"))?;
         for name in variable_names(&shown) {
-            control
-                .run(&format!("set-environment {unset} {}", quote(&name)))
-                .map_err(|_| unclean())?;
+            control.run(&format!("set-environment {unset} {}", quote(&name)))?;
         }
-        let left = control
-            .run(&format!("show-environment {scope}"))
-            .map_err(|_| unclean())?;
+        let left = control.run(&format!("show-environment {scope}"))?;
         if !variable_names(&left).is_empty() {
             return Err(unclean());
         }
     }
-    let update = control
-        .run("show-options -gv update-environment")
-        .map_err(|_| unclean())?;
+    let update = control.run("show-options -gv update-environment")?;
     if update.iter().any(|line| !line.is_empty()) {
         return Err(unclean());
     }
@@ -194,6 +183,21 @@ impl Control {
         match self.state.lock() {
             Ok(state) => state.closed,
             Err(_) => true,
+        }
+    }
+
+    /// Whether a closed client left its server, as its last line says, such as when the server
+    /// ended or closed it. The reader may still be on its way to that line, so it is awaited
+    /// for at most `CLOSE_TIME`. Output: true only once the client said so.
+    pub(super) fn left(&self) -> bool {
+        let deadline = Instant::now() + CLOSE_TIME;
+        loop {
+            match self.state.lock() {
+                Ok(state) if !state.read_out && Instant::now() < deadline => {}
+                Ok(state) => return state.left,
+                Err(_) => return false,
+            }
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -875,11 +879,13 @@ pub(super) fn read(output: ChildStdout, state: &Mutex<State>) {
                     .retain(|viewer| viewer.window != window || panes.contains(&viewer.pane));
             }
         } else if line == b"%exit" || guard(&line, b"%exit").is_some() {
+            state.left = true;
             break;
         }
     }
     if let Ok(mut state) = state.lock() {
         state.closed = true;
+        state.read_out = true;
         state.pending.clear();
         state.viewers.clear();
     }
