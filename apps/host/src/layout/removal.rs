@@ -299,7 +299,7 @@ fn opened(parent: BorrowedFd<'_>, name: &CStr, found: &Stat) -> Result<OwnedFd> 
         return Err(Errno::STALE);
     }
     let itself = || statat(&folder, c".", AtFlags::SYMLINK_NOFOLLOW);
-    if is_own(&now) && (is_locked(&now) || itself() == Err(Errno::ACCESS)) {
+    if is_own(&now) && (is_locked(&now) || itself().err() == Some(Errno::ACCESS)) {
         unlocked(folder.as_fd(), &now)?;
     }
     if is_shut(&now) {
