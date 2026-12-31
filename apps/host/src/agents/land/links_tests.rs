@@ -3,11 +3,14 @@ use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use rustix::fs::{Mode, OFlags};
 
 use sdk::Refusal;
 use sdk::generated::agents::{Agent, CleanupMode, CleanupSettings, Provide as _};
 
+use super::super::below::Below;
 use super::super::large::tests::{NOT_KEPT, changed, code, read, sparse, unkept};
 use super::super::putback_tests::{commit, on_disk, put};
 use super::super::settle_tests::activity;
@@ -313,5 +316,74 @@ fn a_copy_without_a_link_is_not_asked_for_any() {
         assert_eq!(pressed.is_ok(), readable);
         let kinds: Vec<&str> = runs.iter().map(|run| run.kind.as_str()).collect();
         assert!(!kinds.contains(&"Links"), "{readable} {kinds:?}");
+    }
+}
+
+/// Makes a chain of folders, one in the other, below a folder.
+fn chain(below: &Path, levels: usize) {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY;
+    let mut at = rustix::fs::open(below, flags, Mode::empty()).expect("a folder");
+    for _ in 0..levels {
+        rustix::fs::mkdirat(&at, "d", Mode::from_raw_mode(0o755)).expect("a folder");
+        at = rustix::fs::openat(&at, "d", flags, Mode::empty()).expect("a folder");
+    }
+}
+
+#[test]
+fn a_deep_chain_in_the_folder_of_a_link_holds_no_call_up_and_is_not_taken() {
+    let (mut case, agent, copy) = with_link();
+    case.caps.git_limits.copy_within = 6 * BUSY;
+    chain(&copy.join("sub"), 1_000);
+    let head = git(&case.project, &["rev-parse", "HEAD"]);
+    let began = Instant::now();
+    let tree = shown(&case, &agent);
+    let read = began.elapsed();
+    let done = case
+        .caps
+        .accept(PLUGIN, agent.id.clone(), tree.clone(), "agent: work".into());
+    let accepted = began.elapsed() - read;
+    let code = done.map(|done| done.commit).map(drop);
+    assert_eq!(self::code(code), LEAVES);
+    assert_eq!(git(&case.project, &["rev-parse", "HEAD"]), head);
+    let began = Instant::now();
+    let files = discarded(&case, &agent, &tree);
+    let gone = began.elapsed();
+    let link = "sub/ (a submodule's folder, whose files Git does not look at)";
+    assert!(files.iter().any(|file| file == link), "{files:?}");
+    eprintln!("deep chain: read {read:?} accept {accepted:?} discard {gone:?}");
+    assert!(
+        read.max(accepted).max(gone) < 3 * BUSY,
+        "{read:?} {accepted:?} {gone:?}"
+    );
+}
+
+#[test]
+fn a_project_with_many_folders_beside_its_link_is_still_accepted() {
+    let mut case = Case::new();
+    repository(&case.project.join("sub"));
+    for at in 0..200 {
+        put(&case.project, &format!("d{at}/e/f/g/h/i/j/k/a"), "a\n");
+    }
+    commit(&case);
+    case.caps.git_limits.output = 32 << 10;
+    let agent = finished(&case);
+    let copy = case.worktree(&agent);
+    case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+    put(&copy, "added.txt", "new\n");
+    accept(&case, &agent).expect("accepted");
+    assert_eq!(read(&case.project.join("added.txt")), "new\n");
+}
+
+#[test]
+fn a_path_with_dots_is_not_followed_out_of_a_folder() {
+    let root = tempfile::tempdir().expect("a folder");
+    put(root.path(), "copy/in/file.txt", "x\n");
+    let below = Below::open(&root.path().join("copy")).expect("open");
+    for path in [&b".."[..], b"in/..", b"in/../..", b"."] {
+        let kind = |error: std::io::Error| error.kind();
+        let read = below.names(path).map_err(kind);
+        assert_eq!(read, Err(std::io::ErrorKind::InvalidInput), "{path:?}");
+        let opened = below.below(path).map(drop).map_err(kind);
+        assert_eq!(opened, Err(std::io::ErrorKind::InvalidInput), "{path:?}");
     }
 }

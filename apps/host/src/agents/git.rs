@@ -85,6 +85,8 @@ pub(crate) struct Limits {
     pub(crate) copy_within: Duration,
     /// The most bytes of memory one run holds.
     pub(crate) memory: u64,
+    /// The most bytes of one run's answer that are kept.
+    pub(crate) output: usize,
     /// How long ago a git that is gone must have taken the index of a copy for it to be freed while
     /// this computer runs on.
     pub(crate) lock_left: Duration,
@@ -95,6 +97,7 @@ impl Default for Limits {
         Self {
             copy_within: COPY_WITHIN,
             memory: MEMORY_MAX,
+            output: OUTPUT_BYTES_MAX,
             lock_left: LOCK_LEFT,
         }
     }
@@ -132,9 +135,14 @@ const RUNS_PROGRAMS: &str = "agents_repo_runs_programs";
 /// The most bytes of a run's input sent at once.
 const INPUT_BYTES: usize = 16 * 1024;
 
+/// Whether a line of a listing is kept.
+type Takes = fn(&[u8]) -> bool;
+
 /// The host's git: every run is one landing verb, started through `exec_cap` with the git
 /// kind's variables inside a sandbox of its own over the project.
 pub(crate) struct Git<'a> {
+    /// Which lines of a listing are kept as it arrives, so that they alone count against the cap.
+    sift: Cell<Option<Takes>>,
     pub(crate) layout: &'a HostLayout,
     pub(crate) exec: &'a ExecCaps,
     pub(crate) runs: &'a Runs,
@@ -163,6 +171,23 @@ struct Hooks {
     gitdir: PathBuf,
     everywhere: bool,
     names: Vec<String>,
+}
+
+/// Drops the NUL-ended lines `keep` does not take from those `out` has in full past `whole`.
+/// Output: where the line not yet ended begins.
+fn sift(out: &mut Vec<u8>, whole: usize, keep: Takes) -> usize {
+    let (mut kept, mut start) = (whole, whole);
+    while let Some(end) = out[start..].iter().position(|byte| *byte == 0) {
+        let next = start + end + 1;
+        if keep(&out[start..next]) {
+            out.copy_within(start..next, kept);
+            kept += next - start;
+        }
+        start = next;
+    }
+    out.copy_within(start.., kept);
+    out.truncate(kept + out.len() - start);
+    kept
 }
 
 /// The most bytes logged of what a failed git run printed, and of what it said.
@@ -251,6 +276,7 @@ impl<'a> Git<'a> {
             left: Cell::new(false),
             broken: Cell::new(false),
             locked: Cell::new(false),
+            sift: Cell::new(None),
             owner: OnceCell::new(),
             hooks: RefCell::default(),
         }
@@ -374,6 +400,15 @@ impl<'a> Git<'a> {
     /// The output of a verb that must end with 0. Input: the verb. Output: the bytes.
     pub(crate) fn output(&self, verb: &Verb) -> Result<Vec<u8>, &'static str> {
         self.run(verb)?.ok()
+    }
+
+    /// The lines of a listing of NUL-ended lines that `keep` takes, however long the listing is.
+    /// Inputs: the verb and `keep`. Output: the bytes, or the failure.
+    pub(crate) fn sifted(&self, verb: &Verb, keep: Takes) -> Result<Vec<u8>, &'static str> {
+        self.sift.set(Some(keep));
+        let out = self.output(verb);
+        self.sift.set(None);
+        out
     }
 
     /// The identity the repository names for the owner's commits, else the engine's. It is
@@ -647,15 +682,21 @@ impl<'a> Git<'a> {
     ) -> Result<Ran, &'static str> {
         let deadline = self.deadline(Instant::now());
         let mut out = Vec::new();
-        let mut at = 0;
+        let (mut at, mut whole) = (0, 0);
         loop {
             let read = self.runs.read(owner, run.id(), at)?;
-            if read.dropped > 0 || out.len() + read.data.len() > OUTPUT_BYTES_MAX {
+            if read.dropped > 0 {
                 return Err(FAILED);
             }
             at = read.next;
             let quiet = read.data.is_empty();
             out.extend_from_slice(&read.data);
+            if let Some(keep) = self.sift.get() {
+                whole = sift(&mut out, whole, keep);
+            }
+            if out.len() > self.limits.output {
+                return Err(FAILED);
+            }
             if let Some(ending) = read.ending.filter(|_| read.ended && quiet) {
                 let Ending::Code(code) = ending else {
                     eprintln!("{FAILED} {ending} out_bytes={}", out.len());

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, ErrorKind};
+use std::ops::ControlFlow;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 
@@ -18,6 +19,12 @@ const FILE: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::NONBLOCK)
     .union(OFlags::CLOEXEC);
+
+/// The most folders one walk holds open, one in the other.
+const DEEPEST: usize = 64;
+
+/// The names in a folder, each with whether it is a folder, a link not one.
+pub(crate) type Listing = Vec<(Vec<u8>, bool)>;
 
 /// What tells a file or link as it stood from any other of its disk and from itself after a
 /// write. The number of its device is no part of it, since that is another one once the disk is
@@ -79,6 +86,31 @@ fn split(path: &[u8]) -> io::Result<(&[u8], &[u8])> {
     Ok(at.map_or((b"".as_slice(), path), |at| (&path[..at], &path[at + 1..])))
 }
 
+/// The first `most` names of an open folder, fewer once the time is over. Output: them, and
+/// whether they are all of them.
+fn listed(folder: &OwnedFd, most: usize, over: &dyn Fn() -> bool) -> io::Result<(Listing, bool)> {
+    let mut entries = Vec::new();
+    for entry in Dir::read_from(folder)? {
+        let entry = entry?;
+        let name = entry.file_name().to_bytes();
+        if matches!(name, b"." | b"..") {
+            continue;
+        }
+        if entries.len() >= most || (entries.len() % 1024 == 1023 && over()) {
+            return Ok((entries, false));
+        }
+        let kind = match entry.file_type() {
+            FileType::Unknown => {
+                let found = rustix::fs::statat(folder, name, AtFlags::SYMLINK_NOFOLLOW)?;
+                FileType::from_raw_mode(found.st_mode)
+            }
+            kind => kind,
+        };
+        entries.push((name.to_vec(), kind == FileType::Directory));
+    }
+    Ok((entries, true))
+}
+
 /// Every folder a path is in, the outermost first.
 pub(crate) fn folders_of(path: &[u8]) -> impl Iterator<Item = &[u8]> {
     let ends = path.iter().enumerate().filter(|(_, byte)| **byte == b'/');
@@ -105,6 +137,9 @@ impl Below {
             .split(|byte| *byte == b'/')
             .filter(|part| !part.is_empty())
         {
+            if matches!(part, b"." | b"..") {
+                return Err(ErrorKind::InvalidInput.into());
+            }
             at = match rustix::fs::openat(&at, part, FOLDER, Mode::empty()) {
                 Ok(next) => next,
                 Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => return Ok(None),
@@ -176,29 +211,66 @@ impl Below {
         Ok(names)
     }
 
-    /// The names in the folder at a path and whether each is a folder, a link not one, none for no
-    /// folder.
-    pub(crate) fn entries(&self, path: &[u8]) -> io::Result<Vec<(Vec<u8>, bool)>> {
-        let Some(folder) = self.folder(path)? else {
-            return Ok(Vec::new());
-        };
-        let mut entries = Vec::new();
-        for entry in Dir::read_from(&folder)? {
-            let entry = entry?;
-            let name = entry.file_name().to_bytes();
-            if matches!(name, b"." | b"..") {
-                continue;
-            }
-            let kind = match entry.file_type() {
-                FileType::Unknown => {
-                    let found = rustix::fs::statat(&folder, name, AtFlags::SYMLINK_NOFOLLOW)?;
-                    FileType::from_raw_mode(found.st_mode)
+    /// Goes through this folder and those below it, each opened from the one it is in, so that
+    /// depth costs once. `look` is told each folder by its path with its listing, or why it has
+    /// none, and names the folders to go into. Inputs: the entries that may still be listed,
+    /// whether the time is over, and `look`. Output: whether all was listed, or what `look` ended with.
+    pub(crate) fn walk<T>(
+        &self,
+        left: &mut usize,
+        over: &dyn Fn() -> bool,
+        mut look: impl FnMut(&[u8], io::Result<&[(Vec<u8>, bool)]>) -> ControlFlow<T, Vec<Vec<u8>>>,
+    ) -> ControlFlow<T, bool> {
+        let (mut all, mut path) = (true, Vec::new());
+        let mut levels: Vec<(Self, Vec<Vec<u8>>, usize)> = Vec::new();
+        let mut next = self.folder(b"");
+        loop {
+            let found = next.and_then(|folder| {
+                let Some(folder) = folder else {
+                    return Ok(None);
+                };
+                if over() {
+                    return Ok(Some(None));
                 }
-                kind => kind,
+                let (listing, whole) = listed(&folder, *left, over)?;
+                Ok(Some(Some((Self(folder), listing, whole))))
+            });
+            match found {
+                Ok(None) => {}
+                Ok(Some(None)) => return ControlFlow::Continue(false),
+                Ok(Some(Some((folder, listing, whole)))) => {
+                    *left = left.saturating_sub(listing.len());
+                    let into = look(&path, Ok(&listing))?;
+                    if !whole {
+                        return ControlFlow::Continue(false);
+                    }
+                    levels.push((folder, into, path.len()));
+                }
+                Err(error) => {
+                    look(&path, Err(error))?;
+                }
+            }
+            next = loop {
+                let depth = levels.len();
+                let Some((folder, names, length)) = levels.last_mut() else {
+                    return ControlFlow::Continue(all);
+                };
+                path.truncate(*length);
+                let Some(name) = names.pop() else {
+                    levels.pop();
+                    continue;
+                };
+                if depth == DEEPEST {
+                    all = false;
+                    continue;
+                }
+                if !path.is_empty() {
+                    path.push(b'/');
+                }
+                path.extend_from_slice(&name);
+                break folder.folder(&name);
             };
-            entries.push((name.to_vec(), kind == FileType::Directory));
         }
-        Ok(entries)
     }
 
     /// The plain file at a path, open to read, none when there is none.

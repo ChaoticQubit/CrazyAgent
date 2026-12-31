@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::ControlFlow;
 
 use super::below::{Below, folders_of};
 
@@ -169,37 +170,33 @@ pub(in super::super) fn told(lost: &Lost) -> Vec<String> {
 /// it is over. Output: each repository, and what could not be looked through.
 pub(super) fn repositories(copy: &Below, ignored: &[Vec<u8>], over: impl Fn() -> bool) -> Lost {
     let mut lost = Lost::new();
-    let mut folders = vec![Vec::new()];
-    let mut looked_at = 0;
-    while let Some(folder) = folders.pop() {
-        let Ok(entries) = copy.entries(&folder) else {
-            lost.insert(Loss::folder(&folder, CLOSED));
-            continue;
+    let mut left = LOOKED_AT_MAX;
+    let walked = copy.walk::<()>(&mut left, &over, |folder, entries| {
+        let Ok(entries) = entries else {
+            lost.insert(Loss::folder(folder, CLOSED));
+            return ControlFlow::Continue(Vec::new());
         };
-        looked_at += entries.len();
-        if looked_at > LOOKED_AT_MAX || over() {
-            lost.insert(Loss::unseen());
-            return lost;
-        }
         let own = |(name, _): &(Vec<u8>, bool)| name.eq_ignore_ascii_case(b".git");
         if !folder.is_empty() && entries.iter().any(own) {
-            let path = [&folder[..], b"/"].concat();
+            let path = [folder, b"/"].concat();
             lost.insert(Loss::new(Of::Repository, &path, OF_ITS_OWN));
-            continue;
+            return ControlFlow::Continue(Vec::new());
         }
-        for (name, is_folder) in entries {
+        let looked_into = |(name, is_folder): &&(Vec<u8>, bool)| {
             if !is_folder || (folder.is_empty() && name.eq_ignore_ascii_case(b".git")) {
-                continue;
+                return false;
             }
-            let path = match folder.is_empty() {
-                true => name,
-                false => [&folder[..], b"/", &name].concat(),
+            let listed = match folder.is_empty() {
+                true => [&name[..], b"/"].concat(),
+                false => [folder, b"/", name, b"/"].concat(),
             };
-            let listed = [&path[..], b"/"].concat();
-            if ignored.binary_search(&listed).is_err() {
-                folders.push(path);
-            }
-        }
+            ignored.binary_search(&listed).is_err()
+        };
+        let into = entries.iter().filter(looked_into);
+        ControlFlow::Continue(into.map(|(name, _)| name.clone()).collect())
+    });
+    if walked != ControlFlow::Continue(true) {
+        lost.insert(Loss::unseen());
     }
     lost
 }

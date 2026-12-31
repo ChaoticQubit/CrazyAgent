@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::io::{BufReader, Read};
+use std::ops::ControlFlow;
 
 use landing::{Verb, tree};
 
@@ -8,6 +9,7 @@ use super::super::git::Git;
 use super::super::records::Record;
 use super::below::Below;
 use super::ignored;
+use super::large::UNREAD;
 use super::lost::{self, Loss, Lost};
 use crate::plain_file;
 
@@ -20,6 +22,9 @@ const LOOKED_AT_MAX: usize = 200_000;
 /// The mode of a link in an index, and that of a folder whose links an index does not name.
 const LINK: u32 = 0o160_000;
 const FOLDER: u32 = 0o040_000;
+
+/// What a listing of a tree starts the line of a link with.
+const LINK_LINE: &[u8] = b"160000 ";
 
 /// What the name of a file an index leaves some of its entries to starts with.
 const SHARED: &[u8] = b"sharedindex.";
@@ -35,12 +40,15 @@ enum Inside {
     Files,
     /// A repository, or what cannot be looked at.
     Repository,
+    /// Only folders as far as it was looked, which was not all the way.
+    Unlooked,
 }
 
 /// The links of a tree or of a commit's.
 fn of(git: &Git<'_>, tree: &str) -> Result<Links, &'static str> {
     let tree = tree.to_owned();
-    let out = git.output(&Verb::Links { tree })?;
+    let link = |line: &[u8]| line.starts_with(LINK_LINE);
+    let out = git.sifted(&Verb::Links { tree }, link)?;
     let links = tree::links(&out)?.into_iter();
     Ok(links
         .map(|(path, commit)| (path.to_vec(), commit.to_owned()))
@@ -68,40 +76,46 @@ fn may_hold(record: &Record) -> bool {
     })
 }
 
-/// A look into the folders of links that goes through at most [`LOOKED_AT_MAX`] entries. A folder
-/// it does not get through counts as one with files.
-struct Look {
+/// A look into the folders of links that goes through at most [`LOOKED_AT_MAX`] entries, until
+/// the time of the git it is for is over.
+struct Look<'a> {
     copy: Below,
-    looked_at: usize,
+    left: usize,
+    git: &'a Git<'a>,
 }
 
-impl Look {
-    fn new(record: &Record) -> std::io::Result<Self> {
+impl<'a> Look<'a> {
+    fn new(git: &'a Git<'a>, record: &Record) -> std::io::Result<Self> {
         let copy = Below::open(&AgentCaps::worktree(record))?;
-        Ok(Self { copy, looked_at: 0 })
+        let left = LOOKED_AT_MAX;
+        Ok(Self { copy, left, git })
     }
 
     fn inside(&mut self, path: &[u8]) -> Inside {
-        let mut folders = vec![path.to_vec()];
-        while let Some(folder) = folders.pop() {
-            let Ok(entries) = self.copy.entries(&folder) else {
-                return Inside::Repository;
+        let top = match self.copy.below(path) {
+            Ok(Some(top)) => top,
+            Ok(None) => return Inside::Nothing,
+            Err(_) => return Inside::Repository,
+        };
+        let over = || self.git.over();
+        let walked = top.walk(&mut self.left, &over, |folder, entries| {
+            let Ok(entries) = entries else {
+                return ControlFlow::Break(Inside::Repository);
             };
             let own = |(name, _): &(Vec<u8>, bool)| name.eq_ignore_ascii_case(b".git");
-            if folder == path && entries.iter().any(own) {
-                return Inside::Repository;
+            if folder.is_empty() && entries.iter().any(own) {
+                return ControlFlow::Break(Inside::Repository);
             }
-            self.looked_at += entries.len();
-            if self.looked_at > LOOKED_AT_MAX || entries.iter().any(|(_, is_folder)| !is_folder) {
-                return Inside::Files;
+            if entries.iter().any(|(_, is_folder)| !is_folder) {
+                return ControlFlow::Break(Inside::Files);
             }
-            folders.extend(
-                entries
-                    .iter()
-                    .map(|(name, _)| [&folder, &b"/"[..], name].concat()),
-            );
+            ControlFlow::Continue(entries.iter().map(|(name, _)| name.clone()).collect())
+        });
+        match walked {
+            ControlFlow::Break(inside) => inside,
+            ControlFlow::Continue(true) => Inside::Nothing,
+            ControlFlow::Continue(false) => Inside::Unlooked,
         }
-        Inside::Nothing
     }
 }
 
@@ -117,7 +131,7 @@ pub(super) fn outgrown(
         return Ok(Vec::new());
     }
     let mut links = of(git, tree)?;
-    let Ok(mut look) = Look::new(record) else {
+    let Ok(mut look) = Look::new(git, record) else {
         return Ok(Vec::new());
     };
     links.retain(|path, _| look.inside(path) == Inside::Files);
@@ -133,18 +147,18 @@ pub(super) fn outgrown(
     Ok(links.iter().flat_map(entry).collect())
 }
 
-/// The folders of links that hold files and are no repository, which git does not look at and a
-/// discard does not keep. Inputs: the git, the record and the tree or commit of what it keeps.
+/// The folders of links that are no repository and hold files, or were not all looked through,
+/// which git does not look at and a discard does not keep. Inputs: the git, the record and the tree or commit of what it keeps.
 pub(super) fn unlooked(git: &Git<'_>, record: &Record, tree: &str) -> Lost {
     if !may_hold(record) {
         return Lost::new();
     }
-    let (Ok(links), Ok(mut look)) = (of(git, tree), Look::new(record)) else {
+    let (Ok(links), Ok(mut look)) = (of(git, tree), Look::new(git, record)) else {
         return Lost::from([Loss::unseen()]);
     };
     let filled = links
         .keys()
-        .filter(|path| look.inside(path) == Inside::Files);
+        .filter(|path| matches!(look.inside(path), Inside::Files | Inside::Unlooked));
     filled.map(|path| Loss::of_link(path)).collect()
 }
 
@@ -169,28 +183,34 @@ pub(super) struct Behind {
     pub(super) checked_out: Vec<Vec<u8>>,
 }
 
-/// What an accept leaves in an agent's copy. Inputs: the git, the record and the tree accepted.
+/// What an accept leaves in an agent's copy, refused as unread when it takes longer than the
+/// reads of a copy may. Inputs: the git, the record and the tree accepted.
 pub(super) fn behind(git: &Git<'_>, record: &Record, tree: &str) -> Result<Behind, &'static str> {
     let mut behind = Behind::default();
     if !may_hold(record) {
         return Ok(behind);
     }
-    let links = of(git, tree)?;
-    if links.is_empty() {
-        return Ok(behind);
-    }
-    let base = of(git, &record.base)?;
-    let mut look = Look::new(record).map_err(|_| "agents_copy_unreadable")?;
-    for (path, commit) in links {
-        match look.inside(&path) {
-            Inside::Nothing => {}
-            Inside::Repository if base.get(&path) == Some(&commit) => {
-                behind.checked_out.push(path);
-            }
-            Inside::Repository | Inside::Files => behind.left.push(path),
+    git.within(git.limits.copy_within, || {
+        let links = of(git, tree)?;
+        if links.is_empty() {
+            return Ok(behind);
         }
-    }
-    Ok(behind)
+        let base = of(git, &record.base)?;
+        let mut look = Look::new(git, record).map_err(|_| "agents_copy_unreadable")?;
+        for (path, commit) in links {
+            match look.inside(&path) {
+                Inside::Nothing => {}
+                Inside::Repository if base.get(&path) == Some(&commit) => {
+                    behind.checked_out.push(path);
+                }
+                Inside::Repository | Inside::Files | Inside::Unlooked => behind.left.push(path),
+            }
+        }
+        if git.over() {
+            return Err(UNREAD);
+        }
+        Ok(behind)
+    })
 }
 
 #[cfg(test)]
