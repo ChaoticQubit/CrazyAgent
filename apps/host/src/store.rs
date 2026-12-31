@@ -23,6 +23,9 @@ pub(crate) use words::words;
 /// How long a connection waits for another writer before it reports busy.
 const BUSY: Duration = Duration::from_millis(250);
 
+/// How long a new reader waits for a store another connection is closing or recovering.
+const READER_WAIT: Duration = Duration::from_secs(2);
+
 /// The refusal of a store that would not open.
 const OPEN: &str = "host_store_open";
 
@@ -270,17 +273,37 @@ fn number(tx: &Transaction<'_>, version: i64) -> Result<(), StorageError> {
 
 /// Opens the host's store for reading only, so no request a client makes can write to it. The
 /// store must exist: [`open`] made it. A change of an older store is one transaction, so a
-/// reader sees the store before it or after it. Input: the state root. Output: the connection.
+/// reader sees the store before it or after it. The last connection to close holds the store to
+/// itself while it moves its log into it, so a new reader makes its first read here, for up to
+/// [`READER_WAIT`]; from then on no close takes the store from it. Input: the state root.
+/// Output: the connection.
 ///
 /// # Errors
 ///
-/// `host_store_open` when the store is missing or will not open.
+/// `host_store_held`, `host_store_damaged`, or `host_store_open` when the store is missing or
+/// will not open otherwise.
 pub fn reader(state_root: &Path) -> Result<Connection, StorageError> {
     let db = Connection::open_with_flags(
         state_root.join(ENGINE_DATABASE),
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
-    .map_err(|_| refused(OPEN))?;
-    db.busy_timeout(BUSY).map_err(|_| refused(OPEN))?;
+    .map_err(unread)?;
+    db.busy_timeout(READER_WAIT).map_err(unread)?;
+    db.query_row("PRAGMA user_version", [], |_| Ok(()))
+        .map_err(unread)?;
+    db.busy_timeout(BUSY).map_err(unread)?;
     Ok(db)
+}
+
+/// Writes why a reader did not open to the host log, as SQLite's extended result code alone.
+/// Input: the failure. Output: the refusal it stands for.
+fn unread(error: rusqlite::Error) -> StorageError {
+    eprintln!("host_store_read_failed sqlite={}", sqlite_code(&error));
+    or(OPEN)(error)
+}
+
+/// SQLite's extended result code of a failure, 0 for one that is not SQLite's. Input: the
+/// failure. Output: the code.
+pub(crate) fn sqlite_code(error: &rusqlite::Error) -> i32 {
+    error.sqlite_error().map_or(0, |found| found.extended_code)
 }

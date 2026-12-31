@@ -1,8 +1,22 @@
 const HIDDEN_UNREAD = "The sandbox couldn't load the rules for this project's hidden folders, so nothing started. Hide fewer folders, or shorter paths, in the project's settings.";
 
+const HIDDEN = Object.freeze({
+  hidden_path_profile_refused: HIDDEN_UNREAD,
+  hidden_path_missing: "A hidden folder of this project is gone, so nothing started. Fix the list in the project's settings.",
+  hidden_path_name_unchecked: "A hidden folder with non-English letters or symbols can't be checked against Git on this system yet, so nothing started. Fix the list in the project's settings.",
+  hidden_path_not_absolute: "A hidden folder of this project can't be used, so nothing started. Fix the list in the project's settings.",
+  hidden_path_not_folder: "A hidden folder of this project is no longer a folder, so nothing started. Fix the list in the project's settings.",
+  hidden_path_not_plain: "A hidden folder of this project can't be used, so nothing started. Fix the list in the project's settings.",
+  hidden_path_outside_project: "A hidden folder is outside this project, so nothing started. Fix the list in the project's settings.",
+  hidden_path_tracked: "A hidden folder holds files git tracks, so nothing started. Fix the list in the project's settings.",
+  hidden_path_unchecked: "CrazyAgent couldn't check this project's hidden folders against Git, so nothing started. Try again.",
+  hidden_paths_too_many: "This project hides more than 8 folders, so nothing started. Fix the list in the project's settings.",
+});
+
 /** What the terminal says for each refusal and end code of an opening and of a run. */
 export const REFUSED = Object.freeze({
-  hidden_path_profile_refused: HIDDEN_UNREAD,
+  ...HIDDEN,
+  agents_sandbox_refused: "The agent sandbox couldn't start, so the agent didn't.",
   agents_already_running: "This agent is running. Stop it to open a terminal.",
   agents_already_closed: "This agent is closed, so it has no terminal.",
   agents_project_no_pool: "This project has no account pool. Make one under Settings, Pools, then pick it in the project's Settings.",
@@ -54,7 +68,7 @@ export const RUN_REFUSED = Object.freeze({
   terminal_shell_unserved: "Project shells run only on macOS in this version, so nothing ran.",
   terminal_unserved: NO_SHELL,
   terminal_shell_refused: NO_SHELL,
-  hidden_path_profile_refused: HIDDEN_UNREAD,
+  ...HIDDEN,
   terminal_shells_full: "Too many terminals are open. Close one first.",
   terminal_limit: "Too many terminals are open. Close one first.",
   agents_project_unknown: "The project's folder could not be found, so nothing ran.",

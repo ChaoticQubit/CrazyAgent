@@ -139,6 +139,18 @@ impl Installs {
         gate.closing = true;
         Ok(())
     }
+
+    /// Stops new counted work for a host that leaves whatever ending the rest answers; none
+    /// starts while it ends. Input: the ending of the other kinds.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of `rest`, with no new work counted in afterwards either.
+    pub(crate) fn leave(&self, rest: impl FnOnce() -> Result<(), Refusal>) -> Result<(), Refusal> {
+        let mut gate = self.gate();
+        gate.closing = true;
+        rest()
+    }
 }
 
 /// The `process.install` provider of the host, counting each install it runs so a host asked

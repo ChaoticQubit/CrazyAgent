@@ -65,6 +65,15 @@ pub(crate) fn refusal(error: &SandboxError) -> Option<&'static str> {
         REFUSED,
         NEEDS_MACOS,
         UNREAD,
+        "hidden_path_missing",
+        "hidden_path_name_unchecked",
+        "hidden_path_not_absolute",
+        "hidden_path_not_folder",
+        "hidden_path_not_plain",
+        "hidden_path_outside_project",
+        "hidden_path_tracked",
+        "hidden_path_unchecked",
+        "hidden_paths_too_many",
     ]
     .into_iter()
     .find(|code| reason == code)
