@@ -152,9 +152,12 @@ fn really(folder: &File) -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use std::fs;
-    use std::process::Command;
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::{Command, Stdio};
+    use windows_sys::Win32::Storage::FileSystem::FILE_LIST_DIRECTORY;
 
     const SHORT: Duration = Duration::from_millis(300);
+    const HOLD: &str = "CRAZYAGENT_TEST_HOLD_FOLDER";
 
     fn account() -> tempfile::TempDir {
         let home = tempfile::tempdir().unwrap();
@@ -193,6 +196,7 @@ mod tests {
         private::check(&turn.file).unwrap();
         private::check(&turn._folder).unwrap();
         assert!(private::facts(&turn.file).unwrap().label.is_some());
+        assert!(private::facts(&turn._folder).unwrap().label.is_some());
         let granted = Command::new("icacls")
             .arg(home.path())
             .args(["/grant", "*S-1-15-2-1:(OI)(CI)(M)"])
@@ -233,6 +237,67 @@ mod tests {
         println!("{said}");
         assert!(said.contains(&*bare.path().join(FOLDER).display().to_string()));
         assert!(said.ends_with("(Windows error 3)"), "{said}");
+    }
+
+    /// The program the row below starts at a lower level; without its variable it does nothing. It
+    /// opens a folder, shares nothing and keeps it until its input ends.
+    #[test]
+    fn held_by_a_lower_level() {
+        let Some(folder) = std::env::var_os(HOLD) else {
+            return;
+        };
+        let held = OpenOptions::new()
+            .access_mode(FILE_LIST_DIRECTORY)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&folder);
+        let code = held.as_ref().err().and_then(io::Error::raw_os_error);
+        println!("\nHOLD {}", code.unwrap_or(0));
+        let _ = io::stdin().read_line(&mut String::new());
+    }
+
+    /// A program of a lower level can open a private folder that has no label, and not the folder of
+    /// the lock. While it keeps either as its own, a start still takes its turn: Windows lets a
+    /// program that may not write to a folder shut no reader out of it.
+    #[test]
+    fn a_program_of_a_lower_level_cannot_open_the_folder_or_keep_a_start_waiting() {
+        const DENIED: &str = "5";
+        let home = account();
+        drop(take(home.path()).unwrap());
+        let bare = home.path().join("bare");
+        drop(private::dir(&bare).unwrap());
+        let low = home.path().join("low.exe");
+        fs::copy(std::env::current_exe().unwrap(), &low).unwrap();
+        let lowered = Command::new("icacls")
+            .arg(&low)
+            .args(["/setintegritylevel", "low"])
+            .output()
+            .unwrap();
+        assert!(lowered.status.success(), "{lowered:?}");
+        for (folder, expected) in [(bare.clone(), "0"), (home.path().join(FOLDER), DENIED)] {
+            let mut holder = Command::new(&low)
+                .args(["win::turn::tests::held_by_a_lower_level", "--exact"])
+                .arg("--nocapture")
+                .env(HOLD, &folder)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut spoken = BufReader::new(holder.stdout.take().unwrap());
+            let said = spoken
+                .by_ref()
+                .lines()
+                .find_map(|line| line.unwrap().strip_prefix("HOLD ").map(str::to_owned));
+            let read = private::dir(&bare).map(drop);
+            let turn = take(home.path()).map(drop);
+            drop(holder.stdin.take());
+            spoken.read_to_end(&mut Vec::new()).unwrap();
+            assert!(holder.wait().unwrap().success());
+            println!("HOLD {folder:?}: {said:?}, read {read:?}, turn {turn:?}");
+            assert_eq!(said.as_deref(), Some(expected), "{folder:?}");
+            read.unwrap();
+            turn.unwrap();
+        }
     }
 
     #[test]
