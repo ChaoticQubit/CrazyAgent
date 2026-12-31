@@ -11,6 +11,8 @@ use kernel_sandbox::policy::AgentFilesRule;
 use kernel_sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy};
 use kernel_sandbox::profile::ProjectSandbox;
 use kernel_sandbox::profile::consts::HIDDEN_UNHELD;
+#[cfg(unix)]
+use kernel_sandbox::profile::readable::check_hidden;
 use kernel_sandbox::python_tool::PythonTool;
 use kernel_sandbox::shared_folders::SharedScope;
 use kernel_sandbox::toolchains::{ToolHomes, Toolchains};
@@ -719,7 +721,16 @@ impl PolicyCaps<'_> {
             true => Vec::new(),
             false => {
                 let folder = project_folder(self.storage, self.state, &project)?;
-                checked_hidden(&hidden_paths, &folder)?
+                let hidden = checked_hidden(&hidden_paths, &folder)?;
+                #[cfg(unix)]
+                check_hidden(
+                    &crate::layout::HOST_HOOKS,
+                    &folder,
+                    &hidden.iter().map(Path::new).collect::<Vec<_>>(),
+                    self.state_root,
+                )
+                .map_err(|error| rejected(refusal(&error).unwrap_or("hidden_path_unchecked")))?;
+                hidden
             }
         };
         let held = Record {

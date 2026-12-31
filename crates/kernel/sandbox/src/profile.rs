@@ -29,6 +29,7 @@ mod allows;
 /// The rule writer that keeps a project's hidden folders closed in every copy of the project.
 mod hidden_copies;
 mod hidden_held;
+pub mod readable;
 
 /// The rule writers that turn a sandbox into its Seatbelt profile text, and the install,
 /// command and wrap steps that start an agent under that profile. Input: a built sandbox.

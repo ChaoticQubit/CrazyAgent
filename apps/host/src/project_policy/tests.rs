@@ -562,3 +562,38 @@ fn a_new_project_starts_on_its_own_branch_or_sandboxed_with_the_open_network() {
     };
     assert_eq!(made, expected);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn hidden_folders_whose_sandbox_rules_cannot_be_read_are_refused_at_save_and_at_start() {
+    let folders = folders();
+    let hidden: Vec<String> = (0..8)
+        .map(|at| {
+            let folder = folders.project.join(vec![format!("{at}sk"); 80].join("/"));
+            fs::create_dir_all(&folder).unwrap();
+            text(&folder)
+        })
+        .collect();
+    let code = "hidden_path_profile_refused";
+    with_policies(&folders, |policies, _| {
+        let save = |hidden: &[String], version| {
+            policies.save(
+                "project-ui",
+                PROJECT.to_owned(),
+                None,
+                vec![],
+                hidden.to_vec(),
+                version,
+            )
+        };
+        let refused = save(&hidden, 0);
+        assert!(
+            matches!(&refused, Err(Refusal::Rejected { code: named }) if named == code),
+            "{refused:?}"
+        );
+        assert_eq!(save(&hidden[..1], 0), Ok(1));
+    });
+    let mut paths = LaunchPaths::hiding(&hidden[0]);
+    paths.hidden = hidden;
+    assert_eq!(invalid_code(build(&folders, &paths)), code);
+}
