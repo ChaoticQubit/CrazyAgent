@@ -9,8 +9,6 @@ use std::path::Path;
 
 /// What every shelf's name starts with; no tool cache key does.
 const SHELF: &str = "home-";
-/// What a shelf's name ends with.
-const KEPT: &str = "kept";
 /// The two folders carried, as the shelf names them.
 const CACHE: &str = "cache";
 const NPM: &str = "npm";
@@ -21,9 +19,25 @@ const AGENT_DIGEST: usize = 16;
 const UNMOVED: &str = "home_cache_unmoved";
 const UNCLEAR: &str = "home_cache_unclear";
 
+/// What becomes of a shelf at a run's start, as the caller decides from its note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// The run may have it.
+    Take,
+    /// It waits for a later run.
+    Leave,
+    /// It is set aside.
+    Clear,
+}
+
 /// What the names of one agent's shelves start with.
 fn prefix(agent: &str) -> String {
     format!("{SHELF}{}-", digest(agent, AGENT_DIGEST))
+}
+
+/// The name of the shelf an agent's runs on one account fill.
+fn shelf(agent: &str, account: u64) -> String {
+    format!("{}{account}", prefix(agent))
 }
 
 /// The names in a project's cache folder that are shelves of one agent, readable or not.
@@ -86,15 +100,16 @@ fn set_aside_others(
 
 /// Moves an agent home's `.cache` and `.npm/_cacache` to a new shelf, each only when it and
 /// its parents are real folders of this user. The note is on the shelf before anything else
-/// is. A shelf still there is set aside first. The caller holds the agents lock, and every
-/// process of the run has ended. Inputs: the engine runtime folder, the project as
-/// [`project_folder`](crate::tool_cache::project_folder) names it, the agent, what the runs
-/// that filled the caches had, as [`move_in`] gives it back, and the home. Output: Ok, else a
-/// code; a shelf left then has its note.
+/// is. A shelf of the same account still there is set aside first; those of others stay. The
+/// caller holds the agents lock, and every process of the run has ended. Inputs: the engine
+/// runtime folder, the project as [`project_folder`](crate::tool_cache::project_folder) names
+/// it, the agent and the number of the account its run had, what the runs that filled the
+/// caches had, as [`move_in`] gives it back, and the home. Output: Ok, else a code; a shelf
+/// left then has its note.
 pub fn move_out(
     runtime: &Path,
     project: &str,
-    agent: &str,
+    (agent, account): (&str, u64),
     note: &str,
     home: &Path,
 ) -> Result<(), &'static str> {
@@ -104,7 +119,8 @@ pub fn move_out(
     let base = rustix::fs::open(runtime, OPEN_FOLDER, Mode::empty()).map_err(|_| UNMOVED)?;
     let tools = engine_folder(&base, crate::tool_cache::FOLDER)?;
     let owned = engine_folder(&tools, &digest(project, 32))?;
-    set_aside_shelves(&tools, &owned, agent)?;
+    let name = shelf(agent, account);
+    set_aside(&tools, &owned, &name)?;
     let Ok(home) = rustix::fs::open(home, OPEN_FOLDER, Mode::empty()) else {
         return Ok(());
     };
@@ -120,7 +136,6 @@ pub fn move_out(
     if !cache && !npm {
         return Ok(());
     }
-    let name = format!("{}{KEPT}", prefix(agent));
     let shelf = engine_folder(&owned, &name)?;
     let moved = (|| {
         noted(&shelf, note)?;
@@ -138,18 +153,19 @@ pub fn move_out(
     moved
 }
 
-/// Moves an agent's shelf into its new home when the caller lets this run have those caches,
-/// else sets it aside. Two shelves and a note that cannot be read give the run none. The
-/// caller holds the agents lock, and the run's program has not started. Inputs: the engine
-/// runtime folder, the project, the agent, the new home and what decides from the note.
+/// Moves one of an agent's shelves into its new home: the first the caller lets this run have,
+/// that of the run's account before any other. Every shelf the caller clears is set aside. A
+/// note that cannot be read sets all of them aside and gives the run none. The caller holds the
+/// agents lock, and the run's program has not started. Inputs: the engine runtime folder, the
+/// project, the agent and the number of its account, the new home and what decides from a note.
 /// Output: the note of the caches now in the home, none when it got none, or the code of what
 /// was unclear or failed, on which the home may hold caches nobody may carry on.
 pub fn move_in(
     runtime: &Path,
     project: &str,
-    agent: &str,
+    (agent, account): (&str, u64),
     home: &Path,
-    allowed: impl FnOnce(&str) -> bool,
+    judge: impl Fn(&str) -> Verdict,
 ) -> Result<Option<String>, &'static str> {
     let Some(tools) = existing_tools(runtime)? else {
         return Ok(None);
@@ -157,19 +173,28 @@ pub fn move_in(
     let Some(owned) = existing_engine_folder(&tools, &digest(project, 32))? else {
         return Ok(None);
     };
-    let found = shelves(&owned, agent)?;
-    let Some(name) = found.first() else {
-        return Ok(None);
+    let own = shelf(agent, account);
+    let mut found = shelves(&owned, agent)?;
+    found.sort_by_key(|name| (*name != own, name.clone()));
+    let noted = |name: &String| {
+        let shelf = existing_engine_folder(&owned, name)?;
+        read(&shelf.ok_or(UNCLEAR)?)
     };
-    let note = existing_engine_folder(&owned, name).and_then(|shelf| read(&shelf.ok_or(UNCLEAR)?));
-    let (Ok(note), 1) = (note, found.len()) else {
+    let Ok(notes) = found.iter().map(noted).collect::<Result<Vec<_>, _>>() else {
         set_aside_shelves(&tools, &owned, agent)?;
         return Err(UNCLEAR);
     };
-    if !allowed(&note) {
-        set_aside(&tools, &owned, name)?;
-        return Ok(None);
+    let mut taken = None;
+    for (name, note) in found.iter().zip(notes) {
+        match judge(&note) {
+            Verdict::Take if taken.is_none() => taken = Some((name, note)),
+            Verdict::Take | Verdict::Leave => {}
+            Verdict::Clear => set_aside(&tools, &owned, name)?,
+        }
     }
+    let Some((name, note)) = taken else {
+        return Ok(None);
+    };
     let filled = filled(&tools, &owned, name, home);
     set_aside(&tools, &owned, name)?;
     filled.map(|()| Some(note))

@@ -159,10 +159,10 @@ fn settles(tools: &Path, check: impl Fn(&[String]) -> bool) {
     );
 }
 
-fn per_agent(agent: &str) -> String {
+fn per_agent(agent: &str, given: &str) -> String {
     let scope = ToolCacheScope::PerAgent;
     let shape = CacheShape::Worktree;
-    tool_cache::key(scope, AgentAccess::Sandboxed, shape, agent).expect("a key")
+    tool_cache::key(scope, AgentAccess::Sandboxed, shape, agent, given).expect("a key")
 }
 
 #[test]
@@ -175,17 +175,24 @@ fn a_removed_agents_own_caches_go_and_the_others_stay() {
     let agent = case.start().expect("started");
     case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
     let tools = case.state_root().join("tool-cache");
-    let mine = per_agent(&agent.id);
-    assert_eq!(caches(&tools), std::slice::from_ref(&mine));
+    let mine = caches(&tools).pop().expect("a cache");
+    let named = per_agent(&agent.id, "");
+    let (own, _) = named.rsplit_once('-').expect("a digest");
+    assert!(mine.starts_with(own), "{mine}");
     let project = fs::read_dir(&tools)
         .expect("the tool cache")
         .filter_map(Result::ok)
         .find(|entry| entry.path().join(&mine).is_dir())
         .expect("its project")
         .path();
-    let writing = per_agent(&format!("{}+writes", agent.id));
-    let others = [per_agent("another"), "sandboxed-root".to_owned()];
-    for name in others.iter().chain([&writing]) {
+    let writing = per_agent(&format!("{}+writes", agent.id), "");
+    let served = per_agent(&agent.id, "a server");
+    let others = [
+        per_agent("another", ""),
+        per_agent("another", "a server"),
+        "sandboxed-root".to_owned(),
+    ];
+    for name in others.iter().chain([&writing, &served]) {
         fs::create_dir(project.join(name)).expect("a cache");
     }
     let tree = super::shown(&case, &agent);

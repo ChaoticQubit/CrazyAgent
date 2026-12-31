@@ -90,7 +90,7 @@ pub struct LaunchPaths {
     hidden: Vec<String>,
     asking: Option<PathBuf>,
     tool: Option<PythonTool>,
-    agent: Option<String>,
+    agent: Option<caches::Agent>,
 }
 
 impl LaunchPaths {

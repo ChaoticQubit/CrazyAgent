@@ -1,7 +1,9 @@
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use crazyagent_plugin_harnesses::launch::Account;
 use kernel_processes::exec::Runs;
 use kernel_sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy, HomeCaches, ToolCacheScope};
 use kernel_sandbox::shared_folders::{SharedFolders, SharedScope};
@@ -14,8 +16,9 @@ use sdk::launch::{Asked, Bundle, Key, Runs as ServerRuns, Server};
 
 use super::detached::unconfirming;
 use super::policy::{saved_for, under};
-use super::{Case, PLUGIN, shown};
+use super::{Case, PLUGIN, shown, signed_in_as};
 use crate::agents::desk::{Briefing, Desk, Outcome};
+use crate::agents::{Accounts, Picked};
 
 const BOTH: &str = "found-yesyes-done";
 const NEITHER: &str = "found-nono-done";
@@ -352,6 +355,18 @@ fn program(program: &str, argument: &str) -> ServerRuns {
     }
 }
 
+/// A project under the open network whose launches are given the servers held.
+fn serving(choice: HomeCaches, held: Vec<Server>) -> (Case, Saved, Arc<Mutex<Vec<Server>>>) {
+    let (mut case, saved) = choosing(AgentAccess::Sandboxed, choice);
+    saved.lock().expect("saved").network = AgentNetwork::Open;
+    let servers = Arc::new(Mutex::new(held));
+    case.caps = case
+        .restarted()
+        .with_desk(Arc::new(Serves(Arc::clone(&servers))));
+    case.caps.projects = saved_for(&case, &saved);
+    (case, saved, servers)
+}
+
 /// A server a run is given that the run before it was not, or one that is another program, has
 /// another address or gets one more key, clears what that run left; a server or a key taken away
 /// does not, and nor does a restart with the same ones.
@@ -401,13 +416,7 @@ fn a_tool_server_or_key_the_filling_run_did_not_have_clears_the_caches() {
     let given = "for word in \"$@\"; do case $word in */crazyagent-mcp.json) /bin/cat \"$word\";; esac; done\n";
     let harness = PROBE.replacen("read -r task\n", &format!("read -r task\n{given}"), 1);
     for (what, next, found) in changes {
-        let (mut case, saved) = choosing(AgentAccess::Sandboxed, HomeCaches::ClearWhenRaised);
-        saved.lock().expect("saved").network = AgentNetwork::Open;
-        let servers = Arc::new(Mutex::new(held.clone()));
-        case.caps = case
-            .restarted()
-            .with_desk(Arc::new(Serves(Arc::clone(&servers))));
-        case.caps.projects = saved_for(&case, &saved);
+        let (case, _, servers) = serving(HomeCaches::ClearWhenRaised, held.clone());
         case.fake("claude", &format!("{harness}{STAYS}"));
         let agent = started(&case);
         for name in ["\"notes\"", "\"docs\"", "NOTES_KEY"] {
@@ -435,4 +444,191 @@ fn note(case: &Case) -> PathBuf {
         .map(|project| project.path().join(&shelves(case)[0]).join("note"))
         .filter(|note| note.is_file());
     notes.next().expect("a note")
+}
+
+/// A harness that says whether it found its probe in the granted pnpm store, then leaves one.
+const STORE: &str = "#!/bin/sh\nread -r task\n\
+    probe=\"$pnpm_config_store_dir/probe\"; seen=no; [ -f \"$probe\" ] && seen=yes\n\
+    echo x > \"$probe\"\necho \"found-$seen$seen-done\"\n";
+
+/// Every later start runs under this account.
+struct On(u64);
+
+impl Accounts for On {
+    fn pick(&self, _: &str, _: &str, _: &str) -> Result<Picked, &'static str> {
+        Ok(Picked {
+            key: None,
+            id: self.0,
+            account: Account::Subscription,
+            model: None,
+        })
+    }
+
+    fn release(&self, _: u64) {}
+
+    fn subscription(&self, _: &str, _: u64) -> Result<(), &'static str> {
+        Ok(())
+    }
+
+    fn record_sign_in(&self, _: u64, _: bool) {}
+}
+
+fn on(case: &mut Case, account: u64) {
+    signed_in_as(&case.state_root(), "claude-code", account, u64::MAX / 2);
+    case.caps.accounts = Arc::new(On(account));
+}
+
+/// A run given a tool server or a key finds nothing in the uv and pnpm cache that a run without it
+/// left, under both choices; runs given the same share, and one given none finds its own again.
+#[test]
+fn a_tool_cache_is_shared_only_by_runs_given_the_same_servers_and_keys() {
+    let notes = |keys: &[&str]| vec![server("notes", program("/bin/echo", "a-word"), keys)];
+    for scope in [ToolCacheScope::Shared, ToolCacheScope::PerAgent] {
+        let (case, saved, servers) = serving(HomeCaches::default(), vec![]);
+        saved.lock().expect("saved").tool_cache = scope;
+        case.fake("claude", &format!("{STORE}{STAYS}"));
+        let agent = started(&case);
+        for (what, given, found) in [
+            ("none, again", vec![], BOTH),
+            ("a server", notes(&[]), NEITHER),
+            ("a key", notes(&["NOTES_KEY"]), NEITHER),
+            ("the key, again", notes(&["NOTES_KEY"]), BOTH),
+            ("another key", notes(&["OTHER_KEY"]), NEITHER),
+            ("the server, again", notes(&[]), BOTH),
+            ("none, at the end", vec![], BOTH),
+        ] {
+            *servers.lock().expect("servers") = given;
+            assert_eq!(again(&case, &agent), found, "{scope:?}: {what}");
+        }
+        *servers.lock().expect("servers") = notes(&["NOTES_KEY"]);
+        let other = case.start().expect("started");
+        let shared = match scope {
+            ToolCacheScope::Shared => BOTH,
+            ToolCacheScope::PerAgent => NEITHER,
+        };
+        assert_eq!(said(&case, &other), shared, "{scope:?}: another agent");
+    }
+}
+
+/// A server left out because agents cannot read its program's folder counts as not given, so the
+/// run that does get it finds nothing of the run that did not.
+#[test]
+fn a_server_that_was_left_out_does_not_count_as_given() {
+    let (case, _, servers) = serving(HomeCaches::default(), vec![]);
+    let beside = case.project.with_file_name("beside");
+    let linked = case.project.with_file_name("linked");
+    fs::create_dir(&beside).expect("a folder");
+    fs::copy("/bin/echo", beside.join("notes")).expect("a program");
+    symlink(&beside, &linked).expect("a link");
+    let notes = linked.join("notes").display().to_string();
+    *servers.lock().expect("servers") =
+        vec![server("notes", program(&notes, "a-word"), &["NOTES_KEY"])];
+    let given = "for word in \"$@\"; do case $word in */crazyagent-mcp.json) /bin/cat \"$word\";; esac; done\n";
+    let harness = STORE.replacen("read -r task\n", &format!("read -r task\n{given}"), 1);
+    case.fake("claude", &format!("{harness}{STAYS}"));
+    let agent = started(&case);
+    assert_eq!(again(&case, &agent), BOTH);
+    fs::remove_file(&linked).expect("the link removed");
+    fs::rename(&beside, &linked).expect("a folder in its place");
+    assert_eq!(again(&case, &agent), NEITHER);
+    case.printed(&agent, "NOTES_KEY");
+}
+
+/// Agents share a cache only on the same account, given a tool server or none.
+#[test]
+fn a_shared_tool_cache_is_one_per_account() {
+    let notes = server("notes", program("/bin/echo", "a-word"), &["NOTES_KEY"]);
+    for given in [vec![], vec![notes]] {
+        let (mut case, _, _) = serving(HomeCaches::default(), given.clone());
+        case.fake("claude", &format!("{STORE}{STAYS}"));
+        started(&case);
+        for (account, found) in [(8, NEITHER), (7, BOTH), (8, BOTH)] {
+            on(&mut case, account);
+            let other = case.start().expect("started");
+            assert_eq!(said(&case, &other), found, "{account}, {given:?}");
+        }
+    }
+}
+
+/// A run finds nothing of a run that had less, or more, and finds its own again once the choices
+/// are what they were.
+#[test]
+fn a_tool_cache_is_found_again_only_with_the_same_choices() {
+    for scope in [ToolCacheScope::Shared, ToolCacheScope::PerAgent] {
+        let (case, saved) = choosing(AgentAccess::Sandboxed, HomeCaches::default());
+        let choose = |network| {
+            let mut saved = saved.lock().expect("saved");
+            saved.tool_cache = scope;
+            saved.network = network;
+        };
+        choose(AgentNetwork::None);
+        case.fake("claude", &format!("{STORE}{STAYS}"));
+        let agent = started(&case);
+        for (network, found) in [
+            (AgentNetwork::Open, NEITHER),
+            (AgentNetwork::None, BOTH),
+            (AgentNetwork::Open, BOTH),
+        ] {
+            choose(network);
+            assert_eq!(again(&case, &agent), found, "{scope:?}: {network:?}");
+        }
+    }
+}
+
+/// Each account an agent runs on has a tool cache of its own, found again on its next run there.
+#[test]
+fn an_agents_tool_cache_is_not_the_one_it_had_on_another_account() {
+    for scope in [ToolCacheScope::Shared, ToolCacheScope::PerAgent] {
+        let (mut case, saved) = choosing(AgentAccess::Sandboxed, HomeCaches::default());
+        saved.lock().expect("saved").tool_cache = scope;
+        case.fake("claude", &format!("{STORE}{STAYS}"));
+        let agent = started(&case);
+        on(&mut case, 8);
+        assert_eq!(again(&case, &agent), NEITHER, "{scope:?}");
+        on(&mut case, 7);
+        assert_eq!(again(&case, &agent), BOTH, "{scope:?}: back");
+    }
+}
+
+/// Under the default a run on another account finds nothing, and each account's caches wait for its
+/// next run; Keep carries them from account to account.
+#[test]
+fn home_caches_wait_for_the_account_that_filled_them_unless_all_are_kept() {
+    let (mut case, saved) = choosing(AgentAccess::Sandboxed, HomeCaches::default());
+    let agent = started(&case);
+    on(&mut case, 8);
+    assert_eq!(again(&case, &agent), NEITHER);
+    for account in [7, 8] {
+        on(&mut case, account);
+        assert_eq!(again(&case, &agent), BOTH, "{account}");
+    }
+    stop(&case, &agent);
+    assert_eq!(shelves(&case).len(), 2);
+    saved.lock().expect("saved").home_caches = HomeCaches::ClearEveryLaunch;
+    assert_eq!(again(&case, &agent), NEITHER);
+    assert!(shelves(&case).is_empty(), "every account's are cleared");
+
+    let (mut case, saved) = choosing(AgentAccess::Sandboxed, HomeCaches::Keep);
+    let agent = started(&case);
+    for account in [8, 7] {
+        on(&mut case, account);
+        assert_eq!(again(&case, &agent), BOTH, "{account} under Keep");
+    }
+    saved.lock().expect("saved").home_caches = HomeCaches::ClearWhenRaised;
+    assert_eq!(again(&case, &agent), NEITHER, "filled on both accounts");
+}
+
+#[test]
+fn a_discarded_agent_takes_the_caches_of_every_account_with_it() {
+    let (mut case, _) = choosing(AgentAccess::Sandboxed, HomeCaches::default());
+    let agent = started(&case);
+    on(&mut case, 8);
+    assert_eq!(again(&case, &agent), NEITHER);
+    stop(&case, &agent);
+    assert_eq!(shelves(&case).len(), 2);
+    let tree = shown(&case, &agent);
+    case.caps
+        .discard(PLUGIN, agent.id.clone(), tree)
+        .expect("discarded");
+    assert!(shelves(&case).is_empty());
 }

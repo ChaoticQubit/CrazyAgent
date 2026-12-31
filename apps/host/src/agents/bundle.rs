@@ -609,10 +609,7 @@ pub(super) fn opens(installed: &InstalledSandbox, project: [&Path; 2], folder: &
     if installed.is_unconfined() || !cfg!(target_os = "macos") {
         return true;
     }
-    let Ok(real) = kernel_sandbox::paths::canonical(folder) else {
-        return false;
-    };
-    project.iter().any(|root| real.starts_with(root)) || installed.sandbox().reads(&real)
+    crate::project_policy::caches::opens(installed.sandbox(), project, folder)
 }
 
 /// Whether a sandboxed run reaches a server's address under a network choice.
