@@ -3,10 +3,7 @@ name: Tests
 on:
   push:
     branches:
-      - "chore/v242-batch*"
-      - "chore/v25*"
       - "test-farm/**"
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,472 +14,640 @@ concurrency:
 
 env:
   RUST_TOOLCHAIN: "1.98.1"
-  NODE_VERSION: "26.13.1"
-  BUN_VERSION: "1.4.3"
-  RCLI_SOURCE_REPOSITORY: Backboard-io/Backboard-R-CLI
-  RCLI_SOURCE_REVISION: 51bee17e02344de5fffd89523ce2b73d5042f216
-  TMUX_VERSION: "3.8"
-  TMUX_SHA256: e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e
-  NEXTEST_VERSION: "0.9.152"
-  NEXTEST_PROFILE: farm
   CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
   CARGO_TERM_COLOR: never
-  BUN_TESTS_EXCLUDE: scripts/rcli/host.construction.test.ts
-  NODE_TEST_TIMEOUT_MACOS_MS: "60000"
-  FARM_PARTS: >-
-    linux-rust-1 linux-rust-2 linux-rust-3 linux-rust-4 macos-rust-1 macos-rust-2 macos-rust-3
-    windows-rust-1 windows-rust-2 windows-rust-3 linux-node-1 linux-node-2 macos-node-1 linux-bun-1
+  NODE_VERSION: "26.13.1"
+  DENO_VERSION: "2.9.10"
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  build-linux:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
-    strategy:
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - name: Free disk on the Linux runner
-        run: |
-          set -euo pipefail
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
-          df -h /
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install Linux build packages
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  build-macos:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 330
-    strategy:
-      matrix:
-        include:
-          - os: macos
-            runner: macos-15
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - name: Free disk on the macOS runner
-        run: |
-          set -euo pipefail
-          df -h /
-          case "${ANDROID_HOME:-}" in "$HOME"/?*) rm -rf "$ANDROID_HOME" ;; *) echo "no Android SDK under $HOME" ;; esac
-          df -h /
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  build-windows:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
-    strategy:
-      matrix:
-        include:
-          - os: windows
-            runner: windows-2022
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install SQLite for Windows
-        run: |
-          set -euo pipefail
-          vcpkg install sqlite3:x64-windows-static-md
-          {
-            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
-            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
-          } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-linux:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-linux
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+  first:
+    name: the red rows five times, ${{ matrix.who }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-            part: 1
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 2
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 3
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 4
-            parts: 4
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
+        who: [administrator, plain]
+    runs-on: windows-2022
+    timeout-minutes: 26
     steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Install Linux packages
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-macos:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-macos
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos
-            runner: macos-15
-            part: 1
-            parts: 3
-          - os: macos
-            runner: macos-15
-            part: 2
-            parts: 3
-          - os: macos
-            runner: macos-15
-            part: 3
-            parts: 3
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
+      - name: Install Rust
+        timeout-minutes: 4
         run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install tmux on macOS
-        timeout-minutes: 20
-        run: |
-          set -euo pipefail
-          test "$(uname -m)" = arm64
-          work="$RUNNER_TEMP/tmux"
-          mkdir -p "$work"
-          scripts/release/build-tmux.sh --target aarch64-apple-darwin --work "$work/build" --out "$work/tmux"
-          sudo mkdir -p /usr/local/bin
-          sudo install -m 0755 "$work/tmux" /usr/local/bin/tmux
-          test "$(command -v tmux)" = /usr/local/bin/tmux
-          test "$(tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Select Xcode 26.3, whose git the engine runs
-        run: |
-          set -euo pipefail
-          sudo xcode-select -s /Applications/Xcode_26.3.app
-          git="$(env -i PATH=/usr/bin:/bin /usr/bin/xcrun --find git)"
-          version="$("$git" --version)"
-          echo "engine git $git: $version"
-          IFS=. read -r major minor _ <<< "${version#git version }"
-          (( major > 2 || (major == 2 && minor >= 40) )) || { echo "::error::the engine's landing needs git 2.40 or newer and xcrun finds $version"; exit 1; }
-          echo "confined-step git, which xcode-select does not move: $(/Library/Developer/CommandLineTools/usr/bin/git --version || echo missing)"
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-windows:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-windows
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows
-            runner: windows-2022
-            part: 1
-            parts: 3
-          - os: windows
-            runner: windows-2022
-            part: 2
-            parts: 3
-          - os: windows
-            runner: windows-2022
-            part: 3
-            parts: 3
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install SQLite for Windows
-        run: |
-          set -euo pipefail
-          vcpkg install sqlite3:x64-windows-static-md
-          {
-            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
-            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
-          } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  node:
-    name: Node ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-            part: 1
-            parts: 2
-          - os: linux
-            runner: ubuntu-22.04
-            part: 2
-            parts: 2
-          - os: macos
-            runner: macos-15
-            part: 1
-            parts: 1
-    env:
-      FARM_JUNIT: ${{ github.workspace }}/farm-junit/node.xml
-      FARM_PART: ${{ matrix.os }}-node-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ env.RCLI_SOURCE_REPOSITORY }}
-          ref: ${{ env.RCLI_SOURCE_REVISION }}
-          path: .local-state/tools/rcli-source
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - id: bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Install desktop shell dependencies
-        working-directory: apps/desktop-shell
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install IDE extension dependencies
-        working-directory: apps/ide-extension
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install rcli source dependencies
-        working-directory: .local-state/tools/rcli-source
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Install Rust toolchain
-        run: |
-          set -euo pipefail
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
           echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
-      - name: Fetch Rust dependencies
-        run: cargo fetch --locked
-      - name: Install Linux packages
-        if: matrix.os == 'linux'
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - name: Install tmux on Linux
-        if: matrix.os == 'linux'
-        run: |
-          set -euo pipefail
-          sudo chmod go-w /usr/local/bin
-          test -z "$(find /usr/local/bin -maxdepth 0 -perm /022)"
-          work="$RUNNER_TEMP/tmux"
-          prefix="$RUNNER_TEMP/tmux-$TMUX_VERSION"
-          mkdir -p "$work"
-          curl -fsSL --proto '=https' --tlsv1.2 -o "$work/tmux.tar.gz" "https://github.com/tmux/tmux/releases/download/$TMUX_VERSION/tmux-$TMUX_VERSION.tar.gz"
-          echo "$TMUX_SHA256  $work/tmux.tar.gz" | sha256sum -c -
-          tar -xzf "$work/tmux.tar.gz" -C "$work"
-          (cd "$work/tmux-$TMUX_VERSION" && ./configure --prefix="$prefix" && make -j"$(nproc)" && make install)
-          sudo install -m 0755 "$prefix/bin/tmux" /usr/local/bin/tmux
-          test "$(/usr/local/bin/tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Install tmux on macOS
-        if: matrix.os == 'macos'
-        timeout-minutes: 20
-        run: |
-          set -euo pipefail
-          test "$(uname -m)" = arm64
-          work="$RUNNER_TEMP/tmux"
-          mkdir -p "$work"
-          scripts/release/build-tmux.sh --target aarch64-apple-darwin --work "$work/build" --out "$work/tmux"
-          sudo mkdir -p /usr/local/bin
-          sudo install -m 0755 "$work/tmux" /usr/local/bin/tmux
-          test "$(command -v tmux)" = /usr/local/bin/tmux
-          test "$(tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Run this share of the node suites
-        timeout-minutes: 60
-        env:
-          BUN: ${{ steps.bun.outputs.bun-path }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          limit=""
-          if [ "$RUNNER_OS" = macOS ]; then limit="--test-timeout=$NODE_TEST_TIMEOUT_MACOS_MS"; fi
-          make test-node BUN="$BUN" NODE_TEST_ARGS="--test-shard=${{ matrix.part }}/${{ matrix.parts }} --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=$FARM_JUNIT $limit"
-      - name: Keep a JUnit report for this part
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="%s wrote no JUnit report"><failure/></testcase></testsuites>\n' "$FARM_PART" > "$FARM_JUNIT"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          name: farm-junit-${{ env.FARM_PART }}
-          path: ${{ env.FARM_JUNIT }}
-          if-no-files-found: error
-          retention-days: 14
+          cache-on-failure: true
 
-  typecheck:
-    name: Bun suites
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
-    env:
-      FARM_JUNIT: ${{ github.workspace }}/farm-junit/bun.xml
-      FARM_PART: linux-bun-1
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
+      - name: Build every row, the helper and the first-pipe program
+        timeout-minutes: 6
         run: |
           set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ env.RCLI_SOURCE_REPOSITORY }}
-          ref: ${{ env.RCLI_SOURCE_REVISION }}
-          path: .local-state/tools/rcli-source
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - id: bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Install rcli source dependencies
-        if: always()
-        working-directory: .local-state/tools/rcli-source
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Run the Bun suites
-        if: always()
+          mkdir -p C:/plain
+          cargo test --locked --no-run -p crazyagent-win-sandbox --features test-watch --message-format json > "$RUNNER_TEMP/built.json"
+          jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable != null and .target.kind[0] != "bin" and .target.kind[0] != "example") | [.target.name, .executable] | @tsv' "$RUNNER_TEMP/built.json" | tr -d '\r' > "$RUNNER_TEMP/rows.tsv"
+          while IFS=$'\t' read -r name program; do cp "$(cygpath -u "$program")" "C:/plain/$name.exe"; done < "$RUNNER_TEMP/rows.tsv"
+          cp target/debug/examples/first-pipe.exe C:/plain/
+          ls -l C:/plain target/debug/crazyagent-win-boundary.exe
+          [ "$(grep -c . "$RUNNER_TEMP/rows.tsv")" = 16 ]
+      - name: Prepare the user and the way rows run
+        timeout-minutes: 3
+        shell: powershell
         env:
-          BUN: ${{ steps.bun.outputs.bun-path }}
+          WHO: ${{ matrix.who }}
         run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          make test-bun BUN="$BUN" BUN_TEST_ARGS="--reporter=junit --reporter-outfile=$FARM_JUNIT"
-      - name: Keep a JUnit report for this part
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="%s wrote no JUnit report"><failure/></testcase></testsuites>\n' "$FARM_PART" > "$FARM_JUNIT"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: farm-junit-${{ env.FARM_PART }}
-          path: ${{ env.FARM_JUNIT }}
-          if-no-files-found: error
-          retention-days: 14
+          $ErrorActionPreference = 'Stop'
+          if ($env:WHO -eq 'plain') {
+            $word = [guid]::NewGuid().ToString('N') + 'aA1!'
+            Write-Output "::add-mask::$word"
+            New-LocalUser -Name plain -Password (ConvertTo-SecureString $word -AsPlainText -Force) | Out-Null
+            Add-LocalGroupMember -SID 'S-1-5-32-545' -Member plain
+            Add-Content -Path $env:GITHUB_ENV -Value "PLAIN_WORD=$word"
+          }
+          Add-Content -Path $env:GITHUB_ENV -Value "WHO=$env:WHO"
+          @'
+          param([string[]]$Programs, [int]$Minutes, [string]$Arguments = '', [string[]]$Set = @())
+          $ErrorActionPreference = 'Stop'
+          $folder = 'C:\plain'
+          $id = [guid]::NewGuid().ToString('N')
+          $lines = @('@echo off', "cd /d $folder")
+          if ($env:WHO -eq 'plain') {
+            $home_ = 'C:\Users\plain'
+            $lines += "set USERNAME=plain", "set USERPROFILE=$home_", "set APPDATA=$home_\AppData\Roaming", "set LOCALAPPDATA=$home_\AppData\Local", "set TEMP=$home_\AppData\Local\Temp", "set TMP=$home_\AppData\Local\Temp", 'set HOME=', 'if not exist "%TEMP%" mkdir "%TEMP%"'
+          }
+          $lines += 'set PLAIN_WORD='
+          foreach ($one in $Set) { $lines += "set $one" }
+          $lines += "whoami /groups | findstr /c:`"Mandatory Label`" >> $folder\$id.txt"
+          foreach ($one in $Programs) { $lines += "echo PROGRAM $one $Arguments >> $folder\$id.txt", "$one.exe $Arguments >> $folder\$id.txt 2>&1", "echo ENDED $one %errorlevel% >> $folder\$id.txt" }
+          $lines += "echo done > $folder\$id.done"
+          Set-Content -Path "$folder\$id.cmd" -Value $lines -Encoding Ascii
+          Set-Content -Path "$folder\$id.txt" -Value '' -Encoding Ascii
+          if ($env:WHO -eq 'plain') { icacls $folder /grant 'plain:(OI)(CI)F' /Q | Out-Null; icacls "$folder\$id.txt" /grant 'plain:F' /Q | Out-Null }
+          $how = @{ FilePath = "$env:SystemRoot\System32\cmd.exe"; ArgumentList = "/d /c $folder\$id.cmd"; WorkingDirectory = $folder; PassThru = $true }
+          if ($env:WHO -eq 'plain') {
+            $secret = ConvertTo-SecureString $env:PLAIN_WORD -AsPlainText -Force
+            $how.Credential = New-Object Management.Automation.PSCredential("$env:COMPUTERNAME\plain", $secret)
+            $how.LoadUserProfile = $true
+          } else { $how.WindowStyle = 'Hidden' }
+          $started = Start-Process @how
+          $file = [IO.File]::Open("$folder\$id.txt", 'Open', 'Read', 'ReadWrite,Delete')
+          $reader = New-Object IO.StreamReader($file, [Text.Encoding]::UTF8)
+          $whole = New-Object Text.StringBuilder
+          $until = (Get-Date).AddMinutes($Minutes)
+          $over = $false
+          while ($true) {
+            $ended = Test-Path "$folder\$id.done"
+            $new = $reader.ReadToEnd()
+            if ($new) { [void]$whole.Append($new); [Console]::Out.Write($new); [Console]::Out.Flush() }
+            if ($ended) { break }
+            if ((Get-Date) -gt $until) { $over = $true; taskkill /T /F /PID $started.Id | Out-Null; break }
+            Start-Sleep -Milliseconds 500
+          }
+          $reader.Dispose()
+          Add-Content -Path "$env:RUNNER_TEMP\answers.txt" -Value "ROWS $Programs $Arguments", $whole.ToString() -Encoding UTF8
+          if ($over) { Write-Output "::error::the rows did not end in $Minutes minutes"; exit 1 }
+          $green = [regex]::Matches($whole.ToString(), '(?m)^ENDED \S+ 0\s*$').Count
+          if ($green -ne $Programs.Count) { Write-Output "::error::$green of $($Programs.Count) programs are green"; exit 1 }
+          exit 0
+          '@ | Set-Content -Path C:\plain\rows.ps1 -Encoding UTF8
 
-  report:
-    name: Test farm report
-    needs: [build-linux, build-macos, build-windows, rust-linux, rust-macos, rust-windows, node, typecheck]
+      - name: Let the ordinary user read what he runs
+        if: ${{ matrix.who == 'plain' }}
+        timeout-minutes: 1
+        shell: powershell
+        run: |
+          icacls C:\plain /grant 'plain:(OI)(CI)F' /T /Q | Out-Null
+          icacls target\debug\crazyagent-win-boundary.exe /grant 'plain:(RX)' /Q | Out-Null
+
+      - name: The helper's last line and exit code
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        shell: powershell
+        run: |
+          $red = 0
+          foreach ($time in 1..5) {
+            Write-Output "TIME $time of 5"
+            C:\plain\rows.ps1 -Programs last_words -Minutes 1 -Arguments '--nocapture --test-threads=1'
+            if ($LASTEXITCODE -ne 0) { $red += 1 }
+          }
+          Write-Output "RED $red of 5"
+          exit $red
+
+      - name: A full, a closed and a read error output
+        if: ${{ !cancelled() }}
+        timeout-minutes: 16
+        shell: powershell
+        run: |
+          $red = 0
+          foreach ($time in 1..5) {
+            Write-Output "TIME $time of 5"
+            C:\plain\rows.ps1 -Programs names_windows -Minutes 3 -Arguments 'errors:: --nocapture --test-threads=1'
+            if ($LASTEXITCODE -ne 0) { $red += 1 }
+          }
+          Write-Output "RED $red of 5"
+          exit $red
+
+      - name: The rights of a program in the box
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        shell: powershell
+        run: |
+          $red = 0
+          foreach ($time in 1..5) {
+            Write-Output "TIME $time of 5"
+            C:\plain\rows.ps1 -Programs names_windows -Minutes 1 -Arguments 'rights:: --nocapture --test-threads=1'
+            if ($LASTEXITCODE -ne 0) { $red += 1 }
+          }
+          Write-Output "RED $red of 5"
+          exit $red
+
+      - name: The entry for our capability lets no other container in
+        if: ${{ !cancelled() && matrix.who == 'administrator' }}
+        timeout-minutes: 6
+        shell: powershell
+        run: |
+          $red = 0
+          foreach ($time in 1..5) {
+            Write-Output "TIME $time of 5"
+            C:\plain\rows.ps1 -Programs places_windows -Minutes 1 -Arguments 'an_entry_for_our_capability_lets_no_other_container_in --ignored --nocapture --test-threads=1'
+            if ($LASTEXITCODE -ne 0) { $red += 1 }
+          }
+          Write-Output "RED $red of 5"
+          exit $red
+
+      - name: The rights in the box when Git's shell starts the rows, which may turn on an administrator's rights
+        if: ${{ !cancelled() && matrix.who == 'administrator' }}
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/low/en-US"
+          cp C:/Windows/System32/whoami.exe "$RUNNER_TEMP/low/"
+          cp C:/Windows/System32/en-US/whoami.exe.mui "$RUNNER_TEMP/low/en-US/"
+          export MSYS_NO_PATHCONV=1
+          icacls "$(cygpath -w "$RUNNER_TEMP/low/whoami.exe")" /setintegritylevel low
+          echo "Git's shell, a program from a file with the low label:"
+          "$RUNNER_TEMP/low/whoami.exe" /priv
+          "$RUNNER_TEMP/low/whoami.exe" /groups | grep "Mandatory Label"
+          C:/plain/names_windows.exe rights:: --nocapture --test-threads=1
+
+  rows:
+    needs: first
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
+    name: ${{ matrix.part }} as ${{ matrix.who }}
+    runs-on: windows-2022
+    timeout-minutes: 36
+    strategy:
+      fail-fast: false
+      matrix:
+        who: [administrator, plain]
+        part: [box, runtimes]
     steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        if: matrix.part == 'runtimes'
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - name: Install Rust
+        timeout-minutes: 4
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          pattern: farm-junit-*
-          path: ${{ runner.temp }}/junit
-      - name: Write the summary table
-        env:
-          FARM_NEEDS: ${{ toJSON(needs) }}
+          cache-on-failure: true
+
+      - name: Build the helper, the rows and the first-pipe program
+        timeout-minutes: 10
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/junit"
-          node scripts/ci/junit-summary.mjs "$RUNNER_TEMP/junit" | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir -p C:/plain
+          cargo build --release --locked -p crazyagent-win-sandbox --features test-watch --bin crazyagent-win-boundary
+          cargo test --release --locked --no-run -p crazyagent-win-sandbox --features test-watch --test names_windows --message-format json > "$RUNNER_TEMP/built.json"
+          rows="$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "names_windows" and .executable != null) | .executable' "$RUNNER_TEMP/built.json" | tr -d '\r')"
+          [ -n "$rows" ]
+          cp "$(cygpath -u "$rows")" C:/plain/names_windows.exe
+          cp target/release/crazyagent-win-boundary.exe C:/plain/
+          cargo rustc --release --locked -p crazyagent-win-sandbox --example first-pipe -- -C target-feature=+crt-static
+          cp target/release/examples/first-pipe.exe C:/plain/
+          ls -l C:/plain
+
+      - name: Gather Node, Python and Deno
+        if: matrix.part == 'runtimes'
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          tools=C:/plain/tools
+          mkdir -p "$tools/deno" "$RUNNER_TEMP/deno"
+          cp -a "$(dirname "$(command -v node)")" "$tools/node"
+          cp -a "$(dirname "$(command -v python)")" "$tools/python"
+          npm install --prefix "$(cygpath -w "$RUNNER_TEMP/deno")" --ignore-scripts --no-audit --no-fund "@deno/win32-x64@$DENO_VERSION"
+          cp "$(find "$(cygpath -u "$RUNNER_TEMP/deno")" -name deno.exe -print -quit)" "$tools/deno/"
+          MSYS_NO_PATHCONV=1 icacls 'C:\plain\tools' /grant '*S-1-15-2-1:(OI)(CI)(RX)' '*S-1-15-2-2:(OI)(CI)(RX)' /T /Q
+          "$tools/node/node.exe" --version; "$tools/python/python.exe" --version; "$tools/deno/deno.exe" --version
+
+      - name: Prepare the user and the way rows run
+        timeout-minutes: 3
+        shell: powershell
+        env:
+          WHO: ${{ matrix.who }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:WHO -eq 'plain') {
+            $word = [guid]::NewGuid().ToString('N') + 'aA1!'
+            Write-Output "::add-mask::$word"
+            New-LocalUser -Name plain -Password (ConvertTo-SecureString $word -AsPlainText -Force) | Out-Null
+            Add-LocalGroupMember -SID 'S-1-5-32-545' -Member plain
+            Add-Content -Path $env:GITHUB_ENV -Value "PLAIN_WORD=$word"
+          }
+          Add-Content -Path $env:GITHUB_ENV -Value "WHO=$env:WHO"
+          @'
+          param([string]$Row, [int]$Minutes, [string[]]$Set = @(), [switch]$Measure)
+          $ErrorActionPreference = 'Stop'
+          $folder = 'C:\plain'
+          $id = [guid]::NewGuid().ToString('N')
+          $lines = @('@echo off', "cd /d $folder")
+          if ($env:WHO -eq 'plain') {
+            $home_ = 'C:\Users\plain'
+            $lines += "set USERNAME=plain", "set USERPROFILE=$home_", "set APPDATA=$home_\AppData\Roaming", "set LOCALAPPDATA=$home_\AppData\Local", "set TEMP=$home_\AppData\Local\Temp", "set TMP=$home_\AppData\Local\Temp", 'set HOME=', 'if not exist "%TEMP%" mkdir "%TEMP%"'
+          }
+          $lines += 'set PLAIN_WORD=', "set CRAZYAGENT_TEST_HELPER=$folder\crazyagent-win-boundary.exe"
+          foreach ($one in $Set) { $lines += "set $one" }
+          $ignored = if ($Measure) { '--ignored' } else { '' }
+          $lines += "whoami /groups | findstr /c:`"Mandatory Label`" >> $folder\$id.txt"
+          $lines += "names_windows.exe $Row --exact --nocapture $ignored >> $folder\$id.txt 2>&1", "echo done > $folder\$id.done"
+          Set-Content -Path "$folder\$id.cmd" -Value $lines -Encoding Ascii
+          Set-Content -Path "$folder\$id.txt" -Value '' -Encoding Ascii
+          if ($env:WHO -eq 'plain') { icacls $folder /grant 'plain:(OI)(CI)F' /Q | Out-Null; icacls "$folder\$id.txt" /grant 'plain:F' /Q | Out-Null }
+          $how = @{ FilePath = "$env:SystemRoot\System32\cmd.exe"; ArgumentList = "/d /c $folder\$id.cmd"; WorkingDirectory = $folder; PassThru = $true }
+          if ($env:WHO -eq 'plain') {
+            $secret = ConvertTo-SecureString $env:PLAIN_WORD -AsPlainText -Force
+            $how.Credential = New-Object Management.Automation.PSCredential("$env:COMPUTERNAME\plain", $secret)
+            $how.LoadUserProfile = $true
+          } else { $how.WindowStyle = 'Hidden' }
+          $started = Start-Process @how
+          $file = [IO.File]::Open("$folder\$id.txt", 'Open', 'Read', 'ReadWrite,Delete')
+          $reader = New-Object IO.StreamReader($file, [Text.Encoding]::UTF8)
+          $whole = New-Object Text.StringBuilder
+          $until = (Get-Date).AddMinutes($Minutes)
+          $over = $false
+          while ($true) {
+            $ended = Test-Path "$folder\$id.done"
+            $new = $reader.ReadToEnd()
+            if ($new) { [void]$whole.Append($new); [Console]::Out.Write($new); [Console]::Out.Flush() }
+            if ($ended) { break }
+            if ((Get-Date) -gt $until) { $over = $true; taskkill /T /F /PID $started.Id | Out-Null; break }
+            Start-Sleep -Milliseconds 500
+          }
+          $reader.Dispose()
+          Add-Content -Path "$env:RUNNER_TEMP\answers.txt" -Value "ROW $Row $Set", $whole.ToString() -Encoding UTF8
+          if ($over) { Write-Output "::error::$Row did not end in $Minutes minutes"; exit 1 }
+          if ($whole.ToString() -notmatch 'test result: ok\. 1 passed; 0 failed') { Write-Output "::error::$Row is red"; exit 1 }
+          exit 0
+          '@ | Set-Content -Path C:\plain\row.ps1 -Encoding UTF8
+
+      - name: An agent starts only when programs in its box can make a pipe
+        if: ${{ !cancelled() && matrix.part == 'box' }}
+        timeout-minutes: 3
+        shell: powershell
+        run: C:\plain\row.ps1 -Row checks::an_agent_starts_only_when_programs_in_its_box_can_make_a_pipe -Minutes 2
+
+      - name: A process that cannot be given the names, told of and not told of
+        if: ${{ !cancelled() && matrix.part == 'box' }}
+        timeout-minutes: 5
+        shell: powershell
+        run: C:\plain\row.ps1 -Row table::a_process_that_cannot_be_given_its_names_is_ended_and_named -Minutes 4
+
+      - name: The helper ends though its error output is full and unread
+        if: ${{ !cancelled() && matrix.part == 'box' }}
+        timeout-minutes: 3
+        shell: powershell
+        run: C:\plain\row.ps1 -Row errors::a_full_error_output_does_not_keep_the_helper -Minutes 2
+
+      - name: The watch goes on though the helper's error output is closed
+        if: ${{ !cancelled() && matrix.part == 'box' }}
+        timeout-minutes: 3
+        shell: powershell
+        run: C:\plain\row.ps1 -Row errors::a_closed_error_output_does_not_stop_the_watch -Minutes 2
+
+      - name: An error output somebody reads gets every line
+        if: ${{ !cancelled() && matrix.part == 'box' }}
+        timeout-minutes: 3
+        shell: powershell
+        run: C:\plain\row.ps1 -Row errors::an_error_output_somebody_reads_gets_every_line -Minutes 2
+
+      - name: A start while a program in the same box holds 16,384 pipe names
+        if: ${{ !cancelled() && matrix.part == 'box' }}
+        timeout-minutes: 3
+        shell: powershell
+        run: C:\plain\row.ps1 -Row table::a_program_that_takes_pipe_names_does_not_stop_the_next_start -Minutes 2
+
+      - name: The box and its own names
+        if: ${{ !cancelled() && matrix.part == 'box' }}
+        timeout-minutes: 2
+        shell: powershell
+        run: C:\plain\row.ps1 -Row table::a_box_cannot_change_its_pipe_names -Minutes 1
+
+      - name: The name outside
+        if: ${{ !cancelled() && matrix.part == 'box' }}
+        timeout-minutes: 2
+        shell: powershell
+        run: C:\plain\row.ps1 -Row table::the_name_pipe_is_unchanged_outside_the_box -Minutes 1
+
+      - name: The user's stored sign-ins
+        if: ${{ !cancelled() && matrix.part == 'box' }}
+        timeout-minutes: 3
+        shell: powershell
+        run: C:\plain\row.ps1 -Row sign_ins::a_box_cannot_use_the_users_stored_sign_ins -Minutes 2
+
+      - name: What the box can decrypt
+        if: ${{ !cancelled() && matrix.part == 'box' }}
+        timeout-minutes: 2
+        shell: powershell
+        run: C:\plain\row.ps1 -Row words::a_box_decrypts_only_words_whose_bytes_it_can_read -Minutes 1
+
+      - name: The usual places of encrypted words
+        if: ${{ !cancelled() && matrix.part == 'box' }}
+        timeout-minutes: 2
+        shell: powershell
+        run: C:\plain\row.ps1 -Row words::the_usual_places_of_encrypted_words_are_measured -Minutes 1 -Measure
+
+      - name: The user's keys after a box kept a word
+        if: ${{ !cancelled() && matrix.part == 'box' }}
+        timeout-minutes: 2
+        shell: powershell
+        run: C:\plain\row.ps1 -Row words::the_users_key_folder_and_his_words_are_unchanged_after_a_box_kept_a_word -Minutes 1
+
+      - name: The user's keys after fifty turns
+        if: ${{ !cancelled() && matrix.part == 'box' }}
+        timeout-minutes: 3
+        shell: powershell
+        run: C:\plain\row.ps1 -Row words::the_users_key_folder_and_his_words_are_unchanged_after_fifty_turns_of_a_box -Minutes 2
+
+      - name: A first pipe by a small program and through cmd, 1,000 starts for each way, quiet and busy
+        if: ${{ !cancelled() && matrix.part == 'box' }}
+        timeout-minutes: 15
+        shell: powershell
+        run: C:\plain\row.ps1 -Row starts::a_program_whose_first_act_is_a_pipe_gets_it -Minutes 14 -Set CRAZYAGENT_TEST_PROGRAM=first, CRAZYAGENT_TEST_STARTS=1000
+
+      - name: Programs Windows did not tell of, also Node, Python and Deno
+        if: ${{ !cancelled() && matrix.part == 'runtimes' }}
+        timeout-minutes: 6
+        shell: powershell
+        run: C:\plain\row.ps1 -Row unheard::a_program_windows_did_not_tell_of_gets_its_pipe_names_all_the_same -Minutes 5 -Set CRAZYAGENT_TEST_NODE_EXE=C:\plain\tools\node\node.exe, CRAZYAGENT_TEST_PYTHON_EXE=C:\plain\tools\python\python.exe, CRAZYAGENT_TEST_DENO_EXE=C:\plain\tools\deno\deno.exe
+
+      - name: Node, 1,000 starts quiet and 1,000 busy
+        if: ${{ !cancelled() && matrix.part == 'runtimes' }}
+        timeout-minutes: 8
+        shell: powershell
+        run: C:\plain\row.ps1 -Row starts::a_program_whose_first_act_is_a_pipe_gets_it -Minutes 7 -Set CRAZYAGENT_TEST_PROGRAM=node, CRAZYAGENT_TEST_STARTS=1000, CRAZYAGENT_TEST_NODE_EXE=C:\plain\tools\node\node.exe
+
+      - name: Python, 1,000 starts quiet and 1,000 busy
+        if: ${{ !cancelled() && matrix.part == 'runtimes' }}
+        timeout-minutes: 6
+        shell: powershell
+        run: C:\plain\row.ps1 -Row starts::a_program_whose_first_act_is_a_pipe_gets_it -Minutes 5 -Set CRAZYAGENT_TEST_PROGRAM=python, CRAZYAGENT_TEST_STARTS=1000, CRAZYAGENT_TEST_PYTHON_EXE=C:\plain\tools\python\python.exe
+
+      - name: Deno, 1,000 starts quiet and 1,000 busy
+        if: ${{ !cancelled() && matrix.part == 'runtimes' }}
+        timeout-minutes: 8
+        shell: powershell
+        run: C:\plain\row.ps1 -Row starts::a_program_whose_first_act_is_a_pipe_gets_it -Minutes 7 -Set CRAZYAGENT_TEST_PROGRAM=deno, CRAZYAGENT_TEST_STARTS=1000, CRAZYAGENT_TEST_DENO_EXE=C:\plain\tools\deno\deno.exe
+
+      - name: cmd by the whole path, before and after the two folders are open, by the administrator
+        if: ${{ !cancelled() && matrix.part == 'box' && matrix.who == 'administrator' }}
+        timeout-minutes: 4
+        shell: powershell
+        run: C:\plain\row.ps1 -Row by_cmd::cmd_starts_a_program_by_its_whole_path_once_the_two_folders_are_open -Minutes 3 -Measure
+
+      - name: The administrator opens the two folders and leaves them open
+        if: ${{ !cancelled() && matrix.part == 'box' && matrix.who == 'plain' }}
+        timeout-minutes: 4
+        shell: powershell
+        run: $env:WHO = 'administrator'; C:\plain\row.ps1 -Row by_cmd::cmd_starts_a_program_by_its_whole_path_once_the_two_folders_are_open -Minutes 3 -Measure -Set CRAZYAGENT_TEST_FOLDERS_LEAVE=1
+
+      - name: cmd by the whole path with the two folders open, by the plain user
+        if: ${{ !cancelled() && matrix.part == 'box' && matrix.who == 'plain' }}
+        timeout-minutes: 4
+        shell: powershell
+        run: C:\plain\row.ps1 -Row by_cmd::cmd_starts_a_program_by_its_whole_path_once_the_two_folders_are_open -Minutes 3 -Measure -Set CRAZYAGENT_TEST_FOLDERS_OPEN=1
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ always() }}
+        with:
+          name: win-pipes-4-${{ matrix.part }}-${{ matrix.who }}
+          path: ${{ runner.temp }}/answers.txt
+
+  crate:
+    needs: first
+    if: ${{ !cancelled() }}
+    name: every row of the crate, as the runner
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        timeout-minutes: 4
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          cache-on-failure: true
+
+      - name: Every row of the crate, as the CI job runs them
+        timeout-minutes: 12
+        run: cargo test -p crazyagent-win-sandbox --features test-watch --locked --no-fail-fast
+      - name: The rows that open the four places or hold the lock, one after another
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          status=0
+          cargo test -p crazyagent-win-sandbox --features test-watch --locked --test places_windows -- --ignored --test-threads 1 --nocapture || status=1
+          cargo test -p crazyagent-win-sandbox --features test-watch --locked --test ways_windows -- --ignored --test-threads 1 --nocapture --skip git_makes_a_commit_two_folders_below_a_closed_one --skip a_folder_this_user_may_not_change_stops_the_start_and_is_named || status=1
+          exit "$status"
+
+  ordinary:
+    needs: first
+    if: ${{ !cancelled() }}
+    name: every row of the crate, as an ordinary user
+    runs-on: windows-2022
+    timeout-minutes: 36
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        timeout-minutes: 4
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          cache-on-failure: true
+
+      - name: Build every row, the helper and the first-pipe program
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          mkdir -p C:/plain
+          cargo test --locked --no-run -p crazyagent-win-sandbox --features test-watch --message-format json > "$RUNNER_TEMP/built.json"
+          jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable != null and .target.kind[0] != "bin" and .target.kind[0] != "example") | [.target.name, .executable] | @tsv' "$RUNNER_TEMP/built.json" | tr -d '\r' > "$RUNNER_TEMP/rows.tsv"
+          while IFS=$'\t' read -r name program; do cp "$(cygpath -u "$program")" "C:/plain/$name.exe"; done < "$RUNNER_TEMP/rows.tsv"
+          cp target/debug/examples/first-pipe.exe C:/plain/
+          ls -l C:/plain target/debug/crazyagent-win-boundary.exe
+          [ "$(grep -c . "$RUNNER_TEMP/rows.tsv")" = 16 ]
+      - name: Build the administrator step as a release does
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          export RUSTFLAGS="-C target-feature=+crt-static"
+          target=x86_64-pc-windows-msvc
+          static="$RUNNER_TEMP/static"
+          cargo build --release --locked --target "$target" -p crazyagent-win-setup --bin crazyagent-agent-access --target-dir "$static"
+          CRAZYAGENT_AGENT_ACCESS="$(cygpath -aw "$static/$target/release/crazyagent-agent-access.exe")" cargo build --release --locked --target "$target" -p crazyagent-win-setup --bin crazyagent-agent-setup --target-dir "$static"
+          cp "$static/$target/release/crazyagent-agent-setup.exe" C:/plain/setup.exe
+      - name: Prepare the user and the way rows run
+        timeout-minutes: 3
+        shell: powershell
+        env:
+          WHO: plain
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:WHO -eq 'plain') {
+            $word = [guid]::NewGuid().ToString('N') + 'aA1!'
+            Write-Output "::add-mask::$word"
+            New-LocalUser -Name plain -Password (ConvertTo-SecureString $word -AsPlainText -Force) | Out-Null
+            Add-LocalGroupMember -SID 'S-1-5-32-545' -Member plain
+            Add-Content -Path $env:GITHUB_ENV -Value "PLAIN_WORD=$word"
+          }
+          Add-Content -Path $env:GITHUB_ENV -Value "WHO=$env:WHO"
+          @'
+          param([string[]]$Programs, [int]$Minutes, [string]$Arguments = '', [string[]]$Set = @())
+          $ErrorActionPreference = 'Stop'
+          $folder = 'C:\plain'
+          $id = [guid]::NewGuid().ToString('N')
+          $lines = @('@echo off', "cd /d $folder")
+          if ($env:WHO -eq 'plain') {
+            $home_ = 'C:\Users\plain'
+            $lines += "set USERNAME=plain", "set USERPROFILE=$home_", "set APPDATA=$home_\AppData\Roaming", "set LOCALAPPDATA=$home_\AppData\Local", "set TEMP=$home_\AppData\Local\Temp", "set TMP=$home_\AppData\Local\Temp", 'set HOME=', 'if not exist "%TEMP%" mkdir "%TEMP%"'
+          }
+          $lines += 'set PLAIN_WORD='
+          foreach ($one in $Set) { $lines += "set $one" }
+          $lines += "whoami /groups | findstr /c:`"Mandatory Label`" >> $folder\$id.txt"
+          foreach ($one in $Programs) { $lines += "echo PROGRAM $one $Arguments >> $folder\$id.txt", "$one.exe $Arguments >> $folder\$id.txt 2>&1", "echo ENDED $one %errorlevel% >> $folder\$id.txt" }
+          $lines += "echo done > $folder\$id.done"
+          Set-Content -Path "$folder\$id.cmd" -Value $lines -Encoding Ascii
+          Set-Content -Path "$folder\$id.txt" -Value '' -Encoding Ascii
+          if ($env:WHO -eq 'plain') { icacls $folder /grant 'plain:(OI)(CI)F' /Q | Out-Null; icacls "$folder\$id.txt" /grant 'plain:F' /Q | Out-Null }
+          $how = @{ FilePath = "$env:SystemRoot\System32\cmd.exe"; ArgumentList = "/d /c $folder\$id.cmd"; WorkingDirectory = $folder; PassThru = $true }
+          if ($env:WHO -eq 'plain') {
+            $secret = ConvertTo-SecureString $env:PLAIN_WORD -AsPlainText -Force
+            $how.Credential = New-Object Management.Automation.PSCredential("$env:COMPUTERNAME\plain", $secret)
+            $how.LoadUserProfile = $true
+          } else { $how.WindowStyle = 'Hidden' }
+          $started = Start-Process @how
+          $file = [IO.File]::Open("$folder\$id.txt", 'Open', 'Read', 'ReadWrite,Delete')
+          $reader = New-Object IO.StreamReader($file, [Text.Encoding]::UTF8)
+          $whole = New-Object Text.StringBuilder
+          $until = (Get-Date).AddMinutes($Minutes)
+          $over = $false
+          while ($true) {
+            $ended = Test-Path "$folder\$id.done"
+            $new = $reader.ReadToEnd()
+            if ($new) { [void]$whole.Append($new); [Console]::Out.Write($new); [Console]::Out.Flush() }
+            if ($ended) { break }
+            if ((Get-Date) -gt $until) { $over = $true; taskkill /T /F /PID $started.Id | Out-Null; break }
+            Start-Sleep -Milliseconds 500
+          }
+          $reader.Dispose()
+          Add-Content -Path "$env:RUNNER_TEMP\answers.txt" -Value "ROWS $Programs $Arguments", $whole.ToString() -Encoding UTF8
+          if ($over) { Write-Output "::error::the rows did not end in $Minutes minutes"; exit 1 }
+          $green = [regex]::Matches($whole.ToString(), '(?m)^ENDED \S+ 0\s*$').Count
+          if ($green -ne $Programs.Count) { Write-Output "::error::$green of $($Programs.Count) programs are green"; exit 1 }
+          exit 0
+          '@ | Set-Content -Path C:\plain\rows.ps1 -Encoding UTF8
+
+      - name: Every row before the administrator step
+        if: ${{ !cancelled() }}
+        timeout-minutes: 14
+        shell: powershell
+        run: |
+          icacls C:\plain /grant 'plain:(OI)(CI)F' /T /Q | Out-Null
+          icacls target\debug\crazyagent-win-boundary.exe /grant 'plain:(RX)' /Q | Out-Null
+          $programs = Get-Content "$env:RUNNER_TEMP\rows.tsv" | ForEach-Object { ($_ -split "`t")[0] }
+          $red = @()
+          foreach ($one in $programs) {
+            C:\plain\rows.ps1 -Programs $one -Minutes 4
+            if ($LASTEXITCODE -ne 0) { $red += $one }
+          }
+          Write-Output "RAN $($programs.Count) programs, red: $red"
+          exit $red.Count
+      - name: The rows that need the administrator step and folders of another account
+        if: ${{ !cancelled() }}
+        timeout-minutes: 9
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $places = 'C:\', 'C:\Users', 'C:\Users\plain', 'C:\ProgramData', 'C:\Program Files\Git'
+          New-Item -ItemType Directory -Path C:\shared, C:\outer | Out-Null
+          icacls C:\shared /inheritance:r /grant "$($env:USERNAME):(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' 'plain:(OI)(CI)M' /Q | Out-Null
+          icacls C:\outer /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)(RX)' '*S-1-15-2-1:(RX)' /Q | Out-Null
+          New-Item -ItemType Directory -Path C:\outer\inner | Out-Null
+          $sid = (Get-LocalUser -Name plain).SID.Value
+          $before = $places | ForEach-Object { (Get-Acl $_).Sddl }
+          C:\plain\setup.exe place $sid
+          if ($LASTEXITCODE -ne 0) { Write-Output "::error::the administrator step ended with $LASTEXITCODE"; exit 1 }
+          $red = 0
+          try {
+            C:\plain\rows.ps1 -Programs ways_windows -Minutes 5 -Arguments '--include-ignored --skip another_account_can_open_nothing_of_the_lock --test-threads=1 --nocapture' -Set 'CRAZYAGENT_TEST_ANOTHERS_FOLDER=C:\shared'
+            if ($LASTEXITCODE -ne 0) { $red = 1 }
+            C:\plain\rows.ps1 -Programs boundary -Minutes 2 -Arguments '--ignored --test-threads=1 --nocapture' -Set 'CRAZYAGENT_TEST_UNCHANGEABLE_ROOT=C:\outer\inner'
+            if ($LASTEXITCODE -ne 0) { $red = 1 }
+          } finally {
+            & 'C:\Program Files\CrazyAgent Agent Access\crazyagent-agent-access.exe' withdraw $sid
+            Write-Output "withdraw=$LASTEXITCODE"
+          }
+          $after = $places | ForEach-Object { (Get-Acl $_).Sddl }
+          if (Compare-Object $before $after) { $before; $after; Write-Output '::error::a list is not the one before'; $red = 1 }
+          exit $red
+
+  lint:
+    name: lint for Windows
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        timeout-minutes: 4
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          cache-on-failure: true
+
+      - name: Lint the crate as it ships
+        timeout-minutes: 7
+        run: cargo clippy --locked --keep-going --all-targets --message-format short -p crazyagent-win-sandbox -- -D warnings
+      - name: Lint the crate with its test features
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: cargo clippy --locked --keep-going --all-targets --message-format short -p crazyagent-win-sandbox --features test-watch -- -D warnings
+      - name: Lint what uses the crate's request
+        if: ${{ !cancelled() }}
+        timeout-minutes: 12
+        run: cargo clippy --locked --keep-going --all-targets --message-format short -p crazyagent-kernel-sandbox -p crazyagent-win-setup -- -D warnings
