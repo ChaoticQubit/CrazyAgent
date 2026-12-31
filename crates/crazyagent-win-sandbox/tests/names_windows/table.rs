@@ -359,8 +359,8 @@ fn the_name_pipe_is_unchanged_outside_the_box() {
 
 /// A program in the box that shuts the helper out, so that it can not be given its pipe names, is
 /// ended by itself and named when it may be ended. When it may not, the whole box is ended and the
-/// refusal names the program, also when the program does not even say what it is. It is the same when
-/// Windows did not tell of the program. It never runs on without the names: a helper with an
+/// refusal names the program, also when the program does not even say what it is. With `test-watch`
+/// it is asked again for programs Windows did not tell of. It never runs on without the names: a helper with an
 /// administrator's rights may open it all the same, and then it has them.
 #[test]
 fn a_process_that_cannot_be_given_its_names_is_ended_and_named() {
@@ -374,6 +374,9 @@ fn a_process_that_cannot_be_given_its_names_is_ended_and_named() {
         ("deaf", "0x100000", false),
         ("deaf", "0x101001", true),
     ] {
+        if failing == "deaf" && !cfg!(feature = "test-watch") {
+            continue;
+        }
         let done = inside(&agent, "shuts-out")
             .env(FAILING, failing)
             .env(LIST, format!("D:(A;;{rights};;;OW)(A;;GA;;;AC)"))

@@ -4,6 +4,7 @@
 mod agent_windows;
 #[path = "names_windows/by_cmd.rs"]
 mod by_cmd;
+#[cfg(feature = "test-watch")]
 #[path = "names_windows/checks.rs"]
 mod checks;
 #[path = "names_windows/sign_ins.rs"]
@@ -12,6 +13,7 @@ mod sign_ins;
 mod starts;
 #[path = "names_windows/table.rs"]
 mod table;
+#[cfg(feature = "test-watch")]
 #[path = "names_windows/unheard.rs"]
 mod unheard;
 #[path = "names_windows/words.rs"]
@@ -43,6 +45,7 @@ const FIRST_NAME: &str = "first-pipe.exe";
 /// names; `stuck`, the program that checks the pipes does not end.
 const FAILING: &str = "CRAZYAGENT_TEST_FAILING";
 /// How long the first program asks again for its pipe, in milliseconds.
+#[cfg(feature = "test-watch")]
 const PATIENCE: &str = "CRAZYAGENT_TEST_PATIENCE";
 
 fn container(name: &str) -> String {
