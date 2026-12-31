@@ -76,7 +76,8 @@ impl From<LineageToken> for String {
 /// store variable pnpm 12 reads, pnpm's metadata, the folder pnpm locks its store in, which is
 /// the shared `/tmp` when it is not set, and how pnpm brings a package out of its store, which
 /// pnpm reads before a project's `pnpm-workspace.yaml`. [`agent_process_env`] keeps a harness from
-/// replacing one the sandbox set.
+/// replacing one the sandbox set, or from adding it in another letter case, which pnpm and npm read
+/// as the same name.
 pub const TOOL_CACHE_ENV: [&str; 5] = [
     "UV_CACHE_DIR",
     "pnpm_config_store_dir",
@@ -138,7 +139,8 @@ pub fn shell_tmp_prefix(tmp: &Path) -> PathBuf {
 /// Builds the environment of every agent process in launch order: `base`, then the
 /// harness's variables (a later value replaces an earlier one and None removes it, but
 /// `HOME`, `TMPDIR` and `TMPPREFIX`, and the tool cache's [`TOOL_CACHE_ENV`] when `base`
-/// sets them, always stay as `base` set them), then `TMPPREFIX` from
+/// sets them, always stay as `base` set them, a tool cache name in any letter case, and a
+/// harness variable never adds an [`AGENT_HOME_ENV`] name in any letter case), then `TMPPREFIX` from
 /// [`shell_tmp_prefix`] when `TMPDIR` is set, then [`AGENT_GIT_ENV`], [`AGENT_TLS_ENV`] and
 /// [`AGENT_HOME_ENV`].
 /// Inputs: the base and harness variables. Output: the variables, or `Invalid` when any
@@ -279,16 +281,19 @@ fn built_env<'a>(
         if value.is_some_and(|value| !handed_allowed(handed, name, value)) {
             return Err(refused());
         }
-        let pinned_cache = TOOL_CACHE_ENV
-            .iter()
-            .any(|pinned| same_name(name, OsStr::new(pinned)))
-            && base
-                .iter()
-                .any(|(known, _)| same_name(name, OsStr::new(known)));
+        let pinned_cache = TOOL_CACHE_ENV.iter().any(|pinned| {
+            name.eq_ignore_ascii_case(pinned)
+                && base
+                    .iter()
+                    .any(|(known, _)| same_name(OsStr::new(known), OsStr::new(pinned)))
+        });
         let pinned = ["HOME", "TMPDIR", "TMPPREFIX"]
             .iter()
             .any(|fixed| same_name(name, OsStr::new(fixed)));
-        if pinned || pinned_cache {
+        let pinned_home = home
+            .iter()
+            .any(|(fixed, _)| name.eq_ignore_ascii_case(fixed));
+        if pinned || pinned_cache || pinned_home {
             continue;
         }
         set(&mut env, name, value);

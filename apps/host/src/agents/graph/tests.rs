@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use kernel_sandbox::python_tool::PythonTool;
+use kernel_storage::folder::Below;
 
 use super::build::{self, Build, Built, Limits};
 use super::store::{self, Basis, Ended, Store, digest};
@@ -397,17 +398,77 @@ fn a_graph_too_large_to_copy_quickly_is_left_out() {
     let folder = fs::File::open(root.path()).expect("the folder");
     let from = root.path().join("from");
     fs::write(&from, "graph").expect("a graph");
-    store::written(&fs::File::open(&from).expect("open"), &folder, "small").expect("copied");
+    store::written(
+        &fs::File::open(&from).expect("open"),
+        &folder,
+        "small",
+        &mut Vec::new(),
+    )
+    .expect("copied");
     assert_eq!(fs::read(root.path().join("small")).expect("read"), b"graph");
     let large = fs::OpenOptions::new()
         .write(true)
         .open(&from)
         .expect("open");
     large.set_len(store::WRITTEN_BYTES_MAX + 1).expect("larger");
-    let refused = store::written(&fs::File::open(&from).expect("open"), &folder, "large");
+    let refused = store::written(
+        &fs::File::open(&from).expect("open"),
+        &folder,
+        "large",
+        &mut Vec::new(),
+    );
     assert_eq!(
         refused.expect_err("too large").kind(),
         io::ErrorKind::FileTooLarge
     );
     assert!(!root.path().join("large").exists());
+}
+
+/// The graph file that somebody else makes after the look for room stays, and only what the
+/// placing made is removed, a copy that failed half way included.
+#[test]
+fn a_failed_placing_removes_only_the_files_it_made() {
+    let root = tempfile::tempdir().expect("a folder");
+    let store = Store::of(root.path(), "p1").expect("a store");
+    let first = made(root.path(), "one");
+    assert!(store.keep(&first, &ended("1")).expect("kept"));
+    let kept = root.path().join("graphs/p1");
+    let below = Below::open(&kept).expect("the kept folder");
+    let write_only = fs::OpenOptions::new()
+        .write(true)
+        .open(kept.join("graph.json"))
+        .expect("open");
+    let read = fs::File::open(kept.join("graph.json")).expect("open");
+    for (theirs, graph) in [
+        (Some("graph.json"), &read),
+        (Some("GRAPH_REPORT.md"), &read),
+        (None, &write_only),
+    ] {
+        let worktree = root.path().join(theirs.unwrap_or("half"));
+        let copy = worktree.join("graphify-out");
+        fs::create_dir_all(&copy).expect("a worktree");
+        if let Some(name) = theirs {
+            fs::write(copy.join(name), "theirs").expect("made after the look");
+        }
+        let open = Below::open(&worktree).expect("the worktree");
+        let unplaced = store
+            .put(&below, graph, &open, store.built())
+            .expect_err("not placed");
+        assert!(!unplaced.stays, "{theirs:?}");
+        let held: Vec<_> = fs::read_dir(&copy)
+            .into_iter()
+            .flatten()
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect();
+        assert_eq!(
+            held,
+            theirs
+                .map(std::ffi::OsString::from)
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
+        if let Some(name) = theirs {
+            assert_eq!(fs::read(copy.join(name)).expect("read"), b"theirs");
+        }
+    }
 }
