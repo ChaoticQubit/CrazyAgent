@@ -123,3 +123,26 @@ fn no_file_free() {
 fn a_host_out_of_files_says_so() {
     alone("no_file_free", "ulimit -n 256");
 }
+
+/// A folder git passes over refuses the accept also when its name holds a line break.
+#[test]
+fn a_folder_passed_over_refuses_whatever_its_name_holds() {
+    for name in ["a\nb", "a': Permission denied\nwarning: b"] {
+        let (case, agent, _, copy) = changed();
+        let tree = shown(&case, &agent);
+        let script = "cd \"$0\" && mkdir \"$1\" && cd \"$1\" && for i in 1 2 3 4 5 6; do \
+                      mkdir \"$2\" && cd -P \"$2\" || exit 1; done; echo mine > work.txt";
+        let mut shell = Command::new("/bin/bash");
+        shell.args(["-c", script]).arg(&copy).arg(name);
+        shell.arg("d".repeat(200));
+        let made = spawn_gate::collected(&mut shell).expect("a shell");
+        assert!(
+            made.status.success(),
+            "{}",
+            String::from_utf8_lossy(&made.stderr)
+        );
+        let id = agent.id.clone();
+        let accepted = case.caps.accept(PLUGIN, id, tree, "agent: work".into());
+        assert_eq!(code(accepted), UNREAD, "{name:?}");
+    }
+}
