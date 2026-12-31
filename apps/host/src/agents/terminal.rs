@@ -604,7 +604,9 @@ impl AgentCaps {
             return Err(refusal);
         }
         record.state = State::Running;
-        Self::put(held, record)
+        Self::put(held, record)?;
+        held.starts.launched(id);
+        Ok(())
     }
 
     fn new_terminal(

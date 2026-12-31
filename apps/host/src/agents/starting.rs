@@ -153,7 +153,9 @@ impl AgentCaps {
             return Err(refusal);
         }
         record.state = State::Running;
-        Self::put(held, record)
+        Self::put(held, record)?;
+        held.starts.launched(id);
+        Ok(())
     }
 
     /// The rest of a start once an account is picked: record, worktree, harness. What is held

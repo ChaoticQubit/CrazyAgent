@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::agents::desk::{Briefing, Desk, Outcome};
+use crate::agents::terminal::Action;
 use crate::agents::tests::{Case, Counted, PLUGIN};
 use crate::agents::watch::Watcher;
 use crate::agents::{Accounts, Picked};
@@ -421,6 +422,42 @@ fn a_wait_that_ends_between_the_launch_and_the_answer_is_told_the_agent_runs() {
     let shown = listed(&caps);
     assert_eq!(shown.len(), 1, "{shown:?}");
     assert_eq!(shown[0].id, agent.id);
+}
+
+#[test]
+fn a_refused_start_that_is_started_again_is_listed_as_the_agent_that_runs() {
+    for on_terminal in [false, true] {
+        let case = Case::new();
+        let (caps, slow) = provided(&case);
+        *slow.unbuilt.lock().expect("flag") = true;
+        slow.bundle.shut(true);
+        let asked = start(&caps, "fix it").expect("answered");
+        slow.bundle.reached();
+        let copy = case.worktree(&asked);
+        let moved = copy.with_extension("moved");
+        fs::rename(&copy, &moved).expect("moved away");
+        symlink(&moved, &copy).expect("a link the host will not remove through");
+        slow.bundle.shut(false);
+        until(|| listed(&caps).iter().any(|agent| agent.state == "refused"));
+        fs::remove_file(&copy).expect("the link gone");
+        fs::rename(&moved, &copy).expect("moved back");
+        *slow.unbuilt.lock().expect("flag") = false;
+        let id = asked.id.clone();
+        if on_terminal {
+            let (rows, cols) = (24, 80);
+            caps.terminal(Action::Agent { id, rows, cols })
+                .expect("opened");
+        } else {
+            caps.restart(PLUGIN, id).expect("started again");
+        }
+        let shown = listed(&caps);
+        assert_eq!(shown.len(), 1, "terminal {on_terminal}: {shown:?}");
+        let seen = (shown[0].state.as_str(), shown[0].refused.as_deref());
+        assert_eq!(seen, ("running", None), "terminal {on_terminal}");
+        caps.stop(PLUGIN, asked.id.clone()).expect("stopped");
+        assert!(caps.held.look().live.is_empty(), "one stop ends the run");
+        assert_eq!(listed(&caps)[0].state, "stopped");
+    }
 }
 
 /// What a screen's call of the agents answers through the dispatcher.
