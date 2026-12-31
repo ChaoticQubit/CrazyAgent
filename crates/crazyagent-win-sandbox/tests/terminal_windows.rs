@@ -21,6 +21,10 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
+use windows_sys::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
 use windows_sys::Win32::System::Console::{
     ATTACH_PARENT_PROCESS, AttachConsole, CHAR_INFO, CONSOLE_FONT_INFOEX,
@@ -39,11 +43,14 @@ use windows_sys::Win32::System::Pipes::{
     PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NEW_CONSOLE, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT,
+    CREATE_NEW_CONSOLE, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
     InitializeProcThreadAttributeList, OpenProcess, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
     PROCESS_INFORMATION, PROCESS_SYNCHRONIZE, STARTF_TITLEISLINKNAME, STARTF_USESHOWWINDOW,
     STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
 };
+
+#[path = "terminal_windows/hosts.rs"]
+mod hosts;
 
 const HELPER: &str = env!("CARGO_BIN_EXE_crazyagent-win-boundary");
 const CREATE_SUSPENDED: u32 = 0x0000_0004;
@@ -57,6 +64,10 @@ const ROLE: &str = "CRAZYAGENT_TERMINAL_ROLE";
 const LINK: &str = "CRAZYAGENT_TERMINAL_LINK";
 const PROGRAM: &str = "on-terminal.exe";
 const KEY_EXIT: i32 = 7;
+/// What a program started from a shortcut exits with when it ran.
+const LINK_EXIT: &str = "exit-0x5";
+/// A pipe every user and every container may open, whatever its integrity level.
+const OPEN_TO_ALL: &str = "D:(A;;GA;;;WD)(A;;GA;;;AC)(A;;GA;;;S-1-15-2-2)S:(ML;;NW;;;LW)";
 
 fn system(program: &str) -> String {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
@@ -156,15 +167,23 @@ impl Case {
     }
 
     fn plays_with(&self, role: &str, link: &str) -> Run {
+        Run::of(self.role(true, role, link))
+    }
+
+    /// This test program in a role, on a terminal or on the helper's own pipes.
+    fn role(&self, terminal: bool, role: &str, link: &str) -> Command {
         let mut command = self.helper();
+        if terminal {
+            command.args(["--terminal", "80x25"]);
+        }
         command
-            .args(["--terminal", "80x25", "--"])
+            .arg("--")
             .arg(self.home.join(PROGRAM))
             .args(["on_the_terminal", "--exact", "--nocapture"])
             .args(["--test-threads", "1"])
             .env(ROLE, role)
             .env(LINK, link);
-        Run::of(command)
+        command
     }
 
     fn note(&self) -> String {
@@ -178,11 +197,23 @@ struct Run {
     child: Child,
     input: Option<ChildStdin>,
     tree: Option<ProcessTree>,
-    drawn: Arc<(Mutex<Vec<u8>>, Condvar)>,
+    drawn: Arc<(Mutex<Drawn>, Condvar)>,
+}
+
+/// What a run has written so far, and whether no more can come.
+#[derive(Default)]
+struct Drawn {
+    bytes: Vec<u8>,
+    whole: bool,
 }
 
 impl Run {
-    fn of(mut command: Command) -> Self {
+    fn of(command: Command) -> Self {
+        Self::within(command, |_| ())
+    }
+
+    /// As [`Run::of`], with something done to the suspended helper before its job takes it.
+    fn within(mut command: Command, first: impl FnOnce(&Child)) -> Self {
         let (mut output, both) = std::io::pipe().unwrap();
         command
             .stdin(Stdio::piped())
@@ -191,16 +222,20 @@ impl Run {
             .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
         let mut child = command.spawn().unwrap();
         drop(command);
+        first(&child);
         let tree = Some(ProcessTree::hold(&child).unwrap());
         let input = child.stdin.take();
-        let drawn = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
+        let drawn = Arc::new((Mutex::new(Drawn::default()), Condvar::new()));
         let kept = drawn.clone();
         std::thread::spawn(move || {
             let mut piece = [0u8; 4096];
             while let Ok(count @ 1..) = output.read(&mut piece) {
-                kept.0.lock().unwrap().extend_from_slice(&piece[..count]);
+                let mut drawn = kept.0.lock().unwrap();
+                drawn.bytes.extend_from_slice(&piece[..count]);
                 kept.1.notify_all();
             }
+            kept.0.lock().unwrap().whole = true;
+            kept.1.notify_all();
         });
         Self {
             child,
@@ -211,7 +246,7 @@ impl Run {
     }
 
     fn drawn(&self) -> Vec<u8> {
-        self.drawn.0.lock().unwrap().clone()
+        self.drawn.0.lock().unwrap().bytes.clone()
     }
 
     fn text(&self) -> String {
@@ -222,12 +257,12 @@ impl Run {
         let until = Instant::now() + STEP;
         let (drawn, more) = &*self.drawn;
         let mut held = drawn.lock().unwrap();
-        while !String::from_utf8_lossy(&held).contains(word) {
+        while !String::from_utf8_lossy(&held.bytes).contains(word) {
             let left = until.saturating_duration_since(Instant::now());
             assert!(
                 !left.is_zero(),
                 "{word} never came: {:?}",
-                String::from_utf8_lossy(&held)
+                String::from_utf8_lossy(&held.bytes)
             );
             held = more.wait_timeout(held, left).unwrap().0;
         }
@@ -239,8 +274,8 @@ impl Run {
         input.flush().unwrap();
     }
 
-    /// Waits for the helper to exit by itself, then for its job to count no process. Output:
-    /// its exit code.
+    /// Waits for the helper to exit by itself, then for its job to count no process and for all
+    /// it wrote to be read. Output: its exit code.
     fn ended(&mut self) -> Option<i32> {
         let until = Instant::now() + STEP;
         assert!(
@@ -253,6 +288,13 @@ impl Run {
         while tree.active_processes().unwrap() > 0 {
             assert!(Instant::now() < until, "something outlived the helper");
             std::thread::yield_now();
+        }
+        let (drawn, more) = &*self.drawn;
+        let mut held = drawn.lock().unwrap();
+        while !held.whole {
+            let left = until.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "something still holds the output");
+            held = more.wait_timeout(held, left).unwrap().0;
         }
         code
     }
@@ -433,42 +475,52 @@ fn what_the_consoles_host_does_for_a_contained_program() {
 }
 
 /// A console's host reads the shortcut a program's start names as its title, as the user. A
-/// named pipe stands for the shortcut, so any look at it is seen. The start with a window's
-/// console is the control: it shows the look would be noticed. The start from inside the box
-/// asks for a new console of its own, which a pipe run can do as well.
+/// named pipe stands for the shortcut, so any look at it is seen, one from inside a container
+/// too. Two controls show that: the start with a window's console, and the program in the box
+/// that opens the pipe itself at its end.
 #[test]
 fn a_terminals_host_opens_no_shortcut_a_program_names() {
     let case = Case::new("crazyagent.test.terminal.link");
-    let looked = |way: &str, start: &dyn Fn(&str)| {
+    let looked = |way: &str, last: Option<&str>, start: &dyn Fn(&str)| {
         let name = format!(r"\\.\pipe\crazyagent-link-{}-{way}", std::process::id());
         let seen = watched(&name);
         start(&name);
-        let who: Vec<String> = seen.try_iter().collect();
-        println!("MEASURE link {way} looks={} by={who:?}", who.len());
-        who
+        let mut looks: Vec<Look> = seen.try_iter().collect();
+        while let Some(last) = last
+            && looks.last().is_none_or(|look| look.who != last)
+        {
+            looks.push(seen.recv_timeout(STEP).expect("the last look is seen"));
+        }
+        println!("MEASURE link {way} looks={} by={looks:?}", looks.len());
+        looks
     };
-    let control = looked("window", &|name| {
-        assert_eq!(shortcut_run(name, None), "ran");
+    let window = looked("window", Some("conhost.exe"), &|name| {
+        assert_eq!(shortcut_run(name, None), LINK_EXIT);
     });
-    let terminal = looked("terminal", &|name| {
+    let terminal = looked("terminal", None, &|name| {
         let (_input, output, console) = pseudo_console();
         std::thread::spawn(move || {
             let mut output = output;
             let _ = std::io::copy(&mut output, &mut std::io::sink());
         });
-        assert_eq!(shortcut_run(name, Some(console)), "ran");
+        assert_eq!(shortcut_run(name, Some(console)), LINK_EXIT);
         // SAFETY: the console is live and nothing uses it after this call.
         unsafe { ClosePseudoConsole(console) };
     });
-    looked("box", &|name| {
+    let boxed = looked("box", Some(PROGRAM), &|name| {
         let mut run = case.plays_with("new-console", name);
         let code = run.ended();
         println!("MEASURE link box exit={code:?} {}", case.note().trim());
+        assert_eq!(code, Some(0), "{:?}", run.text());
+        let ran = format!("start={LINK_EXIT}");
+        assert!(case.note().contains(&ran), "it never ran: {}", case.note());
     });
+    let all_run_contained = |looks: &[Look], contained: bool| {
+        looks.iter().all(|look| look.contained == Some(contained))
+    };
+    assert!(all_run_contained(&window, false), "{window:?}");
     assert!(terminal.is_empty(), "{terminal:?}");
-    if control.is_empty() {
-        println!("MEASURE link void: the control was not noticed");
-    }
+    assert!(all_run_contained(&boxed, true), "{boxed:?}");
 }
 
 /// The program the rows above start on a terminal, playing the role its environment names; in
@@ -500,11 +552,12 @@ fn on_the_terminal() {
         }
         Ok("asks") => asks(),
         Ok("new-console") => {
-            let ran = shortcut_run(&std::env::var(LINK).unwrap(), None);
-            note(&format!("start={ran}"));
+            let link = std::env::var(LINK).unwrap();
+            note(&format!("start={}", shortcut_run(&link, None)));
+            looks_itself(&link);
             std::process::exit(0);
         }
-        Ok(role) => panic!("unknown role {role}"),
+        Ok(role) => assert!(hosts::plays(role), "unknown role {role}"),
         Err(_) => {}
     }
 }
@@ -675,6 +728,7 @@ fn asks() {
     // SAFETY: the list has room for the count passed.
     let count = unsafe { GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32) };
     note(&format!("programs-on-the-console={count}"));
+    hosts::asks_more();
     // SAFETY: the call takes nothing; this program draws no more after it.
     let done = unsafe { FreeConsole() };
     answer("leaves-the-console", done);
@@ -734,11 +788,49 @@ fn gone(process: &OwnedHandle, limit: Duration) -> bool {
     }
 }
 
-/// Makes a named pipe and tells, for each program that opens it, which one that was.
-fn watched(name: &str) -> Receiver<String> {
+/// Opens the pipe that stands for a shortcut and holds it until the watch has seen this
+/// program, waiting while another program's look is still being noted.
+fn looks_itself(link: &str) {
+    let until = Instant::now() + STEP;
+    let mut pipe = loop {
+        match OpenOptions::new().read(true).write(true).open(link) {
+            Ok(pipe) => break pipe,
+            Err(error) => assert!(Instant::now() < until, "{error}"),
+        }
+        std::thread::yield_now();
+    };
+    let _ = pipe.read(&mut [0u8; 1]);
+}
+
+/// One program's look at a watched pipe: its name, and whether it runs as a container, none
+/// when it was gone before it could be asked.
+#[derive(Debug)]
+struct Look {
+    who: String,
+    contained: Option<bool>,
+}
+
+/// Makes a named pipe any program may open and tells, for each that does, which one that was.
+fn watched(name: &str) -> Receiver<Look> {
     let name = wide(name);
-    // SAFETY: the name ends with a zero, and no security attributes asks for the default list,
-    // which lets no container in.
+    let rules = wide(OPEN_TO_ALL);
+    let mut descriptor = null_mut();
+    // SAFETY: the text ends with a zero; the descriptor made lives as long as this program.
+    let made = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            rules.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            null_mut(),
+        )
+    };
+    assert_ne!(made, 0, "{}", std::io::Error::last_os_error());
+    let security = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor,
+        bInheritHandle: 0,
+    };
+    // SAFETY: the name ends with a zero, and the security attributes are alive here.
     let pipe = unsafe {
         CreateNamedPipeW(
             name.as_ptr(),
@@ -748,7 +840,7 @@ fn watched(name: &str) -> Receiver<String> {
             512,
             512,
             0,
-            null(),
+            &security,
         )
     };
     assert_ne!(pipe, INVALID_HANDLE_VALUE);
@@ -762,15 +854,22 @@ fn watched(name: &str) -> Receiver<String> {
             let came = unsafe { ConnectNamedPipe(handle, null_mut()) };
             // SAFETY: the call only reads this thread's own error value.
             if came == 0 && unsafe { GetLastError() } != ERROR_PIPE_CONNECTED {
-                let _ = tell.send(format!("error-{}", std::io::Error::last_os_error()));
+                let _ = tell.send(Look {
+                    who: format!("error-{}", std::io::Error::last_os_error()),
+                    contained: Some(false),
+                });
                 return;
             }
             let mut pid = 0;
             // SAFETY: the pipe is live and the number outlives the call.
             unsafe { GetNamedPipeClientProcessId(handle, &mut pid) };
+            let contained = hosts::runs_contained(pid);
             let who = processes(None).into_iter().find(|(it, _)| *it == pid);
-            let who = who.map_or_else(|| format!("{pid}"), |(_, name)| name);
-            if tell.send(who).is_err() {
+            let look = Look {
+                who: who.map_or_else(|| format!("{pid}"), |(_, name)| name),
+                contained,
+            };
+            if tell.send(look).is_err() {
                 return;
             }
             // SAFETY: the pipe is live.
@@ -798,12 +897,12 @@ fn pseudo_console() -> (std::io::PipeWriter, std::io::PipeReader, HPCON) {
     (input, output, console)
 }
 
-/// Runs `cmd` for a few seconds, saying it was started from the shortcut `link`: on the pseudo
-/// console given, or with a hidden window of its own. Its console's host looks at a shortcut
-/// before the program runs, so any look came before this returns. Output: whether it ran.
+/// Runs `cmd` for a few seconds, saying it was started from the shortcut `link`: on the pseudo console given, or
+/// with a hidden window of its own. Its console's host looks at a shortcut before the program
+/// runs, so any look came before this returns. Output: its exit code, or why it has none.
 fn shortcut_run(link: &str, console: Option<HPCON>) -> String {
     let program = wide(&system("cmd.exe"));
-    let mut line = wide("cmd.exe /D /C ping -n 3 127.0.0.1");
+    let mut line = wide("cmd.exe /D /C ping -n 3 127.0.0.1 >nul & exit 5");
     let mut title = wide(link);
     let mut startup = STARTUPINFOEXW::default();
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
@@ -863,6 +962,10 @@ fn shortcut_run(link: &str, console: Option<HPCON>) -> String {
             OwnedHandle::from_raw_handle(made.hThread),
         )
     };
-    let word = if gone(&process, STEP) { "ran" } else { "stuck" };
-    word.into()
+    let mut code = 0;
+    // SAFETY: the handle is live and the code outlives the call.
+    if !gone(&process, STEP) || unsafe { GetExitCodeProcess(made.hProcess, &mut code) } == 0 {
+        return "stuck".into();
+    }
+    format!("exit-{code:#x}")
 }

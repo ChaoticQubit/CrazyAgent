@@ -46,7 +46,7 @@ pub fn entries(acl: &[u8]) -> Result<Vec<Entry<'_>>, &'static str> {
 /// for other types).
 pub(crate) struct Span<'a> {
     pub(crate) range: Range<usize>,
-    entry: Option<Entry<'a>>,
+    pub(crate) entry: Option<Entry<'a>>,
 }
 
 /// Splits an access list into its entries' spans, checking every size against the bytes

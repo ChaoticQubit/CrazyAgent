@@ -1,5 +1,6 @@
+use super::list::{self, Fault};
 use super::{last_error, wide};
-use crate::places::{Kind, is_volume_root, same_entries};
+use crate::places::{Kind, is_volume_root};
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -7,24 +8,15 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, Prefix};
 use windows_sys::Wdk::Foundation::{NtQueryObject, OBJECT_NAME_INFORMATION};
 use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, STATUS_SUCCESS};
-use windows_sys::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, GetSecurityDescriptorControl,
-    GetSecurityDescriptorDacl, InitializeSecurityDescriptor, SE_DACL_AUTO_INHERIT_REQ,
-    SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED, SECURITY_DESCRIPTOR, SetKernelObjectSecurity,
-    SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
-};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
     FILE_SHARE_WRITE, GetDriveTypeW, GetLogicalDrives, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
 };
-use windows_sys::Win32::System::SystemServices::SECURITY_DESCRIPTOR_REVISION;
 
 const DRIVE_FIXED: u32 = 3;
-const LIST_BYTES_MAX: usize = 64 * 1024;
 const OBJECT_NAME: i32 = 1;
 const OBJECT_NAME_WORDS: usize = 256;
-const KEPT_CONTROL: u16 = SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ;
 
 /// One place on this computer that the administrator step opens: its kind, the name it is
 /// opened by and the name its owner reads.
@@ -47,24 +39,23 @@ pub struct PlaceError {
 enum Why {
     Windows { step: &'static str, code: u32 },
     Another(&'static str),
-    Unreadable(&'static str),
-    ChangedMeanwhile,
+    List(Fault),
 }
 
 impl fmt::Display for PlaceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let shown = &self.shown;
         match &self.why {
-            Why::Windows { step, code } => write!(
+            Why::Windows { step, code } | Why::List(Fault::Windows { step, code }) => write!(
                 f,
                 "{shown} was left as it was: Windows did not let CrazyAgent {step} (error {code})"
             ),
             Why::Another(what) => write!(f, "{shown} was left as it was: {what}"),
-            Why::Unreadable(why) => write!(
+            Why::List(Fault::Unreadable(why)) => write!(
                 f,
                 "{shown} was left as it was: its access list cannot be read ({why})"
             ),
-            Why::ChangedMeanwhile => write!(
+            Why::List(Fault::ChangedMeanwhile) => write!(
                 f,
                 "the access list of {shown} changed while CrazyAgent wrote it; run this again"
             ),
@@ -163,7 +154,7 @@ impl Place {
     /// no list lets everyone in. Output: the answer, or why the list cannot be read.
     pub fn is_open(&self) -> Result<bool, PlaceError> {
         let held = self.hold(READ_CONTROL)?;
-        let found = self.read(&held)?;
+        let found = list::read(&held).map_err(|fault| self.failed(Why::List(fault)))?;
         Ok(found.list.is_none_or(|list| self.kind.is_open(&list)))
     }
 
@@ -261,119 +252,16 @@ impl Place {
         }
     }
 
-    /// Reads the object's access list and the bits that say how it inherits. Relies on the
-    /// buffer holding the size Windows asked for, aligned for a descriptor, and on the list
-    /// lying inside that live buffer until it is copied. Input: the object, opened to read its
-    /// list. Output: both, or why they cannot be read.
-    fn read(&self, held: &File) -> Result<Found, PlaceError> {
-        let failed = self.windows("read its access list");
-        let object = held.as_raw_handle();
-        let mut size = 0_u32;
-        // SAFETY: an empty buffer asks only for the size.
-        unsafe {
-            GetKernelObjectSecurity(
-                object,
-                DACL_SECURITY_INFORMATION,
-                std::ptr::null_mut(),
-                0,
-                &mut size,
-            )
-        };
-        let bytes = size as usize;
-        if bytes == 0 {
-            return Err(failed(last_error()));
-        }
-        if bytes > 2 * LIST_BYTES_MAX {
-            return Err(self.failed(Why::Unreadable("it is too long")));
-        }
-        let mut descriptor = vec![0_usize; bytes.div_ceil(size_of::<usize>())];
-        let from = descriptor.as_mut_ptr().cast();
-        let (mut present, mut defaulted) = (0, 0);
-        let mut list: *mut ACL = std::ptr::null_mut();
-        let (mut control, mut revision) = (0_u16, 0_u32);
-        // SAFETY: the buffer holds the size passed, Windows writes the descriptor whole before
-        // the next two calls read it, and every answer outlives its call.
-        let read = unsafe {
-            GetKernelObjectSecurity(object, DACL_SECURITY_INFORMATION, from, size, &mut size) != 0
-                && GetSecurityDescriptorDacl(from, &mut present, &mut list, &mut defaulted) != 0
-                && GetSecurityDescriptorControl(from, &mut control, &mut revision) != 0
-        };
-        if !read {
-            return Err(failed(last_error()));
-        }
-        let list = if present == 0 || list.is_null() {
-            None
-        } else {
-            // SAFETY: the list lies whole inside the live descriptor and its header gives its
-            // size.
-            Some(unsafe {
-                let size = usize::from((*list).AclSize);
-                std::slice::from_raw_parts(list.cast_const().cast::<u8>(), size).to_vec()
-            })
-        };
-        Ok(Found { list, control })
-    }
-
-    /// Changes the object's access list with `edit` and reads it back. The owner, every other
-    /// entry, their order and the way the list inherits stay as they are, and nothing below the
-    /// object is touched. Input: the edit, which gives the new list, or none for no change.
-    /// Output: whether the list was changed, or why the object was left as it was.
+    /// Changes the object's access list with `edit` ([`list::change`]). Input: the edit, which
+    /// gives the new list, or none for no change. Output: whether the list was changed, or why the
+    /// object was left as it was.
     fn change(
         &self,
         edit: impl Fn(&[u8]) -> Result<Option<Vec<u8>>, &'static str>,
     ) -> Result<bool, PlaceError> {
         let held = self.hold(READ_CONTROL | WRITE_DAC)?;
-        let before = self.read(&held)?;
-        let Some(list) = before.list else {
-            return Ok(false);
-        };
-        let Some(wanted) = edit(&list).map_err(|why| self.failed(Why::Unreadable(why)))? else {
-            return Ok(false);
-        };
-        self.write(&held, &wanted, before.control)?;
-        let after = self.read(&held)?;
-        let kept = after.control & KEPT_CONTROL == before.control & KEPT_CONTROL;
-        if !kept || !after.list.is_some_and(|list| same_entries(&list, &wanted)) {
-            return Err(self.failed(Why::ChangedMeanwhile));
-        }
-        Ok(true)
+        list::change(&held, edit).map_err(|fault| self.failed(Why::List(fault)))
     }
-
-    /// Writes a list to the opened object alone; this call, unlike those that take a path,
-    /// passes nothing on to what is below. Relies on the descriptor and the aligned list
-    /// outliving the calls and on the object being open with the right to change its list.
-    /// Inputs: the object, the list and the inheritance bits it had. Output: nothing, or why it
-    /// was not written.
-    fn write(&self, held: &File, list: &[u8], control: u16) -> Result<(), PlaceError> {
-        let list = super::Words::from_bytes(list);
-        let mut fresh = SECURITY_DESCRIPTOR::default();
-        let to = (&raw mut fresh).cast();
-        let inherited = control & SE_DACL_AUTO_INHERITED;
-        let asked = if inherited == 0 {
-            0
-        } else {
-            SE_DACL_AUTO_INHERIT_REQ
-        };
-        let bits = (control & SE_DACL_PROTECTED) | inherited | asked;
-        // SAFETY: the descriptor and the aligned list outlive the calls, and the object is live
-        // and open with the right to change its list.
-        let written = unsafe {
-            InitializeSecurityDescriptor(to, SECURITY_DESCRIPTOR_REVISION) != 0
-                && SetSecurityDescriptorDacl(to, 1, list.words.as_ptr().cast(), 0) != 0
-                && SetSecurityDescriptorControl(to, KEPT_CONTROL, bits) != 0
-                && SetKernelObjectSecurity(held.as_raw_handle(), DACL_SECURITY_INFORMATION, to) != 0
-        };
-        if written {
-            Ok(())
-        } else {
-            Err(self.windows("change its access list")(last_error()))
-        }
-    }
-}
-
-struct Found {
-    list: Option<Vec<u8>>,
-    control: u16,
 }
 
 /// The top folder of every fixed drive that has a letter and keeps access lists; a letter that
@@ -433,7 +321,7 @@ pub fn closed_to_agents<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Option
 
 /// The letter of the drive a path is spelled on, in capitals. Input: the path. Output: the
 /// letter, none for a share or a relative path.
-fn letter_of(path: &Path) -> Option<char> {
+pub(super) fn letter_of(path: &Path) -> Option<char> {
     match path.components().next()? {
         Component::Prefix(prefix) => match prefix.kind() {
             Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
