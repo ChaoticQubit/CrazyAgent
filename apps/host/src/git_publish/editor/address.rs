@@ -150,7 +150,8 @@ impl Address {
             path.is_empty() || rest.is_empty() || (scheme.is_some() && rest.starts_with('/'))
         });
         let below = within || open(path) || open(own) || format!("/{path}").contains("/.");
-        same_user && below && (server.is_empty() || self.is_at(server, scheme.is_some()))
+        let here = server.is_empty() || open(server) || self.is_at(server, scheme.is_some());
+        same_user && below && here
     }
 
     /// Whether a server a setting names is this one. Inputs: the server with its port, and

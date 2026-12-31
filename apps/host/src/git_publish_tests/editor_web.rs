@@ -221,6 +221,8 @@ fn a_helper_is_for_the_addresses_git_asks_it_for() {
             "o@far.invalid:8443",
             "far.invalid/a",
             "far.invalid/a/repo.git",
+            "far%2einvalid",
+            "https://far%2einvalid",
             "a.invalid",
             "https://a.invalid",
             "https://far.invalid.a.invalid",
