@@ -31,6 +31,7 @@ mod choices;
 #[cfg(all(test, target_os = "macos"))]
 mod copies_tests;
 mod files;
+mod history;
 #[cfg(all(test, target_os = "macos"))]
 mod led_tests;
 mod listing;
@@ -743,6 +744,16 @@ impl project_policy::Provide for PolicyCaps<'_> {
         let root = project_folder(self.storage, self.state, &project)?;
         let homes = ToolHomes::owner().map_err(|_| failed("tool_homes_unknown"))?;
         choices::choices(saved.as_deref(), &root, &homes)
+    }
+
+    fn folder_history(
+        &self,
+        _: &'static str,
+        project: String,
+        folder: String,
+    ) -> Result<Option<bool>, Refusal> {
+        let root = project_folder(self.storage, self.state, &project)?;
+        history::tracked(&root, &folder)
     }
 
     fn instruction_file(

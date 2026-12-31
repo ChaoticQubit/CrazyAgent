@@ -202,6 +202,25 @@ fn a_save_is_checked_versioned_and_read_back() {
     });
 }
 
+#[cfg(unix)]
+#[test]
+fn a_projects_page_is_told_whether_git_ever_tracked_a_folder() {
+    let folders = folders();
+    let secret = text(&folders.project.join("secret"));
+    with_policies(&folders, |policies, _| {
+        let asked =
+            |project: &str| policies.folder_history("project-ui", project.into(), secret.clone());
+        assert_eq!(asked(PROJECT), Ok(Some(false)));
+        fs::write(folders.project.join("secret/key"), "held").unwrap();
+        git(&folders.project, &["add", "secret/key"]);
+        git(&folders.project, &["commit", "-q", "-m", "in"]);
+        git(&folders.project, &["rm", "-q", "--cached", "secret/key"]);
+        git(&folders.project, &["commit", "-q", "-m", "out"]);
+        assert_eq!(asked(PROJECT), Ok(Some(true)));
+        assert!(asked("process-2").is_err());
+    });
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn a_hidden_folder_is_closed_in_the_installed_profile_even_inside_a_read_folder() {

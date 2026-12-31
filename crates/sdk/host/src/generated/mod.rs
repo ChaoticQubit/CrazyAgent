@@ -9336,6 +9336,26 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls project_policy.folder_history (project_policy.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_folder_history(
+        &self,
+        project: alloc::string::String,
+        folder: alloc::string::String,
+    ) -> Result<core::option::Option<bool>, Refusal> {
+        self.caller.call(
+            &project_policy::FOLDER_HISTORY,
+            (project, folder),
+            |(project, folder)| project_policy::check_folder_history_input(project, folder),
+            |(project, folder)| {
+                self.providers
+                    .project_policy
+                    .folder_history(self.caller.plugin(), project, folder)
+            },
+            project_policy::check_folder_history_output,
+        )
+    }
+
     /// Calls project_rows.page (project_rows.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn project_rows_page(

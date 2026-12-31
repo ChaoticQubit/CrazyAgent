@@ -1761,7 +1761,21 @@ const FILES             = {
 function files(host      , project        , query        )                            {
   return call(host, FILES, { project, query }, (value) => value            );
 }
-return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, PLACED_OUTSIDE, placedOutside, MOVE_STATE, moveState, README, readme, FILES, files };
+
+const FOLDER_HISTORY             = {
+  name: "project_policy.folder_history",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function folderHistory(
+  host      ,
+  project        ,
+  folder        ,
+)                                  {
+  return call(host, FOLDER_HISTORY, { project, folder }, (value) => value                  );
+}
+return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, PLACED_OUTSIDE, placedOutside, MOVE_STATE, moveState, README, readme, FILES, files, FOLDER_HISTORY, folderHistory };
 })();
 
 const __m5 = (() => {

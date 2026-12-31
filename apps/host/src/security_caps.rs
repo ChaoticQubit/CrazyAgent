@@ -513,6 +513,15 @@ impl project_policy::Provide for Absent {
         Err(absent())
     }
 
+    fn folder_history(
+        &self,
+        _: &'static str,
+        _: String,
+        _: String,
+    ) -> Result<Option<bool>, Refusal> {
+        Err(absent())
+    }
+
     fn instruction_file(
         &self,
         _: &'static str,

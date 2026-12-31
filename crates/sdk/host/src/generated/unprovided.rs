@@ -1067,6 +1067,15 @@ impl project_policy::Provide for Unprovided {
     ) -> Result<sdk::generated::project_policy::FileList, Refusal> {
         Err(unprovided())
     }
+
+    fn folder_history(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _folder: alloc::string::String,
+    ) -> Result<core::option::Option<bool>, Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl project_rows::Provide for Unprovided {
