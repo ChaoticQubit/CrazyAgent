@@ -14,7 +14,7 @@ use std::process::Command;
 use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Security::{
     CreateRestrictedToken, DeriveCapabilitySidsFromName, GetLengthSid, ImpersonateLoggedOnUser,
-    LUA_TOKEN, PSID, RevertToSelf, TOKEN_ALL_ACCESS,
+    LUA_TOKEN, PSID, RevertToSelf, SE_DACL_DEFAULTED, TOKEN_ALL_ACCESS,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -138,6 +138,16 @@ fn git_makes_a_commit_in_a_project_under_the_users_folder_only_after_the_step() 
     assert!(!closed, "{said}");
 }
 
+/// A place's control bits and list, without the bit that only says Windows made the list by itself,
+/// which any change of a list clears and which lets nobody in or out.
+fn kept(place: &Place) -> (u16, Vec<u8>) {
+    let (control, entries) = list(place.path());
+    if control & SE_DACL_DEFAULTED != 0 {
+        println!("BITS {control:#x}, made by Windows itself: {place:?}");
+    }
+    (control & !SE_DACL_DEFAULTED, entries)
+}
+
 /// Each place answers our box alone, and only for what the table names; the list of each differs
 /// from the one before by our entry, a second run changes nothing, and closing gives the first
 /// list back.
@@ -169,7 +179,7 @@ fn an_entry_for_our_capability_lets_no_other_container_in() {
         assert_eq!(agent.asks(&wanted), closed);
     }
     let all = places();
-    let before: Vec<(u16, Vec<u8>)> = all.iter().map(|place| list(place.path())).collect();
+    let before: Vec<(u16, Vec<u8>)> = all.iter().map(kept).collect();
     assert_eq!(
         closed_to_agents([]).as_deref(),
         Some("the null device"),
@@ -178,13 +188,13 @@ fn an_entry_for_our_capability_lets_no_other_container_in() {
 
     let opened = Opened::new();
     for (place, (control, first)) in all.iter().zip(&before) {
-        let (now, second) = list(place.path());
+        let (now, second) = kept(place);
         assert_eq!(now, *control, "{place:?}");
         let wanted = place.kind().opened(first).unwrap().unwrap();
         assert!(same_entries(&second, &wanted), "{place:?}");
         assert!(place.is_open().unwrap());
         assert!(!place.open().unwrap(), "a second run changes nothing");
-        assert_eq!(list(place.path()), (now, second));
+        assert_eq!(kept(place), (now, second));
     }
     assert_eq!(closed_to_agents([ours.project.as_path()]), None);
     assert_eq!(ours.asks(&wanted), vec![true; 4]);
@@ -194,7 +204,7 @@ fn an_entry_for_our_capability_lets_no_other_container_in() {
 
     drop(opened);
     for (place, (control, first)) in all.iter().zip(&before) {
-        let (now, last) = list(place.path());
+        let (now, last) = kept(place);
         assert_eq!(now, *control, "{place:?}");
         assert!(same_entries(&last, first), "{place:?}");
         assert!(!place.close().unwrap(), "a second removal changes nothing");
