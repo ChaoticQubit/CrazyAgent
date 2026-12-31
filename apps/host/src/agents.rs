@@ -276,6 +276,9 @@ pub struct AgentCaps {
     openings: openings::Openings,
     /// This provider as shared, which a start needs to go on behind its call.
     me: OnceLock<Weak<AgentCaps>>,
+    /// What a test does at a [`pending::Moment`] of a start.
+    #[cfg(test)]
+    moments: OnceLock<Box<pending::Watched>>,
     graphs: graph::Graphs,
     /// How long a started harness has to show its input box before its task stays untyped.
     ready_within: Duration,
@@ -317,6 +320,8 @@ impl AgentCaps {
             inputs: input_gate::Gates::default(),
             openings: openings::Openings::default(),
             me: OnceLock::new(),
+            #[cfg(test)]
+            moments: OnceLock::new(),
             answer_within: reads::ANSWER_WITHIN,
             check_within: land::CHECK_WITHIN,
             copy_within: git::COPY_WITHIN,

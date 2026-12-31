@@ -402,6 +402,27 @@ fn a_refused_start_whose_copy_stays_shows_the_refusal_and_keeps_the_copy_in_sigh
     assert_ne!(shown[0].state, "running", "nothing runs it");
 }
 
+#[test]
+fn a_wait_that_ends_between_the_launch_and_the_answer_is_told_the_agent_runs() {
+    let case = Case::new();
+    let (caps, _slow) = provided(&case);
+    let ended = Arc::new(Door::default());
+    ended.shut(true);
+    let door = Arc::clone(&ended);
+    let watched = move |moment| match moment {
+        Moment::Ended => door.pass(),
+        Moment::Waited => door.reached(),
+    };
+    assert!(caps.moments.set(Box::new(watched)).is_ok());
+    let answer = start(&caps, "fix it");
+    ended.shut(false);
+    let agent = answer.expect("the agent that runs");
+    assert_eq!(agent.state, "running");
+    let shown = listed(&caps);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0].id, agent.id);
+}
+
 /// What a screen's call of the agents answers through the dispatcher.
 fn called(dispatch: &Dispatch, cap: &str, input: &Value) -> Value {
     let phase = match cap {
