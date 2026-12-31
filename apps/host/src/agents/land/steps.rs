@@ -17,6 +17,7 @@ thread_local! {
     static RUNS: RefCell<Option<Vec<GitRun>>> = const { RefCell::new(None) };
     static MARKS: Cell<usize> = const { Cell::new(0) };
     static LATER: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    static LATE_CHECK: Cell<(usize, Duration)> = const { Cell::new((0, Duration::ZERO)) };
     static DONE: RefCell<Calls> = const { RefCell::new(Calls::new()) };
 }
 
@@ -158,3 +159,23 @@ pub(crate) fn git_began(_: &Verb) {}
 /// Notes that the last git run is over and its files are gone.
 #[cfg(not(test))]
 pub(crate) fn git_ended() {}
+
+/// Moves the test clock on at a later check of what a discard read. Inputs: which check from now,
+/// counted from one, and by how much.
+#[cfg(test)]
+pub(crate) fn late_at_check(nth: usize, by: Duration) {
+    LATE_CHECK.set((nth, by));
+}
+
+/// Marks a check that what a discard read still holds, before it is made.
+#[cfg(test)]
+pub(crate) fn checking() {
+    let (left, by) = LATE_CHECK.get();
+    LATE_CHECK.set((left.saturating_sub(1), by));
+    if left == 1 {
+        later(by);
+    }
+}
+
+#[cfg(not(test))]
+pub(crate) fn checking() {}

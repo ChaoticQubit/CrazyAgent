@@ -127,6 +127,8 @@ pub(super) enum Told<'a> {
     /// Files of the owner's could not be put back and are in these folders, none when only
     /// files of the agent's could not be taken out.
     Left(&'a [PathBuf]),
+    /// Files git ignores that are still out of the agent's copy, in this folder of the project's.
+    Aside(&'a Path),
     /// The change is on its branch, and the project's index could not be brought up to it.
     OldIndex,
     /// The agent's copy was written to since its accept, or not all of it can be looked at, so
@@ -215,7 +217,11 @@ impl Told<'_> {
             | Self::CopyHoldsDisk
             | Self::CopyAside(_)
             | Self::LeftOut(_) => "files_kept",
-            Self::Left(_) | Self::Unlinked | Self::CopyInPart | Self::PartLeft(_) => "files_left",
+            Self::Left(_)
+            | Self::Aside(_)
+            | Self::Unlinked
+            | Self::CopyInPart
+            | Self::PartLeft(_) => "files_left",
             Self::OldIndex => "index_left",
             Self::Merged(_) | Self::Behind(_) => "not_accepted",
         }
@@ -284,6 +290,10 @@ impl Told<'_> {
             Self::Unlinked => format!(
                 "Your project's folder moved, but the agent's copy for \"{goal}\" could not be pointed to the new place, so Git may not work in it. It is in {}/worktrees/{agent} in the project's folder",
                 kernel_common::names::CRAZYAGENT_DIRECTORY
+            ),
+            Self::Aside(place) => format!(
+                "Some of the files Git ignores are not back in the agent's copy for \"{goal}\" yet. Nothing was deleted: they are in {} in the project's folder, and CrazyAgent tries again when it next starts. A file the copy has already is not replaced",
+                place.display()
             ),
             Self::Left(places) => format!(
                 "Some of your files could not be put back after \"{goal}\". They are in {} in the project's folder",
@@ -414,6 +424,7 @@ pub(super) fn tell(state_root: &Path, record: &Record, told: Told<'_>, at_ms: u6
         told,
         Told::Kept(_)
             | Told::Left(_)
+            | Told::Aside(_)
             | Told::Unlinked
             | Told::Merged(_)
             | Told::Behind(_)

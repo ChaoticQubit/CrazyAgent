@@ -17,7 +17,7 @@ use in_the_way::Tracked;
 use large::Rest;
 use list::{List, Noted};
 use lost::{Lost, told};
-use settle::{INDEX_LEFT, Move, UNSETTLED, advanced};
+use settle::{INDEX_LEFT, Move, UNSETTLED, advanced, of_time};
 use steps::at;
 
 pub(super) mod ignored;
@@ -738,7 +738,10 @@ impl AgentCaps {
         }
         let ignored = held.apart(|| {
             let within = git.limits.change_within;
-            git.within(within, || self.copy_again(&git, &record, &kept))?;
+            git.within(within, || {
+                let made = self.copy_again(&git, &record, &kept);
+                made.map_err(|code| of_time(&git, code))
+            })?;
             Ignored::open(&record)
         });
         record.state = State::Stopped;

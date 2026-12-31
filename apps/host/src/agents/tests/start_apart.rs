@@ -69,10 +69,10 @@ fn a_start_that_cannot_look_through_a_copy_in_time_is_refused_and_changes_nothin
         let config = || fs::read(git.join("config")).or_else(|_| fs::read(&git));
         let had = config().expect("a git folder");
         let refused = case.caps.restart(PLUGIN, agent.id.clone());
-        let unsafe_copy = Refusal::Failed {
-            code: "agents_copy_unsafe".into(),
+        let too_long = Refusal::Failed {
+            code: "agents_start_took_long".into(),
         };
-        assert_eq!(refused.expect_err("refused"), unsafe_copy, "{access:?}");
+        assert_eq!(refused.expect_err("refused"), too_long, "{access:?}");
         assert_eq!(config().expect("the git folder"), had, "{access:?}");
         case.caps.git_limits.change_within = usual;
         let again = case.caps.restart(PLUGIN, agent.id.clone());

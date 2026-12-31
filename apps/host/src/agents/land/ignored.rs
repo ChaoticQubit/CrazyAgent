@@ -430,7 +430,7 @@ impl AgentCaps {
 
     fn back_until(&self, ignored: &Ignored, record: &Record, until: Instant) {
         if let Some(place) = ignored.put_back(&|| now() >= until) {
-            let told = Told::Left(std::slice::from_ref(&place));
+            let told = Told::Aside(&place);
             activity::tell(self.layout.state_root(), record, told, now_ms());
         }
     }

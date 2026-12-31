@@ -15,6 +15,20 @@ use super::swap::{Swap, UNWRITTEN};
 use super::{change_id, in_the_way};
 use in_the_way::{IN_THE_WAY, Tracked};
 
+/// The failure of an accept, an undo, a discard or a restore whose work on files was not done in
+/// its time.
+pub(super) const TOOK_LONG: &str = "agents_change_took_long";
+
+/// The code of a failure of work that has a time from the git. Inputs: the git, while that time
+/// holds, and the failure. Output: [`TOOK_LONG`] once the time is over, else the failure, which
+/// stays also when it says what is left of a change: [`UNSETTLED`] or [`INDEX_LEFT`].
+pub(super) fn of_time(git: &Git<'_>, code: &'static str) -> &'static str {
+    match git.over() && ![UNSETTLED, INDEX_LEFT].contains(&code) {
+        true => TOOK_LONG,
+        false => code,
+    }
+}
+
 /// The refusal while an earlier change of the project is neither done nor undone.
 pub(crate) const UNSETTLED: &str = "agents_landing_unsettled";
 
@@ -174,7 +188,7 @@ impl AgentCaps {
         let mut noted = Noted::new(self.layout.state_root(), list).map_err(failed)?;
         let ready = match git.current_branch() {
             Ok(on) if on == to.branch => git.within(git.limits.change_within, || {
-                Self::switched(git, &mut noted, to)
+                Self::switched(git, &mut noted, to).map_err(|code| of_time(git, code))
             }),
             Ok(_) | Err(DETACHED) => {
                 noted.list.lock = None;
