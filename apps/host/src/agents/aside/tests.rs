@@ -66,6 +66,7 @@ fn asides(case: &Case, agent: &Agent) -> Vec<PathBuf> {
         .collect()
 }
 
+#[cfg(target_os = "macos")]
 fn name(folder: &Path) -> String {
     let name = folder.file_name().expect("a name");
     name.to_string_lossy().into_owned()
