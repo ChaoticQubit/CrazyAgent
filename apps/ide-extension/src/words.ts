@@ -110,6 +110,7 @@ const SENTENCES: Readonly<Record<string, string>> = {
     "This project is on a disk that cannot lock Git's files safely, so nothing was changed. Move it to this computer's disk, then try again.",
   agents_copy_unreadable: "The agent's copy cannot be read right now, so nothing was changed. Try again.",
   agents_copy_remove_failed: "The agent's copy could not be removed. Check that the project's folder can be changed, then try again.",
+  agents_copy_holds_disk: "A disk is mounted inside the agent's copy, so it was not removed. Eject the disk, then try again.",
   agents_project_folder_unsafe: "The project's folder or its .git folder is missing or is now a link, so nothing was changed.",
   agents_git_failed: "Git could not do this. Try again.",
   diff_too_large: "This change names more files than can be read, so it cannot be shown or accepted here.",
