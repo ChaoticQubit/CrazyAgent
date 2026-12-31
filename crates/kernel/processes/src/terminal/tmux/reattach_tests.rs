@@ -117,9 +117,8 @@ fn signal(pid: u32, signal: rustix::process::Signal) {
     rustix::process::kill_process(pid, signal).unwrap();
 }
 
-/// Tells a row's server to end and returns once it closes every new connection, which macOS
-/// also shows by refusing a read timeout on one. The caller stopped one of its clients
-/// first, so it goes on ending. Input: the guard of the server.
+/// Tells a row's server to end and returns once it closes every new connection. The caller
+/// stopped one of its clients first, so it goes on ending. Input: the guard of the server.
 fn begin_end(ended: &Ended) {
     let told = crate::spawn_gate::status(
         Command::new(&ended.tmux)
@@ -133,9 +132,15 @@ fn begin_end(ended: &Ended) {
     )
     .unwrap();
     assert!(told.success());
+    until_ending(&ended.socket);
+}
+
+/// Returns once the server at a socket closes every new connection, which macOS also shows by
+/// refusing a read timeout on one. Input: the socket.
+fn until_ending(socket: &Path) {
     let until = Instant::now() + REPLY_TIME;
     loop {
-        let mut probe = crate::spawn_gate::connect_unix_std(&ended.socket).unwrap();
+        let mut probe = crate::spawn_gate::connect_unix_std(socket).unwrap();
         let closed = probe
             .set_read_timeout(Some(Duration::from_millis(100)))
             .is_err();
@@ -146,13 +151,9 @@ fn begin_end(ended: &Ended) {
     }
 }
 
-/// Starts a server under `home` and leaves it ending: it takes connections and closes them
-/// until its stopped client goes on. Input: the row's home folder. Output: the client, the
-/// guard, the terminal folder and the server's pid.
-fn ending_server(home: &Path) -> (Stopped, Ended, PathBuf, u32) {
-    let (host, ended, folder) = host_in(home);
-    drop(host.control().unwrap());
-    let server = host.server_pid().expect("the server listens");
+/// Attaches a client to a row's server and stops it. Input: the guard of the server.
+/// Output: the client.
+fn stopped_client(ended: &Ended) -> Stopped {
     let mut client = Stopped(
         crate::spawn_gate::spawn(
             Command::new(&ended.tmux)
@@ -171,6 +172,17 @@ fn ending_server(home: &Path) -> (Stopped, Ended, PathBuf, u32) {
     let output = client.0.stdout.as_mut().unwrap();
     output.read_exact(&mut attached).unwrap();
     signal(client.0.id(), rustix::process::Signal::STOP);
+    client
+}
+
+/// Starts a server under `home` and leaves it ending: it takes connections and closes them
+/// until its stopped client goes on. Input: the row's home folder. Output: the client, the
+/// guard, the terminal folder and the server's pid.
+fn ending_server(home: &Path) -> (Stopped, Ended, PathBuf, u32) {
+    let (host, ended, folder) = host_in(home);
+    drop(host.control().unwrap());
+    let server = host.server_pid().expect("the server listens");
+    let client = stopped_client(&ended);
     begin_end(&ended);
     (client, ended, folder, server)
 }
@@ -274,7 +286,12 @@ fn a_server_that_never_finishes_ending_is_refused_within_the_bound() {
         std::fs::symlink_metadata(&ended.socket).unwrap().ino(),
         bound
     );
-    signal(server, rustix::process::Signal::CONT);
+    assert_eq!(
+        rustix::process::test_kill_process(
+            rustix::process::Pid::from_raw(i32::try_from(server).unwrap()).unwrap()
+        ),
+        Ok(())
+    );
 }
 
 /// A new server that does not start after the old one ended is tried once, and a tmux that
@@ -374,4 +391,33 @@ fn a_connect_whose_server_ends_after_its_first_answer_starts_a_new_server() {
     assert!(once.is_dir(), "the first connect met the live server");
     assert_ne!(pid_of(&control), server);
     assert!(variable_names(&control.run("show-environment -g").unwrap()).is_empty());
+}
+
+/// An agent that starts while the host ends its last terminals gets a new server, which the
+/// close neither waits on nor cuts off from its socket.
+#[test]
+fn an_agent_that_starts_while_the_host_closes_keeps_its_new_server() {
+    let home = tempfile::tempdir().unwrap();
+    let (first, ended, folder) = host_in(home.path());
+    let server = pid_of(&first.control().unwrap());
+    let client = stopped_client(&ended);
+    let host = releasing_host(home.path(), &ended, &folder, 2, &client, ":");
+    assert_eq!(pid_of(&host.control().unwrap()), server);
+    drop(first);
+    let command = PaneCommand {
+        argv: vec!["/bin/sleep".into(), "60".into()],
+        cwd: home.path().to_path_buf(),
+        env: Vec::new(),
+    };
+    let agent = AgentId::team(1).unwrap();
+    let closed = std::thread::scope(|scope| {
+        let closing = scope.spawn(|| host.close(&[]).map_err(|error| error.0));
+        until_ending(&ended.socket);
+        host.spawn(&agent, &command).unwrap();
+        closing.join().unwrap()
+    });
+    assert_eq!(closed, Ok(()));
+    assert!(host.running(), "the new server keeps its socket");
+    assert_eq!(host.alive().unwrap(), vec![agent]);
+    assert_ne!(pid_of(&host.control().unwrap()), server);
 }

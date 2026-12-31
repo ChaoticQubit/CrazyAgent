@@ -426,25 +426,6 @@ impl Tmux {
             .is_ok_and(|metadata| metadata.file_type().is_socket())
     }
 
-    /// Waits until the private server stops listening after kill-server, then
-    /// removes the socket file tmux leaves behind, so `running` reports no server
-    /// and a later `alive` starts none. Output: Ok once it is gone, or
-    /// `terminal_not_answering` when it still listens at the deadline.
-    fn forget_server(&self) -> Result<(), HostError> {
-        let socket = self.socket();
-        let deadline = Instant::now() + REPLY_TIME;
-        while crate::spawn_gate::connect_unix_std(&socket).is_ok() {
-            if Instant::now() >= deadline {
-                return Err(failure("terminal_not_answering"));
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        if !self.running() {
-            return Ok(());
-        }
-        self.remove_socket()
-    }
-
     /// Removes the socket file an ended server left behind. A teammates' socket stays: once
     /// it is gone a teammate still running could bind a server of its own there, which the
     /// lead's tmux clients would then obey, and the lead's next start names
