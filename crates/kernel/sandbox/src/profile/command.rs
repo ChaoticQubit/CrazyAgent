@@ -31,11 +31,14 @@ pub fn starts_at_boundary(program: &OsStr) -> bool {
 /// Asked `S` on its line, the warden stops every other process in the sandbox three times over,
 /// through the kill call that spares its sender, and answers `s` only when every pass took; asked
 /// `C`, it continues them and answers `c`. At the line's end it kills them all, after it answers
-/// `F`, or `R` and the error's number when reading the line failed.
+/// `F`, or `R` and the error's number when waiting for the line or reading it failed. It reads only
+/// once select(2) finds the line ready: macOS fails every blocking read that has to wait, with
+/// EBADF and for good, on a socket of which any process closed a descriptor while a program such as
+/// `lsof` read that descriptor's record, though the socket stays open and works.
 #[cfg(unix)]
 macro_rules! warden_then_harness {
     () => {
-        r#"if (defined(my $fd = delete $ENV{CRAZYAGENT_WARDEN_FD})) { my $engine = getppid(); $fd =~ /\A[0-9]{1,6}\z/ && $engine > 1 or die "crazyagent: no warden\n"; POSIX::write($fd, "B", 1) == 1 or die "crazyagent: no warden\n"; defined(my $warden = fork()) or die "crazyagent: no warden: $!\n"; if (!$warden) { POSIX::setsid(); POSIX::close($_) for 0, 1, 2; $SIG{PIPE} = "IGNORE"; open(my $line, "+<&=", $fd) or POSIX::_exit(1); my $armed = !kill(0, $engine) && $!{EPERM}; syswrite($line, $armed ? "A" : "U"); $armed or POSIX::_exit(0); my ($byte, $got); while ($got = sysread($line, $byte, 1)) { if ($byte eq "S") { my $stopped = 1; for (1 .. 3) { $stopped &&= syscall(37, -1, POSIX::SIGSTOP(), 0) == 0; select(undef, undef, undef, 0.05) } syswrite($line, "s") if $stopped } elsif ($byte eq "C") { kill("CONT", -1); syswrite($line, "c") } } syswrite($line, defined($got) ? "F" : "R" . chr($! & 127)); kill(9, -1); POSIX::_exit(1) } POSIX::close($fd) } exec {$ARGV[0]} @ARGV or die "crazyagent: cannot start $ARGV[0]: $!\n""#
+        r#"if (defined(my $fd = delete $ENV{CRAZYAGENT_WARDEN_FD})) { my $engine = getppid(); $fd =~ /\A[0-9]{1,6}\z/ && $engine > 1 or die "crazyagent: no warden\n"; POSIX::write($fd, "B", 1) == 1 or die "crazyagent: no warden\n"; defined(my $warden = fork()) or die "crazyagent: no warden: $!\n"; if (!$warden) { POSIX::setsid(); POSIX::close($_) for 0, 1, 2; $SIG{PIPE} = "IGNORE"; open(my $line, "+<&=", $fd) or POSIX::_exit(1); my $armed = !kill(0, $engine) && $!{EPERM}; syswrite($line, $armed ? "A" : "U"); $armed or POSIX::_exit(0); vec(my $wait = "", $fd, 1) = 1; my ($byte, $got); while ($got = select(my $ready = $wait, undef, undef, undef) > 0 ? sysread($line, $byte, 1) : undef) { if ($byte eq "S") { my $stopped = 1; for (1 .. 3) { $stopped &&= syscall(37, -1, POSIX::SIGSTOP(), 0) == 0; select(undef, undef, undef, 0.05) } syswrite($line, "s") if $stopped } elsif ($byte eq "C") { kill("CONT", -1); syswrite($line, "c") } } syswrite($line, defined($got) ? "F" : "R" . chr($! & 127)); kill(9, -1); POSIX::_exit(1) } POSIX::close($fd) } exec {$ARGV[0]} @ARGV or die "crazyagent: cannot start $ARGV[0]: $!\n""#
     };
 }
 
