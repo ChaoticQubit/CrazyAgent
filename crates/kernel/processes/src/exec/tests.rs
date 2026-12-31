@@ -824,7 +824,7 @@ fn stop_ends_an_escaped_descendant_while_the_leader_lives() {
 
 /// The child process of the exec rows: re-entered from this test binary with its mode in
 /// `CHILD`, it writes the mark, then acts out the mode and exits before the harness writes
-/// more. Modes: `say`, `both:N`, `flood:N`, `echo`, `hold` or `hold:LOCK`, `group:LOCK`,
+/// more. Modes: `say`, `both:N`, `flood:N`, `paced:N`, `echo`, `hold` or `hold:LOCK`, `group:LOCK`,
 /// `leave:LOCK`, `marker:PATH`, `framed` and, on Unix, `escape:PATH`.
 #[test]
 #[ignore = "run only by the exec rows as their child process"]
@@ -864,6 +864,16 @@ fn child_process() {
             let flood: Vec<u8> = (0..bytes).map(flood_byte).collect();
             out.write_all(&flood).unwrap();
             out.flush().unwrap();
+            std::process::exit(0);
+        }
+        "paced" => {
+            let flood: Vec<u8> = (0..arg.parse().unwrap()).map(flood_byte).collect();
+            out.write_all(&flood).unwrap();
+            out.flush().unwrap();
+            for _ in std::io::stdin().lock().bytes() {
+                out.write_all(&flood[..CHUNK_BYTES]).unwrap();
+                out.flush().unwrap();
+            }
             std::process::exit(0);
         }
         "echo" => {

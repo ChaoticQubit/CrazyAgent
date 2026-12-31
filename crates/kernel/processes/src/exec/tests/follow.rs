@@ -100,3 +100,27 @@ fn a_run_goes_on_when_its_reader_reads_the_same_output_again_and_again() {
     });
     assert!(ended, "the run did not end within {WAIT:?}");
 }
+
+#[test]
+fn a_reader_that_stays_at_one_position_holds_a_run_only_once() {
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let run = started(&runs, owner, &format!("paced:{KEPT_BYTES_MAX}"));
+    let lost_past = |before: u64| {
+        let mut dropped = 0;
+        let more = poll_until(Instant::now() + WAIT, || {
+            dropped = runs.follow(owner, run, 0).unwrap().dropped;
+            dropped > before
+        });
+        assert!(more, "the run did not go on within {WAIT:?}");
+        dropped
+    };
+    let mut dropped = lost_past(0);
+    let moved = Instant::now();
+    for _ in 0..4 {
+        runs.write(owner, run, b".").unwrap();
+        dropped = lost_past(dropped);
+    }
+    assert!(moved.elapsed() < FOLLOW_WAIT, "it was held again");
+    runs.stop(owner, run).unwrap();
+}

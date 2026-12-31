@@ -777,10 +777,9 @@ impl Runs {
         let mut kept = locked(&run.output);
         let read = kept.read(from)?;
         if kept.followed.is_some() || !run.exited.load(Ordering::Acquire) {
-            let seen = from + read.dropped;
-            let stays = |(before, _): &(u64, Instant)| seen <= *before && !read.data.is_empty();
+            let stays = |(before, _): &(u64, Instant)| from <= *before && !read.data.is_empty();
             let at = kept.followed.filter(stays).map(|(_, at)| at);
-            kept.followed = Some((seen, at.unwrap_or_else(Instant::now)));
+            kept.followed = Some((from, at.unwrap_or_else(Instant::now)));
         }
         drop(kept);
         run.drained.notify_all();
