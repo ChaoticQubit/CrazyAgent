@@ -19,7 +19,7 @@ const LISTS: readonly {
   },
   {
     kind: "hidden", title: "Folders agents can't open",
-    means: "Folders inside this project that Git ignores. Agents can't open them, here or in any agent's copy. Agents with Full access still can. If Git ever tracked files in one, agents can still read those in the project's Git history.",
+    means: "Folders inside this project that Git doesn't track. Agents that start after you save can't open them, here or in any agent's copy. Agents with Full access still can. An agent may be able to open one by moving a copy made after it started. Files Git once saved from one, even if only staged or stashed, can stay readable in the project's Git data.",
     none: "No hidden folders.", add: "Hide folder", save: "Save hidden folders",
     changed: "These hidden folders changed since you opened them. The list now shows the saved folders; make your change again.",
   },
@@ -62,13 +62,16 @@ const same = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((value, at) => value === b[at]);
 
 /** What agents can still read of a folder about to be hidden. Input: its path. Output: the
- * sentences, or null for a folder Git never tracked or that was not looked at. */
+ * sentences, or null for a folder that was not looked at. */
 function inHistory(path: string): string | null {
   const known = tracked.get(path);
-  if (known === undefined || known === false) return null;
+  if (known === undefined) return null;
+  if (known === false) {
+    return `CrazyAgent found no commit that holds files from ${clean(path)}. Files once staged or stashed may still be readable in the project's Git data.`;
+  }
   return known
     ? `Git tracked files in ${clean(path)} before. Agents can still read those files in the project's Git history. Replace any key that was in them.`
-    : `CrazyAgent couldn't tell whether Git ever tracked files in ${clean(path)}. If it did, agents can still read them in the project's Git history. Replace any key that was in them.`;
+    : `CrazyAgent couldn't tell whether Git ever tracked files in ${clean(path)}. If it did, agents can still read them in the project's Git data. Replace any key that was in them.`;
 }
 
 function folders(held: StoredPolicy, each: (typeof LISTS)[number], means: string): Tree {

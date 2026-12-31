@@ -1,5 +1,5 @@
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -29,15 +29,39 @@ pub(super) fn tracked(project: &Path, folder: &str) -> Result<Option<bool>, Refu
     Ok(looked(project, &folder, LOOK_TIME))
 }
 
+/// Whether another repository may hold the history of a folder: a `.git` in a folder between the
+/// project and it, a `.git` file in it, or the store git keeps for a submodule at one of those
+/// paths. Inputs: the project folder and the folder's path from it. Output: the answer.
+fn kept_elsewhere(project: &Path, name: &str) -> bool {
+    let modules = project.join(".git/modules");
+    let mut path = PathBuf::new();
+    let mut parts = Path::new(name).components().peekable();
+    while let Some(part) = parts.next() {
+        path.push(part);
+        let inner = project.join(&path).join(".git");
+        let inner = match parts.peek() {
+            Some(_) => inner.symlink_metadata().is_ok(),
+            None => inner.symlink_metadata().is_ok_and(|found| !found.is_dir()),
+        };
+        if inner || modules.join(&path).join("HEAD").symlink_metadata().is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
 /// Looks for one commit that a branch, a tag, a stash or a log of either still leads to and that
 /// changed a file in the folder, its name taken in any letter case. Inputs: the project folder,
 /// the folder inside it and the time the look may take. Output: whether there is one, `false`
-/// for a project with no `.git`, or none when git did not end in time, failed or folds the
-/// folder's name unlike the disk.
+/// for a project with no `.git`, or none when another repository may hold the folder's history,
+/// git did not end in time, failed or folds the folder's name unlike the disk.
 fn looked(project: &Path, folder: &Path, time: Duration) -> Option<bool> {
     let deadline = Instant::now() + time;
     let name = folder.strip_prefix(project).ok()?.to_str()?;
     assert!(!name.is_empty());
+    if kept_elsewhere(project, name) {
+        return None;
+    }
     let Some(mut command) = tracked_git(project).ok()? else {
         return Some(false);
     };
@@ -70,7 +94,6 @@ fn looked(project: &Path, folder: &Path, time: Duration) -> Option<bool> {
 #[cfg(all(test, unix))]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
     use std::process::Command;
 
     use super::*;
@@ -204,6 +227,31 @@ mod tests {
         assert_eq!(code(&root.join("gone")), "hidden_path_missing");
         assert_eq!(code(&root.join(".gitignore")), "hidden_path_not_folder");
         assert_eq!(code(Path::new("private")), "hidden_path_not_absolute");
+    }
+
+    #[test]
+    fn a_folder_a_submodule_or_an_inner_repository_keeps_history_for_has_no_answer() {
+        for case in [
+            "an inner repository",
+            "a submodule folder",
+            "a submodule that went",
+        ] {
+            let (_temp, root) = project();
+            put(&root, "lib/private/key");
+            match case {
+                "an inner repository" => git(&root.join("lib"), &["init", "-q"]),
+                "a submodule folder" => {
+                    fs::write(root.join("lib/private/.git"), "gitdir: elsewhere").unwrap()
+                }
+                _ => put(&root, ".git/modules/lib/HEAD"),
+            }
+            let folder = root.join("lib/private");
+            assert_eq!(tracked(&root, folder.to_str().unwrap()), Ok(None), "{case}");
+            if case == "an inner repository" {
+                fs::remove_dir_all(root.join(".git")).unwrap();
+                assert_eq!(tracked(&root, folder.to_str().unwrap()), Ok(None), "{case}");
+            }
+        }
     }
 
     #[cfg(target_os = "macos")]
