@@ -3,7 +3,8 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
@@ -43,6 +44,9 @@ const HTTPS_FILES: [(&str, bool); 9] = [
     ("proxysslcainfo", false),
 ];
 
+/// The most bytes of a program that are looked through for the name of its settings file.
+const PROGRAM_BYTES_MAX: u64 = 64 << 20;
+
 /// What decides whether an agent can change something the owner's git uses.
 pub(crate) struct Trust<'t> {
     /// The folders an agent or the project's files are in.
@@ -54,7 +58,7 @@ pub(crate) struct Trust<'t> {
     pub looked_in: Vec<PathBuf>,
     /// What was found out of each place.
     pub known: RefCell<HashMap<Step, bool>>,
-    /// The file ssh takes settings for the whole computer from, when they count.
+    /// The usual file ssh takes settings for the whole computer from, when they count.
     pub all_ssh: Option<PathBuf>,
 }
 
@@ -122,6 +126,26 @@ impl Trust<'_> {
         files
     }
 
+    /// The files an ssh may take settings for the whole computer from, when they count: the usual
+    /// one and each its program has the name of. Input: the program, by a path or a name.
+    pub(super) fn all_ssh_of(&self, program: &Path) -> Vec<PathBuf> {
+        let Some(usual) = &self.all_ssh else {
+            return Vec::new();
+        };
+        let programs = match program.to_str().filter(|name| !name.contains('/')) {
+            Some(name) => self.started(name),
+            None => vec![program.to_owned()],
+        };
+        let mut files = vec![usual.clone()];
+        for program in programs {
+            let mut text = Vec::new();
+            let read = File::open(program)
+                .and_then(|file| file.take(PROGRAM_BYTES_MAX).read_to_end(&mut text));
+            files.extend(read.into_iter().flat_map(|_| settings_in(&text)));
+        }
+        files
+    }
+
     /// Whether what git and its programs use of the owner without being told to is out of
     /// every agent's reach. Inputs: the remote's address and the settings git is given. Output:
     /// nothing, or the sentence that says what is not.
@@ -129,17 +153,30 @@ impl Trust<'_> {
         if address.scheme() == Scheme::Https {
             return self.settings_file(&self.home.join(".netrc"), "Your file `~/.netrc`");
         }
-        let mut files = vec![self.home.join(".ssh/config")];
-        files.extend_from_slice(&sign_in.ssh.settings);
-        files.extend(self.all_ssh.clone());
+        let mut ssh = sign_in.ssh.clone();
+        ssh.programs.push("ssh".into());
         let mut hosts = Hosts::of(address.server());
-        hosts.add(&sign_in.ssh);
-        ssh_settings::judged(&files, hosts, self)?;
+        hosts.add(&ssh);
+        ssh_settings::judged(&ssh, hosts, self)?;
         match self.started("ssh").iter().any(|file| self.changeable(file)) {
             true => Err(theirs("Your program `ssh`")),
             false => Ok(()),
         }
     }
+}
+
+/// The paths of a file `ssh_config` in the text of a program, where a zero byte ends each text.
+fn settings_in(program: &[u8]) -> Vec<PathBuf> {
+    let parts = program.split(|byte| *byte == 0);
+    let paths = parts.filter_map(|part| {
+        let folder = part.strip_suffix(b"/ssh_config")?;
+        let mut before = folder.rsplit(|byte| *byte != b' ' && !byte.is_ascii_graphic());
+        let text = before.next()?;
+        let start = text.iter().position(|byte| *byte == b'/')?;
+        let folder = Path::new(std::str::from_utf8(&text[start..]).ok()?);
+        Some(folder.join("ssh_config"))
+    });
+    paths.collect()
 }
 
 /// The sentence for something of the owner's that an agent may change.
@@ -300,7 +337,7 @@ fn judged(key: &str, value: &str, trust: &Trust<'_>) -> Result<More, String> {
     if key == "core.sshcommand" {
         return Ok(more);
     }
-    ssh_settings::judged(&more.settings, Hosts::any(), trust)?;
+    ssh_settings::judged(&more, Hosts::any(), trust)?;
     Ok(More::default())
 }
 

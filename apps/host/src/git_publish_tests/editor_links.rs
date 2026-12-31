@@ -217,6 +217,11 @@ fn a_program_found_by_name_through_a_link_into_the_project_is_not_used() {
         ("core.sshcommand", "ssh -o 'ProxyCommand own -a'", "own"),
         ("core.sshcommand", "ssh -o 'ProxyCommand=\"own\" -a'", "own"),
         ("core.sshcommand", "ssh -o KnownHostsCommand=own", "own"),
+        (
+            "core.sshcommand",
+            "ssh -o 'ProxyCommand own</dev/null'",
+            "own",
+        ),
         ("core.sshcommand", "ssh -o LocalCommand='exec own'", "own"),
         ("credential.helper", "!sh -c 'KEY=1 own'", "own"),
     ];
