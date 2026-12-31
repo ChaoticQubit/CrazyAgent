@@ -417,7 +417,7 @@ fn listed_name(pid: u32) -> Option<String> {
 }
 
 /// Test only: when each process was met, told on the error output once the watch ends, with how many
-/// processes it still held.
+/// processes it still held, when a row asks for it.
 #[cfg(feature = "test-watch")]
 #[derive(Default)]
 struct Times(Vec<(u32, u64)>);
@@ -435,6 +435,9 @@ impl Times {
     }
 
     fn tell(&self, held: usize) {
+        if std::env::var_os("CRAZYAGENT_TEST_TIMES").is_none() {
+            return;
+        }
         let lines: String = self
             .0
             .iter()
