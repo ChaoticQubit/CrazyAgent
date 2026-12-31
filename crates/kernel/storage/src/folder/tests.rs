@@ -152,3 +152,21 @@ fn a_disk_told_to_lack_both_one_step_renames_cannot_rename_a_folder() {
     );
     below.rename(b"own", &below, b"moved").expect("moved");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_touched_folder_reads_as_one_whose_content_changed_last() {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let folder = tempfile::tempdir().expect("a folder");
+    std::fs::create_dir(folder.path().join("a")).expect("a folder");
+    let below = Below::open(folder.path()).expect("open");
+    below.set_mode(b"a", 0o700).expect("its rights");
+    below.touch(b"a").expect("touched");
+    let found = std::fs::metadata(folder.path().join("a")).expect("its times");
+    assert_eq!(
+        (found.ctime(), found.ctime_nsec()),
+        (found.mtime(), found.mtime_nsec())
+    );
+    assert_eq!(below.names(b"a").expect("its names"), []);
+}

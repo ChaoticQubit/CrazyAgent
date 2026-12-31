@@ -6,6 +6,7 @@ use kernel_processes::{open_files, spawn_gate};
 use sdk::generated::agents::Provide as _;
 
 use super::large::tests::{NOT_KEPT, UNREAD, changed, code, read, unkept};
+use super::putback_tests::put;
 use super::settle_tests::activity;
 use crate::agents::aside::Leaving;
 use crate::agents::tests::{PLUGIN, shown};
@@ -122,4 +123,55 @@ fn no_file_free() {
 #[test]
 fn a_host_out_of_files_says_so() {
     alone("no_file_free", "ulimit -n 256");
+}
+
+/// A folder too long for git to open, its first name the one given.
+fn too_long(copy: &Path, name: &str) {
+    let script = "cd \"$0\" && mkdir \"$1\" && cd \"$1\" && for i in 1 2 3 4 5 6; do \\
+                  mkdir \"$2\" && cd -P \"$2\" || exit 1; done; echo mine > work.txt";
+    let mut shell = Command::new("/bin/bash");
+    shell.args(["-c", script]).arg(copy).arg(name);
+    shell.arg("d".repeat(200));
+    let made = spawn_gate::collected(&mut shell).expect("a shell");
+    let said = String::from_utf8_lossy(&made.stderr);
+    assert!(made.status.success(), "{said}");
+}
+
+/// A folder git passes over refuses the accept also when its name holds a line break.
+#[test]
+fn a_folder_passed_over_refuses_whatever_its_name_holds() {
+    for name in ["a\nb", "a': Permission denied\nwarning: b"] {
+        let (case, agent, _, copy) = changed();
+        let tree = shown(&case, &agent);
+        too_long(&copy, name);
+        let id = agent.id.clone();
+        let accepted = case.caps.accept(PLUGIN, id, tree, "agent: work".into());
+        assert_eq!(code(accepted), UNREAD, "{name:?}");
+    }
+}
+
+/// A project that has git end its lines with a carriage return warns of each file it stages, which
+/// hides no change of many files and no folder passed over among them.
+#[test]
+fn many_files_git_warns_of_are_accepted_and_a_folder_among_them_still_refuses() {
+    for passed in [false, true] {
+        let (case, agent, _, copy) = changed();
+        put(&copy, ".gitattributes", "* text eol=crlf\n");
+        let name = "n".repeat(200);
+        for at in 0..1500 {
+            put(&copy, &format!("{at}{name}"), "a\nb\n");
+        }
+        if passed {
+            too_long(&copy, "deep");
+        }
+        let id = || agent.id.clone();
+        let diff = case.caps.diff(PLUGIN, id(), 0);
+        if passed {
+            assert_eq!(code(diff), UNREAD);
+            continue;
+        }
+        let tree = diff.expect("a diff").tree;
+        let done = case.caps.accept(PLUGIN, id(), tree, "agent: work".into());
+        done.expect("accepted");
+    }
 }

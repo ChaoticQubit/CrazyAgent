@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
@@ -5,11 +6,13 @@ use std::path::Path;
 use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "macos")]
 use kernel_processes::spawn_gate;
 #[cfg(target_os = "macos")]
 use kernel_sandbox::policy::AgentAccess;
+use kernel_storage::folder::seeing;
 use sdk::Refusal;
 #[cfg(target_os = "macos")]
 use sdk::generated::agents::Agent;
@@ -22,6 +25,9 @@ use crate::agents::land::settle_tests::activity;
 #[cfg(target_os = "macos")]
 use crate::agents::tests::raise::{at, raise, worked};
 use crate::agents::tests::{Case, PLUGIN};
+
+/// Longer than a look in a row takes.
+const SOON: Duration = Duration::from_secs(60);
 
 /// The folders of a project that hold what is set aside.
 const PLACES: [&str; 2] = [".crazyagent/worktrees", ".git/crazyagent-discarded"];
@@ -174,10 +180,14 @@ fn a_start_looks_through_what_the_host_before_it_did_not() {
         let aside = case.caps.leaving.set_aside(&folder, &copies, agent, since);
         aside.expect("set aside").expect("a folder")
     };
-    let (written, whole) = (set_aside("ag-1-2", 1), set_aside("ag-3-4", u64::MAX));
+    let written = set_aside("ag-1-2", 1);
+    fs::create_dir_all(copies.join("ag-3-4/deep")).expect("folders");
+    let later = a_moment(&case.project.join("clock"));
+    let whole = set_aside("ag-3-4", later);
     for _ in 0..2 {
         restart(&mut case);
         assert!(written.join("deep").exists() && !whole.exists());
+        assert_eq!(case.caps.leaving.0.notes.since(&written), None);
     }
 }
 
@@ -216,20 +226,91 @@ fn only_what_came_after_the_moment_counts_as_written() {
     }
     let first = a_moment(&clock);
     fs::remove_file(top.join("gone")).expect("removed");
-    assert!(!written(&top, since(first, first)), "nothing is new");
+    assert!(!written(&top, since(first, first), SOON), "nothing is new");
     fs::remove_file(top.join("a/b/file")).expect("taken out by the host");
     let later = a_moment(&clock);
-    assert!(!written(&top, since(first, later)));
-    assert!(written(&top, since(first, first)), "a folder changed");
+    assert!(!written(&top, since(first, later), SOON));
+    assert!(written(&top, since(first, first), SOON), "a folder changed");
     fs::rename(outside.join("c"), top.join("a/c")).expect("moved in");
-    assert!(written(&top, since(first, u64::MAX)), "moved in");
+    let arrived = a_moment(&clock);
+    assert!(written(&top, since(first, arrived), SOON), "moved in");
     fs::remove_dir_all(top.join("a/c/.git")).expect("taken out by the host");
-    assert!(!written(&top, since(first, u64::MAX)));
-    assert!(written(&top, since(u64::MAX, later)), "a folder is new");
-    assert!(written(
-        &held.path().join("none"),
-        since(u64::MAX, u64::MAX)
-    ));
+    let emptied = a_moment(&clock);
+    assert!(!written(&top, since(first, emptied), SOON));
+    assert!(
+        written(&top, since(emptied, later), SOON),
+        "a folder is new"
+    );
+    assert!(written(&held.path().join("none"), since(0, 0), SOON));
+}
+
+/// The opens of folders by the look on this thread.
+fn opens(run: impl FnOnce()) -> usize {
+    thread_local!(static OPENS: Cell<usize> = const { Cell::new(0) });
+    OPENS.set(0);
+    let count = |what: &str| OPENS.set(OPENS.get() + usize::from(what == "open"));
+    seeing(count, run);
+    OPENS.get()
+}
+
+/// Each folder of a chain is opened from the one it is in, however long the chain is, and what lies
+/// at its end is still looked at.
+#[test]
+fn a_long_chain_of_folders_is_opened_a_level_at_a_time() {
+    const LEVELS: usize = 300;
+    let held = tempfile::tempdir().expect("a folder");
+    let top = held.path().join("top");
+    let end = top.join(vec!["d"; LEVELS].join("/"));
+    fs::create_dir_all(&end).expect("folders");
+    let clock = held.path().join("clock");
+    let moment = a_moment(&clock);
+    let looked = opens(|| assert!(!written(&top, Since::moment(moment), SOON)));
+    assert!(looked < 10 * LEVELS, "{looked}");
+    fs::write(end.join("late"), "x").expect("a file");
+    assert!(written(&top, Since::moment(moment), SOON));
+}
+
+/// With the clock set back since a folder was decided on, nothing can be told of it.
+#[test]
+fn a_clock_behind_the_moment_tells_nothing() {
+    let held = tempfile::tempdir().expect("a folder");
+    let ahead = SystemTime::now() + Duration::from_secs(3600);
+    let ahead = ahead
+        .duration_since(UNIX_EPOCH)
+        .expect("a time")
+        .as_millis();
+    let ahead = u64::try_from(ahead).expect("a time");
+    assert!(written(held.path(), Since::moment(ahead), SOON));
+}
+
+/// A look that is not over in time tells nothing.
+#[test]
+fn a_look_that_runs_out_of_time_tells_nothing() {
+    let held = tempfile::tempdir().expect("a folder");
+    let top = held.path().join("top");
+    fs::create_dir_all(top.join("a")).expect("folders");
+    let moment = Since::moment(a_moment(&held.path().join("clock")));
+    assert!(!written(&top, moment, SOON));
+    assert!(written(&top, moment, Duration::ZERO));
+}
+
+/// Wide and long at once: what lies below more folders than are held open is all looked at.
+#[test]
+fn what_lies_below_more_folders_than_are_held_open_is_looked_at() {
+    let held = tempfile::tempdir().expect("a folder");
+    let top = held.path().join("top");
+    let chain = top.join(vec!["d"; 130].join("/"));
+    let ends = ["one", "two"].map(|name| chain.join(name).join("e"));
+    for end in &ends {
+        fs::create_dir_all(end).expect("folders");
+    }
+    let clock = held.path().join("clock");
+    for end in ends {
+        let moment = Since::moment(a_moment(&clock));
+        assert!(!written(&top, moment, SOON));
+        fs::write(end.join("late"), "x").expect("a file");
+        assert!(written(&top, moment, SOON), "{end:?}");
+    }
 }
 
 /// A folder the owner puts in the place of one that waits to be deleted stays.
@@ -297,8 +378,8 @@ fn what_stays_of_a_discarded_git_folder_is_told_listed_and_can_be_removed() {
     let tree = case.caps.diff(PLUGIN, agent.id.clone(), 0);
     let tree = tree.expect("a diff").tree;
     case.caps
-        .discard(PLUGIN, agent.id.clone(), tree)
-        .expect("discarded");
+        .accept(PLUGIN, agent.id.clone(), tree, "agent: work".into())
+        .expect("accepted");
     case.caps
         .remove(PLUGIN, agent.id.clone())
         .expect("removed for good");

@@ -25,6 +25,7 @@ fn record(id: &str, project: &str, state: State) -> Record {
         copy_changed: false,
         removal: Removal::None,
         removal_ms: 0,
+        read_ms: 0,
         landed_on: None,
         started_from: None,
         brought: Vec::new(),
@@ -65,6 +66,7 @@ fn a_record_without_a_terminal_or_a_start_time_loads_as_headless_at_an_unknown_t
     let records = Records::open(folder.path()).expect("opens");
     let task = records.get("ag-1").expect("a task agent loads");
     assert_eq!((task.terminal, task.started_ms), (false, 0));
+    assert_eq!((task.removal_ms, task.read_ms), (0, 0));
     let session = records.get("ag-2").expect("a session loads");
     assert_eq!((session.terminal, session.started_ms), (true, 0));
 }

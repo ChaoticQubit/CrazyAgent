@@ -394,6 +394,24 @@ impl Below {
         Ok(())
     }
 
+    /// Makes a folder at a path inside the folder at it and removes it again, which leaves that
+    /// folder as one whose content changed last, not as one that was moved or given other rights.
+    /// Where something stands under that name already, nothing is done.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidInput`] for a path that could name anything but an entry below,
+    /// or the disk's own.
+    pub fn touch(&self, path: &[u8]) -> io::Result<()> {
+        const NAME: &str = ".crazyagent-opened";
+        let folder = self.folder(path)?.ok_or(ErrorKind::NotFound)?;
+        match rustix::fs::mkdirat(&folder, NAME, Mode::RWXU) {
+            Ok(()) => Ok(rustix::fs::unlinkat(&folder, NAME, AtFlags::REMOVEDIR)?),
+            Err(Errno::EXIST) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// Gives the folder at a path a mode, whatever rights to it there are.
     ///
     /// # Errors

@@ -1,5 +1,7 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use sdk::generated::agents::{Agent, Provide as _};
 
@@ -8,8 +10,9 @@ use super::super::putback_tests::put;
 use super::super::settle_tests::activity;
 use super::super::steps::acting;
 #[cfg(target_os = "macos")]
-use super::tests::{Stuck, own_git, stuck};
-use super::tests::{WAYS, Way, gone, killed_at, ready};
+use super::tests::{Stuck, stuck};
+use super::tests::{WAYS, Way, gone, killed_at, own_git, ready};
+use crate::agents::AgentCaps;
 use crate::agents::tests::{Case, PLUGIN, git, shown};
 
 /// The copies that stay beside the others once every deletion is over.
@@ -235,4 +238,65 @@ fn the_rest_of_a_discarded_copy_can_be_removed_and_all_restored() {
     case.caps.restore(PLUGIN, agent.id.clone()).expect("back");
     assert_eq!(read(&copy.join(".git/own")), "mine\n");
     assert_eq!(shown(&case, &agent), tree);
+}
+
+/// However often the rest of a discarded agent's copy is removed, a restore still gives it all back.
+#[test]
+fn a_second_press_of_remove_copy_takes_nothing_a_restore_needs() {
+    let (case, agent, tree, copy) = changed();
+    let press = ready(&case, &agent, Way::Discard);
+    own_git(&case, &agent, &copy);
+    press().expect("discarded");
+    case.caps.leaving.wait();
+    for _ in 0..2 {
+        case.caps.remove(PLUGIN, agent.id.clone()).expect("done");
+    }
+    case.caps.restore(PLUGIN, agent.id.clone()).expect("back");
+    assert_eq!(read(&copy.join(".git/own")), "mine\n");
+    assert_eq!(shown(&case, &agent), tree);
+}
+
+/// A file written after a copy was read is kept by the host that finds the deletion cut short, also
+/// when the deletion was noted after the write.
+#[test]
+fn a_file_written_between_the_read_of_a_copy_and_a_crash_is_kept() {
+    for way in [Way::Discard, Way::Accept, Way::Days] {
+        let label = format!("{way:?}");
+        let (mut case, agent, tree, copy) = changed();
+        killed_at("copy goes", ready(&case, &agent, way));
+        put(&copy, "late.txt", "late\n");
+        noted_now(&case, &agent);
+        case.caps = case.restarted();
+        case.caps.list(PLUGIN, "p1".into(), 0).expect("a list");
+        let place = one_kept(&case, &agent, &tree, &label);
+        assert_eq!(read(&place.join("late.txt")), "late\n", "{label}");
+    }
+}
+
+/// Moves the moment the deletion of an agent's copy was noted at to now, as a slow host leaves it.
+fn noted_now(case: &Case, agent: &Agent) {
+    let mut held = case.caps.held();
+    let mut record = AgentCaps::record(&held, &agent.id).expect("a record");
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("a time");
+    record.removal_ms = u64::try_from(now.as_millis()).expect("a time");
+    AgentCaps::put(&mut held, record).expect("saved");
+}
+
+/// A folder the host opens up to move an ignored file out from below it is no write by anyone else,
+/// so the copy goes.
+#[test]
+fn a_copy_with_a_folder_the_host_opened_up_goes() {
+    let (case, agent, _, copy) = changed();
+    put(&copy, "outer/in/.gitignore", "secret\n");
+    put(&copy, "outer/in/secret", "mine\n");
+    let tree = shown(&case, &agent);
+    let outer = copy.join("outer");
+    fs::set_permissions(&outer, fs::Permissions::from_mode(0o500)).expect("its rights");
+    case.caps
+        .discard(PLUGIN, agent.id.clone(), tree)
+        .expect("discarded");
+    assert_eq!(kept(&case), Vec::<PathBuf>::new(), "{:?}", activity(&case));
+    assert!(!copy.exists());
 }

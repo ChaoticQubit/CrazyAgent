@@ -6,7 +6,7 @@ use landing::Verb;
 
 use super::super::activity::{self, Told};
 use super::super::aside::late::Since;
-use super::super::records::{Record, Removal};
+use super::super::records::{Record, Removal, State};
 use super::super::turn::Turn;
 use super::super::{AgentCaps, Held, aside, git, now_ms};
 use super::steps::at;
@@ -19,9 +19,18 @@ impl AgentCaps {
         let noted = held.records.get(id).filter(|of| of.removal != removal);
         if let Some(mut record) = noted.cloned() {
             record.removal = removal;
-            if removal == Removal::Going {
-                record.removal_ms = now_ms();
-            }
+            Self::kept_noted(held, record);
+        }
+    }
+
+    /// Notes that the deletion of a copy begins, unless one goes on already. Inputs: what is held,
+    /// the agent and up to when what is in the copy was read, 0 for one that goes as it is.
+    pub(in super::super) fn noted_begun(held: &mut Held, id: &str, read_ms: u64) {
+        let noted = held.records.get(id);
+        if let Some(mut record) = noted.filter(|of| of.removal != Removal::Going).cloned() {
+            record.removal = Removal::Going;
+            record.removal_ms = now_ms();
+            record.read_ms = read_ms;
             Self::kept_noted(held, record);
         }
     }
@@ -101,7 +110,7 @@ impl AgentCaps {
     /// into one whose deletion had begun since then keeps it.
     pub(in super::super) fn remove_copy(&self, record: &Record) -> Result<(), &'static str> {
         let begun = record.removal != Removal::None;
-        let since = begun.then(|| Since::moment(record.removal_ms));
+        let since = begun.then(|| record.since());
         self.disk_told(record, self.copy_out(record, since))
     }
 
@@ -127,6 +136,23 @@ impl AgentCaps {
         }
         caches::discard_agent(&self.layout, &record.root, &record.id);
         Ok(())
+    }
+}
+
+impl Record {
+    /// The moments up to which a deletion that was begun had read the copy, from when it began where
+    /// the record does not say when it was read. The host takes files out of a discarded agent's
+    /// copy after that, up to when the deletion began.
+    pub(in crate::agents) fn since(&self) -> Since {
+        let files = match self.read_ms {
+            0 => self.removal_ms,
+            read => read,
+        };
+        let folders = match self.state {
+            State::Discarded => self.removal_ms,
+            _ => files,
+        };
+        Since { files, folders }
     }
 }
 

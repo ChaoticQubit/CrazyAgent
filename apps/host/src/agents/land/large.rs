@@ -4,7 +4,6 @@ use landing::Verb;
 use landing::diff::{self, RawChange};
 use sdk::Refusal;
 
-use super::super::aside::late::Since;
 use super::super::git::{FAILED, Git};
 use super::super::reads::READING;
 use super::super::records::Record;
@@ -240,17 +239,13 @@ impl AgentCaps {
                 })
             });
             as_read.map_err(failed)?;
-            let record = self.discard_rest(&mut held, id, &rest)?;
+            let record = self.discard_rest(&mut held, id, (&rest, looked))?;
             Ok((rest.part, record))
         });
         match done {
             Ok((part, record)) => {
                 held.apart(|| ignored.dropped(part));
-                let since = Since {
-                    files: looked,
-                    folders: record.removal_ms,
-                };
-                let removed = self.deleted(&mut held, &record, Some(since));
+                let removed = self.deleted(&mut held, &record, Some(record.since()));
                 self.disk_told(&record, removed).map_err(failed)
             }
             Err(refused) => {

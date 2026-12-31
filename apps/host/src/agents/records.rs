@@ -136,6 +136,10 @@ pub(crate) struct Record {
     /// When that deletion began, in milliseconds since the epoch, or 0 when the record does not say.
     #[serde(default)]
     pub(crate) removal_ms: u64,
+    /// The moment up to which what is in the copy was read for that deletion, or 0 when it goes as it
+    /// is or the record does not say.
+    #[serde(default)]
+    pub(crate) read_ms: u64,
     /// The chosen branch an accept landed on, none when it went to `target`.
     #[serde(default)]
     pub(crate) landed_on: Option<String>,

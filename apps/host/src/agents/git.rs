@@ -82,6 +82,12 @@ const CHANGE_WITHIN: Duration = Duration::from_secs(240);
 /// What git says of a folder it cannot open, before its name.
 const UNOPENED: &[u8] = b"warning: could not open directory '";
 
+/// How git ends that line for a folder it may not open, the one kind it passes over rightly.
+const DENIED: &[u8] = b"': Permission denied";
+
+/// The bytes git keeps of one warning, its line end left out. A longer one is cut.
+const WARNING_BYTES_MAX: usize = 4095;
+
 /// The most memory the processes of one git run hold together. A merge of a text file of short
 /// lines holds about ten times its size, so files of up to about 200 MB merge.
 const MEMORY_MAX: u64 = 2 << 30;
@@ -233,17 +239,25 @@ fn starved(code: i32, said: &Said) -> bool {
     code == DIED && lines.any(|line| line.starts_with(STARVED))
 }
 
-/// Whether git passed over a folder that lies too deep for it, or for the files it may hold open,
-/// which it only warns of. Input: what it said.
+/// Whether git may have passed over a folder, which it only warns of. Yes for one it could not
+/// open for any reason but its rights, also where its name breaks the warning into lines or the
+/// warning is cut, and where some of what git said was lost. Input: what it said.
 fn passed_over(said: &Said) -> bool {
-    const TOO_MANY: [&[u8]; 2] = [b": Too many open files", b": Too many open files in system"];
-    const TOO_LONG: &[u8] = b": File name too long";
-    let mut lines = said.data.split(|byte| *byte == b'\n');
-    lines.any(|line| {
-        let unopened = line.starts_with(UNOPENED) && line.ends_with(TOO_LONG);
-        unopened
-            || (line.starts_with(b"warning: ") && TOO_MANY.iter().any(|end| line.ends_with(end)))
-    })
+    const ENDS: [&[u8]; 3] = [
+        b": File name too long",
+        b": Too many open files",
+        b": Too many open files in system",
+    ];
+    let (mut at, mut open) = (0, false);
+    let unread = said.data.split(|byte| *byte == b'\n').any(|line| {
+        let starts = line.starts_with(UNOPENED);
+        let cut = starts && said.data.get(at + WARNING_BYTES_MAX) == Some(&b'\n');
+        at += line.len() + 1;
+        let unended = starts && open;
+        open = (open || starts) && !line.ends_with(DENIED);
+        cut || unended || ENDS.iter().any(|end| line.ends_with(end))
+    });
+    !said.whole || unread || open
 }
 
 impl Ran {

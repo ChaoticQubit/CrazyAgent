@@ -983,6 +983,15 @@ fn removing_the_copy_and_a_gone_agent_leave_nothing_behind() {
         kept_folder(&case, &id).exists(),
         "a discard can be restored"
     );
+    case.caps.remove(PLUGIN, id.clone()).expect("done");
+    assert!(kept_folder(&case, &id).exists(), "it can still be restored");
+    case.caps.restore(PLUGIN, id.clone()).expect("restored");
+    let copy = case.project.join(".crazyagent/worktrees").join(&id);
+    fs::write(copy.join("work.txt"), "work\n").expect("a file");
+    let tree = case.caps.diff(PLUGIN, id.clone(), 0).expect("a diff").tree;
+    case.caps
+        .accept(PLUGIN, id.clone(), tree, "agent: work".into())
+        .expect("accepted");
     case.caps.remove(PLUGIN, id.clone()).expect("removed");
     assert!(!kept_folder(&case, &id).exists());
     let gone = kept_folder(&case, "ag-1-1");

@@ -220,6 +220,7 @@ impl AgentCaps {
             copy_changed: false,
             removal: Removal::None,
             removal_ms: 0,
+            read_ms: 0,
             landed_on: None,
             started_from: Some(base),
             brought: Vec::new(),

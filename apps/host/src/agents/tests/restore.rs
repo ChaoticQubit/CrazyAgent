@@ -155,6 +155,18 @@ fn discarded(case: &Case, id: &str) {
         .expect("discarded");
 }
 
+fn accepted_after_restore(case: &Case, id: &str) {
+    case.caps.restore(PLUGIN, id.to_owned()).expect("restored");
+    let tree = case
+        .caps
+        .diff(PLUGIN, id.to_owned(), 0)
+        .expect("a diff")
+        .tree;
+    case.caps
+        .accept(PLUGIN, id.to_owned(), tree, "agent: work".into())
+        .expect("accepted");
+}
+
 #[test]
 fn a_restored_copy_is_one_a_confined_agent_wrote_last() {
     let (case, _) = under(AgentPolicy {
@@ -180,7 +192,7 @@ fn a_restored_copy_is_one_a_confined_agent_wrote_last() {
 }
 
 #[test]
-fn a_set_aside_git_folder_goes_with_its_agent_and_a_missing_one_is_made_anew() {
+fn a_set_aside_git_folder_goes_with_an_accepted_agent_and_a_missing_one_is_made_anew() {
     let Some(policy) = confined_own_branch() else {
         return;
     };
@@ -194,6 +206,9 @@ fn a_set_aside_git_folder_goes_with_its_agent_and_a_missing_one_is_made_anew() {
         agent
     });
 
+    case.caps.remove(PLUGIN, gone.id.clone()).expect("done");
+    assert!(kept.join(&gone.id).is_dir(), "it can still be restored");
+    accepted_after_restore(&case, &gone.id);
     case.caps.remove(PLUGIN, gone.id.clone()).expect("removed");
     assert!(!kept.join(&gone.id).exists());
 

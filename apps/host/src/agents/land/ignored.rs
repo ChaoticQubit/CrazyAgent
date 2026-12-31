@@ -192,6 +192,7 @@ impl<'a> Walk<'a> {
                 if mode & OWNERS != OWNERS {
                     note.sync_all()?;
                     above.set_mode(name, mode | OWNERS)?;
+                    above.touch(name)?;
                 }
             }
             self.entered.insert(folder.to_vec());

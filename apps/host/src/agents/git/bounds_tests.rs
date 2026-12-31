@@ -5,9 +5,10 @@ use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use kernel_processes::exec::{Containment, Runs};
+use kernel_processes::exec::{Containment, Runs, Said};
 use landing::{Lease, Verb, Why};
 
+use super::{WARNING_BYTES_MAX, passed_over};
 use crate::agents::AgentCaps;
 use crate::agents::tests::{Case, finished, git};
 
@@ -188,4 +189,24 @@ fn a_branch_moves_or_is_refused_soon_where_its_log_is_a_pipe() {
         identity: landing::engine_identity(),
     });
     assert!(moved.is_ok() && !held.cut(), "it waited for the pipe");
+}
+
+/// A warning of a folder left out counts when git cut it off or some of what it said was lost.
+#[test]
+fn a_warning_git_cut_or_lost_counts_as_a_folder_passed_over() {
+    let said = |data: &[u8], whole| Said {
+        data: data.to_vec(),
+        whole,
+    };
+    let denied = b"warning: could not open directory 'a/': Permission denied\n";
+    assert!(!passed_over(&said(denied, true)));
+    assert!(passed_over(&said(denied, false)));
+    let broken = b"warning: could not open directory 'a\nb/': Permission denied\n";
+    assert!(!passed_over(&said(broken, true)));
+    let other = b"warning: could not open directory 'a\nb/': Input/output error\n";
+    assert!(passed_over(&said(other, true)));
+    let mut long = denied.to_vec();
+    long.resize(WARNING_BYTES_MAX, b'd');
+    long.push(b'\n');
+    assert!(passed_over(&said(&long, true)));
 }
