@@ -7,6 +7,7 @@ use kernel_processes::exec::Said;
 use sdk::generated::agents::{Agent, Provide};
 
 use super::ignored::{ignored_since, unopened};
+use super::large::tests::{NOT_KEPT, UNREAD, code};
 use super::putback_tests::{Thing, commit, file, finished, on_disk, put};
 use super::settle_tests::{activity, leftovers, stopped_at};
 use super::steps::acting;
@@ -569,7 +570,11 @@ fn a_warning_that_names_no_closed_folder_or_is_cut_short_keeps_the_copy() {
         fs::create_dir(folder).expect("a folder");
         give(folder, 0o000);
     }
-    refused(&case);
+    let id = || agent.id.clone();
+    assert_eq!(code(case.caps.diff(PLUGIN, id(), 0)), UNREAD);
+    let unread = case.caps.discard(PLUGIN, id(), String::new());
+    assert_eq!(code(unread), NOT_KEPT);
+    assert!(copy.join(".env").exists());
     for folder in &shut {
         give(folder, 0o755);
     }

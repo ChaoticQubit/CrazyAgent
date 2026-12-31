@@ -201,6 +201,10 @@ fn a_warning_git_cut_or_lost_counts_as_a_folder_passed_over() {
     let denied = b"warning: could not open directory 'a/': Permission denied\n";
     assert!(!passed_over(&said(denied, true)));
     assert!(passed_over(&said(denied, false)));
+    let broken = b"warning: could not open directory 'a\nb/': Permission denied\n";
+    assert!(!passed_over(&said(broken, true)));
+    let other = b"warning: could not open directory 'a\nb/': Input/output error\n";
+    assert!(passed_over(&said(other, true)));
     let mut long = denied.to_vec();
     long.resize(WARNING_BYTES_MAX, b'd');
     long.push(b'\n');

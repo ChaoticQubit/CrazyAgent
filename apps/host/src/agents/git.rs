@@ -234,14 +234,16 @@ fn passed_over(said: &Said) -> bool {
         b": Too many open files",
         b": Too many open files in system",
     ];
-    let mut at = 0;
-    !said.whole
-        || said.data.split(|byte| *byte == b'\n').any(|line| {
-            let cut = said.data.get(at + WARNING_BYTES_MAX) == Some(&b'\n');
-            at += line.len() + 1;
-            let unopened = line.starts_with(UNOPENED) && (cut || !line.ends_with(DENIED));
-            unopened || ENDS.iter().any(|end| line.ends_with(end))
-        })
+    let (mut at, mut open) = (0, false);
+    let unread = said.data.split(|byte| *byte == b'\n').any(|line| {
+        let starts = line.starts_with(UNOPENED);
+        let cut = starts && said.data.get(at + WARNING_BYTES_MAX) == Some(&b'\n');
+        at += line.len() + 1;
+        let unended = starts && open;
+        open = (open || starts) && !line.ends_with(DENIED);
+        cut || unended || ENDS.iter().any(|end| line.ends_with(end))
+    });
+    !said.whole || unread || open
 }
 
 impl Ran {
