@@ -98,7 +98,6 @@ use channel::Channel;
 use desk::Desk;
 use diff::Read;
 use git::Git;
-use land::removal::Apart;
 use page::{at_work, paged};
 use records::{Record, Records, State};
 use refusals::{failed, rejected, start_refused, stopped, unstarted};
@@ -1128,24 +1127,7 @@ impl agents::Provide for AgentCaps {
     }
 
     fn remove(&self, _: &'static str, id: String) -> Result<(), Refusal> {
-        let still = self.reads.changing(Some(&id))?;
-        let mut held = self.held();
-        Self::not_apart(&held, &id)?;
-        let record = Self::record(&held, &id)?;
-        if !matches!(record.state, State::Accepted | State::Discarded) {
-            return Err(rejected("agents_still_open"));
-        }
-        Self::noted_going(&mut held, &id, true);
-        let apart = Apart::new(self, &mut held, &id);
-        drop(held);
-        drop(still);
-        let (_held, removed) = self.deleted(apart, &record);
-        removed.map_err(failed)?;
-        discarded_git::forget(&record).map_err(failed)?;
-        kept::forget(self.layout.state_root(), &record.id);
-        let _ = std::fs::remove_file(briefed::kept_file(self.layout.state_root(), &record.id));
-        let _ = std::fs::remove_file(typing::note_file(self.layout.state_root(), &record.id));
-        Ok(())
+        self.removed(&id)
     }
 
     fn sign_in(

@@ -16,7 +16,7 @@ use super::land::steps::at;
 use super::land::{links, remove_real_folder};
 use super::reads::Changing;
 use super::records::{Record, State};
-use super::{AgentCaps, Held, discarded_git, failed, git, kept, now_ms, rejected};
+use super::{AgentCaps, Held, briefed, discarded_git, failed, git, kept, now_ms, rejected, typing};
 
 /// The file of the cleanup choice, beside the records and never read as one.
 const CLEANUP_FILE: &str = "cleanup.settings";
@@ -170,6 +170,29 @@ impl AgentCaps {
             }
         }
         held
+    }
+
+    /// Removes the copy of a closed agent and what is kept beside it, as the owner asked, while every
+    /// other agent goes on. Input: the agent's id.
+    pub(super) fn removed(&self, id: &str) -> Result<(), Refusal> {
+        let still = self.reads.changing(Some(id))?;
+        let mut held = self.held();
+        Self::not_apart(&held, id)?;
+        let record = Self::record(&held, id)?;
+        if !matches!(record.state, State::Accepted | State::Discarded) {
+            return Err(rejected("agents_still_open"));
+        }
+        Self::noted_going(&mut held, id, true);
+        let apart = Apart::new(self, &mut held, id);
+        drop(held);
+        drop(still);
+        let (_held, removed) = self.deleted(apart, &record);
+        removed.map_err(failed)?;
+        discarded_git::forget(&record).map_err(failed)?;
+        kept::forget(self.layout.state_root(), &record.id);
+        let _ = std::fs::remove_file(briefed::kept_file(self.layout.state_root(), &record.id));
+        let _ = std::fs::remove_file(typing::note_file(self.layout.state_root(), &record.id));
+        Ok(())
     }
 
     /// Removes the copy of an accepted agent and sets a git folder of its own aside, which a
