@@ -7,7 +7,8 @@ use std::os::unix::fs::PermissionsExt;
 /// A stand-in editor server: it listens on its `--port`, starts one child in its group and
 /// one in a session of its own, writes their ids and what it could read of the host's state
 /// into its data folder, and prints its token. It listens only once no file named `hold` is in
-/// that folder, and gives its port up when asked for `/lose`.
+/// that folder, gives its port up when asked for `/lose`, and listens anew under the same
+/// descriptor number when asked for `/swap`, writing both numbers into `swapped`.
 const STAND_IN: &str = r#"
 use strict; use warnings; use POSIX (); use IO::Socket::INET;
 my %arg; for my $i (0 .. $#ARGV) { $arg{$ARGV[$i]} = $ARGV[$i + 1] // "" if $ARGV[$i] =~ /^--/ }
@@ -39,8 +40,17 @@ print "Web UI available at http://127.0.0.1/?tkn=$token\n"; STDOUT->flush();
 select(undef, undef, undef, 0.02) while -e "$data/hold";
 my $server = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => $arg{"--port"}, Listen => 8, ReuseAddr => 1) or die;
 while (my $client = $server->accept) {
-    my $lose = 0;
-    while (my $line = <$client>) { $lose = 1 if $line =~ m{^GET /lose}; last if $line eq "\r\n" }
+    my ($lose, $swap) = (0, 0);
+    while (my $line = <$client>) {
+        $lose = 1 if $line =~ m{^GET /lose}; $swap = 1 if $line =~ m{^GET /swap};
+        last if $line eq "\r\n";
+    }
+    if ($swap) {
+        my $before = fileno($server);
+        close $server;
+        $server = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => $arg{"--port"}, Listen => 8, ReuseAddr => 1) or die;
+        put("swapped", "$before " . fileno($server));
+    }
     print $client "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
     if ($lose) { close $server; close $client; sleep 60; exit 0 }
     close $client;
@@ -467,27 +477,44 @@ fn another_process_on_the_servers_port_hears_nothing_and_the_editor_stops() {
 }
 
 #[test]
-fn only_a_known_loss_counts_as_a_lost_port() {
-    let me = rustix::process::getpgrp();
-    let mine = i32::try_from(std::process::id()).unwrap();
-    let at = |address: [u8; 4]| std::net::IpAddr::from(address);
-    let loopback = at([127, 0, 0, 1]);
-    let other = Pid::from_raw(1).unwrap();
-    let rows = [
-        (Ok(vec![(mine, loopback)]), me, Holder::Ours),
-        (Ok(vec![(mine, loopback)]), other, Holder::Another),
-        (Ok(vec![(mine, at([0, 0, 0, 0]))]), me, Holder::Another),
-        (Ok(vec![(1, at([10, 0, 0, 1]))]), me, Holder::Nobody),
-        (Err(std::io::Error::other("no list")), me, Holder::Unread),
-    ];
-    for (listed, group, expected) in rows {
-        let holder = judged(listed, group);
-        assert_eq!(holder, expected);
+fn another_socket_under_the_same_descriptor_number_gets_no_token() {
+    let place = place(AgentAccess::Sandboxed);
+    let servers = place.servers(Duration::from_secs(60));
+    let info = place.open(&servers).unwrap();
+    assert!(ask(&info, "/swap").ends_with("ok"));
+    let swapped = place.data("swapped");
+    let (before, after) = swapped.split_once(' ').unwrap();
+    assert_eq!(before, after, "the new listener has the old one's number");
+    let reply = ask(&info, "/x");
+    assert!(reply.starts_with("HTTP/1.1 502 "), "{reply}");
+    assert!(soon(|| servers.running().is_empty()));
+}
+
+#[test]
+fn a_stranger_on_the_port_before_the_server_listens_refuses_the_start_and_hears_nothing() {
+    let place = place(AgentAccess::Sandboxed);
+    let hold = place.hold();
+    let servers = place.servers(Duration::from_secs(60));
+    std::thread::scope(|scope| {
+        let opening = scope.spawn(|| place.open(&servers));
+        assert!(place.started_at("sandboxed"));
+        let port: u16 = place.data("port").parse().unwrap();
+        let stranger =
+            kernel_processes::spawn_gate::bind_tcp_std((Ipv4Addr::LOCALHOST, port)).unwrap();
+        fs::remove_file(&hold).unwrap();
         assert_eq!(
-            holder.lost(),
-            matches!(expected, Holder::Another | Holder::Nobody)
+            opening.join().unwrap().err(),
+            Some("editor_server_port_taken")
         );
-    }
+        stranger.set_nonblocking(true).unwrap();
+        while let Ok((mut heard, _)) = kernel_processes::spawn_gate::accept_tcp_std(&stranger) {
+            heard.set_nonblocking(false).unwrap();
+            let mut sent = Vec::new();
+            heard.read_to_end(&mut sent).unwrap();
+            assert_eq!(sent, b"");
+        }
+    });
+    assert!(servers.running().is_empty());
 }
 
 #[test]

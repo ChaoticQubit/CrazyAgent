@@ -26,8 +26,11 @@ use super::git_shim::OwnGit;
 use super::workspace::Section;
 use super::{builtin, env, hide, lock, private, proxy, replace, token, workspace};
 
+mod seat;
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
+
+use seat::{Found, Holder, Seat};
 
 const LAUNCHER: &str = "bin/codium-server";
 /// The most editors one host runs at once.
@@ -972,8 +975,8 @@ impl Servers {
             running
                 .record()
                 .and_then(|()| running.ready(upstream, self.timing.start, against))
-                .and_then(|()| {
-                    let site = running.site(&build, upstream, token)?;
+                .and_then(|seat| {
+                    let site = running.site(&build, seat, upstream, token)?;
                     running.proxy = Some(serve(listener, site)?);
                     Ok(())
                 })
@@ -1045,26 +1048,26 @@ impl Running {
         replace(&self.folder, &self.folder.join(PID_FILE), text.as_bytes()).map_err(|_| STATE)
     }
 
-    /// Waits until the server's own group, and no other process, listens on its port. Inputs:
-    /// the port, the longest wait and what says why the start must not go on.
+    /// Waits until the server's own group listens on its port. Inputs: the port, the longest
+    /// wait and what says why the start must not go on. Output: the listener's seat.
     fn ready(
         &mut self,
         port: u16,
         limit: Duration,
         against: &dyn Fn() -> Option<&'static str>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<Seat, &'static str> {
         let began = Instant::now();
         loop {
             if let Some(code) = against() {
                 return Err(code);
             }
+            match seat::find(port, self.group()) {
+                Found::Ours(seat) => return Ok(seat),
+                Found::Another => return Err("editor_server_port_taken"),
+                Found::Nobody | Found::Unread => {}
+            }
             if !self.alive() {
                 return Err("editor_server_exited");
-            }
-            match holder(port, self.group()) {
-                Holder::Ours => return Ok(()),
-                Holder::Another => return Err("editor_server_port_taken"),
-                Holder::Nobody | Holder::Unread => {}
             }
             if began.elapsed() >= limit {
                 return Err("editor_server_start_timeout");
@@ -1076,10 +1079,10 @@ impl Running {
     fn site(
         &self,
         build: &Path,
+        seat: Seat,
         upstream: u16,
         token: String,
     ) -> Result<proxy::Site, &'static str> {
-        let group = self.group();
         let taken = Arc::clone(&self.taken);
         let mut sealing = [0_u8; proxy::KEY_BYTES];
         getrandom::fill(&mut sealing).map_err(|_| STATE)?;
@@ -1093,8 +1096,8 @@ impl Running {
             defaults: serde_json::Value::Object(lock::page_defaults()),
             network: self.policy.reaches(),
             served: Box::new(move || {
-                let holds = holder(upstream, group);
-                if holds.lost() {
+                let holds = seat.holds();
+                if holds == Holder::Lost {
                     taken.store(true, Ordering::SeqCst);
                 }
                 holds == Holder::Ours
@@ -1150,55 +1153,6 @@ impl Running {
         let _ = fs::remove_dir_all(&self.tmp);
         Ok(())
     }
-}
-
-/// Who listens on a loopback port.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-enum Holder {
-    Ours,
-    Another,
-    Nobody,
-    /// The processes could not be listed, which says nothing about the port.
-    Unread,
-}
-
-impl Holder {
-    /// Whether the server is known to have lost the port.
-    fn lost(self) -> bool {
-        matches!(self, Self::Another | Self::Nobody)
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn holder(port: u16, group: Pid) -> Holder {
-    judged(crazyagent_macos_fs::tcp_listeners(port), group)
-}
-
-/// Judges a port by its listeners: the server's group must have it on loopback, and nobody
-/// else there. Inputs: each listener's process and address, and the server's group.
-#[cfg(target_os = "macos")]
-fn judged(listed: std::io::Result<Vec<(i32, std::net::IpAddr)>>, group: Pid) -> Holder {
-    let Ok(listeners) = listed else {
-        return Holder::Unread;
-    };
-    let ours = |pid: i32| {
-        Pid::from_raw(pid).is_some_and(|pid| rustix::process::getpgid(Some(pid)) == Ok(group))
-    };
-    let (mine, others): (Vec<_>, Vec<_>) = listeners.into_iter().partition(|(pid, _)| ours(*pid));
-    let on_loopback = |at: &(i32, std::net::IpAddr)| at.1 == Ipv4Addr::LOCALHOST;
-    if others.iter().any(on_loopback) || !mine.iter().all(on_loopback) {
-        Holder::Another
-    } else if mine.is_empty() {
-        Holder::Nobody
-    } else {
-        Holder::Ours
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn holder(_port: u16, _group: Pid) -> Holder {
-    Holder::Another
 }
 
 /// What a short system command wrote. Inputs: the program and its arguments. Output: its
