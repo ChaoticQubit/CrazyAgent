@@ -192,14 +192,14 @@ fn confined(
     if !request.pipes_checked {
         pipe_name::checked_in_the_box(container, &capabilities, &job)?;
     }
-    let lost = job.lost();
+    let watched = job.watched();
     let ended = match request.terminal {
         Some(size) => pty::start(request, size, container, &capabilities, job),
         None => launch::start(request, container, &capabilities, &job),
     };
-    match lost.get() {
-        Some(why) => Err(BoundaryError::Ended(why.clone().into())),
-        None => ended,
+    match watched.get() {
+        Some(Some(why)) => Err(BoundaryError::Ended(why.clone().into())),
+        Some(None) | None => ended,
     }
 }
 

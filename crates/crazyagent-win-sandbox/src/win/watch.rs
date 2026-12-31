@@ -1,6 +1,7 @@
 use super::names::Names;
 use super::{BoundaryError, failing, last_error, windows};
 use std::collections::HashMap;
+use std::io::Write;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, OnceLock};
@@ -25,7 +26,7 @@ use windows_sys::Win32::System::SystemServices::JOB_OBJECT_MSG_NEW_PROCESS;
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_SET_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW, SetThreadPriority,
-    THREAD_PRIORITY_TIME_CRITICAL, TerminateProcess,
+    THREAD_PRIORITY_TIME_CRITICAL, TerminateProcess, WaitForSingleObject,
 };
 
 /// The key of the message that ends the watch; Windows' own messages carry 0.
@@ -37,12 +38,19 @@ const ENDED_EXIT_CODE: u32 = 1;
 /// tell of every new process.
 const EVERY: Duration = Duration::from_millis(100);
 
+/// The longest the watching thread is waited for, in milliseconds: it may be writing to an error output
+/// that is full and that nobody reads.
+const LONGEST_STOP: u32 = 5_000;
+
+/// How a watch ended: with why it ended the whole job, or with none because it was stopped.
+pub(super) type End = OnceLock<Option<String>>;
+
 /// Gives the table of pipe names to every process of one job, from a thread that runs before all
 /// others. Dropping it stops the thread; the processes keep the table.
 pub(super) struct Watch {
     names: Arc<Names>,
     port: Arc<OwnedHandle>,
-    lost: Arc<OnceLock<String>>,
+    end: Arc<End>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -53,7 +61,7 @@ impl Watch {
         const STEP: &str = "watch the agent's job for new programs";
         let names = Arc::new(Names::new().map_err(windows("make the agent's pipe names"))?);
         let port = Arc::new(told(job).map_err(windows(STEP))?);
-        let lost = Arc::new(OnceLock::new());
+        let end = Arc::new(End::new());
         let failed = |error: std::io::Error| BoundaryError::Windows {
             step: STEP,
             code: error.raw_os_error().map_or(0, i32::cast_unsigned),
@@ -62,7 +70,7 @@ impl Watch {
             names: names.clone(),
             port: port.clone(),
             job: job.try_clone().map_err(failed)?,
-            lost: lost.clone(),
+            end: end.clone(),
             met: HashMap::new(),
             numbers: vec![0; NUMBERS],
         };
@@ -74,7 +82,7 @@ impl Watch {
         let watch = Self {
             names,
             port,
-            lost,
+            end,
             thread: Some(thread),
         };
         // SAFETY: the thread's handle is live until it is joined.
@@ -87,27 +95,31 @@ impl Watch {
     /// Gives the table to a process that is in the job and does not run yet. Output: Ok, or the
     /// Windows error code, also when the watch has ended and would meet nothing this process starts.
     pub(super) fn give(&self, process: &OwnedHandle) -> Result<(), u32> {
-        if self.lost.get().is_some() {
+        if self.end.get().is_some() {
             return Err(ERROR_PROCESS_ABORTED);
         }
         self.names.give(process)
     }
 
-    /// Why the watch ended the whole job, once it did.
-    pub(super) fn lost(&self) -> Arc<OnceLock<String>> {
-        self.lost.clone()
+    /// How the watch ended, once it did.
+    pub(super) fn end(&self) -> Arc<End> {
+        self.end.clone()
+    }
+
+    /// Has the thread end no process any more and stop. It is not waited for.
+    pub(super) fn stop(&self) {
+        let _ = self.end.set(None);
+        // SAFETY: the port is live and the message carries no memory.
+        unsafe { PostQueuedCompletionStatus(self.port.as_raw_handle(), 0, STOP, null()) };
     }
 }
 
 impl Drop for Watch {
     fn drop(&mut self) {
-        // SAFETY: the port is live and the message carries no memory.
-        let sent =
-            unsafe { PostQueuedCompletionStatus(self.port.as_raw_handle(), 0, STOP, null()) };
-        if let Some(thread) = self.thread.take()
-            && sent != 0
-        {
-            let _ = thread.join();
+        self.stop();
+        if let Some(thread) = self.thread.take() {
+            // SAFETY: the thread's handle is live, as it was not joined.
+            unsafe { WaitForSingleObject(thread.as_raw_handle(), LONGEST_STOP) };
         }
     }
 }
@@ -147,7 +159,7 @@ struct Watcher {
     names: Arc<Names>,
     port: Arc<OwnedHandle>,
     job: OwnedHandle,
-    lost: Arc<OnceLock<String>>,
+    end: Arc<End>,
     met: HashMap<u32, OwnedHandle>,
     numbers: Vec<usize>,
 }
@@ -159,7 +171,7 @@ impl Watcher {
         let (deaf, blind) = (failing("deaf") || failing("blind"), failing("blind"));
         let mut times = Times::default();
         let mut due = Instant::now() + EVERY;
-        while self.lost.get().is_none() {
+        while self.end.get().is_none() {
             match self.heard(due.saturating_duration_since(Instant::now())) {
                 Ok(Heard::Stop) => break,
                 Ok(Heard::New(pid)) if !deaf => self.meet(pid, &mut times),
@@ -260,7 +272,8 @@ impl Watcher {
                 let ended =
                     unsafe { TerminateProcess(process.as_raw_handle(), ENDED_EXIT_CODE) } != 0;
                 if ended {
-                    eprintln!(
+                    let _ = writeln!(
+                        std::io::stderr(),
                         "crazyagent-win-boundary: ended {program} (process {pid}): Windows did not \
                          let CrazyAgent give it the pipe names it needs (error {code}), and without \
                          them it would fail or hang"
@@ -287,9 +300,12 @@ impl Watcher {
         ));
     }
 
-    /// Ends every process of the job. Input: why, in words that follow "agent ended:".
+    /// Ends every process of the job, unless the watch was stopped. Input: why, in words that follow
+    /// "agent ended:".
     fn end_all(&self, why: String) {
-        let _ = self.lost.set(why);
+        if self.end.set(Some(why)).is_err() {
+            return;
+        }
         // SAFETY: the job's handle is live and carries every right.
         unsafe { TerminateJobObject(self.job.as_raw_handle(), ENDED_EXIT_CODE) };
     }

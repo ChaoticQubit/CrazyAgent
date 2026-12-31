@@ -1,7 +1,7 @@
-use super::watch::Watch;
+use super::watch::{End, Watch};
 use super::{BoundaryError, last_error, windows};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
     JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -14,7 +14,8 @@ const ENDED_EXIT_CODE: u32 = 1;
 /// A job object only the helper holds: every process in it dies when the helper exits or is
 /// killed, children cannot break away, and at most the profile's number run at once. Every process
 /// in it is given a table of names of its own, in which a pipe's plain name leads to the
-/// container's pipes; one that can not have it is ended.
+/// container's pipes; one that can not have it is ended. Dropping it ends every process in it
+/// before anything else.
 pub(super) struct Job {
     watch: Watch,
     handle: OwnedHandle,
@@ -43,19 +44,26 @@ impl Job {
         self.watch.give(process)
     }
 
-    /// Why the job was ended, once it was because a process in it has no pipe names and could not
-    /// be ended alone.
-    pub(super) fn lost(&self) -> Arc<OnceLock<String>> {
-        self.watch.lost()
+    /// How the watch over the job ended: with why it ended the job when a process in it has no pipe
+    /// names and could not be ended alone.
+    pub(super) fn watched(&self) -> Arc<End> {
+        self.watch.end()
     }
 
-    /// Ends every process in the job. Output: Ok, or the Windows error code.
+    /// Stops the watch and ends every process in the job. Output: Ok, or the Windows error code.
     pub(super) fn end(&self) -> Result<(), u32> {
+        self.watch.stop();
         // SAFETY: the job handle is live and carries every right, as this value created it.
         if unsafe { TerminateJobObject(self.handle.as_raw_handle(), ENDED_EXIT_CODE) } == 0 {
             return Err(last_error());
         }
         Ok(())
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        let _ = self.end();
     }
 }
 
