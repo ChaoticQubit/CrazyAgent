@@ -302,7 +302,8 @@ pub enum Verb {
     },
     Branches,
     /// Stages all of a working copy; `packed` writes the new contents as one pack, not as a
-    /// file each.
+    /// file each. Git is kept from warning of each file's line endings and of each repository
+    /// inside, so that what it says stays short.
     StageAll {
         lease: Lease,
         packed: bool,
@@ -669,7 +670,8 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
             if *packed {
                 words.extend(fixed(&["-c", "core.bigFileThreshold=1"]));
             }
-            fixed(&["add", "-A"])
+            words.extend(fixed(&["-c", "core.safecrlf=false"]));
+            fixed(&["add", "--no-warn-embedded-repo", "-A"])
         }
         Verb::WriteTree { lease } => {
             words.extend(scoped(lease)?);
