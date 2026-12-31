@@ -13,7 +13,7 @@
 //! run too, and nobody but the owner does once the entry is taken off the home.
 
 use std::io::{self, Read as _};
-use std::path::Path;
+use std::path::{Component, Path};
 
 #[cfg(test)]
 mod tests;
@@ -34,6 +34,20 @@ pub use windows::{
     append, check, emptied, fresh, fresh_in_home, make_folder, make_home, opened, replace,
     sync_folder, unlinked,
 };
+
+/// The way from an agent's home to a file below it. Inputs: the home and the file's path. Output:
+/// the way, of at least one part, each a plain name.
+///
+/// # Panics
+///
+/// For any other path.
+fn below_home<'path>(home: &Path, file: &'path Path) -> &'path Path {
+    let below = file.strip_prefix(home).unwrap_or(Path::new(""));
+    let mut parts = below.components().peekable();
+    let named = parts.peek().is_some() && parts.all(|part| matches!(part, Component::Normal(_)));
+    assert!(named, "the file is below the home");
+    below
+}
 
 /// Reads a private file whole. Input: its path. Output: its bytes.
 ///

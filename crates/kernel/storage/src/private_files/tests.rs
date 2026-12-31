@@ -114,6 +114,21 @@ fn a_file_beside_an_agents_home_is_not_one_of_it() {
     let _ = fresh_in_home(&home, &top.path().join("home-two"), b"x");
 }
 
+#[test]
+fn a_way_that_leads_out_of_an_agents_home_is_not_one_of_it() {
+    let top = tempfile::tempdir().expect("a folder");
+    let home = top.path().join("home");
+    make_home(&home).expect("made");
+    let theirs = top.path().join("theirs");
+    fs::write(&theirs, "kept").expect("written");
+    for way in ["../theirs", "skills/../../theirs", ""] {
+        let file = home.join(way);
+        let written = std::panic::catch_unwind(|| fresh_in_home(&home, &file, b"x"));
+        written.expect_err(way);
+    }
+    assert_eq!(fs::read_to_string(&theirs).expect("read"), "kept");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_private_file_and_folder_have_no_rights_for_others() {

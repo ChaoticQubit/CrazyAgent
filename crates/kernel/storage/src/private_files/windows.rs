@@ -4,6 +4,7 @@ use std::path::Path;
 
 use crazyagent_win_sandbox::private;
 
+use super::below_home;
 use crate::folder::Below;
 
 /// The mode [`Below::make`] takes for a folder nobody but its owner has rights to.
@@ -136,9 +137,11 @@ pub fn fresh(file: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// The path of a file below a home as [`Below`] takes one.
-fn below_home(home: &Path, file: &Path) -> io::Result<String> {
-    let below = file.strip_prefix(home).expect("the file is below the home");
-    let parts: Option<Vec<&str>> = below.iter().map(|part| part.to_str()).collect();
+fn way_below(home: &Path, file: &Path) -> io::Result<String> {
+    let parts: Option<Vec<&str>> = below_home(home, file)
+        .iter()
+        .map(|part| part.to_str())
+        .collect();
     Ok(parts.ok_or(ErrorKind::InvalidInput)?.join("/"))
 }
 
@@ -155,9 +158,9 @@ fn below_home(home: &Path, file: &Path) -> io::Result<String> {
 ///
 /// # Panics
 ///
-/// For a path that is not below the home.
+/// For a path that is not below the home by plain names alone.
 pub fn fresh_in_home(home: &Path, file: &Path, bytes: &[u8]) -> io::Result<()> {
-    let below = below_home(home, file)?;
+    let below = way_below(home, file)?;
     let home = Below::open(home)?;
     home.may_change()?;
     home.check_home()?;

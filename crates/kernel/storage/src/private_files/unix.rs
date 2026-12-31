@@ -5,6 +5,8 @@ use std::path::Path;
 
 use rustix::fs::OFlags;
 
+use super::below_home;
+
 fn writing() -> OpenOptions {
     let mut options = OpenOptions::new();
     options.mode(0o600);
@@ -94,10 +96,9 @@ pub fn fresh(file: &Path, bytes: &[u8]) -> io::Result<()> {
 ///
 /// # Panics
 ///
-/// For a path that is not below the home.
+/// For a path that is not below the home by plain names alone.
 pub fn fresh_in_home(home: &Path, file: &Path, bytes: &[u8]) -> io::Result<()> {
-    assert!(file.starts_with(home), "the file is below the home");
-    fresh(file, bytes)
+    fresh(&home.join(below_home(home, file)), bytes)
 }
 
 /// Opens a file of a private folder to read it. Input: its path.
