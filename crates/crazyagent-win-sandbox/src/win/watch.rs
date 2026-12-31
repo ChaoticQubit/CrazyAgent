@@ -249,7 +249,10 @@ impl Watcher {
         }
         let code = match open(pid, PROCESS_SET_INFORMATION) {
             Ok(process) if !self.has(&process) => return,
-            Ok(_) if failing("refused") && !self.met.is_empty() => ERROR_ACCESS_DENIED,
+            Ok(process) if asked("refused", &process) => ERROR_ACCESS_DENIED,
+            Ok(process) if asked("lost", &process) => {
+                return self.end_all("a row asked for it".into());
+            }
             Ok(process) => match self.names.give(&process) {
                 Ok(()) => {
                     times.note(pid);
@@ -409,6 +412,11 @@ fn named(process: Option<&OwnedHandle>, pid: u32) -> String {
         .and_then(path_of)
         .or_else(|| listed_name(pid))
         .unwrap_or_else(|| "a program".into())
+}
+
+/// Test only: whether a row asks the helper to fail in one way for the rows' own program.
+fn asked(how: &str, process: &OwnedHandle) -> bool {
+    failing(how) && path_of(process).is_some_and(|path| path.ends_with("first-pipe.exe"))
 }
 
 fn path_of(process: &OwnedHandle) -> Option<String> {
