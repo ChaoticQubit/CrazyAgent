@@ -5,6 +5,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use super::land::steps::did;
 use super::records::Record;
 
 /// The failure for a git folder that could not be set aside, put back or removed.
@@ -39,7 +40,10 @@ fn place(record: &Record) -> Result<PathBuf, &'static str> {
 pub(super) fn forget(record: &Record) -> Result<(), &'static str> {
     let kept = place(record)?;
     match is_folder(&kept)? {
-        true => fs::remove_dir_all(kept).map_err(|_| FAILED),
+        true => {
+            did("remove folder");
+            fs::remove_dir_all(kept).map_err(|_| FAILED)
+        }
         false => Ok(()),
     }
 }

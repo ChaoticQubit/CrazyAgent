@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crazyagent_plugin_harnesses::launch::Account;
@@ -56,6 +56,7 @@ mod finished;
 mod git;
 pub(crate) mod graph;
 mod harness_file;
+mod hold;
 pub(crate) mod host;
 mod input_gate;
 mod kept;
@@ -98,6 +99,7 @@ use channel::Channel;
 use desk::Desk;
 use diff::Read;
 use git::Git;
+use hold::Hold;
 use page::{at_work, paged};
 use records::{Record, Records, State};
 use refusals::{failed, rejected, start_refused, stopped, unstarted};
@@ -384,8 +386,8 @@ impl AgentCaps {
         waiting
     }
 
-    fn held(&self) -> MutexGuard<'_, Held> {
-        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    fn held(&self) -> Hold<'_> {
+        Hold::new(self.held.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     fn git<'a>(&'a self, root: &'a Path) -> Git<'a> {

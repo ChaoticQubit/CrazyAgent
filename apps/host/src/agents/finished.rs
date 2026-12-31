@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
-use std::sync::MutexGuard;
 use std::time::Instant;
 
 use sdk::Refusal;
@@ -10,6 +9,7 @@ use sdk::generated::agents::{CleanupMode, CleanupSettings};
 use serde_json::{Value, json};
 
 use super::activity::{self, Told};
+use super::hold::Hold;
 use super::land::ignored::ignored_since;
 use super::land::removal::Apart;
 use super::land::steps::at;
@@ -77,7 +77,7 @@ impl AgentCaps {
     /// was written to since. What an ended host had begun to delete goes too. Every other agent goes
     /// on meanwhile. Once the removals have taken `check_within` together, the other copies wait for
     /// the next call. Input: the hold on all agents. Output: it, taken anew.
-    pub(super) fn expire<'a>(&'a self, mut held: MutexGuard<'a, Held>) -> MutexGuard<'a, Held> {
+    pub(super) fn expire<'a>(&'a self, mut held: Hold<'a>) -> Hold<'a> {
         let settings = Self::cleanup_settings(&held);
         let by_days = settings.mode == CleanupMode::AfterDays;
         let before = now_ms().saturating_sub(u64::from(settings.days) * DAY_MS);
@@ -131,11 +131,11 @@ impl AgentCaps {
     /// record and the tree of its files as accepted. Output: the hold, taken anew.
     pub(super) fn clean_up<'a>(
         &'a self,
-        mut held: MutexGuard<'a, Held>,
+        mut held: Hold<'a>,
         still: Option<Changing<'_>>,
         record: Record,
         accepted: &str,
-    ) -> MutexGuard<'a, Held> {
+    ) -> Hold<'a> {
         let apart = Apart::new(self, &mut held, &record.id);
         drop(held);
         drop(still);
@@ -205,7 +205,7 @@ impl AgentCaps {
         &'a self,
         apart: Apart<'a>,
         record: &Record,
-    ) -> (MutexGuard<'a, Held>, Result<(), &'static str>) {
+    ) -> (Hold<'a>, Result<(), &'static str>) {
         let copy = Self::worktree(record);
         if record.own_branch
             && let Err(code) = discarded_git::keep(record, &copy)

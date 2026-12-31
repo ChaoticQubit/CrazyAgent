@@ -10,6 +10,7 @@ use kernel_processes::exec::Runs;
 use sdk::Refusal;
 
 use super::git::{FAILED, Git, Limits, WAIT_MAX};
+use super::land::steps::Mark;
 use super::records::{Record, State};
 use super::{AgentCaps, failed};
 use crate::layout::HostLayout;
@@ -228,6 +229,7 @@ pub(super) struct Turn<'a>(&'a Reads);
 pub(super) struct Changing<'a> {
     reads: &'a Reads,
     id: Option<String>,
+    _mark: Mark,
 }
 
 impl Reads {
@@ -285,6 +287,7 @@ impl Reads {
                 return Ok(Changing {
                     reads: self,
                     id: id.map(str::to_owned),
+                    _mark: Mark::new(),
                 });
             }
             doors.changing = false;

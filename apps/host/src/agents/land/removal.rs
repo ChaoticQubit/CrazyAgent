@@ -1,12 +1,12 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
-use std::sync::MutexGuard;
 
 use landing::Verb;
 use sdk::Refusal;
 
 use super::super::git;
+use super::super::hold::Hold;
 use super::super::reads::READING;
 use super::super::records::Record;
 use super::super::{AgentCaps, Held, failed};
@@ -38,7 +38,7 @@ impl<'a> Apart<'a> {
     }
 
     /// Ends it. Output: the hold on all agents, which nothing had in between.
-    pub(in super::super) fn over(mut self) -> MutexGuard<'a, Held> {
+    pub(in super::super) fn over(mut self) -> Hold<'a> {
         let mut held = self.caps.held();
         held.apart.remove(&self.id);
         self.over = true;
@@ -86,7 +86,7 @@ impl AgentCaps {
         &'a self,
         apart: Apart<'a>,
         record: &Record,
-    ) -> (MutexGuard<'a, Held>, Result<(), &'static str>) {
+    ) -> (Hold<'a>, Result<(), &'static str>) {
         at("copy goes");
         let may = self.git(&record.root).may_change();
         let began = may.is_ok() && looked_at(&Self::lease(record).path);
@@ -145,3 +145,7 @@ fn looked_at(copy: &Path) -> bool {
 #[cfg(test)]
 #[path = "removal_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "hold_tests.rs"]
+mod hold_tests;

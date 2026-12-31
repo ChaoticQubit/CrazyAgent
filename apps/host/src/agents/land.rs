@@ -21,7 +21,7 @@ use large::Rest;
 use list::{List, Noted};
 use lost::{Lost, told};
 use settle::{INDEX_LEFT, Move, UNSETTLED, advanced};
-use steps::at;
+use steps::{at, did};
 
 pub(super) mod below;
 pub(super) mod ignored;
@@ -719,6 +719,7 @@ const UNSAFE: &str = "agents_project_folder_unsafe";
 /// Removes a folder that is a real folder at exactly its path, with folders in it that are
 /// closed to their owner; an absent one is done.
 pub(super) fn remove_real_folder(folder: &Path) -> Result<(), &'static str> {
+    did("remove folder");
     const UNREMOVED: &str = "agents_copy_remove_failed";
     match fs::symlink_metadata(folder) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),

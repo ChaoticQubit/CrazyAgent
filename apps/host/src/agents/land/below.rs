@@ -9,7 +9,7 @@ use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, Stat};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
-use super::steps::{Step, lacks};
+use super::steps::{Step, did, lacks};
 
 const FOLDER: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
@@ -96,6 +96,7 @@ fn listed(folder: &OwnedFd, most: usize, over: &dyn Fn() -> bool) -> io::Result<
         if matches!(name, b"." | b"..") {
             continue;
         }
+        did("entry");
         if entries.len() >= most || (entries.len() % 1024 == 1023 && over()) {
             return Ok((entries, false));
         }
@@ -126,12 +127,14 @@ pub(crate) fn beside(path: &[u8], leaf: &[u8]) -> Vec<u8> {
 impl Below {
     /// Opens a folder that is no link itself. Input: its path. Output: it, or the error.
     pub(crate) fn open(folder: &Path) -> io::Result<Self> {
+        did("open");
         Ok(Self(rustix::fs::open(folder, FOLDER, Mode::empty())?))
     }
 
     /// The folder at a path, the folder itself for an empty one. Output: it, or none when a
     /// part is absent or is no folder, a link included.
     fn folder(&self, path: &[u8]) -> io::Result<Option<OwnedFd>> {
+        did("open");
         let mut at = rustix::fs::openat(&self.0, ".", FOLDER, Mode::empty())?;
         for part in path
             .split(|byte| *byte == b'/')
@@ -140,6 +143,7 @@ impl Below {
             if matches!(part, b"." | b"..") {
                 return Err(ErrorKind::InvalidInput.into());
             }
+            did("open");
             at = match rustix::fs::openat(&at, part, FOLDER, Mode::empty()) {
                 Ok(next) => next,
                 Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => return Ok(None),
@@ -149,9 +153,12 @@ impl Below {
         Ok(Some(at))
     }
 
-    /// The folder at a path as one everything is reached below, none when there is none.
+    /// The folder at a path, this one for an empty path, as one everything is reached below, none
+    /// when there is none.
     pub(crate) fn below(&self, path: &[u8]) -> io::Result<Option<Self>> {
-        split(path)?;
+        if !path.is_empty() {
+            split(path)?;
+        }
         Ok(self.folder(path)?.map(Self))
     }
 
@@ -205,6 +212,7 @@ impl Below {
             let entry = entry?;
             let name = entry.file_name().to_bytes();
             if !matches!(name, b"." | b"..") {
+                did("entry");
                 names.push((name.to_vec(), entry.ino()));
             }
         }
@@ -411,6 +419,7 @@ impl Below {
     /// `Unsupported` for a disk that can do neither, with nothing moved.
     fn rename_new(&self, from: &[u8], other: &Self, to: &[u8]) -> io::Result<()> {
         let ((from, old), (to, new)) = (split(from)?, split(to)?);
+        did("move");
         let from = self.folder(from)?.ok_or(ErrorKind::NotFound)?;
         let to = other.folder(to)?.ok_or(ErrorKind::NotADirectory)?;
         let renamed = if lacks(Step::RenameNew) {
@@ -485,6 +494,7 @@ impl Below {
     }
 
     fn unlinked(&self, path: &[u8], flags: AtFlags) -> io::Result<()> {
+        did("remove");
         let (parent, leaf) = split(path)?;
         let parent = self.folder(parent)?.ok_or(ErrorKind::NotFound)?;
         Ok(rustix::fs::unlinkat(parent.as_fd(), leaf, flags)?)
