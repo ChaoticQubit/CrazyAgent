@@ -373,6 +373,16 @@ impl AgentCaps {
         self.held.turn()
     }
 
+    /// The turn for a change that starts something: an agent, a shell or a sign-in.
+    /// Output: it, or `agents_host_stopping` once the host began to stop.
+    fn held_to_start(&self) -> Result<turn::Turn<'_>, Refusal> {
+        let held = self.held();
+        if held.closing {
+            return Err(failed("agents_host_stopping"));
+        }
+        Ok(held)
+    }
+
     fn git<'a>(&'a self, root: &'a Path) -> Git<'a> {
         let mut git = Git::new(&self.layout, &self.exec, &self.runs, root, git::WAIT_MAX);
         git.copy_within = self.copy_within;
@@ -974,7 +984,9 @@ impl agents::Provide for AgentCaps {
     fn restart(&self, _: &'static str, id: String) -> Result<(), Refusal> {
         let project = Self::record(&self.held(), &id)?.project;
         let waiting = self.warmed(&project, Some(&id));
-        let mut held = self.held();
+        let mut held = self
+            .held_to_start()
+            .inspect_err(|refusal| start_refused("restart", refusal))?;
         if waiting.given_up() {
             return Ok(());
         }

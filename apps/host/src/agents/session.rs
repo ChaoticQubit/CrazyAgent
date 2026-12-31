@@ -85,7 +85,7 @@ impl AgentCaps {
                 Some(self.warmed(&project, again))
             }
         };
-        let mut held = self.held();
+        let mut held = self.held_to_start()?;
         if waiting.as_ref().is_some_and(|waiting| waiting.given_up()) {
             return Err(rejected("agents_not_running"));
         }

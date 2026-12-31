@@ -565,7 +565,7 @@ impl AgentCaps {
     fn agent_terminal(&self, id: String, size: Size) -> Result<Answer, Refusal> {
         let project = Self::record(&self.held.look(), &id)?.project;
         let waiting = self.warmed(&project, Some(&id));
-        let mut held = self.held();
+        let mut held = self.held_to_start()?;
         if waiting.given_up() {
             return Err(rejected("agents_not_running"));
         }
@@ -616,7 +616,7 @@ impl AgentCaps {
         let spec = known_harness(&harness).map_err(rejected)?;
         let _waiting = self.warmed(&project, None);
         let root = self.project_root(&project)?;
-        let mut held = self.held();
+        let mut held = self.held_to_start()?;
         self.reap(&mut held)?;
         let task = SESSION_TASK.to_owned();
         let picked = held
@@ -753,7 +753,7 @@ impl AgentCaps {
         wanted: Wanted<'_>,
         size: Size,
     ) -> Result<String, Refusal> {
-        let mut held = self.held();
+        let mut held = self.held_to_start()?;
         let saved = self.projects.launch_paths(project)?;
         let paths = match wanted.editor {
             None => saved,
@@ -766,9 +766,6 @@ impl AgentCaps {
             .is_some_and(|confirmed| *confirmed != paths)
         {
             return Err(rejected("terminal_command_changed"));
-        }
-        if held.closing {
-            return Err(failed("agents_host_stopping"));
         }
         if held.shells.len() >= SHELLS_MAX {
             return Err(rejected("terminal_shells_full"));

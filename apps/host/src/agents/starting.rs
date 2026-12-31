@@ -46,7 +46,7 @@ impl AgentCaps {
         let spec = known_harness(&harness).map_err(rejected)?;
         let _waiting = self.warmed(&project, None);
         let root = self.project_root(&project)?;
-        let mut held = self.held();
+        let mut held = self.held_to_start()?;
         self.reap(&mut held)?;
         let picked = held
             .apart(|| self.accounts.pick(spec.id, &project, &task))

@@ -23,6 +23,7 @@ use sdk::generated::storage::Provide as _;
 use sdk::{Refusal, Tier};
 
 use super::host::{HostAccounts, HostProjects};
+use super::terminal::Action;
 use super::{Accounts, AgentCaps, Picked, Projects};
 use crate::daemon::dispatch::{Dispatch, Phase};
 use crate::layout::{HostLayout, LayoutScope, agent_sandbox, host_finding_seed};
@@ -521,6 +522,74 @@ fn closing_for_a_host_stop_takes_the_owners_word_to_end_a_running_agent() {
             code: "agents_host_stopping".into()
         }
     );
+}
+
+/// What a start leaves a sign of: the account picks, the folder of the agents' copies, the
+/// branches and the records.
+fn made_by_starts(case: &Case) -> (Vec<String>, bool, String, usize) {
+    let picks = case.accounts.0.lock().expect("log").clone();
+    let copies = case.project.join(".crazyagent/worktrees").exists();
+    let branches = Command::new("git")
+        .arg("-C")
+        .arg(&case.project)
+        .args(["branch", "--format=%(refname:short)"])
+        .output()
+        .expect("git");
+    let branches = String::from_utf8(branches.stdout).expect("text");
+    (
+        picks,
+        copies,
+        branches,
+        case.caps.held().records.all().count(),
+    )
+}
+
+#[test]
+fn a_new_start_whose_turn_comes_after_the_host_began_to_stop_makes_nothing() {
+    let case = Case::new();
+    case.caps.close(true).expect("closed");
+    let stopping = Err(Refusal::Failed {
+        code: "agents_host_stopping".into(),
+    });
+    assert_eq!(case.start().map(drop), stopping);
+    let session = Action::Session {
+        project: "p1".into(),
+        harness: "claude-code".into(),
+        rows: 24,
+        cols: 80,
+    };
+    let project = Action::Project {
+        project: "p1".into(),
+        harness: None,
+        rows: 24,
+        cols: 80,
+    };
+    for action in [session, project] {
+        assert_eq!(case.caps.terminal(action).map(drop), stopping);
+    }
+    let nothing = (Vec::new(), false, "main\n".to_owned(), 0);
+    assert_eq!(made_by_starts(&case), nothing);
+}
+
+#[test]
+fn a_start_again_after_the_host_began_to_stop_picks_no_account() {
+    let case = Case::new();
+    let agent = case.start().expect("started");
+    case.printed(&agent, "ready");
+    case.caps.close(true).expect("closed");
+    let before = made_by_starts(&case);
+    let stopping = Err(Refusal::Failed {
+        code: "agents_host_stopping".into(),
+    });
+    let restarted = case.caps.restart(PLUGIN, agent.id.clone());
+    assert_eq!(restarted, stopping);
+    let on_terminal = Action::Agent {
+        id: agent.id,
+        rows: 24,
+        cols: 80,
+    };
+    assert_eq!(case.caps.terminal(on_terminal).map(drop), stopping);
+    assert_eq!(made_by_starts(&case), before);
 }
 
 #[test]

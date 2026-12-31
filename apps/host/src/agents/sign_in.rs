@@ -640,10 +640,7 @@ impl AgentCaps {
     ) -> Result<SignIn, Refusal> {
         self.subscribed(harness, account)?;
         let (id, cli) = self.cli(harness, account)?;
-        let mut held = self.held();
-        if held.closing {
-            return Err(failed("agents_host_stopping"));
-        }
+        let mut held = self.held_to_start()?;
         held.sign_ins.flows.remove(&(id, account));
         if held.sign_ins.open() >= FLOWS_MAX {
             return Err(failed("agents_sign_ins_full"));
