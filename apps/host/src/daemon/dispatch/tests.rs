@@ -26,7 +26,7 @@ use std::sync::Mutex;
 
 /// A dispatcher over the host store of a state root. Inputs: the root, the grants and the
 /// flag its writes are fenced by. Output: the dispatcher.
-pub(super) fn over(root: &Path, grants: &'static Grants, serving: &Arc<Serving>) -> Dispatch {
+pub(crate) fn over(root: &Path, grants: &'static Grants, serving: &Arc<Serving>) -> Dispatch {
     let writer = store::open(root).unwrap();
     Dispatch::new(
         root.to_path_buf(),

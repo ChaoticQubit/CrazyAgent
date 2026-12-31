@@ -57,6 +57,7 @@ interface agent-desk-types {
     terminal: bool,
     started-ms: u64,
     session: bool,
+    refused: option<string>,
   }
 
   record activity {
@@ -345,6 +346,7 @@ interface agents-types {
     terminal: bool,
     started-ms: u64,
     session: bool,
+    refused: option<string>,
   }
 
   record activity {

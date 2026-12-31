@@ -153,6 +153,7 @@ impl Agents for Heard {
             terminal: true,
             started_ms: 1,
             session: true,
+            refused: None,
         }])
     }
 

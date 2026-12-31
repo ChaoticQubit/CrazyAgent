@@ -30,6 +30,7 @@ fn agent(id: &str, project: &str, task: &str, started_ms: u64) -> Agent {
         terminal: true,
         started_ms,
         session: true,
+        refused: None,
     }
 }
 

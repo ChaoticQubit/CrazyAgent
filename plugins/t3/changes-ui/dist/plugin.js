@@ -166,6 +166,7 @@ function encodeAgent(value       )       {
     terminal: value.terminal,
     started_ms: encodeU64(value.started_ms),
     session: value.session,
+    refused: value.refused,
   };
 }
 
@@ -186,6 +187,7 @@ function decodeAgent(value      )        {
     terminal: record.terminal           ,
     started_ms: decodeU64(record.started_ms),
     session: record.session           ,
+    refused: record.refused                 ,
   };
 }
 
@@ -909,6 +911,9 @@ const WORDS                                      = {
   agents_index_left_old: "Your branch was moved, but Git's list of the project's files could not be updated, so git status shows the move backwards. Before you commit, run git reset -- followed by the files the agent changed, in the project's folder. A bare git reset would also unstage your own staged files.",
   agents_new_files_changed: "Something changed the new files before they were put in your project, so the change was stopped and your branch is as it was. Try again.",
   agents_index_write_failed: "Git's list of the project's files couldn't be written. Check that the disk has room, then try again.",
+  agents_starting: "This agent is still starting. Stop it, or wait until it runs.",
+  agents_start_stopped: "You stopped this agent before it ran.",
+  agents_start_lost: "The start ended without an answer. Start the agent again.",
   agents_record_unreadable:
     "The app couldn't read its record of this agent, so it didn't start. Try again.",
   agents_record_write_failed: "The app couldn't save its record. Check that the disk has room, then try again.",
@@ -931,6 +936,10 @@ const WORDS                                      = {
   capability_needs_owner: "Nothing was done. This needs your confirmation.",
 };
 
+const STARTING_WORDS = "The agent is starting. This page changes by itself when it runs.";
+
+const refusedWords = (code        )         => words({ kind: "failed", code });
+
 function words(refusal         )         {
   if (refusal.kind === "plugin_off") return "Agents are turned off in Settings.";
   if (refusal.kind !== "rejected" && refusal.kind !== "failed") return "This screen isn't allowed to do that.";
@@ -945,7 +954,7 @@ function failed(what        , refusal         )       {
 const leftOutWords = (count        )         => count === 1
   ? "1 file is left out: its name has a quote mark, a line break or a character that does not show, or is too long."
   : `${count} files are left out: their names have a quote mark, a line break or a character that does not show, or are too long.`;
-return { words, failed, leftOutWords };
+return { STARTING_WORDS, refusedWords, words, failed, leftOutWords };
 })();
 
 const __m5 = (() => {
@@ -1755,7 +1764,7 @@ function commitForm(id        )         {
 async function changesPage(host      , project        , desktop         )                                            {
   const all = await list(host, project, page.older);
   if (!all.ok && page.agent === null) return { tree: failed("changes", all.refusal), waiting: false };
-  const agents = all.ok ? all.value.items : [];
+  const agents = all.ok ? all.value.items.filter(({ state }) => state !== "starting" && state !== "refused") : [];
   const { listed, read, reading } = await changed(host, agents, page.shown.id);
   if (page.shown.id === "" && listed[0] !== undefined) {
     pick(listed[0].id);

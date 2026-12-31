@@ -2,8 +2,8 @@ use began::Began;
 use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crazyagent_plugin_harnesses::launch::Account;
@@ -70,6 +70,7 @@ mod live_box;
 mod openings;
 mod own_branch;
 mod page;
+mod pending;
 pub(crate) mod project_move;
 mod reach;
 pub(crate) mod reads;
@@ -251,6 +252,8 @@ struct Held {
     heads: BTreeSet<String>,
     /// The new agents whose copy is still being made, which no list shows yet.
     making: BTreeSet<String>,
+    /// The starts that go on behind their call, and those that were refused after it.
+    starts: pending::Starts,
     /// What the last refused discard of an agent could not set aside, by the agent's id.
     unkept: HashMap<String, Vec<String>>,
 }
@@ -271,6 +274,8 @@ pub struct AgentCaps {
     warming: caches::Warming,
     inputs: input_gate::Gates,
     openings: openings::Openings,
+    /// This provider as shared, which a start needs to go on behind its call.
+    me: OnceLock<Weak<AgentCaps>>,
     graphs: graph::Graphs,
     /// How long a started harness has to show its input box before its task stays untyped.
     ready_within: Duration,
@@ -311,6 +316,7 @@ impl AgentCaps {
             ready_within: typing::READY_WITHIN,
             inputs: input_gate::Gates::default(),
             openings: openings::Openings::default(),
+            me: OnceLock::new(),
             answer_within: reads::ANSWER_WITHIN,
             check_within: land::CHECK_WITHIN,
             copy_within: git::COPY_WITHIN,
@@ -326,6 +332,7 @@ impl AgentCaps {
                 closing: false,
                 heads: BTreeSet::new(),
                 making: BTreeSet::new(),
+                starts: pending::Starts::default(),
                 unkept: HashMap::new(),
             }),
         };
@@ -502,6 +509,7 @@ impl AgentCaps {
             terminal: record.terminal,
             started_ms: record.started_ms,
             session: record.is_session(),
+            refused: None,
         }
     }
 
@@ -612,7 +620,10 @@ impl AgentCaps {
         let unended = self.unended(&mut held).ok()?;
         let agents = unended.iter().filter(|id| !held.records.untouched(id));
         Some([
-            ("agents", agents.count()),
+            (
+                "agents",
+                agents.count() + held.starts.unlaunched(&held.live).count(),
+            ),
             ("terminals", self.open_shells(&held)),
             ("sign_ins", held.sign_ins.open()),
         ])
@@ -860,7 +871,10 @@ impl agents::Provide for AgentCaps {
             WORKFLOW_PLUGIN => Role::Workflow,
             _ => Role::Agent,
         };
-        let started = self.start_new(project, harness, task, None, role);
+        let started = match role {
+            Role::Workflow => self.start_new(project, harness, task, None, role),
+            _ => self.start_answered(project, harness, task, None),
+        };
         match caller {
             WORKFLOW_PLUGIN => started,
             _ => started.inspect_err(|refusal| start_refused("agent", refusal)),
@@ -874,7 +888,7 @@ impl agents::Provide for AgentCaps {
         harness: String,
         task: String,
     ) -> Result<Agent, Refusal> {
-        self.start_new(project, harness, task, Some(typing::SIZE), Role::Agent)
+        self.start_answered(project, harness, task, Some(typing::SIZE))
             .inspect_err(|refusal| start_refused("agent", refusal))
     }
 
@@ -885,7 +899,8 @@ impl agents::Provide for AgentCaps {
 
     fn list(&self, _: &'static str, project: String, after: u32) -> Result<AgentList, Refusal> {
         let held = self.shown()?;
-        Ok(Self::listed(&held, &project, after, |_| true))
+        let first = held.starts.shown(&project);
+        Ok(Self::listed(&held, &project, after, |_| true, first))
     }
 
     fn given(&self, _: &'static str, id: String) -> Result<GivenText, Refusal> {
@@ -925,6 +940,7 @@ impl agents::Provide for AgentCaps {
     }
 
     fn send(&self, _: &'static str, id: String, text: String) -> Result<(), Refusal> {
+        self.not_starting(&id)?;
         if text.trim().is_empty() || text.len() > TASK_BYTES_MAX || text.contains('\0') {
             return Err(rejected("agents_message_invalid"));
         }
@@ -957,10 +973,14 @@ impl agents::Provide for AgentCaps {
 
     fn stop(&self, _: &'static str, id: String) -> Result<(), Refusal> {
         self.warming.give_up(Some(&id));
+        if self.held.look().starts.stop(&id) {
+            return Ok(());
+        }
         self.halt(&mut self.held(), &id)
     }
 
     fn interrupt(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        self.not_starting(&id)?;
         let held = self.held();
         let live = held
             .live
@@ -987,6 +1007,7 @@ impl agents::Provide for AgentCaps {
     }
 
     fn restart(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        self.not_starting(&id)?;
         let project = Self::record(&self.held(), &id)?.project;
         let waiting = self.warmed(&project, Some(&id));
         let mut held = self
@@ -1015,6 +1036,7 @@ impl agents::Provide for AgentCaps {
         message: String,
     ) -> Result<Accepted, Refusal> {
         land::may_commit(&message)?;
+        self.not_starting(&id)?;
         let _still = self.reads.changing(Some(&id))?;
         self.accepted(&mut self.held(), &id, &tree, &message, Read::Whole)
     }
@@ -1027,11 +1049,13 @@ impl agents::Provide for AgentCaps {
         message: String,
     ) -> Result<Accepted, Refusal> {
         land::may_commit(&message)?;
+        self.not_starting(&id)?;
         let _still = self.reads.changing(Some(&id))?;
         self.accepted(&mut self.held(), &id, &tree, &message, Read::Names)
     }
 
     fn discard(&self, _: &'static str, id: String, tree: String) -> Result<(), Refusal> {
+        self.not_starting(&id)?;
         let _still = self.reads.changing(Some(&id))?;
         self.discarded(&mut self.held(), &id, &tree, None)
     }
@@ -1051,21 +1075,25 @@ impl agents::Provide for AgentCaps {
         tree: String,
         files: Vec<String>,
     ) -> Result<(), Refusal> {
+        self.not_starting(&id)?;
         let _still = self.reads.changing(Some(&id))?;
         self.discarded(&mut self.held(), &id, &tree, Some(&files))
     }
 
     fn restore(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        self.not_starting(&id)?;
         let _still = self.reads.changing(Some(&id))?;
         self.restored(&mut self.held(), &id)
     }
 
     fn undo(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        self.not_starting(&id)?;
         let _still = self.reads.changing(Some(&id))?;
         self.undone(&mut self.held(), &id)
     }
 
     fn update(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        self.not_starting(&id)?;
         let _still = self.reads.changing(Some(&id))?;
         self.updated(&mut self.held(), &id)
     }
@@ -1112,9 +1140,8 @@ impl agents::Provide for AgentCaps {
 
     fn finished(&self, _: &'static str, project: String, after: u32) -> Result<AgentList, Refusal> {
         let held = self.shown()?;
-        Ok(Self::listed(&held, &project, after, |record| {
-            !at_work(record)
-        }))
+        let ended = |record: &Record| !at_work(record);
+        Ok(Self::listed(&held, &project, after, ended, Vec::new()))
     }
 
     fn activity(
@@ -1128,6 +1155,7 @@ impl agents::Provide for AgentCaps {
     }
 
     fn remove(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        self.not_starting(&id)?;
         let _still = self.reads.changing(Some(&id))?;
         let held = self.held();
         let record = Self::record(&held, &id)?;

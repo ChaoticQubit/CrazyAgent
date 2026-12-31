@@ -50,6 +50,10 @@ const SENTENCES: Readonly<Record<string, string>> = {
   agents_proxy_unavailable: NO_NETWORK,
   agents_endpoint_refused: NO_NETWORK,
   agents_host_stopping: RESTART,
+  agents_starting: "This agent is still starting. Stop it, or wait until it runs.",
+  agents_start_stopped: "You stopped this agent before it ran.",
+  agents_start_lost: "The start ended without an answer. Start the agent again.",
+  agents_running_full: "Too many agents are running. Stop one and try again.",
   agents_record_write_failed: "CrazyAgent could not save its record. Check that the disk has room, then try again.",
   agents_stop_unconfirmed:
     "The terminal did not start, and CrazyAgent could not confirm that everything it started has ended. Try again in a moment.",

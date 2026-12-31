@@ -253,6 +253,7 @@ impl Dispatch {
     #[cfg(unix)]
     pub(crate) fn with_agents(self, agents: impl Into<Arc<AgentCaps>>) -> Self {
         let agents = agents.into();
+        agents.share();
         let git = Arc::new(EditorGit::host(
             &self.state_root,
             Arc::clone(&self.installs),

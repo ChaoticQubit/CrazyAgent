@@ -1022,6 +1022,7 @@ function encodeAgent(value       )       {
     terminal: value.terminal,
     started_ms: encodeU64(value.started_ms),
     session: value.session,
+    refused: value.refused,
   };
 }
 
@@ -1042,6 +1043,7 @@ function decodeAgent(value      )        {
     terminal: record.terminal           ,
     started_ms: decodeU64(record.started_ms),
     session: record.session           ,
+    refused: record.refused                 ,
   };
 }
 

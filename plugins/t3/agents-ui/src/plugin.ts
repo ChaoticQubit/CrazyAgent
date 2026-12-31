@@ -6,11 +6,11 @@ import type { Agent, AgentList } from "../../../../crates/sdk/ts/src/generated/a
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
 import { TICK } from "../../../../crates/sdk/ts/src/tick.ts";
 import { gitStep, makeCommit } from "../../../../crates/sdk/ts/src/git_step.ts";
-import { actionable, button, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { button, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { save, settingsPage } from "./cleanup.ts";
 import { find, finder, forgetFiles, isPath, pathOf, tagged } from "./files.ts";
-import { agentRow, copyRow, listOf, sessionOf, sessionRow, sorted } from "./list.ts";
+import { NO_POOL, agentRow, copyRow, listOf, poolHelp, sessionOf, sessionRow, sorted } from "./list.ts";
 import type { Drawn } from "./list.ts";
 import { instructions } from "./output.ts";
 import type { Transcript } from "./output.ts";
@@ -24,6 +24,7 @@ import { failed, words } from "./words.ts";
 const KINDS = ["agent_desk.AgentsChanged", "model.ModelChanged", ...QUESTION_KINDS];
 const LIST_PAGE = 64;
 const ROWS_ABOVE_QUESTION = 4;
+const AT_WORK: readonly string[] = ["starting", "running", "stopped", "refused"];
 const TYPED_KEPT = 8;
 const TERMINAL_SHARE = 66;
 
@@ -80,7 +81,8 @@ function recall(kept: string | null | undefined): void {
 function follow(agents: readonly Agent[], session: Agent | undefined, partial: boolean): void {
   const found = agents.find((agent) => agent.id === page.picked);
   const seen = found ?? (page.agent?.id === page.picked && (partial || page.started === page.picked) ? page.agent : undefined);
-  const kept = seen !== undefined && seen.id !== session?.id && !(page.fresh && seen.state !== "running");
+  const atWork = seen?.state === "running" || seen?.state === "starting";
+  const kept = seen !== undefined && seen.id !== session?.id && !(page.fresh && !atWork);
   page.fresh = false;
   if (found !== undefined) page.started = "";
   page.agent = kept ? seen : undefined;
@@ -141,10 +143,12 @@ async function agentsPage(host: Host, project: string): Promise<RenderReply> {
   const place = seen === null ? [] : [await placeOf(host, seen, page.read, now)];
   const form = block === null ? startForm(page.unserved, installedNow(), [...all.items, ...ended], page.turn, page.task) : null;
 
-  const work = sorted(all.items.filter((agent) => agent.id !== session?.id && (agent.state === "running" || agent.state === "stopped")));
+  const work = sorted(all.items.filter((agent) => agent.id !== session?.id && AT_WORK.includes(agent.state)));
+  const inTime = page.problem !== "" && page.poolless;
+  const late = inTime || block !== null ? -1 : work.findIndex((agent) => agent.refused === NO_POOL);
   const rows = [
     ...(session === undefined ? (page.desktop ? [sessionRow(own)] : []) : [agentRow(session, drawn, now)]),
-    ...work.map((agent) => agentRow(agent, drawn, now)),
+    ...work.flatMap((agent, at) => [agentRow(agent, drawn, now), ...(at === late ? [poolHelp(project)] : [])]),
   ];
   const ready = form?.component.kind === "form";
   const begin = [...(form === null ? [] : [form]), ...finder(ready ? `task.turn${page.turn}` : null, seen === null ? null : messageTo(seen))];
@@ -152,8 +156,7 @@ async function agentsPage(host: Host, project: string): Promise<RenderReply> {
   const question = await waitingQuestion(host, project);
   const beside = stack(
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
-    ...(page.problem === "" || !page.poolless ? [] : [row(button("Open pools", "go:settings:pools"),
-      ...(actionable(project) ? [button("Open project settings", `go:project:settings-pool:${project}`)] : []))]),
+    ...(inTime ? [poolHelp(project)] : []),
     ...(read.ok ? [] : [el({ kind: "notice", text: `The list is not up to date. ${words(read.refusal)}`, tone: "warning" })]),
     ...(note ?? []),
     ...(full ? [limitNote()] : []),
@@ -172,11 +175,12 @@ async function agentsPage(host: Host, project: string): Promise<RenderReply> {
   );
   const growing = shown?.state === "running" && !shown.terminal;
   const waits = git.length === 0 && block !== null;
+  const starting = all.items.some((agent) => agent.state === "starting");
   const over = await drawer(host, [...all.items, ...ended]);
   const body = page.desktop
     ? el({ kind: "split", direction: "row", ratio: TERMINAL_SHARE, fill: true }, ...place, beside)
     : stack(...place, beside);
-  return reply(stack(body, ...over), growing || waits || note === null ? [...KINDS, TICK] : KINDS,
+  return reply(stack(body, ...over), growing || starting || waits || note === null ? [...KINDS, TICK] : KINDS,
     { keep: JSON.stringify([page.picked, ...page.typed]) });
 }
 
@@ -211,7 +215,7 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
 function settled(result: Result<unknown>, harness = ""): boolean {
   const code = !result.ok && "code" in result.refusal ? result.refusal.code : "";
   page.problem = result.ok || code === "owner_declined" ? "" : words(result.refusal);
-  page.poolless = code === "agents_project_no_pool";
+  page.poolless = code === NO_POOL;
   if (code === "agents_harness_unserved") page.unserved.add(harness);
   return result.ok;
 }
@@ -295,7 +299,9 @@ export async function act(
       page.drafts.delete(id);
       page.sent.set(id, turn + 1);
     }
-  } else if (verb === "stop") settled(await stop(host, id));
+  } else if (verb === "stop") {
+    if (settled(await stop(host, id)) && page.started === id) page.started = page.picked = "";
+  }
   else if (verb === "interrupt") settled(await interrupt(host, id));
   else if (verb === "restart") {
     const harness = page.last?.items.find((agent) => agent.id === id)?.harness ?? "";
