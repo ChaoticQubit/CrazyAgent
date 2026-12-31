@@ -1,7 +1,7 @@
 use super::names::Names;
 use super::{BoundaryError, failing, last_error, windows};
+use crate::say::say;
 use std::collections::HashMap;
-use std::io::Write;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, OnceLock};
@@ -40,8 +40,7 @@ const LONGEST_END: u32 = 1_000;
 /// tell of every new process.
 const EVERY: Duration = Duration::from_millis(100);
 
-/// The longest the watching thread is waited for, in milliseconds: it may be writing to an error output
-/// that is full and that nobody reads.
+/// The longest the watching thread is waited for, in milliseconds.
 const LONGEST_STOP: u32 = 5_000;
 
 /// How a watch ended: with why it ended the whole job, or with none because it was stopped.
@@ -275,12 +274,11 @@ impl Watcher {
                 let program = named(Some(&process), pid);
                 // SAFETY: the handle is live and was opened for ending the process.
                 if unsafe { TerminateProcess(process.as_raw_handle(), ENDED_EXIT_CODE) } != 0 {
-                    let _ = writeln!(
-                        std::io::stderr(),
+                    say(format_args!(
                         "crazyagent-win-boundary: ended {program} (process {pid}): Windows did not \
                          let CrazyAgent give it the pipe names it needs (error {code}), and without \
                          them it would fail or hang"
-                    );
+                    ));
                     return;
                 }
                 if ended(&process, LONGEST_END) {
@@ -486,7 +484,7 @@ impl Times {
             .iter()
             .map(|(pid, at)| format!("GIVEN {pid} {at}\n"))
             .collect();
-        eprintln!("{lines}HELD {held}");
+        crate::say::say(format_args!("{lines}HELD {held}"));
     }
 }
 

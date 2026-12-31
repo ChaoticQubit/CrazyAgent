@@ -1,5 +1,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![cfg_attr(not(windows), forbid(unsafe_code))]
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
 
 pub mod dacl;
 pub mod edit;
@@ -25,6 +26,7 @@ pub mod private;
 pub mod profile;
 pub mod quote;
 pub mod request;
+pub mod say;
 pub mod snapshot;
 pub mod wait;
 pub mod ways;
