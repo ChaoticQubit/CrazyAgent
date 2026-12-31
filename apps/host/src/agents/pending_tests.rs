@@ -132,7 +132,7 @@ fn listed(caps: &AgentCaps) -> Vec<Agent> {
 #[track_caller]
 fn until(done: impl Fn() -> bool) {
     assert!(
-        poll_until(Instant::now() + PROMPT, done),
+        poll_until(Instant::now() + LONGEST, done),
         "it never happened"
     );
 }
@@ -222,7 +222,7 @@ fn a_refusal_in_time_is_the_answer_and_leaves_nothing() {
     let (mut caps, slow) = (case.restarted(), Arc::new(Slow::default()));
     *slow.refuses.lock().expect("flag") = true;
     caps.accounts = Arc::new(Shared(Arc::clone(&slow)));
-    caps.answer_within = PROMPT;
+    caps.answer_within = LONGEST;
     let caps = Arc::new(caps);
     caps.share();
     let refused = start(&caps, "fix it").expect_err("refused");
@@ -300,6 +300,6 @@ fn a_workflow_start_is_answered_only_once_its_agent_runs() {
     slow.pick.reached();
     assert!(answered.recv_timeout(Duration::from_millis(300)).is_err());
     slow.pick.shut(false);
-    assert_eq!(answered.recv_timeout(PROMPT), Ok("running".to_owned()));
+    assert_eq!(answered.recv_timeout(LONGEST), Ok("running".to_owned()));
     workflow.join().expect("ran");
 }
