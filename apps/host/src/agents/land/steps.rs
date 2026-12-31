@@ -18,6 +18,7 @@ thread_local! {
     static MARKS: Cell<usize> = const { Cell::new(0) };
     static LATER: Cell<Duration> = const { Cell::new(Duration::ZERO) };
     static DONE: RefCell<Calls> = const { RefCell::new(Calls::new()) };
+    static STOPPED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// How often each kind of file work was done while other agents waited.
@@ -87,10 +88,30 @@ pub(crate) use kernel_storage::folder::{Step, lacking};
 /// Has every point a landing passes on this thread told to `act` while `run` runs.
 #[cfg(test)]
 pub(crate) fn acting<T>(act: impl FnMut(&str) + 'static, run: impl FnOnce() -> T) -> T {
+    STOPPED.set(false);
     ACT.set(Some(Box::new(act)));
     let done = run();
     ACT.take();
     done
+}
+
+/// Ends the work of this thread as a host that stops does, with nothing cleaned up.
+#[cfg(test)]
+pub(crate) fn stops() -> ! {
+    STOPPED.set(true);
+    std::panic::resume_unwind(Box::new("stopped"))
+}
+
+/// Whether the work of this thread ended as [`stops`] has it end.
+#[cfg(test)]
+pub(crate) fn stopped() -> bool {
+    STOPPED.get()
+}
+
+/// Whether the work of this thread ended with the host, which cleans nothing up.
+#[cfg(not(test))]
+pub(crate) fn stopped() -> bool {
+    false
 }
 
 /// Names a point a landing passes. Input: the point.

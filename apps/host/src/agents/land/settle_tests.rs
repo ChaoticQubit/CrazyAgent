@@ -2,14 +2,14 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use sdk::generated::agents::{Agent, Provide};
 
 use super::putback_tests::{Thing, accept, commit, file, finished, kept, on_disk, put, undo};
-use super::steps::acting;
+use super::steps::{acting, stops};
 use crate::agents::records::State;
 use crate::agents::tests::{Case, PLUGIN, git};
 use crate::agents::writer::boot;
@@ -40,7 +40,7 @@ pub(in crate::agents) fn stopped_at<T>(
         }
         seen.borrow_mut().push(point.to_owned());
         if seen.borrow().len() == number {
-            resume_unwind(Box::new("stopped"));
+            stops();
         }
     };
     let ran = catch_unwind(AssertUnwindSafe(|| acting(act, run)));

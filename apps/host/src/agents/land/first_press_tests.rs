@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
 use sdk::Refusal;
@@ -321,6 +322,37 @@ fn what_a_tool_makes_again_meanwhile_does_not_stop_a_discard() {
     .0;
     acting(act, || discard(&case, &agent, &tree)).expect("discarded");
     assert!(!copy.exists());
+}
+
+#[test]
+fn a_discard_that_ends_in_a_panic_has_the_ignored_files_back() {
+    for shape in SHAPES.iter().filter(|shape| shape.large.is_none()) {
+        let what = shape.what;
+        for moment in ["ignored files out", "copy goes"] {
+            let (mut case, agent, copy, before) = shaped(shape);
+            let tree = shown(&case, &agent);
+            let fails = move |point: &str| assert_ne!(point, moment);
+            let ran = catch_unwind(AssertUnwindSafe(|| {
+                acting(fails, || discard(&case, &agent, &tree))
+            }));
+            assert!(ran.is_err(), "{what}");
+            if moment == "copy goes" {
+                case.caps = case.restarted();
+                let restored = case.caps.restore(PLUGIN, agent.id.clone());
+                restored.expect(what);
+                assert_eq!(shown(&case, &agent), tree, "{what}");
+                opened(shape, &copy);
+                assert!(shape.back.iter().all(|path| copy.join(path).exists()));
+                continue;
+            }
+            assert_eq!(leftovers(&case), Vec::<PathBuf>::new(), "{what}");
+            assert_eq!(index(&case, &agent), before, "{what}");
+            opened(shape, &copy);
+            for (path, text) in shape.files {
+                assert_eq!(read(&copy.join(path)), *text, "{what}");
+            }
+        }
+    }
 }
 
 #[test]

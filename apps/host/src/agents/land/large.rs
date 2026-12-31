@@ -11,7 +11,7 @@ use super::super::{AgentCaps, Held, failed, now_ms};
 use super::ignored::{Ignored, Moves};
 use super::left_lock::LOCKED;
 use super::lost::{Loss, Lost};
-use super::steps::at;
+use super::steps::{at, stopped};
 use super::{links, subject};
 use kernel_storage::folder::{Below, Stood};
 
@@ -229,6 +229,21 @@ fn beside(
     (part, seen)
 }
 
+/// Moves an agent's files into its copy again, or has Activity name their folder, when a discard ends
+/// in a panic after it moved them out. Holds nothing once the discard is on record.
+struct Unwound<'a>(Option<(&'a AgentCaps, &'a Ignored, &'a Record)>);
+
+impl Drop for Unwound<'_> {
+    fn drop(&mut self) {
+        if let Some((caps, ignored, record)) = self.0
+            && std::thread::panicking()
+            && !stopped()
+        {
+            caps.back(ignored, record);
+        }
+    }
+}
+
 impl AgentCaps {
     /// Stops an agent, keeps its changes under a ref of its own, sets the files git ignores aside
     /// and deletes its copy, refused unless its changes are the tree `shown`, the one the caller's
@@ -250,6 +265,7 @@ impl AgentCaps {
         let moved = self.may_discard(&mut held, id, shown)?;
         let record = Self::record(&held, id)?;
         let ignored = Ignored::open(&record).map_err(failed)?;
+        let mut unwound = Unwound(Some((self, &ignored, &record)));
         let looked = now_ms();
         let git = self.git(&record.root);
         let rest = held.apart(|| {
@@ -283,6 +299,7 @@ impl AgentCaps {
         });
         match done {
             Ok((part, record)) => {
+                unwound.0 = None;
                 held.apart(|| ignored.dropped(part));
                 let removed = self.deleted(&mut held, &record, Some(record.since()));
                 self.disk_told(&record, removed).map_err(failed)

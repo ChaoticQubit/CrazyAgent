@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::putback_tests::{Thing, accept, kept, on_disk, put, undo};
 use super::settle_tests::{activity, every_kind, head, leftovers, stopped_at};
-use super::steps::acting;
+use super::steps::{acting, stops};
 use crate::agents::tests::{Case, git};
 
 /// The points of a change before its next index is whole.
@@ -56,7 +56,7 @@ pub(super) fn stopped(undoing: bool, point: &str) -> Stopped {
     let stop = point.to_owned();
     let act = move |passed: &str| {
         if passed == stop {
-            resume_unwind(Box::new("stopped"));
+            stops();
         }
     };
     let ran = catch_unwind(AssertUnwindSafe(|| acting(act, || run(&case, undoing))));
