@@ -18,6 +18,7 @@ mod record;
 mod system;
 mod tree;
 mod turn;
+mod watch;
 mod ways;
 
 pub use exit_wait::wait_for_exit;
@@ -38,10 +39,10 @@ pub use ways::Blocked;
 use crate::plan::{nested_read_roots, plan, ways as ways_to};
 use crate::profile::{BoundaryProfile, ProfileError};
 use crate::request::Request;
+use std::borrow::Cow;
 use std::fmt;
 use std::io;
 use std::path::Path;
-use std::sync::atomic::Ordering;
 use windows_sys::Win32::Foundation::GetLastError;
 
 /// Why the boundary did not start the agent: a refused profile, a refused launch with a plain
@@ -73,7 +74,7 @@ pub enum BoundaryError {
         path: String,
         why: io::Error,
     },
-    Ended(&'static str),
+    Ended(Cow<'static, str>),
 }
 
 impl fmt::Display for BoundaryError {
@@ -123,7 +124,16 @@ impl fmt::Display for BoundaryError {
 
 impl std::error::Error for BoundaryError {}
 
-const NO_NAMES: &str = "one of its programs could not be given its pipe names, so it would hang";
+/// Test only: whether a row asks the helper to fail in one way. Without the feature it never does.
+#[cfg(feature = "test-watch")]
+fn failing(how: &str) -> bool {
+    std::env::var_os("CRAZYAGENT_TEST_FAILING").is_some_and(|asked| asked == how)
+}
+
+#[cfg(not(feature = "test-watch"))]
+const fn failing(_how: &str) -> bool {
+    false
+}
 
 fn windows(step: &'static str) -> impl FnOnce(u32) -> BoundaryError {
     move |code| BoundaryError::Windows { step, code }
@@ -181,10 +191,10 @@ fn confined(
         Some(size) => pty::start(request, size, container, &capabilities, job),
         None => launch::start(request, container, &capabilities, &job),
     };
-    if lost.load(Ordering::Acquire) {
-        return Err(BoundaryError::Ended(NO_NAMES));
+    match lost.get() {
+        Some(why) => Err(BoundaryError::Ended(why.clone().into())),
+        None => ended,
     }
-    ended
 }
 
 /// Refuses, by name, the first read root the helper does not grant itself

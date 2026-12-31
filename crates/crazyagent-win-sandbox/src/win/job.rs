@@ -1,8 +1,7 @@
-use super::names::Watch;
+use super::watch::Watch;
 use super::{BoundaryError, last_error, windows};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, OnceLock};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
     JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -44,9 +43,9 @@ impl Job {
         self.watch.give(process)
     }
 
-    /// What turns true when the job was ended because a process in it had no pipe names and could
-    /// not be ended alone.
-    pub(super) fn lost(&self) -> Arc<AtomicBool> {
+    /// Why the job was ended, once it was because a process in it has no pipe names and could not
+    /// be ended alone.
+    pub(super) fn lost(&self) -> Arc<OnceLock<String>> {
         self.watch.lost()
     }
 

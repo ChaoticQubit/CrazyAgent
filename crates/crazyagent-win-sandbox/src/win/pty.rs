@@ -161,7 +161,7 @@ pub(super) fn start(
     let _ = drawn.recv_timeout(CLOSE_TIME);
     drop(kept);
     match broken {
-        Some(reason) => Err(BoundaryError::Ended(reason)),
+        Some(reason) => Err(BoundaryError::Ended(reason.into())),
         None => code,
     }
 }
