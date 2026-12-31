@@ -1265,3 +1265,56 @@ fn a_run_not_seen_to_end_is_not_confirmed_ended() {
     hooks::fail_look(None);
     told(unwatched, Ending::WatchFailed(Errno::PERM.raw_os_error()));
 }
+
+/// Starts a shell script as a run that is not confined. Inputs: the table, the owner and the
+/// script. Output: the run.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn scripted(runs: &Runs, owner: Owner, script: &str) -> RunId {
+    let shell = Path::new("/bin/sh");
+    let mut command = Command::new(shell);
+    command.args(["-c", script]);
+    runs.start(owner, &mut command, shell, false)
+        .expect("started")
+}
+
+#[test]
+fn only_a_limit_on_a_process_that_ended_may_be_left_unset() {
+    use rustix::io::Errno;
+    assert_eq!(memory::limited(Ok(())), Ok(()));
+    assert_eq!(memory::limited(Err(Errno::SRCH)), Ok(()));
+    for refused in [Errno::PERM, Errno::INVAL, Errno::NOSYS] {
+        assert_eq!(memory::limited(Err(refused)), Err(memory::MEMORY_UNLIMITED));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_run_with_a_process_whose_memory_cannot_be_read_holds_too_much() {
+    let runs = Runs::default();
+    let owner = Owner(7);
+    let id = scripted(&runs, owner, "/usr/bin/top -l 0 -s 1 >/dev/null & wait");
+    let until = Instant::now() + Duration::from_secs(10);
+    let mut over = Ok(false);
+    while over == Ok(false) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+        over = runs.holds_over(owner, id, u64::MAX);
+    }
+    assert_eq!(runs.stop(owner, id), Ok(()));
+    assert_eq!(over, Ok(true));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_whose_memory_limit_is_refused_says_so() {
+    let runs = Runs::default();
+    let owner = Owner(8);
+    let id = scripted(&runs, owner, "ulimit -H -d 1048576; echo y; sleep 60");
+    let until = Instant::now() + WAIT;
+    while runs.read(owner, id, 0).expect("read").data.is_empty() {
+        assert!(Instant::now() < until, "the limit was not lowered");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let set = runs.limit_memory(owner, id, 2 << 30);
+    assert_eq!(runs.stop(owner, id), Ok(()));
+    assert_eq!(set, Err(memory::MEMORY_UNLIMITED));
+}

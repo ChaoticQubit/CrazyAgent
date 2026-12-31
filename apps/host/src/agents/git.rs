@@ -578,6 +578,7 @@ impl<'a> Git<'a> {
         let ran = self
             .runs
             .limit_memory(leaves.owner, run.id(), self.limits.memory)
+            .map_err(|_| FAILED)
             .and_then(|()| self.given(leaves.owner, run.id(), input))
             .and_then(|()| self.collected(leaves.owner, run, &|| enough(&leaves.home)));
         if self.ended(leaves.owner, run.id()) {
