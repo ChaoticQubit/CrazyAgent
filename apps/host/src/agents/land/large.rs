@@ -168,7 +168,7 @@ pub(super) fn staged_again(
         })
         .map_err(|code| of_index(git, code))?;
     if entries.is_empty() {
-        git.look_ended(&tree);
+        git.look_ended(&lease, &tree);
     }
     Ok(tree)
 }

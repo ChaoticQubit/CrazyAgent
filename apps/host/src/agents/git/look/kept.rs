@@ -5,11 +5,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-use kernel_storage::folder::{Below, Stood};
+use kernel_storage::folder::{Below, Stood, folders_of};
 use landing::{Lease, Verb};
 
 use super::super::{FAILED, Git};
 use super::names::{self, Name};
+use super::taken_as::Attributes;
 use super::unborn::{Now, now};
 use super::{Look, Part};
 #[cfg(test)]
@@ -25,7 +26,8 @@ const COPIES_MAX: usize = 256;
 pub(super) struct Kept {
     /// The agent whose copy it was at.
     id: String,
-    /// What the copy's own index was as it began, in one number.
+    /// What the copy's own index and what is said for the whole copy of how git takes its files were as
+    /// it began, in one number.
     own: u64,
     /// The index it staged.
     index: Vec<Part>,
@@ -34,14 +36,20 @@ pub(super) struct Kept {
     less: Vec<Name>,
     /// The folders it looked into as repositories without a commit.
     unborn: BTreeSet<Vec<u8>>,
+    /// The folders of the files that index holds, the copy itself among them, and what says there how
+    /// git takes the files.
+    folders: Arc<BTreeSet<Vec<u8>>>,
+    attributes: Attributes,
 }
 
 impl Kept {
     fn bytes(&self) -> usize {
         let parts = self.index.iter().map(|part| part.bytes.len());
         let names = self.more.iter().chain(&self.less).map(Name::bytes);
-        let folders = self.unborn.iter().map(Vec::len);
-        parts.chain(names).chain(folders).sum()
+        let folders = self.unborn.iter().chain(&*self.folders);
+        let folders = folders.map(|folder| size_of::<Vec<u8>>() + folder.len());
+        let sum: usize = parts.chain(names).chain(folders).sum();
+        sum + self.attributes.bytes()
     }
 }
 
@@ -60,17 +68,17 @@ impl Looks {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The number of an index and of how it is read. Input: the files.
-    fn number(&self, own: &[Part]) -> u64 {
+    /// The number of an index and of how it and the files of its copy are read. Inputs: the files of
+    /// the index and what says how git takes the others.
+    fn number(&self, own: &[Part], taken_as: &[u8]) -> u64 {
         let files: Vec<_> = own.iter().map(|part| (&part.name, &part.bytes)).collect();
-        self.by.hash_one(files)
+        self.by.hash_one((files, taken_as))
     }
 
-    /// The last look at a copy, none once its own index is another one. Inputs: the agent and that
-    /// index.
-    fn of(&self, id: &str, own: &[Part]) -> Option<Arc<Kept>> {
+    /// The last look at a copy, none once its number is another one. Inputs: the agent and the number.
+    fn of(&self, id: &str, number: u64) -> Option<Arc<Kept>> {
         let last = self.kept().iter().find(|kept| kept.id == id).cloned()?;
-        (last.own == self.number(own)).then_some(last)
+        (last.own == number).then_some(last)
     }
 
     /// Drops the look at an agent's copy. Input: the agent.
@@ -132,6 +140,25 @@ fn is_back(last: &Kept, lease: &Lease) -> bool {
     })
 }
 
+/// The folders of the files an index holds and those above them, the copy itself among them.
+fn folders(names: &[Name]) -> BTreeSet<Vec<u8>> {
+    let mut folders = BTreeSet::from([Vec::new()]);
+    for folder in names.iter().flat_map(|name| folders_of(&name.path)) {
+        if !folders.contains(folder) {
+            folders.insert(folder.to_vec());
+        }
+    }
+    folders
+}
+
+/// Whether what says in the folders of the last look how git takes the files there is what it was.
+/// Inputs: that look and the lease of the copy. Output: no also where it cannot be told.
+fn takes_alike(last: &Kept, lease: &Lease) -> bool {
+    let copy = Below::open(&lease.path);
+    let now = copy.and_then(|copy| Attributes::of(&copy, &last.folders));
+    now.is_ok_and(|now| now == last.attributes)
+}
+
 /// Whether every file the last look added to the copy's own index that still stands is one git lists
 /// as new. Inputs: that look, the list and the lease of the copy.
 fn all_new(last: &Kept, listed: &[u8], lease: &Lease) -> bool {
@@ -175,8 +202,8 @@ fn still_unborn(last: &Kept, lease: &Lease) -> Option<BTreeSet<Vec<u8>>> {
 impl Git<'_> {
     /// Stages an agent's copy, with a look that begins with the index the last one staged, so that
     /// git reads no file again that did not change since. It begins with the copy's own index where
-    /// that is another one by now, where a file it holds and the last look had lost is back, and where a
-    /// repository that had no commit may have one. A look that goes on is left as it is. Another git
+    /// that is another one by now, where a file it holds and the last look had lost is back, where a
+    /// repository that had no commit may have one, and where git takes files in another way by now. A look that goes on is left as it is. Another git
     /// meanwhile lists the files that a look which begins with the copy's own index would stage as new.
     /// Inputs: the lease of the copy and what stages it. Output: what that gave, or the failure, with
     /// [`Git::locked`] set while another git holds the index, also where a file of the last look would
@@ -228,10 +255,14 @@ impl Git<'_> {
         if !self.look_begun(&lease.gitdir)? {
             return Ok(None);
         }
+        let taken_as = self.taken_as(lease);
         let mut look = self.look.borrow_mut();
         let look = look.as_mut().expect("a look has begun");
-        let last = agent(&lease.gitdir).and_then(|id| looks.of(id, &look.own));
-        let Some(last) = last.filter(|last| !is_back(last, lease)) else {
+        look.number = taken_as.map(|taken_as| looks.number(&look.own, &taken_as));
+        let id = agent(&lease.gitdir);
+        let last = id.zip(look.number).and_then(|(id, own)| looks.of(id, own));
+        let last = last.filter(|last| !is_back(last, lease) && takes_alike(last, lease));
+        let Some(last) = last else {
             return Ok(None);
         };
         let Some(unborn) = still_unborn(&last, lease) else {
@@ -242,6 +273,8 @@ impl Git<'_> {
             own: look.own.clone(),
             parts: look.own.clone(),
             unborn: unborn.clone(),
+            began: look.began,
+            number: None,
             from: None,
         };
         look.unborn = unborn;
@@ -267,14 +300,14 @@ impl Git<'_> {
         last.is_some()
     }
 
-    /// Keeps the index of a look for the next one, once it holds the whole copy. Input: the tree git
-    /// wrote from it.
-    pub(crate) fn look_ended(&self, tree: &str) {
+    /// Keeps the index of a look for the next one, once it holds the whole copy. Inputs: the lease of
+    /// the copy and the tree git wrote from it.
+    pub(crate) fn look_ended(&self, lease: &Lease, tree: &str) {
         let mut look = self.look.borrow_mut();
         let (Some(looks), Some(look)) = (self.looks, look.as_mut()) else {
             return;
         };
-        if let Some(kept) = look.ended(looks, tree.len() / 2) {
+        if let Some(kept) = look.ended(lease, tree.len() / 2) {
             let kept = Arc::new(kept);
             look.from = Some(Arc::clone(&kept));
             looks.keep(kept);
@@ -283,9 +316,9 @@ impl Git<'_> {
 }
 
 impl Look {
-    /// This look as it is kept, none where the names its indexes hold cannot be told. Inputs: the
-    /// kept looks and the bytes an object id takes.
-    fn ended(&self, looks: &Looks, id: usize) -> Option<Kept> {
+    /// This look as it is kept, none where the names its indexes hold cannot be told, or whether git
+    /// took all files in the same way. Inputs: the lease of the copy and the bytes an object id takes.
+    fn ended(&self, lease: &Lease, id: usize) -> Option<Kept> {
         let index = || self.parts.iter().filter(|part| part.is_index());
         let bytes: usize = index().map(|part| part.bytes.len()).sum();
         if bytes > BYTES_MAX {
@@ -298,21 +331,39 @@ impl Look {
                     last.index.iter().any(as_was)
                 })
         };
-        let (own, more, less) = match self.from.as_ref().filter(same) {
-            Some(last) => (last.own, last.more.clone(), last.less.clone()),
-            None => {
-                let (now, own) = (names::held(&self.parts, id)?, names::held(&self.own, id)?);
-                let (more, less) = (without(&now, &own), without(&own, &now));
-                (looks.number(&self.own), more, less)
-            }
-        };
-        Some(Kept {
+        let kept = Kept {
             id: agent(&self.of)?.to_owned(),
-            own,
+            own: self.number?,
             index: index().cloned().collect(),
-            more,
-            less,
+            more: Vec::new(),
+            less: Vec::new(),
             unborn: self.unborn.clone(),
+            folders: Arc::default(),
+            attributes: Attributes::default(),
+        };
+        if let Some(last) = self.from.as_ref().filter(same) {
+            return Some(Kept {
+                more: last.more.clone(),
+                less: last.less.clone(),
+                folders: Arc::clone(&last.folders),
+                attributes: last.attributes.clone(),
+                ..kept
+            });
+        }
+        let (now, own) = (names::held(&self.parts, id)?, names::held(&self.own, id)?);
+        let folders = folders(&now);
+        let copy = Below::open(&lease.path).ok()?;
+        let attributes = Attributes::of(&copy, &folders).ok()?;
+        let held = now.iter().map(|name| &name.path[..]);
+        if !attributes.were_all(&copy, held, self.began) {
+            return None;
+        }
+        Some(Kept {
+            more: without(&now, &own),
+            less: without(&own, &now),
+            folders: Arc::new(folders),
+            attributes,
+            ..kept
         })
     }
 }

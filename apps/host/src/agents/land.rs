@@ -35,7 +35,7 @@ mod shared;
 pub(super) mod steps;
 pub(super) mod swap;
 pub(super) mod update;
-mod way;
+pub(super) mod way;
 
 /// The most bytes of the first task line a commit message quotes.
 const SUBJECT_BYTES_MAX: usize = 72;

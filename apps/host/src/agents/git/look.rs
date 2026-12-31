@@ -18,6 +18,8 @@ use super::{FAILED, Git};
 mod kept;
 /// The names an index holds.
 mod names;
+/// What says how git takes the files of a copy.
+mod taken_as;
 /// The repositories in a copy that have no commit yet.
 mod unborn;
 pub(crate) use kept::Looks;
@@ -108,6 +110,10 @@ pub(super) struct Look {
     parts: Vec<Part>,
     /// The folders whose repositories had no commit yet, so that their files are staged as any others.
     unborn: BTreeSet<Vec<u8>>,
+    /// When it began, and what tells its copy's own index, how that is read and what said for the whole
+    /// copy how git takes its files, in one number, none where these cannot be told.
+    began: SystemTime,
+    number: Option<u64>,
     /// The ended look this one goes on from, none for one that began with the copy's own index.
     from: Option<Arc<kept::Kept>>,
 }
@@ -122,6 +128,8 @@ impl Look {
             parts: own.clone(),
             own,
             unborn: BTreeSet::new(),
+            began: SystemTime::now(),
+            number: None,
             from: None,
         })
     }
