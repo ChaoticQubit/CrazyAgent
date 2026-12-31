@@ -1,7 +1,8 @@
 use super::terminal::{opened, typed};
+use super::unconfirmed::unconfirming;
 use super::*;
 use crate::agents::terminal::Action;
-use kernel_processes::exec::{Containment, Runs};
+use kernel_processes::exec::Runs;
 use rustix::process::{Pid, Signal, kill_process};
 
 pub(crate) const DETACH: &str = r#"/usr/bin/perl -mPOSIX -e '
@@ -111,27 +112,6 @@ fn closing_a_project_shell_ends_a_process_it_detached() {
     let detached = Detached::written(&case.project);
     case.caps.terminal(Action::Close { id }).expect("closed");
     detached.assert_ends();
-}
-
-struct Unconfirming;
-
-impl Containment for Unconfirming {
-    fn end(self: Box<Self>) -> Result<(), &'static str> {
-        Err("still_running")
-    }
-}
-
-/// Starts a process whose end is not confirmed, unless it is the host's own git.
-pub(super) fn unconfirming(
-    command: &mut Command,
-) -> std::io::Result<(std::process::Child, Option<Box<dyn Containment>>)> {
-    let is_git = |word: &std::ffi::OsStr| Path::new(word).file_name() == Some("git".as_ref());
-    let own = is_git(command.get_program()) || command.get_args().any(is_git);
-    let child = kernel_processes::spawn_gate::spawn(command)?;
-    if own {
-        return Ok((child, None));
-    }
-    Ok((child, Some(Box::new(Unconfirming))))
 }
 
 #[test]

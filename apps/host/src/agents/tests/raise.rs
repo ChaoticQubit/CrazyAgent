@@ -8,8 +8,9 @@ use kernel_sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy};
 use sdk::Refusal;
 use sdk::generated::agents::{Agent, Provide};
 
-use super::detached::{DETACH, Detached, unconfirming};
+use super::detached::{DETACH, Detached};
 use super::policy::under;
+use super::unconfirmed::unconfirming;
 use super::{Case, PLUGIN, git};
 use crate::agents::terminal::{Action, Answer};
 

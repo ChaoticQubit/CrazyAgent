@@ -146,6 +146,7 @@ impl Installs {
     /// # Errors
     ///
     /// The refusal of `rest`, with no new work counted in afterwards either.
+    #[cfg(unix)]
     pub(crate) fn leave(&self, rest: impl FnOnce() -> Result<(), Refusal>) -> Result<(), Refusal> {
         let mut gate = self.gate();
         gate.closing = true;

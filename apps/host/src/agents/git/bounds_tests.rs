@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use kernel_processes::exec::{Containment, Runs, Said};
-use landing::{Lease, Verb, Why};
+use landing::{Lease, Verb};
 use sdk::generated::agents::Provide as _;
 
 use super::passed_over;
@@ -37,6 +37,7 @@ fn owned() -> (Case, PathBuf, Lease) {
     (case, path.clone(), Lease { gitdir, path })
 }
 
+#[cfg(target_os = "macos")]
 fn pipe(at: &Path) {
     let made = Command::new("/usr/bin/mkfifo").arg(at).status();
     assert!(made.expect("mkfifo runs").success(), "{at:?}");
@@ -197,7 +198,7 @@ fn a_branch_moves_or_is_refused_soon_where_its_log_is_a_pipe() {
         branch: "agent/one".into(),
         new: next,
         old: head,
-        why: Why::Reset,
+        why: landing::Why::Reset,
         id: "0".repeat(32),
         identity: landing::engine_identity(),
     });

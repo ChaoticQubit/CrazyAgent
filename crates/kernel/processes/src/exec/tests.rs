@@ -1314,6 +1314,7 @@ fn scripted(runs: &Runs, owner: Owner, script: &str) -> RunId {
         .expect("started")
 }
 
+#[cfg(unix)]
 #[test]
 fn only_a_limit_on_a_process_that_ended_may_be_left_unset() {
     use rustix::io::Errno;

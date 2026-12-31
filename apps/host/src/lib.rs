@@ -58,7 +58,10 @@ mod own_lock;
 pub mod owner_auth;
 #[cfg(any(unix, windows_agents))]
 mod plain_file;
-#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+#[cfg(any(
+    test,
+    all(any(unix, windows_agents), feature = "test-support", debug_assertions)
+))]
 #[path = "../../../crates/test_support/poll_support/mod.rs"]
 mod poll_support;
 /// The `project_policy.*` provider and the folders a launch takes from a saved policy.
