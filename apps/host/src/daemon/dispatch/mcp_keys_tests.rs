@@ -277,6 +277,7 @@ fn a_changed_command_deletes_the_saved_value_from_the_credential_store() {
     assert_eq!(shown["output"][0]["keys"][0]["cleared"], false);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_check_answers_at_once_and_records_why_the_server_could_not_start() {
     let rig = Rig::new();
