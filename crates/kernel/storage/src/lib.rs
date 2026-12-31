@@ -18,6 +18,7 @@ pub mod namespace;
 /// The per-plugin emit budget: counts per clock minute, read as the minute and the last 60
 /// minutes before a plugin's events are appended.
 pub mod plugin_emits;
+pub mod private_files;
 /// The owner's questions in the engine store: an idempotent ask by key, a once-only versioned
 /// settle, pages with the pending ones first, and the pending count per project.
 pub mod questions;

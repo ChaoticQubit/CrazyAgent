@@ -183,6 +183,10 @@ impl AsHandle for Below {
 }
 
 impl Below {
+    pub(crate) const READ: u32 = LIST_OR_READ;
+    pub(crate) const WRITE: u32 = ADD_FILE;
+    pub(crate) const WRITE_AT_THE_END: u32 = ADD_FOLDER;
+
     /// Opens a folder that is no link itself. Input: its path. Output: it, or the error.
     ///
     /// # Errors
@@ -219,7 +223,8 @@ impl Below {
         self.suits
     }
 
-    fn may_change(&self) -> io::Result<()> {
+    /// Refuses a disk files cannot be changed on.
+    pub(crate) fn may_change(&self) -> io::Result<()> {
         if self.suits {
             Ok(())
         } else {
@@ -440,6 +445,25 @@ impl Below {
             .map(|units| String::from_utf16(&units).map(String::into_bytes))
             .transpose()
             .map_err(|_| ErrorKind::InvalidData.into())
+    }
+
+    /// What stands at a path, open with [`Self::READ`], [`Self::WRITE`],
+    /// [`Self::WRITE_AT_THE_END`] or nothing but its rights to read, none when nothing does. A link
+    /// or junction is refused.
+    pub(crate) fn unlinked(&self, path: &[u8], access: u32) -> io::Result<Option<File>> {
+        self.may_change()?;
+        let access = access | READ_CONTROL;
+        let opened = self.patient(path, &[SHARED], || self.entry(path, access))?;
+        if opened.as_ref().is_some_and(|(_, found)| is_link(found)) {
+            let why = "a private path is a link or a junction";
+            return Err(io::Error::new(ErrorKind::PermissionDenied, why));
+        }
+        Ok(opened.map(|(file, _)| file))
+    }
+
+    /// Refuses this folder when anybody but its owner has rights to it or to what is made in it.
+    pub(crate) fn check_private(&self) -> io::Result<()> {
+        private::check(&self.folder)
     }
 
     /// Makes a new empty file at a path of the host's own, with the rights its folder gives.

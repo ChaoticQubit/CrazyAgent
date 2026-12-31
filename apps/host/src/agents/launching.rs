@@ -1,5 +1,4 @@
 use std::fs;
-use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -14,6 +13,7 @@ use kernel_sandbox::model_proxy::ModelProxy;
 use kernel_sandbox::policy::AgentAccess;
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use kernel_sandbox::shared_folders::SharedAccess;
+use kernel_storage::private_files;
 use sdk::Refusal;
 use sdk::launch::{Asked, Role, Server};
 
@@ -687,15 +687,7 @@ fn relayed(saved: &SavedKey, home: &Path) -> Result<(relay::Relay, Account), &'s
     const UNWRITTEN: &str = "agents_home_unwritten";
     let relay = relay::Relay::start(&saved.upstream, Arc::clone(&saved.value))?;
     let file = home.join(TOKEN_FILE);
-    let _ = fs::remove_file(&file);
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options
-        .open(&file)
-        .and_then(|mut open| open.write_all(relay.token().as_bytes()))
-        .map_err(|_| UNWRITTEN)?;
+    private_files::fresh(&file, relay.token().as_bytes()).map_err(|_| UNWRITTEN)?;
     let account = Account::Keyed {
         key_file: file.to_str().ok_or("agents_path_not_text")?.to_owned(),
         base_url: Some(relay.base_url()),

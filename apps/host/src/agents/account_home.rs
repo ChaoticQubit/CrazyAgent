@@ -1,12 +1,12 @@
-use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use kernel_security::secret::{Zeroizing, sized_json, wipe_owned};
+use kernel_storage::private_files;
 use serde_json::{Value, json};
 
 /// The folder under the host's state folder that holds every account's own sign-in home.
@@ -265,15 +265,8 @@ fn source_record(source: &Path, codex: bool) -> Result<Zeroizing<Vec<u8>>, &'sta
 /// Reads one sign-in record: a plain file of this user with one name, reached through no
 /// link, within the bound.
 fn read_record(path: &Path) -> Result<Zeroizing<Vec<u8>>, &'static str> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(crate::plain_file::unfollowed())
-        .open(path)
-        .map_err(|_| MISSING)?;
-    let stat = file.metadata().map_err(|_| UNREADABLE)?;
-    if !stat.is_file() || stat.nlink() != 1 || stat.uid() != rustix::process::geteuid().as_raw() {
-        return Err(UNREADABLE);
-    }
+    let file = private_files::unlinked(path).map_err(|_| MISSING)?;
+    private_files::check(&file).map_err(|_| UNREADABLE)?;
     let mut bytes = Zeroizing::new(Vec::with_capacity(RECORD_BYTES_MAX + 1));
     file.take(RECORD_BYTES_MAX as u64 + 1)
         .read_to_end(&mut bytes)
@@ -287,17 +280,7 @@ fn read_record(path: &Path) -> Result<Zeroizing<Vec<u8>>, &'static str> {
 /// Writes the copy as a new file only its owner reads, taking the place of any entry of
 /// that name without following it.
 fn place(file: &Path, bytes: &[u8]) -> Result<(), &'static str> {
-    fs::remove_file(file)
-        .or_else(|refused| match refused.kind() {
-            std::io::ErrorKind::NotFound => Ok(()),
-            _ => Err(refused),
-        })
-        .and_then(|()| {
-            let mut fresh = OpenOptions::new();
-            fresh.write(true).create_new(true).mode(0o600).open(file)
-        })
-        .and_then(|mut made| made.write_all(bytes))
-        .map_err(|_| UNWRITTEN)
+    private_files::fresh(file, bytes).map_err(|_| UNWRITTEN)
 }
 
 fn filled(value: &Value) -> Option<&str> {

@@ -1,9 +1,9 @@
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
+use kernel_storage::private_files;
 use landing::merges::Outside;
 use sdk::generated::agents::{Activity, ActivityList};
 use serde::{Deserialize, Serialize};
@@ -419,19 +419,8 @@ pub(crate) fn note_accepted(state_root: &Path, project: &str, at_ms: u64) {
         return;
     };
     let file = file.with_extension(ACCEPTED);
-    let written = DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(file.parent().unwrap_or(state_root))
-        .and_then(|()| {
-            OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&file)?
-                .write_all(at_ms.to_string().as_bytes())
-        });
+    let written = private_files::make_folder(file.parent().unwrap_or(state_root))
+        .and_then(|()| private_files::emptied(&file)?.write_all(at_ms.to_string().as_bytes()));
     if let Err(error) = written {
         eprintln!("agents_activity_write_failed {}", error.kind());
     }
@@ -449,7 +438,8 @@ pub(crate) fn accepted(state_root: &Path) -> Vec<(String, u64)> {
                 return None;
             }
             let project = file.file_stem()?.to_str()?.to_owned();
-            let at_ms = fs::read_to_string(&file).ok()?.parse().ok()?;
+            let at_ms = String::from_utf8(private_files::read(&file).ok()?).ok()?;
+            let at_ms = at_ms.parse().ok()?;
             Some((project, at_ms))
         })
         .collect()
@@ -463,7 +453,7 @@ fn tail(file: &Path) -> io::Result<(Vec<u8>, u64)> {
         Ok(found) if !found.is_file() => return Err(io::ErrorKind::InvalidData.into()),
         Ok(_) => {}
     }
-    let mut open = fs::File::open(file)?;
+    let mut open = private_files::opened(file)?;
     let length = open.metadata()?.len();
     open.seek(SeekFrom::Start(length.saturating_sub(FILE_BYTES_MAX)))?;
     let mut bytes = Vec::new();
@@ -477,10 +467,7 @@ static APPENDING: Mutex<()> = Mutex::new(());
 fn append(file: &Path, row: &Row<'_>) -> io::Result<()> {
     let _alone = APPENDING.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(folder) = file.parent() {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(folder)?;
+        private_files::make_folder(folder)?;
     }
     let (mut held, length) = tail(file)?;
     let mut line = serde_json::to_vec(row)?;
@@ -488,10 +475,8 @@ fn append(file: &Path, row: &Row<'_>) -> io::Result<()> {
     let torn = held.last().is_some_and(|byte| *byte != b'\n');
     let lines = held.iter().filter(|byte| **byte == b'\n').count() + usize::from(torn) + 1;
     let full = lines > ROWS_MAX || length + line.len() as u64 > FILE_BYTES_MAX;
-    let mut options = OpenOptions::new();
-    options.mode(0o600);
     if !full {
-        let mut open = options.create(true).append(true).open(file)?;
+        let mut open = private_files::append(file)?;
         if torn {
             line.insert(0, b'\n');
         }
@@ -502,18 +487,12 @@ fn append(file: &Path, row: &Row<'_>) -> io::Result<()> {
     }
     let older = held.split_inclusive(|byte| *byte == b'\n');
     let dropped = older.clone().count().saturating_sub(ROWS_MAX - 1);
-    let next = file.with_extension("next");
-    let mut open = options
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(&next)?;
-    for kept in older.skip(dropped) {
-        open.write_all(kept)?;
-    }
-    open.write_all(&line)?;
-    open.sync_all()?;
-    fs::rename(&next, file)
+    private_files::replace(file, &file.with_extension("next"), |open| {
+        for kept in older.skip(dropped) {
+            open.write_all(kept)?;
+        }
+        open.write_all(&line)
+    })
 }
 
 /// A saved row, or none for a line that is broken or holds what the host never writes.
