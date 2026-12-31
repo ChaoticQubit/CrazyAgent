@@ -1034,6 +1034,7 @@ fn a_verb_that_writes_in_a_git_folder_says_so() {
             to: id(),
         },
         Verb::StageAll {
+            eol: false,
             lease: lease(),
             packed: true,
         },

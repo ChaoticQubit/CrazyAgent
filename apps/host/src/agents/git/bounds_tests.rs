@@ -10,7 +10,7 @@ use kernel_processes::exec::{Containment, Runs, Said};
 use landing::{Lease, Verb};
 use sdk::generated::agents::Provide as _;
 
-use super::passed_over;
+use super::{passed_over, refuses_loss};
 use crate::agents::AgentCaps;
 use crate::agents::land::putback_tests::code;
 use crate::agents::tests::{Case, PLUGIN, finished, git};
@@ -365,4 +365,20 @@ fn a_warning_git_cut_or_lost_counts_as_a_folder_passed_over() {
             assert!(passed_over(&whole(&data), &copy), "{data:?}");
         }
     }
+}
+
+/// The last `core.safecrlf` git lists holds, and only a false one or `warn` asks for no refusal.
+#[test]
+fn the_last_line_ending_safety_setting_holds() {
+    let asks = |listed: &str| refuses_loss(listed.as_bytes());
+    for value in ["true", "Yes", "on", "1", "nonsense"] {
+        assert!(asks(&format!("core.safecrlf\n{value}\0")), "{value}");
+    }
+    assert!(asks("core.safecrlf\0"), "a key with no value");
+    for value in ["false", "No", "off", "0", "", "Warn"] {
+        assert!(!asks(&format!("core.safecrlf\n{value}\0")), "{value}");
+    }
+    assert!(!asks("core.autocrlf\ninput\0"));
+    assert!(!asks("core.safecrlf\ntrue\0core.safecrlf\nwarn\0"));
+    assert!(asks("core.safecrlf\nfalse\0core.safecrlf\ntrue\0"));
 }

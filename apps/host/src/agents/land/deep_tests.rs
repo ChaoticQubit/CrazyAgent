@@ -9,7 +9,7 @@ use super::large::tests::{NOT_KEPT, UNREAD, changed, code, read, unkept};
 use super::putback_tests::put;
 use super::settle_tests::activity;
 use crate::agents::aside::Leaving;
-use crate::agents::tests::{PLUGIN, shown};
+use crate::agents::tests::{PLUGIN, git, shown};
 
 /// More folders one in the other than the files a row may hold open.
 const LEVELS: usize = 300;
@@ -177,5 +177,30 @@ fn many_files_git_warns_of_are_accepted_and_a_folder_among_them_still_refuses() 
         let tree = diff.expect("a diff").tree;
         let done = case.caps.accept(PLUGIN, id(), tree, "agent: work".into());
         done.expect("accepted");
+    }
+}
+
+/// A project that has git refuse a change of line endings it could not undo has such a change
+/// refused, and no setting of the agent's copy lifts that.
+#[test]
+fn a_line_ending_change_the_project_refuses_stays_refused() {
+    for by_the_copy in [false, true] {
+        let (case, agent, tree, copy) = changed();
+        git(&case.project, &["config", "core.autocrlf", "input"]);
+        git(&case.project, &["config", "core.safecrlf", "true"]);
+        if by_the_copy {
+            git(
+                &case.project,
+                &["config", "extensions.worktreeConfig", "true"],
+            );
+            git(&copy, &["config", "--worktree", "core.safecrlf", "false"]);
+        }
+        put(&copy, "mixed.txt", "a\r\nb\n");
+        let id = || agent.id.clone();
+        let diff = case.caps.diff(PLUGIN, id(), 0);
+        assert_eq!(code(diff), UNREAD, "{by_the_copy}");
+        let accepted = case.caps.accept(PLUGIN, id(), tree, "agent: work".into());
+        assert_eq!(code(accepted), UNREAD, "{by_the_copy}");
+        assert!(!case.project.join("mixed.txt").exists(), "{by_the_copy}");
     }
 }

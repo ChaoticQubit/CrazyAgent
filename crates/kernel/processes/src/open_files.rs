@@ -24,7 +24,8 @@ fn at_least(found: &Rlimit, files: u64) -> Rlimit {
 
 /// Lets this process hold more files open than it was started with. A program it starts from then
 /// on through [`crate::spawn_gate`] gets what this process was started with, or as many as `select`
-/// can wait for when that is more, and never what this process has now.
+/// can wait for when that is more. It gets what this process has now only where this process holds
+/// so many files that it could not be started under the lower limit.
 ///
 /// # Errors
 ///
@@ -43,6 +44,11 @@ impl Drop for Lowered {
         let own = self.0;
         setrlimit(Resource::Nofile, own).expect("a limit this process had");
     }
+}
+
+/// Whether a call failed because this process may hold no further file. Input: the failure.
+pub(crate) fn none_free(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(rustix::io::Errno::MFILE.raw_os_error())
 }
 
 /// Has this process hold no more files than a program it starts, which takes the limit over as it
@@ -113,6 +119,28 @@ mod tests {
     fn kept_by_a_hard_limit() {
         raise().expect("raised");
         assert_eq!((own(), childs()), (Some(300), "300".to_owned()));
+    }
+
+    #[test]
+    #[ignore = "run by the row below in a process of its own"]
+    fn raised_and_full() {
+        raise().expect("raised");
+        let files: Result<Vec<_>, _> = (0..1500)
+            .map(|_| std::fs::File::open("/dev/null"))
+            .collect();
+        let mut files = files.expect("this process opens many");
+        assert_eq!(childs(), OWN_MAX.to_string());
+        assert_eq!(own(), Some(OWN_MAX));
+        drop(files.drain(..16));
+        assert_eq!(childs(), "1024");
+        assert_eq!(own(), Some(OWN_MAX));
+    }
+
+    /// A process that holds more files than a child may still starts one: with this process's
+    /// limit while no number under the child's is free, and with the child's once one is.
+    #[test]
+    fn a_child_starts_however_many_files_this_process_holds() {
+        alone("raised_and_full", "ulimit -S -n 256");
     }
 
     /// This process may open more files than it was started with and its children never inherit

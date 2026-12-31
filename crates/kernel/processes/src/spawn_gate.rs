@@ -100,12 +100,26 @@ pub fn guarded<T>(create: impl FnOnce() -> T) -> T {
     create()
 }
 
-/// Starts a child with the files a child may hold open and not with those this process may. Input:
-/// the configured command, on a thread that holds the gate.
+/// Starts a child with the files a child may hold open and not with those this process may. Where
+/// this process holds so many that no pipe can be made under the child's limit, the child starts
+/// with this process's. Input: the configured command, on a thread that holds the gate.
+#[cfg(unix)]
 #[allow(clippy::disallowed_methods)]
 fn started(command: &mut Command) -> io::Result<Child> {
-    #[cfg(unix)]
-    let _lowered = crate::open_files::lowered()?;
+    let lowered = crate::open_files::lowered()?;
+    match command.spawn() {
+        Err(error) if lowered.is_some() && crate::open_files::none_free(&error) => {
+            drop(lowered);
+            command.spawn()
+        }
+        started => started,
+    }
+}
+
+/// Starts a child. Input: the configured command, on a thread that holds the gate.
+#[cfg(not(unix))]
+#[allow(clippy::disallowed_methods)]
+fn started(command: &mut Command) -> io::Result<Child> {
     command.spawn()
 }
 
