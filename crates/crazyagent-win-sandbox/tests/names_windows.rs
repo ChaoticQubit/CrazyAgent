@@ -2,14 +2,18 @@
 
 #[expect(dead_code, reason = "these rows need only a part of it")]
 mod agent_windows;
-#[path = "names_windows/held.rs"]
-mod held;
+#[path = "names_windows/by_cmd.rs"]
+mod by_cmd;
+#[path = "names_windows/checks.rs"]
+mod checks;
 #[path = "names_windows/sign_ins.rs"]
 mod sign_ins;
 #[path = "names_windows/starts.rs"]
 mod starts;
 #[path = "names_windows/table.rs"]
 mod table;
+#[path = "names_windows/unheard.rs"]
+mod unheard;
 #[path = "names_windows/words.rs"]
 mod words;
 
@@ -34,6 +38,12 @@ const ROLE: &str = "CRAZYAGENT_TEST_ROLE";
 /// The full path of the program whose first act is a pipe, for the programs in the box.
 const FIRST: &str = "CRAZYAGENT_TEST_FIRST";
 const FIRST_NAME: &str = "first-pipe.exe";
+/// Has a helper built with `test-watch` fail in one way: `deaf`, it hears of no new program;
+/// `blind`, it does not compare the job's list either; `nameless`, no program is given its pipe
+/// names; `stuck`, the program that checks the pipes does not end.
+const FAILING: &str = "CRAZYAGENT_TEST_FAILING";
+/// How long the first program asks again for its pipe, in milliseconds.
+const PATIENCE: &str = "CRAZYAGENT_TEST_PATIENCE";
 
 fn container(name: &str) -> String {
     format!("crazyagent.test.names.{name}")
@@ -42,9 +52,15 @@ fn container(name: &str) -> String {
 /// An agent that may use the network, with this test program and the one whose first act is a pipe
 /// in its home. Inputs: its name and the folder for all it has. Output: the agent.
 fn agent(name: &str, top: &Path) -> Agent {
+    let both = vec![Capability::AgentPlaces, Capability::InternetClient];
+    agent_with(name, both, top)
+}
+
+/// The same with capabilities of its own.
+fn agent_with(name: &str, capabilities: Vec<Capability>, top: &Path) -> Agent {
     let agent = Agent::below(
         &container(name),
-        vec![Capability::AgentPlaces, Capability::InternetClient],
+        capabilities,
         &top.join("shop"),
         &top.join("grants"),
         &[],
@@ -93,6 +109,7 @@ fn plays_a_role() {
     println!();
     match role.as_str() {
         "starts" => starts::play(),
+        "by-cmd" => by_cmd::play(),
         "signs-in" => sign_ins::play(),
         "keeps" => words::keep(),
         "reads" => words::read_again(),

@@ -60,7 +60,7 @@ try {
 }
 console.log(`RUNTIME ${word} ${(performance.now() - began).toFixed(1)}\\n${out}`);";
 /// The other programs: the name, the variable with the program's full path, and its arguments.
-const RUNTIMES: [(&str, &str, &[&str]); 3] = [
+pub const RUNTIMES: [(&str, &str, &[&str]); 3] = [
     ("node", "CRAZYAGENT_TEST_NODE_EXE", &["-e", NODE]),
     ("python", "CRAZYAGENT_TEST_PYTHON_EXE", &["-c", PYTHON]),
     (
@@ -183,7 +183,7 @@ fn by_cmd(line: &str) -> Command {
 /// Finds a line by which the command line's program starts the first program in this box: by its
 /// whole path, by its name in the working folder, or from its own folder. Shows what each gave.
 /// Output: the line that worked.
-fn line_for_cmd(first: &str) -> String {
+pub fn line_for_cmd(first: &str) -> String {
     let (folder, name) = first.rsplit_once('\\').unwrap();
     std::fs::copy(first, name).unwrap();
     let lines = [
@@ -220,10 +220,10 @@ fn spawned(command: &mut Command) -> (OwnedHandle, u32) {
 }
 
 /// Keeps every core busy until it is dropped.
-struct Busy(Arc<AtomicBool>, Vec<JoinHandle<()>>);
+pub struct Busy(Arc<AtomicBool>, Vec<JoinHandle<()>>);
 
 impl Busy {
-    fn every_core() -> Self {
+    pub fn every_core() -> Self {
         let over = Arc::new(AtomicBool::new(false));
         let cores = std::thread::available_parallelism().unwrap().get();
         let threads = (0..cores)
@@ -262,7 +262,7 @@ pub struct Counted {
 }
 
 /// The smallest, the middle, the one 99 of 100 do not pass, and the largest, in milliseconds.
-fn spread(mut all: Vec<f64>) -> String {
+pub fn spread(mut all: Vec<f64>) -> String {
     all.sort_by(f64::total_cmp);
     if all.is_empty() {
         return "none".into();
