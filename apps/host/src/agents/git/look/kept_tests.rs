@@ -88,6 +88,23 @@ fn a_look_reads_no_file_again_that_did_not_change_since_the_last_one() {
     }
 }
 
+/// Git reads a file again that was written in the second its index is from, but not for ever.
+#[test]
+fn files_written_as_a_look_began_are_read_again_only_until_a_later_look_did() {
+    let (case, agent, copy, _) = many();
+    let at = SystemTime::now() + Duration::from_secs(2);
+    swapped(&copy, at);
+    let first = shown(&case, &agent);
+    while SystemTime::now() < at + Duration::from_secs(1) {
+        assert_eq!(shown(&case, &agent), first);
+    }
+    assert_eq!(shown(&case, &agent), first);
+    for number in 0..FILES {
+        written(&copy, &file(number), "third\n", at);
+    }
+    assert_eq!(apart(&case, &first, &shown(&case, &agent)), 0);
+}
+
 #[test]
 fn an_accept_of_a_running_agent_reads_no_file_again_and_commits_what_was_shown() {
     let (case, agent, copy, at) = many();
