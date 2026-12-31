@@ -377,6 +377,19 @@ fn every_block_ssh_uses_is_judged_and_none_for_other_servers() {
         ),
         (one(format!("Host b\n{include}{a}Match all\n{b}")), "b"),
         (
+            one(format!(
+                "HostName 127.1\nMatch final host 127.0.0.1\n{a}Host other\n{b}"
+            )),
+            "ab",
+        ),
+        (
+            one(format!(
+                "HostName [::1]\nMatch host [::1]\n{a}Match host [a-z:]*\n{b}Host [g]*\n{c}"
+            )),
+            "a",
+        ),
+        (one(format!("Host [g]ithub.com\n{a}Host g*\n{b}")), "b"),
+        (
             jumps(format!(
                 "Host github.com\n ProxyJump o@jump:22\n{a}Host jump\n{b}Host 22 o\n{c}"
             )),

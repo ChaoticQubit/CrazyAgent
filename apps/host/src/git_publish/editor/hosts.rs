@@ -1,13 +1,29 @@
 use std::collections::BTreeSet;
+use std::net::Ipv6Addr;
 use std::path::PathBuf;
 
-use super::pattern::fits;
+use super::pattern::fits_server;
 use super::ssh_settings::{UNREAD, further_words};
 
 /// The most names of servers told apart; past them every block of settings may apply.
 const NAMES_MAX: usize = 64;
 /// What `CanonicalizeHostname` says when ssh keeps to the names it has.
 const AS_WRITTEN: [&str; 3] = ["no", "false", "none"];
+
+/// The words of a `Match` line that ask nothing of what follows them, and those that do.
+const ALONE: [&str; 3] = ["all", "canonical", "final"];
+const ASKING: [&str; 10] = [
+    "exec",
+    "host",
+    "originalhost",
+    "user",
+    "localuser",
+    "localnetwork",
+    "tagged",
+    "command",
+    "version",
+    "sessiontype",
+];
 
 /// What a setting leads ssh to beside the files it names.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -72,6 +88,26 @@ fn server_of(text: &str) -> &str {
     }
 }
 
+/// Whether a server's name is an address that ssh may write in another way, by which it then looks
+/// for blocks of settings: numbers with or without dots, or a longer form of an IPv6 address.
+fn is_numbers(server: &str) -> bool {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let number = |part: &str| {
+        let hex = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X"));
+        digits(part) || hex.is_some_and(|hex| hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    };
+    let mut parts = server.trim_end_matches('.').split('.');
+    let long = |address: Ipv6Addr| address.to_string() != server;
+    parts.all(number) || server.starts_with("0x") || server.parse().is_ok_and(long)
+}
+
+/// What one word of a `Match` line asks for, in small letters.
+fn asked_by(word: &str) -> String {
+    let word = word.trim_start_matches('!');
+    let name = word.split('=').next().unwrap_or_default();
+    name.to_ascii_lowercase()
+}
+
 /// A name with each server's in place of `%h` and `%n`. Output: the names, or none when another
 /// token is in it.
 fn expanded(name: &str, servers: &BTreeSet<String>) -> Option<Vec<String>> {
@@ -101,10 +137,12 @@ fn expanded(name: &str, servers: &BTreeSet<String>) -> Option<Vec<String>> {
 impl Hosts {
     /// The one server an address names.
     pub(super) fn of(server: &str) -> Self {
-        Self {
+        let mut hosts = Self {
             asked: BTreeSet::from([server.to_lowercase()]),
             ..Self::default()
-        }
+        };
+        hosts.settle();
+        hosts
     }
 
     /// Every server there is.
@@ -132,6 +170,13 @@ impl Hosts {
         };
         self.asked.extend(small(jumps));
         self.named.extend(small(names));
+        self.settle();
+    }
+
+    /// Makes them every server when they are too many or one is written in numbers.
+    fn settle(&mut self) {
+        let mut servers = self.asked.iter().chain(&self.named);
+        self.any |= servers.any(|server| is_numbers(server));
         self.any |= self.asked.len() + self.named.len() > NAMES_MAX;
         if self.any {
             *self = Self::any();
@@ -148,7 +193,7 @@ impl Hosts {
         let one = |pattern: &str| {
             let pattern = pattern.to_lowercase();
             let mut servers = self.asked.union(&self.named);
-            pattern.contains(UNREAD) || servers.any(|server| fits(&pattern, server.as_bytes()))
+            pattern.contains(UNREAD) || servers.any(|server| fits_server(&pattern, server))
         };
         self.any || fitting.is_empty() || fitting.into_iter().any(one)
     }
@@ -160,21 +205,29 @@ impl Hosts {
     }
 
     /// What a `Match` line asks, as ssh goes through it: no command after a list of servers that
-    /// has none of these is run. Input: the line's words. Output: the commands ssh may run, none
-    /// for one that is not there, and whether the line may be for one of these servers.
+    /// has none of these is run. Nothing after an `=` is an empty value, but for a word that only
+    /// an older ssh takes, as the value. Input: the line's words. Output: the commands ssh may
+    /// run, none for one that is not there, and whether the line may be for one of these servers.
     pub(super) fn on_match_line<'w>(&self, words: &'w [String]) -> (Vec<Option<&'w str>>, bool) {
         let mut commands = Vec::new();
-        let mut words = words.iter();
+        let mut words = words.iter().map(String::as_str).peekable();
+        let is_value = |next: &&str| {
+            let name = asked_by(next);
+            !ALONE.contains(&name.as_str()) && !ASKING.contains(&name.as_str())
+        };
         while let Some(word) = words.next() {
             let plain = word.trim_start_matches('!');
-            let (name, attached) = plain.split_once('=').unwrap_or((plain, ""));
-            let name = name.to_ascii_lowercase();
-            if ["all", "canonical", "final"].contains(&name.as_str()) {
+            let name = asked_by(word);
+            if ALONE.contains(&name.as_str()) {
                 continue;
             }
-            let value = match attached {
-                "" => words.next().map(|next| next.trim_start_matches('=')),
-                attached => Some(attached),
+            let value = match plain.split_once('=') {
+                Some((_, "")) => words.next_if(is_value),
+                Some((_, attached)) => Some(attached),
+                None => match words.next() {
+                    Some("=") => words.next_if(is_value),
+                    next => next.map(|next| next.trim_start_matches('=')),
+                },
             };
             let value = value.filter(|value| !value.is_empty());
             let servers = ["host", "originalhost"].contains(&name.as_str()) && plain == word;

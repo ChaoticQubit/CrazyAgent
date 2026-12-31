@@ -52,7 +52,8 @@ fn set(text: &[u8]) -> Option<(Mark, &[u8])> {
     }
 }
 
-fn marks(pattern: &str) -> Vec<Mark> {
+/// Reads a pattern. Inputs: the pattern and whether a `[` starts a set in it.
+fn marks(pattern: &str, sets: bool) -> Vec<Mark> {
     let mut marks = Vec::new();
     let mut rest = pattern.as_bytes();
     while let Some((&first, after)) = rest.split_first() {
@@ -63,7 +64,7 @@ fn marks(pattern: &str) -> Vec<Mark> {
         let (mark, left) = match first {
             b'*' => (Mark::Any, after),
             b'?' => (Mark::One, after),
-            b'[' => set(after).unwrap_or((itself, after)),
+            b'[' if sets => set(after).unwrap_or((itself, after)),
             _ => (itself, after),
         };
         marks.push(mark);
@@ -79,13 +80,23 @@ pub(super) fn fits(pattern: &str, name: &[u8]) -> bool {
     if name.starts_with(b".") && !pattern.starts_with('.') {
         return false;
     }
+    follows(&marks(pattern, true), name)
+}
+
+/// Whether a server's name fits a pattern as ssh reads one there: `*`, `?` and nothing else.
+pub(super) fn fits_server(pattern: &str, name: &str) -> bool {
+    follows(&marks(pattern, false), name.as_bytes())
+}
+
+/// Whether a name is what the marks of a pattern stand for, from its start to its end.
+fn follows(marks: &[Mark], name: &[u8]) -> bool {
     let mut ends = vec![false; name.len() + 1];
     ends[0] = true;
-    for mark in marks(pattern) {
+    for mark in marks {
         let mut next = vec![false; ends.len()];
         for from in (0..ends.len()).filter(|&from| ends[from]) {
             let left = &name[from..];
-            let most = match &mark {
+            let most = match mark {
                 Mark::Any => {
                     next[from..].fill(true);
                     break;

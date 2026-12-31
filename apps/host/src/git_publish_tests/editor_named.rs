@@ -24,7 +24,7 @@ impl Case {
 
     /// The sentence a fetch is refused with once `.ssh/config` holds a text, or none when the
     /// text is used.
-    fn with_ssh_settings(&self, text: &str) -> Option<String> {
+    pub(super) fn with_ssh_settings(&self, text: &str) -> Option<String> {
         let (folder, log) = (self.home().join(".ssh"), self.home().join("ssh.log"));
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join("config"), text).unwrap();
