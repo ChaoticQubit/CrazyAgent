@@ -18,14 +18,15 @@ pub const UNREAD: &str = "hidden_path_profile_refused";
 #[cfg(unix)]
 pub(super) const READ_TIME: Duration = Duration::from_secs(10);
 
-/// Whether the system reads a Seatbelt profile: `sandbox-exec` runs `true` under it in a
-/// process of its own, ended after `time`. Inputs: the profile file and the time. Output: true
-/// when it ran; true on a system without Seatbelt.
+/// Whether the system reads a Seatbelt profile: `sandbox-exec` runs a program under it in a
+/// process of its own, ended after `time`. Inputs: the profile file, the one git a narrowed
+/// profile starts, else `true` is run, and the time. Output: true when it ran within the time;
+/// true on a system without Seatbelt.
 #[cfg(unix)]
-pub(super) fn read_by_seatbelt(profile: &Path, time: Duration) -> bool {
+pub(super) fn read_by_seatbelt(profile: &Path, git: Option<&Path>, time: Duration) -> bool {
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (profile, time);
+        let _ = (profile, git, time);
         true
     }
     #[cfg(target_os = "macos")]
@@ -35,11 +36,15 @@ pub(super) fn read_by_seatbelt(profile: &Path, time: Duration) -> bool {
         use std::time::Instant;
 
         let mut command = Command::new(SANDBOX_EXEC);
+        command.env_clear().arg("-f").arg(profile);
+        match git {
+            Some(git) => command
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .arg(git)
+                .arg("--version"),
+            None => command.arg("/usr/bin/true"),
+        };
         command
-            .env_clear()
-            .arg("-f")
-            .arg(profile)
-            .arg("/usr/bin/true")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -48,11 +53,9 @@ pub(super) fn read_by_seatbelt(profile: &Path, time: Duration) -> bool {
             return false;
         };
         loop {
-            match child.try_wait() {
-                Ok(Some(status)) => return status.success(),
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(2))
-                }
+            match (Instant::now() < deadline).then(|| child.try_wait()) {
+                Some(Ok(Some(status))) => return status.success(),
+                Some(Ok(None)) => std::thread::sleep(Duration::from_millis(2)),
                 _ => {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -96,7 +99,7 @@ pub fn check_hidden(
             }
             let file = folder.join("check.sb");
             std::fs::write(&file, profile)?;
-            match read_by_seatbelt(&file, READ_TIME) {
+            match read_by_seatbelt(&file, None, READ_TIME) {
                 true => Ok(()),
                 false => Err(invalid(UNREAD)),
             }
@@ -123,7 +126,11 @@ mod tests {
             ("(version 1)\n(allow default)\n", Duration::ZERO, false),
         ] {
             std::fs::write(&profile, text).unwrap();
-            assert_eq!(read_by_seatbelt(&profile, time), read, "{text} {time:?}");
+            assert_eq!(
+                read_by_seatbelt(&profile, None, time),
+                read,
+                "{text} {time:?}"
+            );
         }
     }
 }

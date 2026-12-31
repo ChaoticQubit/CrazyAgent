@@ -732,7 +732,8 @@ impl ProjectSandbox {
         let written = file
             .write_all(profile.as_bytes())
             .and_then(|()| file.sync_all());
-        if hidden && written.is_ok() && !read_by_seatbelt(&staging, READ_TIME) {
+        let git = self.only_git.as_ref().map(|[git, _]| git.as_path());
+        if hidden && written.is_ok() && !read_by_seatbelt(&staging, git, READ_TIME) {
             let _ = fs::remove_file(&staging);
             return Err(invalid(UNREAD));
         }
