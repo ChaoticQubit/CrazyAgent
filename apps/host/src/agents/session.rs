@@ -279,6 +279,7 @@ mod tests {
     use sdk::generated::agents::Provide;
 
     use super::*;
+    use crate::agents::land::removal::tests::{in_the_midst, killed_at};
     use crate::agents::records::State;
     use crate::agents::terminal::Action;
     use crate::agents::tests::{Case, PLUGIN};
@@ -529,6 +530,44 @@ mod tests {
             .end_unseen(&mut case.caps.held(), late)
             .expect("kept");
         assert_eq!(record(&case, &again).state, State::Running);
+    }
+
+    #[test]
+    fn a_session_that_ends_takes_nothing_typed_and_the_list_goes_on() {
+        let case = case();
+        let id = id_of(open(&case.caps, None));
+        let look = || {
+            let agents = case.caps.list(PLUGIN, "p1".into(), 0).expect("a list");
+            assert_eq!(agents.items[0].state, "running");
+            for press in [
+                Action::Input {
+                    id: id.clone(),
+                    data_hex: "0d".into(),
+                },
+                Action::Read {
+                    id: id.clone(),
+                    from: 0,
+                },
+            ] {
+                assert_eq!(code(case.caps.terminal(press)), "terminal_unknown");
+            }
+        };
+        let close = || case.caps.terminal(Action::Close { id: id.clone() });
+        let open_again = || open(&case.caps, None);
+        let (closed, again) = in_the_midst(&case, "run ends", close, look, open_again);
+        assert_eq!(closed.expect("closed"), Answer::Done);
+        assert_eq!(id_of(again), id, "it waited for the end");
+        assert_eq!(record(&case, &id).state, State::Running);
+    }
+
+    #[test]
+    fn a_session_whose_host_stops_while_it_ends_can_be_opened_again() {
+        let mut case = case();
+        let id = id_of(open(&case.caps, None));
+        killed_at("run ends", || case.caps.stop(PLUGIN, id.clone()));
+        case.caps = case.restarted();
+        assert_eq!(record(&case, &id).state, State::Stopped);
+        assert_eq!(id_of(open(&case.caps, None)), id);
     }
 
     #[test]

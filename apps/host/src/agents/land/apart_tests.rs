@@ -16,6 +16,11 @@ use super::removal::hold_tests::{LEVELS, few, few_or_none};
 use super::removal::tests::{in_the_midst, killed_at};
 use super::settle_tests::{activity, leftovers};
 use super::steps::acting;
+#[cfg(target_os = "macos")]
+use super::{
+    removal::tests::own_git,
+    steps::{Calls, while_others_wait},
+};
 use crate::agents::tests::{Case, PLUGIN, shown};
 
 const MOVED: &str = "agents_changes_moved";
@@ -89,7 +94,14 @@ fn ignored_files_far_down_do_not_make_other_agents_wait() {
     large.set_len(65 << 20).expect("sized");
     let refused = few("refused", || discard(&case, &agent, &tree));
     assert_eq!(code(refused), NOT_KEPT);
-    fs::remove_file(copy.join("logs/large.log")).expect("removed");
+    let files = unkept(&case, &agent);
+    assert_eq!(files.len(), 1, "{files:?}");
+    let (id, shown) = (agent.id.clone(), tree.clone());
+    let done = few("without", || {
+        case.caps.discard_without(PLUGIN, id, shown, files)
+    });
+    done.expect("the owner read that the large file is lost");
+    restore(&case, &agent);
     assert_eq!(on_disk(&copy), had);
     few("discard", || discard(&case, &agent, &tree)).expect("discarded");
     few_or_none("restore", || restore(&case, &agent));
@@ -300,5 +312,28 @@ fn an_agent_that_is_opened_again_is_not_read_before_it_is_open_and_others_are() 
     let ((), stopped) = in_the_midst(&case, "restored", || restore(&case, &agent), look, stop);
     stopped.expect("stopped");
     assert_eq!(on_disk(&copy), had);
+    assert_eq!(shown(&case, &agent), tree);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_git_folder_of_an_agents_own_is_moved_while_other_agents_go_on() {
+    let (mut case, agent, tree, copy) = changed();
+    case.caps.git_limits.copy_within = LONG;
+    own_git(&case, &agent, &copy);
+    let moves = |calls: Calls| calls.get("move folder").copied();
+    let (done, calls) = while_others_wait(|| discard(&case, &agent, &tree));
+    done.expect("discarded");
+    assert_eq!(moves(calls), None, "a discard");
+    assert!(!copy.exists());
+    let ((), calls) = while_others_wait(|| restore(&case, &agent));
+    assert_eq!(moves(calls), None, "a restore");
+    assert_eq!(read(&copy.join(".git/own")), "mine\n");
+    killed_at("copy goes", || discard(&case, &agent, &tree));
+    let (again, calls) = while_others_wait(|| case.restarted());
+    case.caps = again;
+    assert_eq!(moves(calls), None, "a start");
+    restore(&case, &agent);
+    assert_eq!(read(&copy.join(".git/own")), "mine\n");
     assert_eq!(shown(&case, &agent), tree);
 }

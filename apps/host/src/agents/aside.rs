@@ -166,6 +166,7 @@ impl Leaving {
         let named = |time| format!("{agent}{REMOVED}{time}");
         let name = self.0.notes.add(folder, named).map_err(|_| UNREMOVED)?;
         let aside = into.join(&name);
+        super::land::steps::did("move folder");
         move_folder(folder, &aside).map_err(|error| {
             self.0.notes.drop(&aside);
             match error.kind() {

@@ -792,6 +792,7 @@ impl AgentCaps {
                 usage.collect();
             }
             drop(live.channel);
+            land::steps::at("run ends");
             let end = self.end_run(live.leaves.owner, live.run);
             if let Some(usage) = &live.usage {
                 usage.collect();

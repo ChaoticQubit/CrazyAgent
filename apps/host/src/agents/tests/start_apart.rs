@@ -15,12 +15,16 @@ use crate::agents::terminal::Action;
 /// How many folders are in the copies of these rows.
 const FOLDERS: usize = 400;
 
+/// Fewer things than there are folders in those copies.
+const FEW: usize = 100;
+
 /// What a start does whose length a copy or a program decides, by the names it is counted by.
 const LONG: [&str; 4] = ["look through", "carry", "find program", "end"];
 
 /// The things of [`LONG`] that were done while other agents waited.
 fn long(calls: &Calls) -> BTreeMap<&'static str, usize> {
     println!("{calls:?}");
+    assert!(calls.values().sum::<usize>() < FEW, "{calls:?}");
     let named = calls.iter().filter(|(kind, _)| LONG.contains(*kind));
     named.map(|(kind, count)| (*kind, *count)).collect()
 }

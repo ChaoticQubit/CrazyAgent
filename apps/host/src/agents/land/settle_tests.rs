@@ -26,6 +26,7 @@ pub(in crate::agents) fn stopped_at<T>(
     let act = move |point: &str| {
         if [
             "stopping",
+            "run ends",
             "copy apart",
             "copy read",
             "copy looked through",
