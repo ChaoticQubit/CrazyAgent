@@ -1,5 +1,6 @@
 use std::fs;
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -7,10 +8,12 @@ use std::time::{Duration, Instant};
 
 use kernel_processes::exec::{Containment, Runs, Said};
 use landing::{Lease, Verb, Why};
+use sdk::generated::agents::Provide as _;
 
-use super::{WARNING_BYTES_MAX, passed_over};
+use super::passed_over;
 use crate::agents::AgentCaps;
-use crate::agents::tests::{Case, finished, git};
+use crate::agents::land::putback_tests::code;
+use crate::agents::tests::{Case, PLUGIN, finished, git};
 
 /// Longer than a git run with nothing to wait for takes on a busy machine.
 const SOON: Duration = Duration::from_secs(20);
@@ -191,22 +194,164 @@ fn a_branch_moves_or_is_refused_soon_where_its_log_is_a_pipe() {
     assert!(moved.is_ok() && !held.cut(), "it waited for the pipe");
 }
 
-/// A warning of a folder left out counts when git cut it off or some of what it said was lost.
+/// Folders that refuse to be read, readable again once this goes.
+struct Shut(Vec<PathBuf>);
+
+impl Shut {
+    fn new(root: &Path, names: &[String]) -> Self {
+        let folders: Vec<PathBuf> = names.iter().map(|name| root.join(name)).collect();
+        for folder in &folders {
+            fs::create_dir(folder).expect("made");
+            fs::write(folder.join("work.txt"), b"work\n").expect("written");
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o000)).expect("a mode");
+        }
+        Self(folders)
+    }
+}
+
+impl Drop for Shut {
+    fn drop(&mut self) {
+        for folder in &self.0 {
+            let _ = fs::set_permissions(folder, fs::Permissions::from_mode(0o700));
+        }
+    }
+}
+
+/// The failure of a copy git may not have read in full.
+const UNREAD: &str = "agents_copy_unread";
+
+fn warned(name: &str, why: &str) -> String {
+    format!("warning: could not open directory '{name}': {why}\n")
+}
+
+fn whole(data: &str) -> Said {
+    Said {
+        data: data.as_bytes().to_vec(),
+        whole: true,
+    }
+}
+
+/// What git prints of a warning too long for it: the first 4,095 bytes and a line end.
+fn cut(start: &str) -> String {
+    let mut data = start.to_owned();
+    assert!(data.len() < 4095);
+    data.push_str(&"d".repeat(4095 - data.len()));
+    data.push('\n');
+    data
+}
+
+/// Many folders the owner may not read are passed over, wherever their warnings end.
+#[test]
+fn folders_closed_to_the_owner_are_shown_and_accepted_however_many_there_are() {
+    let alike: Vec<String> = (0..100).map(|n| format!("f{n:06}")).collect();
+    let mixed: Vec<String> = (0..300)
+        .map(|n| format!("m{n:03}{}", "x".repeat(n * 7 % 23)))
+        .collect();
+    for names in [alike, mixed] {
+        let case = Case::new();
+        let agent = finished(&case);
+        let _shut = Shut::new(&case.worktree(&agent), &names);
+        let shown = case.caps.diff(PLUGIN, agent.id.clone(), 0);
+        let tree = shown.expect("shown").tree;
+        let done = case
+            .caps
+            .accept(PLUGIN, agent.id, tree, "agent: work".into());
+        done.expect("accepted");
+    }
+}
+
+/// A folder an agent names so that the sandbox alone refuses it is not passed over.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_only_the_sandbox_refuses_is_not_passed_over() {
+    let case = Case::new();
+    let agent = finished(&case);
+    let folder = case.worktree(&agent).join("a\u{200c}b");
+    fs::create_dir(&folder).expect("made");
+    fs::write(folder.join("work.txt"), b"work\n").expect("written");
+    let shown = case.caps.diff(PLUGIN, agent.id, 0);
+    assert_eq!(shown.map(|_| ()).map_err(code), Err(UNREAD.into()));
+}
+
+/// A path too long for git stays passed over under a folder named as a warning that was
+/// passed over rightly.
+#[test]
+fn a_name_posing_as_another_warning_hides_no_folder() {
+    use rustix::fs::{Mode, OFlags, mkdirat, open, openat};
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let case = Case::new();
+    let agent = finished(&case);
+    let mut at = open(case.worktree(&agent), flags, Mode::empty()).expect("open");
+    let deep = "x".repeat(240);
+    let posing = "q': Permission denied\nwarning: y";
+    for name in [posing].into_iter().chain([deep.as_str(); 18]) {
+        mkdirat(&at, name, Mode::RWXU).expect("made");
+        at = openat(&at, name, flags, Mode::empty()).expect("open");
+    }
+    let shown = case.caps.diff(PLUGIN, agent.id, 0);
+    assert_eq!(shown.map(|_| ()).map_err(code), Err(UNREAD.into()));
+}
+
+/// Either way git says a folder's rights kept it out is passed over, where they keep the host
+/// out too.
+#[test]
+fn a_folder_refused_for_its_rights_is_passed_over() {
+    let (_case, copy, _) = copied();
+    let names = ["a", "b\nc", "e\u{1b}f", "g?h", "i\u{1b}"];
+    let _shut = Shut::new(&copy, &names.map(String::from));
+    fs::create_dir(copy.join("open")).expect("made");
+    fs::create_dir(copy.join("i\u{7f}")).expect("made");
+    for why in ["Permission denied", "Operation not permitted"] {
+        for name in ["a/", "b\nc/", "e?f/", "g?h/"] {
+            assert!(
+                !passed_over(&whole(&warned(name, why)), &copy),
+                "{name:?} {why}"
+            );
+        }
+        for name in ["open/", "gone/", "a", "i?/", "z?/"] {
+            assert!(
+                passed_over(&whole(&warned(name, why)), &copy),
+                "{name:?} {why}"
+            );
+        }
+    }
+    let other = warned("a/", "Input/output error");
+    assert!(passed_over(&whole(&other), &copy));
+}
+
+/// A warning git cut, or lost, counts as a folder passed over whatever the name in it reads as.
 #[test]
 fn a_warning_git_cut_or_lost_counts_as_a_folder_passed_over() {
-    let said = |data: &[u8], whole| Said {
-        data: data.to_vec(),
-        whole,
-    };
-    let denied = b"warning: could not open directory 'a/': Permission denied\n";
-    assert!(!passed_over(&said(denied, true)));
-    assert!(passed_over(&said(denied, false)));
-    let broken = b"warning: could not open directory 'a\nb/': Permission denied\n";
-    assert!(!passed_over(&said(broken, true)));
-    let other = b"warning: could not open directory 'a\nb/': Input/output error\n";
-    assert!(passed_over(&said(other, true)));
-    let mut long = denied.to_vec();
-    long.resize(WARNING_BYTES_MAX, b'd');
-    long.push(b'\n');
-    assert!(passed_over(&said(&long, true)));
+    let (_case, copy, _) = copied();
+    let _shut = Shut::new(&copy, &["a".into()]);
+    fs::create_dir(copy.join("p")).expect("made");
+    let denied = warned("a/", "Permission denied");
+    let mut lost = whole(&denied);
+    lost.whole = false;
+    assert!(passed_over(&lost, &copy));
+
+    let opening = "warning: could not open directory 'p/";
+    let posed = warned("p/", "Permission denied");
+    let last = format!("{opening}': Permission denied");
+    let many = posed.repeat((4095 - last.len()) / posed.len() - 1);
+    let pad = 4095 - many.len() - last.len();
+    let filled = format!(
+        "{many}{}",
+        warned(&format!("p/{}", "d".repeat(pad)), "Permission denied")
+    );
+    assert_eq!(filled.len(), 4096);
+    let cuts = [
+        cut(&format!("{opening}b\nwarning: ")),
+        cut(&format!("{opening}': Permission denied\nwarning: ")),
+        filled,
+        cut(opening),
+    ];
+    for data in cuts {
+        for data in [
+            data.clone(),
+            format!("{}{data}{denied}", denied.repeat(100)),
+        ] {
+            assert!(passed_over(&whole(&data), &copy), "{data:?}");
+        }
+    }
 }
