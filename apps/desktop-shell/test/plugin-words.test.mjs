@@ -14,11 +14,12 @@ test("how long ago reads in minutes, hours, yesterday and days", () => {
   for (const [minutes, words] of cases) assert.equal(ago(0, minutes * minute), words, String(minutes));
 });
 
-test("a graph copy that stays is deleted or moved out of the agent's copy, never renamed", () => {
-  const advice = "Delete the graphify-out folder in the agent's copy or move it out of the copy, or start a new agent.";
+test("a graph copy that stays is only ever deleted from the agent's copy", () => {
+  const advice = "Delete the graphify-out folder in the agent's copy, then start the agent again.";
   const said = agentWords({ kind: "rejected", code: "agents_graph_copy_stays" });
   assert.ok(said.endsWith(advice), said);
-  assert.doesNotMatch(said, /rename/iu);
+  assert.match(said, /may list a folder that's now hidden/u);
+  assert.doesNotMatch(said, /\brename|\bmove\b|new agent/iu);
 });
 
 test("what the owner is told after settling depends on who asked", () => {
