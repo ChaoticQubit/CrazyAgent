@@ -1,7 +1,9 @@
 use super::host::Wire;
 use super::pane::Pane;
+use super::turn::Waiting;
 use kernel_processes::terminal::DESKTOP_VIEWS_MAX;
 use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 /// The most native views open at once across all windows.
@@ -18,13 +20,14 @@ pub struct Told {
     pub behind: bool,
 }
 
-/// One open native view: the window that opened it, its pane mirror, the grid last sent down
-/// its wire, its page place in CSS pixels with the page's viewport height, whether a page
+/// One open native view: the window that opened it, its pane mirror, what it was told and has
+/// not read, the grid last sent down its wire, its page place in CSS pixels with the page's viewport height, whether a page
 /// overlay covers it, what it last told its page, the wheel's carried fraction, its wire and
 /// its platform parts.
 pub struct Entry<P> {
     pub window: String,
     pub pane: Pane,
+    pub waiting: Waiting,
     pub asked: (u16, u16),
     pub rect: [f64; 4],
     pub viewport: f64,
@@ -36,10 +39,12 @@ pub struct Entry<P> {
 }
 
 /// Every open native view by the id its page holds. Ids count from 1 and are never reused,
-/// so late output for a view that left can never reach another view.
+/// so late output for a view that left can never reach another view. `place` is the highest
+/// place in the line of waiting views that was served.
 pub struct Table<P> {
     views: HashMap<u64, Entry<P>>,
     next: u64,
+    pub place: u64,
 }
 
 impl<P> Default for Table<P> {
@@ -47,6 +52,7 @@ impl<P> Default for Table<P> {
         Table {
             views: HashMap::new(),
             next: 1,
+            place: 0,
         }
     }
 }
@@ -125,6 +131,28 @@ impl<P> Table<P> {
         pages
     }
 
+    /// The view to read next: the one that waits with the lowest place in the line. Input: the
+    /// views to pass over. Output: its page id, if one waits.
+    pub fn next_waiting(&self, passed: &[u64]) -> Option<u64> {
+        let views = self.views.iter();
+        let waits =
+            views.filter(|(page, entry)| !entry.waiting.is_empty() && !passed.contains(page));
+        let least = waits.min_by_key(|(page, entry)| (entry.waiting.place(), **page));
+        least.map(|(page, _)| *page)
+    }
+
+    /// Whether a view matches. Input: the question.
+    pub fn any(&self, asked: impl Fn(&Entry<P>) -> bool) -> bool {
+        self.views.values().any(asked)
+    }
+
+    /// How long until the first of the views that wait for the end of an update is drawn anyway.
+    /// Input: the time. Output: the wait, none when no view waits.
+    pub fn held_for(&self, now: Instant) -> Option<Duration> {
+        let waits = self.views.values();
+        waits.filter_map(|entry| entry.pane.held_for(now)).min()
+    }
+
     /// Every open view, to draw or restyle. Output: the entries.
     pub fn entries_mut(&mut self) -> impl Iterator<Item = (&u64, &mut Entry<P>)> {
         self.views.iter_mut()
@@ -187,14 +215,15 @@ pub fn changes(told: Told, now: Told) -> (Option<bool>, Option<bool>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
-    fn entry(window: &str) -> Entry<()> {
+    pub fn entry(window: &str) -> Entry<()> {
         let (wire, _) = mpsc::channel(1);
         Entry {
             window: window.into(),
             pane: Pane::new(true),
+            waiting: Waiting::default(),
             wire,
             asked: (80, 24),
             rect: [0.0, 0.0, 100.0, 50.0],
