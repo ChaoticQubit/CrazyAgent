@@ -117,6 +117,9 @@ const WORDS: { readonly [code: string]: string } = {
   agents_index_left_old: "Your branch was moved, but Git's list of the project's files could not be updated, so git status shows the move backwards. Before you commit, run git reset -- followed by the files the agent changed, in the project's folder. A bare git reset would also unstage your own staged files.",
   agents_new_files_changed: "Something changed the new files before they were put in your project, so the change was stopped and your branch is as it was. Try again.",
   agents_index_write_failed: "Git's list of the project's files couldn't be written. Check that the disk has room, then try again.",
+  agents_starting: "This agent is still starting. Stop it, or wait until it runs.",
+  agents_start_stopped: "You stopped this agent before it ran.",
+  agents_start_lost: "The start ended without an answer. Start the agent again.",
   agents_record_unreadable:
     "The app couldn't read its record of this agent, so it didn't start. Try again.",
   agents_record_write_failed: "The app couldn't save its record. Check that the disk has room, then try again.",
@@ -141,6 +144,12 @@ const WORDS: { readonly [code: string]: string } = {
 
 /** What a refusal means for the owner. Input: the refusal. Output: a sentence; a code with no
  * sentence is named. */
+/** The line under an agent whose start goes on. */
+export const STARTING_WORDS = "The agent is starting. This page changes by itself when it runs.";
+
+/** Why an agent did not start. Input: the refusal's code. Output: the sentence. */
+export const refusedWords = (code: string): string => words({ kind: "failed", code });
+
 export function words(refusal: Refusal): string {
   if (refusal.kind === "plugin_off") return "Agents are turned off in Settings.";
   if (refusal.kind !== "rejected" && refusal.kind !== "failed") return "This screen isn't allowed to do that.";

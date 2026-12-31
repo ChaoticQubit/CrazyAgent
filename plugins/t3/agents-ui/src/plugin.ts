@@ -24,6 +24,7 @@ import { failed, words } from "./words.ts";
 const KINDS = ["agent_desk.AgentsChanged", "model.ModelChanged", ...QUESTION_KINDS];
 const LIST_PAGE = 64;
 const ROWS_ABOVE_QUESTION = 4;
+const AT_WORK: readonly string[] = ["starting", "running", "stopped", "refused"];
 const TYPED_KEPT = 8;
 const TERMINAL_SHARE = 66;
 
@@ -80,7 +81,8 @@ function recall(kept: string | null | undefined): void {
 function follow(agents: readonly Agent[], session: Agent | undefined, partial: boolean): void {
   const found = agents.find((agent) => agent.id === page.picked);
   const seen = found ?? (page.agent?.id === page.picked && (partial || page.started === page.picked) ? page.agent : undefined);
-  const kept = seen !== undefined && seen.id !== session?.id && !(page.fresh && seen.state !== "running");
+  const atWork = seen?.state === "running" || seen?.state === "starting";
+  const kept = seen !== undefined && seen.id !== session?.id && !(page.fresh && !atWork);
   page.fresh = false;
   if (found !== undefined) page.started = "";
   page.agent = kept ? seen : undefined;
@@ -141,7 +143,7 @@ async function agentsPage(host: Host, project: string): Promise<RenderReply> {
   const place = seen === null ? [] : [await placeOf(host, seen, page.read, now)];
   const form = block === null ? startForm(page.unserved, installedNow(), [...all.items, ...ended], page.turn, page.task) : null;
 
-  const work = sorted(all.items.filter((agent) => agent.id !== session?.id && (agent.state === "running" || agent.state === "stopped")));
+  const work = sorted(all.items.filter((agent) => agent.id !== session?.id && AT_WORK.includes(agent.state)));
   const rows = [
     ...(session === undefined ? (page.desktop ? [sessionRow(own)] : []) : [agentRow(session, drawn, now)]),
     ...work.map((agent) => agentRow(agent, drawn, now)),
@@ -172,11 +174,12 @@ async function agentsPage(host: Host, project: string): Promise<RenderReply> {
   );
   const growing = shown?.state === "running" && !shown.terminal;
   const waits = git.length === 0 && block !== null;
+  const starting = all.items.some((agent) => agent.state === "starting");
   const over = await drawer(host, [...all.items, ...ended]);
   const body = page.desktop
     ? el({ kind: "split", direction: "row", ratio: TERMINAL_SHARE, fill: true }, ...place, beside)
     : stack(...place, beside);
-  return reply(stack(body, ...over), growing || waits || note === null ? [...KINDS, TICK] : KINDS,
+  return reply(stack(body, ...over), growing || starting || waits || note === null ? [...KINDS, TICK] : KINDS,
     { keep: JSON.stringify([page.picked, ...page.typed]) });
 }
 
@@ -295,7 +298,9 @@ export async function act(
       page.drafts.delete(id);
       page.sent.set(id, turn + 1);
     }
-  } else if (verb === "stop") settled(await stop(host, id));
+  } else if (verb === "stop") {
+    if (settled(await stop(host, id)) && page.started === id) page.started = page.picked = "";
+  }
   else if (verb === "interrupt") settled(await interrupt(host, id));
   else if (verb === "restart") {
     const harness = page.last?.items.find((agent) => agent.id === id)?.harness ?? "";

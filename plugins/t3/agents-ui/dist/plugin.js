@@ -166,6 +166,7 @@ function encodeAgent(value       )       {
     terminal: value.terminal,
     started_ms: encodeU64(value.started_ms),
     session: value.session,
+    refused: value.refused,
   };
 }
 
@@ -186,6 +187,7 @@ function decodeAgent(value      )        {
     terminal: record.terminal           ,
     started_ms: decodeU64(record.started_ms),
     session: record.session           ,
+    refused: record.refused                 ,
   };
 }
 
@@ -947,6 +949,9 @@ const WORDS                                      = {
   agents_index_left_old: "Your branch was moved, but Git's list of the project's files could not be updated, so git status shows the move backwards. Before you commit, run git reset -- followed by the files the agent changed, in the project's folder. A bare git reset would also unstage your own staged files.",
   agents_new_files_changed: "Something changed the new files before they were put in your project, so the change was stopped and your branch is as it was. Try again.",
   agents_index_write_failed: "Git's list of the project's files couldn't be written. Check that the disk has room, then try again.",
+  agents_starting: "This agent is still starting. Stop it, or wait until it runs.",
+  agents_start_stopped: "You stopped this agent before it ran.",
+  agents_start_lost: "The start ended without an answer. Start the agent again.",
   agents_record_unreadable:
     "The app couldn't read its record of this agent, so it didn't start. Try again.",
   agents_record_write_failed: "The app couldn't save its record. Check that the disk has room, then try again.",
@@ -969,6 +974,10 @@ const WORDS                                      = {
   capability_needs_owner: "Nothing was done. This needs your confirmation.",
 };
 
+const STARTING_WORDS = "The agent is starting. This page changes by itself when it runs.";
+
+const refusedWords = (code        )         => words({ kind: "failed", code });
+
 function words(refusal         )         {
   if (refusal.kind === "plugin_off") return "Agents are turned off in Settings.";
   if (refusal.kind !== "rejected" && refusal.kind !== "failed") return "This screen isn't allowed to do that.";
@@ -983,7 +992,7 @@ function failed(what        , refusal         )       {
 const leftOutWords = (count        )         => count === 1
   ? "1 file is left out: its name has a quote mark, a line break or a character that does not show, or is too long."
   : `${count} files are left out: their names have a quote mark, a line break or a character that does not show, or are too long.`;
-return { words, failed, leftOutWords };
+return { STARTING_WORDS, refusedWords, words, failed, leftOutWords };
 })();
 
 const __m6 = (() => {
@@ -1310,13 +1319,16 @@ return { forgetFiles, find, pathOf, isPath, tagged, finder };
 
 const __m9 = (() => {
 const { actionable, button, clean, el, row, text } = __m3;
+const { refusedWords } = __m5;
 const SESSION_TASK = "Interactive session";
 const HARNESSES = [
   { value: "claude-code", label: "Claude Code" },
   { value: "codex", label: "Codex" },
 ]         ;
 const STATES                                                                                                                     = {
+  starting: { word: "Starting", tone: "accent" },
   running: { word: "Running", tone: "accent" },
+  refused: { word: "Did not start", tone: "warning" },
   stopped: { word: "Stopped", tone: "warning" },
   finished: { word: "Finished", tone: "muted" },
   accepted: { word: "Accepted", tone: "success" },
@@ -1357,6 +1369,8 @@ function choices(agent       , drawn       )         {
   const { id, state } = agent;
   const shown = drawn.shown === id;
   const instructions = button("Instructions", `given:${id}`);
+  if (state === "starting") return shown ? [] : [button("Stop", `stop:${id}`)];
+  if (state === "refused") return shown ? [] : [button("Dismiss", `stop:${id}`)];
   if (state === "running") {
     const interrupt = agent.terminal ? [] : [button("Interrupt", `interrupt:${id}`)];
     return [...(shown || drawn.full ? [] : [button("Stop", `stop:${id}`)]), ...interrupt, instructions];
@@ -1375,10 +1389,13 @@ function agentRow(agent       , drawn       , now        )       {
   const usable = actionable(agent.id);
   const name = named(agent.task);
   const shows = face(usable ? `pick:${agent.id}` : null, drawn.shown === agent.id,
-    text(name), row(chip(agent), text(ranWith(agent, now), "muted")));
+    text(name), row(chip(agent), text(ranWith(agent, now), "muted")),
+    ...(agent.state === "refused" ? [text(refusedWords(agent.refused ?? ""), "warning")] : []));
   if (!usable) return shows;
   const stop = drawn.full && agent.state === "running" ? [button("Stop", `stop:${agent.id}`)] : [];
-  return row(shows, ...stop, el({ kind: "menu", label: `Actions for ${name}` }, ...choices(agent, drawn)));
+  const menu = choices(agent, drawn);
+  if (menu.length === 0) return row(shows, ...stop);
+  return row(shows, ...stop, el({ kind: "menu", label: `Actions for ${name}` }, ...menu));
 }
 
 const otherRow = (agent       , now        )       => row(
@@ -1398,7 +1415,7 @@ function sessionOf(agents                  )                    {
 }
 
 function sorted(agents                  )          {
-  const running = (agent       )         => Number(agent.state === "running");
+  const running = (agent       )         => Number(agent.state === "running" || agent.state === "starting");
   return [...agents].sort((a, b) => running(b) - running(a) || Number(b.started_ms - a.started_ms));
 }
 
@@ -1570,10 +1587,16 @@ const { given } = __m1;
 const { actionable, button, el, heading, row, stack, text } = __m3;
 const { SESSION_TASK, chip, named, ranWith } = __m9;
 const { follow, shown, transcript } = __m11;
+const { STARTING_WORDS, refusedWords } = __m5;
 const CLOSED                                       = {
   accepted: "Its changes were accepted.",
   discarded: "Its changes were discarded.",
+  starting: STARTING_WORDS,
 };
+
+function closedWords(agent       )                     {
+  return agent.state === "refused" ? refusedWords(agent.refused ?? "") : CLOSED[agent.state];
+}
 const UNDRAWABLE = /(?!\n)[\p{Cc}\p{Cf}\p{Cs}]/gu;
 
 const box = (handle        , title        )       =>
@@ -1584,7 +1607,9 @@ const blank = ()       => text("");
 function head(agent                   , full         , now        )       {
   if (agent === undefined) return row(heading(SESSION_TASK), blank(), blank(), blank());
   const over = agent.state === "stopped" || agent.state === "finished";
-  const offered = agent.state === "running" && actionable(agent.id) && !full ? button("Stop", `stop:${agent.id}`)
+  const unrun = agent.state === "starting" ? "Stop" : agent.state === "refused" ? "Dismiss" : null;
+  const offered = unrun !== null && actionable(agent.id) ? button(unrun, `stop:${agent.id}`)
+    : agent.state === "running" && actionable(agent.id) && !full ? button("Stop", `stop:${agent.id}`)
     : over && !agent.session && actionable(agent.project)
       ? button("Review changes", `go:project:changes:${agent.project}`) : blank();
   return row(heading(named(agent.task)), chip(agent), text(ranWith(agent, now), "muted"), offered);
@@ -1594,7 +1619,7 @@ const messageField = (id        , turn        )         => `message.${id}.turn${
 
 function messageTo(place       )                 {
   const { agent } = place;
-  if (agent !== undefined && CLOSED[agent.state] !== undefined) return null;
+  if (agent !== undefined && closedWords(agent) !== undefined) return null;
   if (agent !== undefined && !agent.terminal) {
     return agent.state === "running" && actionable(agent.id)
       ? { terminal: false, agent: agent.id, field: messageField(agent.id, place.turn) } : null;
@@ -1621,7 +1646,7 @@ async function printed(host      , agent       , place       , read             
 async function placeOf(host      , place       , read                         , now        )                {
   const { agent, session, block, desktop } = place;
   const top = head(agent, place.full, now);
-  const closed = agent === undefined ? undefined : CLOSED[agent.state];
+  const closed = agent === undefined ? undefined : closedWords(agent);
   if (closed !== undefined) return stack(top, text(closed, "muted"));
   if (agent !== undefined && !agent.terminal) return stack(top, ...await printed(host, agent, place, read));
   if (!desktop) return stack(top, text("This agent works in a terminal. Open the desktop app to see it.", "muted"));
@@ -1633,7 +1658,7 @@ async function placeOf(host      , place       , read                         , 
 const GIVEN = "# Project context from CrazyAgent";
 
 async function told(host      , agent                   , typed         )                         {
-  if (agent === undefined || agent.session || CLOSED[agent.state] !== undefined || !actionable(agent.id)) return [];
+  if (agent === undefined || agent.session || closedWords(agent) !== undefined || !actionable(agent.id)) return [];
   if (agent.terminal && agent.state !== "running") return [];
   const read = await given(host, agent.id);
   if (!read.ok) return null;
@@ -3701,6 +3726,7 @@ const { failed, words } = __m5;
 const KINDS = ["agent_desk.AgentsChanged", "model.ModelChanged", ...QUESTION_KINDS];
 const LIST_PAGE = 64;
 const ROWS_ABOVE_QUESTION = 4;
+const AT_WORK                    = ["starting", "running", "stopped", "refused"];
 const TYPED_KEPT = 8;
 const TERMINAL_SHARE = 66;
 
@@ -3749,7 +3775,8 @@ function recall(kept                           )       {
 function follow(agents                  , session                   , partial         )       {
   const found = agents.find((agent) => agent.id === page.picked);
   const seen = found ?? (page.agent?.id === page.picked && (partial || page.started === page.picked) ? page.agent : undefined);
-  const kept = seen !== undefined && seen.id !== session?.id && !(page.fresh && seen.state !== "running");
+  const atWork = seen?.state === "running" || seen?.state === "starting";
+  const kept = seen !== undefined && seen.id !== session?.id && !(page.fresh && !atWork);
   page.fresh = false;
   if (found !== undefined) page.started = "";
   page.agent = kept ? seen : undefined;
@@ -3808,7 +3835,7 @@ async function agentsPage(host      , project        )                       {
   const place = seen === null ? [] : [await placeOf(host, seen, page.read, now)];
   const form = block === null ? startForm(page.unserved, installedNow(), [...all.items, ...ended], page.turn, page.task) : null;
 
-  const work = sorted(all.items.filter((agent) => agent.id !== session?.id && (agent.state === "running" || agent.state === "stopped")));
+  const work = sorted(all.items.filter((agent) => agent.id !== session?.id && AT_WORK.includes(agent.state)));
   const rows = [
     ...(session === undefined ? (page.desktop ? [sessionRow(own)] : []) : [agentRow(session, drawn, now)]),
     ...work.map((agent) => agentRow(agent, drawn, now)),
@@ -3839,11 +3866,12 @@ async function agentsPage(host      , project        )                       {
   );
   const growing = shown?.state === "running" && !shown.terminal;
   const waits = git.length === 0 && block !== null;
+  const starting = all.items.some((agent) => agent.state === "starting");
   const over = await drawer(host, [...all.items, ...ended]);
   const body = page.desktop
     ? el({ kind: "split", direction: "row", ratio: TERMINAL_SHARE, fill: true }, ...place, beside)
     : stack(...place, beside);
-  return reply(stack(body, ...over), growing || waits || note === null ? [...KINDS, TICK] : KINDS,
+  return reply(stack(body, ...over), growing || starting || waits || note === null ? [...KINDS, TICK] : KINDS,
     { keep: JSON.stringify([page.picked, ...page.typed]) });
 }
 
@@ -3951,7 +3979,9 @@ async function act(
       page.drafts.delete(id);
       page.sent.set(id, turn + 1);
     }
-  } else if (verb === "stop") settled(await stop(host, id));
+  } else if (verb === "stop") {
+    if (settled(await stop(host, id)) && page.started === id) page.started = page.picked = "";
+  }
   else if (verb === "interrupt") settled(await interrupt(host, id));
   else if (verb === "restart") {
     const harness = page.last?.items.find((agent) => agent.id === id)?.harness ?? "";

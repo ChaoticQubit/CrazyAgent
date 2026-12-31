@@ -1,6 +1,7 @@
 import type { Agent } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
 import { actionable, button, clean, el, row, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { refusedWords } from "./words.ts";
 
 /** The task the host records for a project's own terminal session. */
 export const SESSION_TASK = "Interactive session";
@@ -9,7 +10,9 @@ export const HARNESSES = [
   { value: "codex", label: "Codex" },
 ] as const;
 const STATES: { readonly [state: string]: { readonly word: string; readonly tone: "accent" | "muted" | "success" | "warning" } } = {
+  starting: { word: "Starting", tone: "accent" },
   running: { word: "Running", tone: "accent" },
+  refused: { word: "Did not start", tone: "warning" },
   stopped: { word: "Stopped", tone: "warning" },
   finished: { word: "Finished", tone: "muted" },
   accepted: { word: "Accepted", tone: "success" },
@@ -64,6 +67,8 @@ function choices(agent: Agent, drawn: Drawn): Tree[] {
   const { id, state } = agent;
   const shown = drawn.shown === id;
   const instructions = button("Instructions", `given:${id}`);
+  if (state === "starting") return shown ? [] : [button("Stop", `stop:${id}`)];
+  if (state === "refused") return shown ? [] : [button("Dismiss", `stop:${id}`)];
   if (state === "running") {
     const interrupt = agent.terminal ? [] : [button("Interrupt", `interrupt:${id}`)];
     return [...(shown || drawn.full ? [] : [button("Stop", `stop:${id}`)]), ...interrupt, instructions];
@@ -88,10 +93,13 @@ export function agentRow(agent: Agent, drawn: Drawn, now: number): Tree {
   const usable = actionable(agent.id);
   const name = named(agent.task);
   const shows = face(usable ? `pick:${agent.id}` : null, drawn.shown === agent.id,
-    text(name), row(chip(agent), text(ranWith(agent, now), "muted")));
+    text(name), row(chip(agent), text(ranWith(agent, now), "muted")),
+    ...(agent.state === "refused" ? [text(refusedWords(agent.refused ?? ""), "warning")] : []));
   if (!usable) return shows;
   const stop = drawn.full && agent.state === "running" ? [button("Stop", `stop:${agent.id}`)] : [];
-  return row(shows, ...stop, el({ kind: "menu", label: `Actions for ${name}` }, ...choices(agent, drawn)));
+  const menu = choices(agent, drawn);
+  if (menu.length === 0) return row(shows, ...stop);
+  return row(shows, ...stop, el({ kind: "menu", label: `Actions for ${name}` }, ...menu));
 }
 
 /** A running agent of another project: its name and state, and Stop. Inputs: the agent and
@@ -119,7 +127,7 @@ export function sessionOf(agents: readonly Agent[]): Agent | undefined {
 
 /** Agents at work first, then the ones that started last. Input: the agents. Output: them. */
 export function sorted(agents: readonly Agent[]): Agent[] {
-  const running = (agent: Agent): number => Number(agent.state === "running");
+  const running = (agent: Agent): number => Number(agent.state === "running" || agent.state === "starting");
   return [...agents].sort((a, b) => running(b) - running(a) || Number(b.started_ms - a.started_ms));
 }
 
