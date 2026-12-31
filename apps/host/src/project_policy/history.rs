@@ -243,6 +243,7 @@ mod tests {
     fn a_file_git_stopped_tracking_is_found_in_any_letter_case() {
         let (_temp, root) = project();
         git(&root, &["add", "-f", "private/key"]);
+        fs::create_dir_all(root.join("PRIVATE")).unwrap();
         git(&root, &["mv", "private/key", "PRIVATE/old"]);
         commit(&root, "in");
         git(&root, &["rm", "-q", "-r", "--cached", "."]);
