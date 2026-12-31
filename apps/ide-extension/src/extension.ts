@@ -11,6 +11,7 @@ import { sourceControl } from "./scm.js";
 import { connectHost, type Call } from "./session.js";
 import { changeSets } from "./sets.js";
 import { keepSettings } from "./settings.js";
+import { endShells } from "./shells.js";
 import { showTerminal, terminals } from "./terminal.js";
 import { reportUnsaved } from "./unsaved.js";
 import { settingsWarning } from "./warning.js";
@@ -45,6 +46,7 @@ export function activate(context: vscode.ExtensionContext): void {
     ...contextView(),
     ...editAnywayCommand(call),
     ...terminals(call, process.env),
+    ...endShells(vscode.window, (pid, signal) => process.kill(pid, signal)),
     ...changes(call, context.workspaceState),
     ...(call ? doAsked(call, new Map([["reveal", reveal], ["terminal", showTerminal(call)]])) : []),
   );

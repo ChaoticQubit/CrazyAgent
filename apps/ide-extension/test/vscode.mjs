@@ -66,6 +66,7 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
   const closed = emitter();
   const tabs = [];
   const terminals = [];
+  const shells = { shown: [], opened: emitter(), closed: emitter() };
   const profiles = new Map();
   const open = ({ name, pty }) => {
     const written = [];
@@ -174,6 +175,9 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
       }
     },
     window: {
+      terminals: shells.shown,
+      onDidOpenTerminal: shells.opened.event,
+      onDidCloseTerminal: shells.closed.event,
       createTerminal: (options) => {
         const made = open(options);
         return { show: () => (made.revealed = true) };
@@ -270,7 +274,7 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
     user.set(key, value);
     configured.fire({ affectsConfiguration: (asked) => asked === key });
   };
-  return { vscode, views, commands, said, ran, asked, written, change, watched, edited, tabs, documents, terminals, profiles, open, contexts, controls, closed, readers, commenting, marking, threads: () => commenting.flatMap((one) => one.threads) };
+  return { vscode, views, commands, said, ran, asked, written, change, watched, edited, tabs, documents, terminals, shells, profiles, open, contexts, controls, closed, readers, commenting, marking, threads: () => commenting.flatMap((one) => one.threads) };
 }
 
 /** Workspace state as the editor keeps it, over a plain map of JSON texts. */

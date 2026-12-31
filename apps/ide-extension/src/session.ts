@@ -18,7 +18,8 @@ export type Call = (name: string, args: object) => Promise<Reply>;
 
 /**
  * Takes this window's way to the host. The one-time key is read before this returns and traded
- * for a session at once; with no key file the session kept from before a reload is used.
+ * for a session at once; with no key file the session kept from before a reload is used, once the
+ * terminals of the window before, which nothing shows any more, are ended.
  * Inputs: the editor's environment, its secret storage and what to run, once, when the host
  * will not serve this window. Output: the call, or nothing in an editor CrazyAgent did not
  * start. A call rejects with `host_closed` when there is no session.
@@ -37,7 +38,7 @@ export function connectHost(
     lost();
   };
   const key = keyIn(env[KEY_FILE]);
-  const session = key === undefined ? kept(secrets) : trade(socket, key, secrets);
+  const session = key === undefined ? resumed(socket, secrets) : trade(socket, key, secrets);
   void session.then((held) => {
     if (held === undefined) tell();
   });
@@ -60,6 +61,12 @@ function keyIn(file: string | undefined): Buffer | undefined {
   } catch {
     return undefined;
   }
+}
+
+async function resumed(socket: string, secrets: Secrets): Promise<Buffer | undefined> {
+  const held = await kept(secrets);
+  if (held !== undefined) await exchange(socket, held, "ide.terminal_close_all", {}).catch(() => undefined);
+  return held;
 }
 
 async function kept(secrets: Secrets): Promise<Buffer | undefined> {

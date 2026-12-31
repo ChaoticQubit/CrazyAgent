@@ -645,6 +645,14 @@ impl Servers {
         }
     }
 
+    /// Where a project's running editor is reached, none while none runs.
+    pub fn address(&self, project: &str) -> Option<String> {
+        match &*locked(&self.known(project)?.stage) {
+            Stage::Running(running) => Some(running.info.address.clone()),
+            _ => None,
+        }
+    }
+
     /// Whether a project's running editor says it holds unsaved files. Output: none when no
     /// editor runs or it has said nothing.
     pub fn unsaved(&self, project: &str) -> Option<bool> {
@@ -1073,7 +1081,10 @@ impl Running {
     ) -> Result<proxy::Site, &'static str> {
         let group = self.group();
         let taken = Arc::clone(&self.taken);
+        let mut sealing = [0_u8; proxy::KEY_BYTES];
+        getrandom::fill(&mut sealing).map_err(|_| STATE)?;
         Ok(proxy::Site {
+            sealing,
             port: self.info.port,
             upstream,
             pre: build.join(proxy::PRE),

@@ -292,7 +292,8 @@ function sourceControl(call, sets, state) {
         read.forget(set.id);
         return "Restored. The changes are ready to review again.";
     });
-    const openFile = async (id, head, path, ...how) => {
+    const openFile = async (id, head, path, ...asked) => {
+        const how = asked.map((one) => (typeof one === "boolean" ? { preserveFocus: one } : one));
         const set = sets.listing().sets.find((one) => one.id === id && one.head === head);
         const file = set?.files?.find((one) => one.path === path);
         const { executeCommand } = vscode.commands;

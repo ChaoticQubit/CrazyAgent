@@ -334,6 +334,31 @@ fn a_terminal_at_each_level_reaches_what_its_level_allows_and_no_more() {
 }
 
 #[test]
+fn a_window_that_starts_again_ends_the_terminals_of_the_one_before_and_no_other() {
+    let shown = Shown::at(AgentAccess::Sandboxed);
+    let Ok(Answer::Opened(_)) = shown.fixture.caps.terminal(Action::Shell {
+        project: shown.fixture.project.clone(),
+        rows: 24,
+        cols: 80,
+    }) else {
+        panic!("no shell");
+    };
+    let before = [shown.opened("sandboxed"), shown.opened("sandboxed")];
+    assert_eq!(shown.fixture.shells(), 3);
+    let ended = shown.ask("ide.terminal_close_all", json!({}));
+    assert_eq!(ended, json!({ "kind": "ok", "data": null }));
+    assert_eq!(shown.fixture.shells(), 1, "the app's own goes on");
+    for id in before {
+        let read = shown.ask("ide.terminal_read", json!({ "terminal": id, "from": 0 }));
+        assert_eq!(read, refused("ide_terminal_unknown"));
+    }
+    shown.opened("sandboxed");
+    let named = shown.ask("ide.terminal_close_all", json!({ "terminal": "x" }));
+    assert_eq!(named, refused("ide_request_invalid"));
+    assert_eq!(shown.fixture.shells(), 2);
+}
+
+#[test]
 fn only_the_terminals_this_editor_opened_are_reached_through_it() {
     let shown = Shown::at(AgentAccess::Sandboxed);
     let own = shown.opened("sandboxed");

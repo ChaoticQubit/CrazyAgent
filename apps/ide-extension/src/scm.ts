@@ -271,7 +271,10 @@ export function sourceControl(call: Call, sets: ChangeSets, state: vscode.Mement
       return "Restored. The changes are ready to review again.";
     });
 
-  const openFile = async (id: string, head: string | null, path: string, ...how: object[]): Promise<void> => {
+  /** Opens a file of a set. Inputs: the set, its head and the file as listed, then how to show
+   * it: the editor's options, or what Source Control adds to a press, whether the focus stays. */
+  const openFile = async (id: string, head: string | null, path: string, ...asked: (object | boolean)[]): Promise<void> => {
+    const how = asked.map((one) => (typeof one === "boolean" ? { preserveFocus: one } : one));
     const set = sets.listing().sets.find((one) => one.id === id && one.head === head);
     const file = set?.files?.find((one) => one.path === path);
     const { executeCommand } = vscode.commands;

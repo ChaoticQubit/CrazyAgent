@@ -43,6 +43,14 @@ fn a_change_of_white_space_alone_shows_in_every_diff() {
 }
 
 #[test]
+fn a_shell_of_the_server_ends_with_the_window_that_shows_it() {
+    assert_eq!(
+        locked().get("terminal.integrated.enablePersistentSessions"),
+        Some(&json!(false))
+    );
+}
+
+#[test]
 fn a_linked_settings_folder_is_refused() {
     let held = tempfile::tempdir().unwrap();
     let folder = held.path().join("project");

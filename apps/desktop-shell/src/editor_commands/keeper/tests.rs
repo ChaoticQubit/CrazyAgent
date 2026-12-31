@@ -143,9 +143,10 @@ impl Rig {
                 "token_file": path("token"), "workspace": path("workspace"),
             }),
             ("open", None) => json!({ "refused": "editor_server_exited" }),
-            (_, port) => {
-                json!({ "running": port.is_some(), "unsaved": *self.unsaved.lock().unwrap() })
-            }
+            (_, port) => json!({
+                "running": port.is_some(), "unsaved": *self.unsaved.lock().unwrap(),
+                "address": port.map(|port| format!("http://127.0.0.1:{port}")),
+            }),
         })
     }
 
@@ -333,6 +334,19 @@ fn every_loaded_editor_is_kept_from_idling_and_a_dead_ones_view_is_taken_out() {
     assert_eq!(rig.did().last().unwrap(), "v3 closed");
     rig.open("a").unwrap();
     assert_eq!(rig.show("a"), Ok(false), "a close by the owner is no loss");
+}
+
+#[test]
+fn a_view_goes_once_its_editor_runs_at_another_address() {
+    let rig = Rig::new();
+    rig.open("a").unwrap();
+    rig.open("b").unwrap();
+    rig.did();
+    rig.moves_to("a", Some(4009));
+    rig.beat();
+    assert_eq!(rig.did(), ["v1 closed"]);
+    assert_eq!(rig.keeper.loaded(), Some(vec!["b".to_owned()]));
+    assert!(rig.keeper.rooms().lost.contains("a"));
 }
 
 #[test]
@@ -687,6 +701,25 @@ fn a_port_that_hangs_up_early_has_the_host_asked_and_a_view_that_is_gone_is_not_
         drop(server.accept().unwrap());
         drop(server.accept().unwrap());
         drop(server.accept().unwrap());
+        rig.keeper.drop_view("a");
+        drop(server);
+    });
+    assert!(looks >= 1);
+}
+
+#[test]
+fn a_port_that_stays_silent_has_the_host_asked() {
+    let rig = Rig::new();
+    let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = server.local_addr().unwrap().port();
+    rig.moves_to("a", Some(port));
+    rig.open("a").unwrap();
+    let looks = followed(&rig, port, || {
+        let (mut silent, _) = server.accept().unwrap();
+        let limit = Some(Duration::from_secs(12));
+        silent.set_read_timeout(limit).unwrap();
+        let ended = std::io::Read::read(&mut silent, &mut [0]);
+        assert_eq!(ended.ok(), Some(0), "the silent connection is left");
         rig.keeper.drop_view("a");
         drop(server);
     });
