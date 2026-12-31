@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
@@ -5,6 +6,7 @@ use std::path::PathBuf;
 use super::*;
 
 const ID: &str = "ag-1";
+const PIECE: u64 = files::PIECE_BYTES as u64;
 const COMMIT: &str = "0123456789012345678901234567890123456789";
 
 /// A project folder with one agent's copy, whose git folder is on a branch with no commit.
@@ -272,4 +274,52 @@ fn an_earlier_git_folder_is_put_away_and_nothing_else_of_the_admin_folder_is() {
     assert!(others.iter().all(|name| left.contains(&(*name).to_owned())));
     assert_eq!(left.len(), others.len() + 1, "{left:?}");
     assert_eq!(listed(&project.away()), [earlier]);
+}
+
+#[test]
+fn a_large_file_is_copied_in_pieces_and_no_further_than_there_is_time() {
+    let held = tempfile::tempdir().expect("a folder");
+    let (from, to) = (held.path().join("from"), held.path().join("to"));
+    for folder in [&from, &to] {
+        fs::create_dir(folder).expect("a folder");
+    }
+    let pieces = 40;
+    let file = fs::File::create(from.join("large")).expect("a file");
+    file.set_len(pieces * PIECE).expect("a size");
+    let folders = [&from, &to].map(|folder| files::folder(folder).expect("open"));
+    let asked = Cell::new(0);
+    let copied = |allowed: u64| {
+        let over = || {
+            asked.set(asked.get() + 1);
+            asked.get() > allowed
+        };
+        files::copy(folders[0].as_fd(), folders[1].as_fd(), c"large", &over)
+    };
+    assert_eq!(copied(3), Err(UNSAFE));
+    let size = || fs::metadata(to.join("large")).expect("the copy").len();
+    assert_eq!((asked.get(), size()), (4, 3 * PIECE));
+    fs::remove_file(to.join("large")).expect("removed");
+    assert_eq!(copied(u64::MAX), Ok(()));
+    assert_eq!(size(), pieces * PIECE);
+}
+
+#[test]
+fn a_git_folder_with_a_file_no_work_makes_that_large_is_refused_unread() {
+    for name in ["index", "MERGE_MSG", "logs/HEAD"] {
+        let case = Project::new();
+        let at = case.copy.join(".git").join(name);
+        fs::create_dir_all(at.parent().expect("a folder")).expect("a folder");
+        let file = fs::File::create(&at).expect("a file");
+        file.set_len(files::KEPT_BYTES_MAX + 1).expect("a size");
+        let began = std::time::Instant::now();
+        assert_eq!(case.renewed(), Err(UNSAFE), "{name}");
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(1),
+            "{name}"
+        );
+        assert_eq!(
+            fs::metadata(&at).expect("there").len(),
+            files::KEPT_BYTES_MAX + 1
+        );
+    }
 }

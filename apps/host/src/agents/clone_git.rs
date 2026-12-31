@@ -61,7 +61,7 @@ pub(super) struct Copy<'a> {
     pub(super) root: &'a Path,
     pub(super) id: &'a str,
     pub(super) base: &'a str,
-    /// Whether the time for the work is over, asked for each file and folder of it.
+    /// Whether the time for the work is over, asked for each folder and piece of a file of it.
     pub(super) over: &'a dyn Fn() -> bool,
 }
 
@@ -241,7 +241,7 @@ fn carried(
         checked(old, new, name, ids)?;
     }
     for name in AS_THEY_ARE {
-        files::copy(old, new, name)?;
+        files::copy_small(old, new, name, over)?;
     }
     for (name, _) in files::entries(old)? {
         if name
@@ -249,7 +249,7 @@ fn carried(
             .strip_prefix(b"sharedindex.")
             .is_some_and(id)
         {
-            files::copy(old, new, &name)?;
+            files::copy_small(old, new, &name, over)?;
         }
     }
     let refs = files::inside(old, "refs")?.ok_or(UNSAFE)?;
@@ -257,7 +257,13 @@ fn carried(
     tree(refs.as_fd(), kept.as_fd(), FOLDERS_MAX, reference, over)?;
     if let Some(logs) = files::inside(old, "logs")? {
         let kept = files::made(new, "logs")?;
-        tree(logs.as_fd(), kept.as_fd(), FOLDERS_MAX, files::copy, over)?;
+        tree(
+            logs.as_fd(),
+            kept.as_fd(),
+            FOLDERS_MAX,
+            files::copy_small,
+            over,
+        )?;
     }
     if let Some(large) = files::inside(old, "lfs")? {
         let kept = files::made(new, "lfs")?;
@@ -285,17 +291,28 @@ fn checked(
     }
 }
 
-/// Copies one file of a folder into another folder.
-type Each = fn(BorrowedFd<'_>, BorrowedFd<'_>, &CStr) -> Result<(), &'static str>;
+/// Copies one file of a folder into another folder, unless the time for it is over.
+type Each =
+    fn(BorrowedFd<'_>, BorrowedFd<'_>, &CStr, &dyn Fn() -> bool) -> Result<(), &'static str>;
 
-fn reference(from: BorrowedFd<'_>, to: BorrowedFd<'_>, name: &CStr) -> Result<(), &'static str> {
+fn reference(
+    from: BorrowedFd<'_>,
+    to: BorrowedFd<'_>,
+    name: &CStr,
+    _: &dyn Fn() -> bool,
+) -> Result<(), &'static str> {
     checked(from, to, name, is_ref)
 }
 
 /// Copies a content Git LFS keeps for a committed file, by the name its bytes give it.
-fn large_file(from: BorrowedFd<'_>, to: BorrowedFd<'_>, name: &CStr) -> Result<(), &'static str> {
+fn large_file(
+    from: BorrowedFd<'_>,
+    to: BorrowedFd<'_>,
+    name: &CStr,
+    over: &dyn Fn() -> bool,
+) -> Result<(), &'static str> {
     match id(name.to_bytes()) {
-        true => files::copy(from, to, name),
+        true => files::copy(from, to, name, over),
         false => Ok(()),
     }
 }
@@ -313,7 +330,7 @@ fn tree(
         in_time(over)?;
         match kind {
             Kind::File if name.to_bytes().ends_with(b".lock") => {}
-            Kind::File => each(from, to, &name)?,
+            Kind::File => each(from, to, &name, over)?,
             Kind::Folder if depth > 0 => {
                 let below = files::inside(from, name.as_c_str())?.ok_or(UNSAFE)?;
                 let into = match files::inside(to, name.as_c_str())? {
@@ -352,7 +369,7 @@ fn stored(
             super::land::steps::did("carry");
             in_time(over)?;
             if named(&folder, name.to_bytes()) {
-                files::copy(at.as_fd(), into.as_fd(), &name)?;
+                files::copy(at.as_fd(), into.as_fd(), &name, over)?;
             }
         }
     }
