@@ -131,7 +131,7 @@ pub(super) mod tests;
 
 #[cfg(test)]
 #[path = "hold_tests.rs"]
-mod hold_tests;
+pub(super) mod hold_tests;
 
 #[cfg(all(test, target_os = "macos"))]
 #[path = "removal_state_tests.rs"]

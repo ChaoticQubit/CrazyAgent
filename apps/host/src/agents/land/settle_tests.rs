@@ -30,6 +30,7 @@ pub(in crate::agents) fn stopped_at<T>(
             "copy read",
             "copy looked through",
             "copy checked",
+            "ignored files out",
             "copy goes",
         ]
         .contains(&point)

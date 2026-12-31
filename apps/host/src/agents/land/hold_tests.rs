@@ -26,7 +26,7 @@ const MOVED: &str = "agents_changes_moved";
 const FEW: usize = 300;
 
 /// How deep the chains of these rows are, and how many things are in one folder.
-const LEVELS: usize = 50;
+pub(in super::super) const LEVELS: usize = 50;
 const MANY: usize = 1_500;
 
 /// Makes folders one in the other. Inputs: the folder that gets the first one, and how many.
@@ -82,15 +82,22 @@ fn ahead(case: &Case) {
     git(&case.project, &["commit", "-qm", "owner"]);
 }
 
-/// Checks that a press does few things while the calls of other agents wait. Input: what is named
-/// when it does not.
-fn few<T>(label: &str, press: impl FnOnce() -> T) -> T {
+/// Checks that a press does few things while the calls of other agents wait, and at least one, so
+/// that a row whose count is never lowered to nothing shows that things are counted. Input: what
+/// is named when it does not.
+pub(in super::super) fn few<T>(label: &str, press: impl FnOnce() -> T) -> T {
+    let (done, all) = few_or_none(label, press);
+    assert!(all > 0, "{label}: nothing was counted");
+    done
+}
+
+/// [`few`] for a press that may have nothing to do meanwhile. Output: what it gave and the count.
+pub(in super::super) fn few_or_none<T>(label: &str, press: impl FnOnce() -> T) -> (T, usize) {
     let (done, calls) = while_others_wait(press);
     let all: usize = calls.values().sum();
     println!("{label} {all} {calls:?}");
-    assert!(all > 0, "{label}: nothing was counted");
     assert!(all < FEW, "{label}: {all} {calls:?}");
-    done
+    (done, all)
 }
 
 /// A stopped agent whose copy makes what looks through it do much, in a project that has the same
