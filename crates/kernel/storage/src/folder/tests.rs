@@ -43,6 +43,22 @@ fn only_the_names_below_the_folder_are_listed() {
 
 #[cfg(unix)]
 #[test]
+fn no_more_names_are_listed_than_asked_for() {
+    let held = tempfile::tempdir().expect("a folder");
+    for name in ["one", "two", "three"] {
+        std::fs::create_dir(held.path().join(name)).expect("made");
+    }
+    let below = Below::open(held.path()).expect("open");
+    for (most, listed) in [(0, 0), (1, 1), (3, 3), (4, 3)] {
+        let names = below.names_up_to(b"", most).expect("listed");
+        assert_eq!(names.len(), listed, "{most}");
+    }
+    let refused = below.names_up_to(b"a/..", 1).expect_err("a way out");
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_private_file_is_new_and_only_its_owner_has_rights_to_it() {
     use std::os::unix::fs::PermissionsExt;
 

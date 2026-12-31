@@ -55,7 +55,7 @@ mod message;
 pub(in crate::agents) mod policy;
 mod question_tasks;
 #[cfg(target_os = "macos")]
-mod raise;
+pub(in crate::agents) mod raise;
 mod repository;
 mod restore;
 mod sign_in;

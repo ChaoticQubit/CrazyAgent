@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use super::PARTIAL;
+use super::{PARTIAL, is_id};
 
 struct Now {
     parts: BTreeSet<PathBuf>,
@@ -183,12 +183,22 @@ pub(super) fn publish(part: Part, copy: &Path, sound: impl Fn() -> bool) -> io::
     }
 }
 
-/// Deletes the parts a host that ended left behind. Input: the store.
+/// Whether a name is one a part has, those of a host before parts had numbers included.
+fn is_part(name: &str) -> bool {
+    let number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    name.strip_prefix(PARTIAL).is_some_and(|rest| {
+        let numbered = rest.split_once('-');
+        numbered.is_some_and(|(host, part)| number(host) && number(part))
+            || is_id(rest.strip_prefix("old-").unwrap_or(rest))
+    })
+}
+
+/// Deletes the parts a host that ended left behind, and nothing of another name. Input: the store.
 pub(super) fn clear(store: &Path) -> io::Result<()> {
     let names = fs::read_dir(store)?.collect::<io::Result<Vec<_>>>()?;
     let parts = names
         .into_iter()
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with(PARTIAL));
+        .filter(|entry| is_part(&entry.file_name().to_string_lossy()));
     for part in parts {
         if now().parts.contains(&part.path()) {
             continue;

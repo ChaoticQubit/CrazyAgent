@@ -20,7 +20,7 @@ use kernel_sandbox::python_tool::PythonTool;
 use super::super::SEQ;
 use super::super::repository::{holds_private_key, named_secret};
 use super::FOLDER;
-use crate::layout::{HOST_HOOKS, HostLayout, looking_sandbox, tool_sandbox};
+use crate::layout::{HOST_HOOKS, HostLayout, looking_sandbox, remove_folder, tool_sandbox};
 use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
 
 /// The folder of the running build's files, under the host's own.
@@ -136,7 +136,7 @@ impl Built {
 
 impl Drop for Built {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(self.0.path());
+        let _ = remove_folder(self.0.path());
     }
 }
 
@@ -172,7 +172,7 @@ impl Build<'_> {
             .map(Built)
             .map_err(refused)?;
         self.write_files(&built.0, since)?;
-        fs::remove_dir_all(built.0.path().join(GIT)).map_err(|_| FAILED)?;
+        remove_folder(&built.0.path().join(GIT)).map_err(|_| FAILED)?;
         let room = self.room(|leaves| {
             let tmp = leaves.folder.join("tmp");
             tool_sandbox(

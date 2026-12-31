@@ -14,7 +14,7 @@ use super::{Case, PLUGIN, git};
 use crate::agents::terminal::{Action, Answer};
 
 /// A project whose agents start at a level.
-pub(super) fn at(access: AgentAccess) -> (Case, Arc<Mutex<AgentPolicy>>) {
+pub(in crate::agents) fn at(access: AgentAccess) -> (Case, Arc<Mutex<AgentPolicy>>) {
     under(AgentPolicy {
         access,
         ..AgentPolicy::default()
@@ -40,7 +40,7 @@ pub(super) fn real_git() -> String {
 
 /// Runs shell lines as an agent's harness until they are done, then stops the agent.
 /// `$EVIL` is a program in the copy that makes the marker.
-pub(super) fn worked(case: &Case, lines: &str) -> Agent {
+pub(in crate::agents) fn worked(case: &Case, lines: &str) -> Agent {
     case.fake(
         "claude",
         &format!(
@@ -63,7 +63,7 @@ const PLAIN: &str = "#!/bin/sh\nread -r task\ngit status && git add -A &&\n\
     git commit -q --allow-empty -m plain && git log -1 && git diff &&\n\
     echo looked-$((1+1))\nwhile read -r line; do :; done\n";
 
-fn raise(case: &Case, saved: &Mutex<AgentPolicy>) {
+pub(in crate::agents) fn raise(case: &Case, saved: &Mutex<AgentPolicy>) {
     saved.lock().expect("policy").access = AgentAccess::Full;
     case.fake("claude", PLAIN);
 }

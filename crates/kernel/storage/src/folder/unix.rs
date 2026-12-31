@@ -135,6 +135,16 @@ impl Below {
     /// [`ErrorKind::InvalidInput`] for a path that could name anything but an entry below,
     /// or the disk's own.
     pub fn names(&self, path: &[u8]) -> io::Result<Vec<(Vec<u8>, u64)>> {
+        self.names_up_to(path, usize::MAX)
+    }
+
+    /// The first names in the folder at a path as [`Self::names`] gives them. Inputs: the path
+    /// and how many names are read at most.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::names`].
+    pub fn names_up_to(&self, path: &[u8], most: usize) -> io::Result<Vec<(Vec<u8>, u64)>> {
         if !path.is_empty() {
             split(path)?;
         }
@@ -145,9 +155,13 @@ impl Below {
         for entry in Dir::read_from(&folder)? {
             let entry = entry?;
             let name = entry.file_name().to_bytes();
-            if !matches!(name, b"." | b"..") {
-                names.push((name.to_vec(), entry.ino()));
+            if matches!(name, b"." | b"..") {
+                continue;
             }
+            if names.len() == most {
+                break;
+            }
+            names.push((name.to_vec(), entry.ino()));
         }
         Ok(names)
     }
@@ -282,26 +296,6 @@ impl Below {
             mode,
             AtFlags::SYMLINK_NOFOLLOW,
         )?)
-    }
-
-    /// Gives the owner every right to the folder at a path and to those in it, as far as the
-    /// disk lets it.
-    pub fn open_up(&self, path: &[u8]) {
-        let mut folders = vec![path.to_vec()];
-        while let Some(folder) = folders.pop() {
-            let Ok(Stood::Folder(mode)) = self.stood(&folder) else {
-                continue;
-            };
-            if mode & 0o700 != 0o700 {
-                let _ = self.set_mode(&folder, mode | 0o700);
-            }
-            let names = self.names(&folder).unwrap_or_default();
-            folders.extend(
-                names
-                    .iter()
-                    .map(|(name, _)| [&folder[..], b"/", name].concat()),
-            );
-        }
     }
 
     /// Renames what stands at a path to a path below another folder, whose folders are

@@ -1,7 +1,7 @@
 //! The code graph of a project: built by the app's own graphify from the committed files of
 //! the branch agents start from, kept in the host's folder and copied into new worktrees.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt as _;
@@ -20,6 +20,7 @@ use sdk::generated::agents::{Graph, GraphState};
 use super::land::steps::at;
 use super::records::{Record, Records};
 use super::{AgentCaps, failed, now_ms, rejected};
+use crate::layout::remove_folder;
 use crate::sdk_install::uv_tool;
 use crate::serving::Serving;
 use build::{Build, Limits};
@@ -386,7 +387,8 @@ impl AgentCaps {
         Ok(())
     }
 
-    /// Removes the kept graph of every project the host no longer has. Input: those it has.
+    /// Removes the kept graph of every project the host no longer has. A folder with none of the
+    /// files of a graph stays. Input: the projects it has.
     fn forget_graphs(&self, projects: &[String]) {
         let gone = |project: &String| !projects.contains(project);
         let mut known = self.graphs.known();
@@ -397,6 +399,10 @@ impl AgentCaps {
         let folder = self.layout.state_root().join(store::GRAPHS);
         for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
             let project = entry.file_name().to_string_lossy().into_owned();
+            let store = Store::of(self.layout.state_root(), &project);
+            if !store.is_some_and(|store| store.is_made()) {
+                continue;
+            }
             let still_gone = || {
                 self.projects
                     .all()
@@ -511,13 +517,16 @@ impl AgentCaps {
                 any_case,
             })
             .map_err(std::io::Error::other)?;
-        let tracked = |name: &[u8]| {
-            let path = [FOLDER.as_bytes(), b"/", name].concat();
-            listed.split(|byte| *byte == 0).any(|entry| match any_case {
-                true => entry.eq_ignore_ascii_case(&path),
-                false => entry == path,
-            })
+        let folded = |mut path: Vec<u8>| {
+            if any_case {
+                path.make_ascii_lowercase();
+            }
+            path
         };
+        let listed = listed.split(|byte| *byte == 0);
+        let listed: HashSet<Vec<u8>> = listed.map(|path| folded(path.to_vec())).collect();
+        let tracked =
+            |name: &[u8]| listed.contains(&folded([FOLDER.as_bytes(), b"/", name].concat()));
         at(LOOKED);
         store::emptied(&worktree, &copy, &tracked)
     }
@@ -539,7 +548,7 @@ pub(crate) fn spawn(agents: Arc<AgentCaps>, serving: &Arc<Serving>) -> Option<Jo
     std::thread::Builder::new()
         .name("project-graphs".to_owned())
         .spawn(move || {
-            let _ = fs::remove_dir_all(left);
+            let _ = remove_folder(&left);
             while serving.wait(EVERY) {
                 agents.refresh_graphs(&|| !serving.is_on());
             }

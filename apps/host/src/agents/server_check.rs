@@ -15,7 +15,7 @@ use kernel_security::secret::SecretString;
 use serde_json::{Value, json};
 
 use super::{SEQ, bundle, reach};
-use crate::layout::{Checkout, HostLayout, agent_sandbox_running};
+use crate::layout::{Checkout, HostLayout, agent_sandbox_running, remove_folder};
 use crate::project_policy::LaunchPaths;
 use crate::sdk_exec::{run_key, torn_down};
 use crate::sdk_folders::make_folder;
@@ -65,9 +65,7 @@ struct Folder {
 impl Drop for Folder {
     fn drop(&mut self) {
         torn_down(&self.folder, &self.profile);
-        if let Err(error) = fs::remove_dir_all(&self.project)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
+        if let Err(error) = remove_folder(&self.project) {
             eprintln!("server_check_folder_left kind={:?}", error.kind());
         }
     }
