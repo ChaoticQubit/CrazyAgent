@@ -13,7 +13,7 @@ use super::usage::{account, counted, counts};
 use super::{Case, KEEPS_IN_BOX, PLUGIN, git, signed_in_as};
 #[cfg(target_os = "macos")]
 use crate::agents::Projects;
-use crate::agents::terminal::{Action, Answer, interactive, only_wheel, serve};
+use crate::agents::terminal::{Action, Answer, interactive, only_wheel, replied, serve};
 use crate::agents::{Accounts, Picked};
 use crate::poll_support::poll_until;
 #[cfg(target_os = "macos")]
@@ -422,9 +422,8 @@ fn the_open_shells_are_listed_with_their_project_until_they_end() {
         listed() == Answer::Shells(vec![(kept.clone(), "p1".to_owned())])
     }));
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&serve(
-            Some(&case.caps),
-            serde_json::json!({ "do": "shells" })
+        serde_json::from_slice::<serde_json::Value>(&replied(
+            case.caps.terminal(Action::Shells {})
         ))
         .expect("a reply"),
         serde_json::json!({ "shells": [{ "terminal": kept, "project": "p1" }] })
@@ -520,7 +519,8 @@ impl Projects for Hiding {
 #[test]
 fn a_terminal_request_that_is_not_one_is_refused_with_a_code() {
     let case = Case::new();
-    let answer = |json: serde_json::Value| String::from_utf8(serve(Some(&case.caps), json));
+    let caps = Arc::new(case.restarted());
+    let answer = |json: serde_json::Value| String::from_utf8(serve(Some(&caps), json));
     let cases = [
         (serde_json::json!({}), "terminal_action_invalid"),
         (
@@ -542,6 +542,10 @@ fn a_terminal_request_that_is_not_one_is_refused_with_a_code() {
         (
             serde_json::json!({"do": "close", "id": "x"}),
             "terminal_unknown",
+        ),
+        (
+            serde_json::json!({"do": "opening", "id": "1"}),
+            "terminal_opening_unknown",
         ),
     ];
     for (request, code) in cases {

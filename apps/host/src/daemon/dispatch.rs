@@ -392,7 +392,7 @@ impl Dispatch {
         #[cfg(unix)]
         return self
             .command(&action)
-            .unwrap_or_else(|| crate::agents::terminal::serve(self.agents.as_deref(), action));
+            .unwrap_or_else(|| crate::agents::terminal::serve(self.agents.as_ref(), action));
         #[cfg(not(unix))]
         {
             let _ = action;

@@ -2,6 +2,7 @@
 //! the owner confirmed. The host reads the line itself; no client sends a command's text.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crazyagent_plugin_projects as plugin;
 use kernel_processes::exec::Size;
@@ -13,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 use super::Dispatch;
 use crate::agents::AgentCaps;
-use crate::agents::terminal::command_keys;
+use crate::agents::terminal::{self, Answer, command_keys};
 use crate::project_policy::LaunchPaths;
 use crate::workflow_host;
 
@@ -152,9 +153,9 @@ impl Dispatch {
         }
     }
 
-    fn running_agents(&self) -> Result<&AgentCaps, Refusal> {
+    fn running_agents(&self) -> Result<&Arc<AgentCaps>, Refusal> {
         self.agents
-            .as_deref()
+            .as_ref()
             .ok_or_else(|| rejected("terminal_unserved"))
     }
 
@@ -182,14 +183,11 @@ impl Dispatch {
                     return Err(changed());
                 }
                 let size = Size { rows, cols };
-                let id = agents.typed_shell(
-                    &project,
-                    &planned.root,
-                    &planned.paths,
-                    size,
-                    &planned.keys,
-                )?;
-                Ok(json!({ "terminal": id }))
+                let answer = agents.in_an_opening(None, None, move |caps| {
+                    caps.typed_shell(&project, &planned.root, &planned.paths, size, &planned.keys)
+                        .map(Answer::Opened)
+                })?;
+                Ok(terminal::told(Ok(answer)))
             }
         }
     }

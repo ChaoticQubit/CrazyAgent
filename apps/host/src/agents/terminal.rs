@@ -1,6 +1,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -124,14 +125,31 @@ pub(crate) enum Action {
     Resize { id: String, rows: u16, cols: u16 },
     /// Ends what runs in the terminal.
     Close { id: String },
+    /// Asks again for an opening that goes on.
+    Opening { id: String },
+}
+
+impl Action {
+    /// The size an opening names.
+    pub(super) fn size(&self) -> Option<(u16, u16)> {
+        match self {
+            Self::Agent { rows, cols, .. }
+            | Self::Project { rows, cols, .. }
+            | Self::Session { rows, cols, .. }
+            | Self::Shell { rows, cols, .. } => Some((*rows, *cols)),
+            _ => None,
+        }
+    }
 }
 
 /// What an action answers.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Answer {
     Opened(String),
     /// A terminal that already ran.
     Running(String),
+    /// An opening that goes on, by the number to ask for it again with.
+    Opening(String),
     Output {
         data: Vec<u8>,
         next: u64,
@@ -314,16 +332,34 @@ pub(crate) fn remove_shell_startup(home: &Path, state_root: &Path) -> Result<(),
 }
 
 /// The reply to one terminal request: `{"terminal":..}` for an opening, `{"output":..}` with
-/// the bytes in hex for a read, `{"done":true}`, or `{"refused":..}` with a fixed code.
+/// the bytes in hex for a read, `{"done":true}`, or `{"refused":..}` with a fixed code. An
+/// opening that takes long answers `{"opening":..}`, the id to ask for it again with.
 /// Inputs: the agents provider, when the host has one, and the request's action.
-pub(crate) fn serve(agents: Option<&AgentCaps>, action: serde_json::Value) -> Vec<u8> {
+pub(crate) fn serve(agents: Option<&Arc<AgentCaps>>, action: serde_json::Value) -> Vec<u8> {
     let Some(agents) = agents else {
         return reply(&serde_json::json!({ "refused": "terminal_unserved" }));
     };
     let Ok(action) = serde_json::from_value::<Action>(action) else {
         return reply(&serde_json::json!({ "refused": "terminal_action_invalid" }));
     };
-    reply(&match agents.terminal(action) {
+    replied(match action {
+        Action::Agent { .. }
+        | Action::Project { .. }
+        | Action::Session { .. }
+        | Action::Shell { .. } => agents.opening(action),
+        action => agents.terminal(action),
+    })
+}
+
+/// The reply that carries an action's answer. Input: the answer or the refusal.
+pub(super) fn replied(answer: Result<Answer, Refusal>) -> Vec<u8> {
+    reply(&told(answer))
+}
+
+/// What a reply says of an answer. Input: the answer or the refusal.
+pub(crate) fn told(answer: Result<Answer, Refusal>) -> serde_json::Value {
+    match answer {
+        Ok(Answer::Opening(id)) => serde_json::json!({ "opening": id }),
         Ok(Answer::Opened(id)) => serde_json::json!({ "terminal": id }),
         Ok(Answer::Running(id)) => serde_json::json!({ "terminal": id, "running": true }),
         Ok(Answer::Output {
@@ -348,7 +384,7 @@ pub(crate) fn serve(agents: Option<&AgentCaps>, action: serde_json::Value) -> Ve
             serde_json::json!({ "refused": code })
         }
         Err(_) => serde_json::json!({ "refused": "terminal_refused" }),
-    })
+    }
 }
 
 fn reply(value: &serde_json::Value) -> Vec<u8> {
@@ -458,6 +494,7 @@ impl AgentCaps {
                 self.runs.resize(owner, run, rows, cols).map_err(rejected)?;
                 Ok(Answer::Done)
             }
+            Action::Opening { id } => self.openings.answer(&id, self.answer_within),
             Action::Close { id } => {
                 let mut held = self.held();
                 if held.shells.contains_key(&id) {
@@ -663,7 +700,9 @@ impl AgentCaps {
             confirmed: Some(confirmed),
             editor: None,
         };
-        let id = self.shell_at(project, root, wanted, size)?;
+        let id = self
+            .shell_at(project, root, wanted, size)
+            .inspect_err(|refusal| start_refused("command", refusal))?;
         self.type_first(&id, keys)?;
         Ok(id)
     }
