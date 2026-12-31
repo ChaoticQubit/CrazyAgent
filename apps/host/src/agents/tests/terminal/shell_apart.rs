@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,10 +19,32 @@ use crate::agents::AgentCaps;
 use crate::agents::Projects;
 use crate::agents::terminal::{Action, Answer};
 use crate::layout::LayoutScope;
+use crate::plain_file::unfollowed;
 use crate::project_policy::LaunchPaths;
 
 /// The longest a row waits before it counts an event as never coming.
 const NEVER: Duration = Duration::from_secs(120);
+
+/// Ends the thread that waits to open a pipe for writing, however the row is left. A reader
+/// lets an open that waits through, and a plain file in the pipe's place lets a later one.
+struct Released {
+    door: PathBuf,
+    writer: mpsc::Receiver<io::Result<fs::File>>,
+}
+
+impl Drop for Released {
+    fn drop(&mut self) {
+        let mut options = fs::File::options();
+        let reader = options
+            .read(true)
+            .custom_flags(unfollowed())
+            .open(&self.door);
+        let plain = self.door.with_extension("released");
+        let _ = fs::write(&plain, "").and_then(|()| fs::rename(plain, &self.door));
+        let _ = self.writer.recv_timeout(NEVER);
+        drop(reader);
+    }
+}
 
 #[test]
 fn a_call_is_answered_while_a_project_shells_profile_installs() {
@@ -48,7 +71,12 @@ fn a_call_is_answered_while_a_project_shells_profile_installs() {
         let (reached, waits) = mpsc::channel();
         let shut = door.clone();
         scope.spawn(move || reached.send(fs::File::options().write(true).open(shut)));
-        let writer = waits
+        let released = Released {
+            door: door.clone(),
+            writer: waits,
+        };
+        let writer = released
+            .writer
             .recv_timeout(NEVER)
             .expect("the install reads the door");
         let mut writer = writer.expect("the door opens for writing");
