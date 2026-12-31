@@ -806,6 +806,7 @@ impl AgentCaps {
                 .begun(&id, project)
                 .map_err(|_| failed("agents_record_write_failed"))?;
         }
+        super::openings::hold_a_start();
         let run = self
             .runs
             .start_terminal(owner, &mut command, &launcher, true, size)
