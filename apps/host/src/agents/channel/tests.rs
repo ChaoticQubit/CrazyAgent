@@ -779,6 +779,18 @@ fn one_run_suggests_only_so_many_notes() {
     assert_eq!(budget.take(&search, minutes(41)), Ok(()));
 }
 
+/// Waits a while on `far`, which hears nothing and no close: the other end is by then inside
+/// its own wait. Input: a socket nothing is due on.
+#[cfg(target_os = "macos")]
+fn quiet(mut far: &UnixStream) {
+    use std::io::Read;
+    far.set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let heard = far.read(&mut [0_u8; 1]).map_err(|error| error.kind());
+    assert_eq!(heard, Err(std::io::ErrorKind::WouldBlock));
+    far.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+}
+
 /// A program that reads the record of a connection while a process closes its copy makes every
 /// waiting read of it fail. The connection is still served.
 #[cfg(target_os = "macos")]
@@ -795,9 +807,9 @@ fn a_connection_another_program_looked_at_is_still_served() {
     far.set_read_timeout(Some(WAIT)).expect("a timeout");
     let lines = BufReader::new(far.try_clone().expect("a clone"));
     let mut peer = Peer { stream: far, lines };
-    std::thread::sleep(Duration::from_millis(100));
+    quiet(&peer.stream);
     peer.write(channel.token());
-    std::thread::sleep(Duration::from_millis(100));
+    quiet(&peer.stream);
     peer.send(1, "tools/list", json!({}));
     let reply = peer.read().expect("a reply");
     assert_eq!(reply["id"], 1);
@@ -828,11 +840,11 @@ fn a_server_whose_input_another_program_looked_at_still_carries_it() {
     drop(command);
     let heard = kernel_processes::spawn_gate::accept_unix_std(&listener).expect("its line");
     heard.set_read_timeout(Some(WAIT)).expect("a timeout");
-    let mut lines = BufReader::new(heard);
+    let mut lines = BufReader::new(heard.try_clone().expect("a clone"));
     let mut line = String::new();
     lines.read_line(&mut line).expect("the key");
     assert_eq!(line, "key\n");
-    std::thread::sleep(Duration::from_millis(200));
+    quiet(&heard);
     let long = format!("{}\n", "x".repeat(200_000));
     harness.set_write_timeout(Some(WAIT)).expect("a timeout");
     let call = long.clone();
@@ -846,6 +858,6 @@ fn a_server_whose_input_another_program_looked_at_still_carries_it() {
     let (harness, written) = asking.join().expect("asked");
     written.expect("a call");
     drop(harness);
-    drop(lines);
+    drop((lines, heard));
     server.wait().expect("ended");
 }

@@ -257,7 +257,7 @@ impl<'r> Connection<'r> {
 
     /// Serves one connection until it closes, breaks a bound or the run ends. A call still
     /// held is then answered as closed when the run ends, and its question closed.
-    fn serve(mut self, mut stream: UnixStream) {
+    fn serve(mut self, stream: UnixStream) {
         if stream.set_read_timeout(Some(TICK)).is_err()
             || stream.set_write_timeout(Some(WRITE_TIME)).is_err()
         {

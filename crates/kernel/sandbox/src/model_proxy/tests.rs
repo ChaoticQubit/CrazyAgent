@@ -936,13 +936,25 @@ fn a_web_address_is_public_and_never_this_machine() {
     assert!(public_address("93.184.216.34".parse().unwrap()));
 }
 
+/// Waits a while on `far`, which hears nothing and no close: the other end is by then inside
+/// its own wait. Input: a socket nothing is due on.
+#[cfg(target_os = "macos")]
+fn quiet(mut far: &TcpStream) {
+    use std::io::Read;
+    far.set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let heard = far.read(&mut [0_u8; 1]).map_err(|error| error.kind());
+    assert_eq!(heard, Err(std::io::ErrorKind::WouldBlock));
+    far.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+}
+
 /// Two connected loopback sockets, the first as the proxy holds it. Output: both ends.
 #[cfg(target_os = "macos")]
 fn looked_at() -> (TcpStream, TcpStream) {
     let any = (std::net::Ipv4Addr::LOCALHOST, 0);
     let listener = spawn_gate::bind_tcp_std(any).unwrap();
-    let far = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    let (held, _) = listener.accept().unwrap();
+    let far = spawn_gate::connect_tcp_std(listener.local_addr().unwrap()).unwrap();
+    let (held, _) = spawn_gate::accept_tcp_std(&listener).unwrap();
     assert_eq!(
         crate::marked::mark_closing(&held),
         Some(rustix::io::Errno::BADF.raw_os_error())
@@ -957,15 +969,14 @@ fn looked_at() -> (TcpStream, TcpStream) {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_tunnel_another_program_looked_at_is_still_read_and_carried() {
-    let pause = || std::thread::sleep(Duration::from_millis(100));
     let deadline = || Instant::now() + Duration::from_secs(10);
 
     let (held, mut far) = looked_at();
     let harness = std::thread::spawn(move || {
-        pause();
+        quiet(&far);
         far.write_all(b"CONNECT a:443 HTTP/1.1\r\n\r\n\x16\x03\x01\x00\x01")
             .unwrap();
-        pause();
+        quiet(&far);
         far.write_all(b"x").unwrap();
         far
     });
@@ -980,18 +991,19 @@ fn a_tunnel_another_program_looked_at_is_still_read_and_carried() {
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = Arc::clone(&stop);
     let tunnel = std::thread::spawn(move || pump(client, upstream, &stopped));
-    pause();
+    quiet(&model);
     harness.write_all(b"ask").unwrap();
     let mut heard = [0_u8; 3];
     model.read_exact(&mut heard).unwrap();
     assert_eq!(&heard, b"ask");
+    let asked = model.try_clone().unwrap();
     let answer = vec![7_u8; 8 << 20];
     let said = answer.clone();
     let model = std::thread::spawn(move || {
         model.write_all(&said).unwrap();
         model
     });
-    pause();
+    quiet(&asked);
     let mut got = vec![0_u8; answer.len()];
     harness.read_exact(&mut got).unwrap();
     assert!(got == answer);

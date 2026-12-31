@@ -58,6 +58,18 @@ fn mark_closing(socket: &impl std::os::fd::AsFd) -> Option<i32> {
     None
 }
 
+/// Waits a while on `far`, which hears nothing and no close: the other end is by then inside
+/// its own wait. Input: a socket nothing is due on.
+#[cfg(target_os = "macos")]
+fn quiet(mut far: &std::os::unix::net::UnixStream) {
+    use std::io::Read;
+    far.set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let heard = far.read(&mut [0_u8; 1]).map_err(|error| error.kind());
+    assert_eq!(heard, Err(std::io::ErrorKind::WouldBlock));
+    far.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+}
+
 /// On a socket macOS marked as closing, a read that waits and a write larger than the buffer
 /// still go through.
 #[cfg(target_os = "macos")]
@@ -70,7 +82,7 @@ fn a_marked_socket_is_still_read_and_written_past_every_wait() {
     let mut unwaited = Unwaited::new(&held, Duration::from_secs(10)).unwrap();
     let large = vec![7_u8; 1 << 20];
     let other = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(100));
+        quiet(&peer);
         peer.write_all(b"g").unwrap();
         let mut heard = vec![0_u8; 1 << 20];
         peer.read_exact(&mut heard).unwrap();
