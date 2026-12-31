@@ -137,3 +137,41 @@ fn a_harness_tool_cache_variable_in_another_case_does_not_reach_the_agent() {
         assert_eq!(held, [&(name.into(), value.to_owned())]);
     }
 }
+
+/// A fixed agent home variable is the only one of its name in any letter case, since npm reads
+/// its user config name so; the owner's terminal keeps what the owner's variables spell.
+#[test]
+fn a_harness_agent_home_variable_in_another_case_does_not_reach_the_agent() {
+    use crate::profile::consts::AGENT_HOME_ENV;
+    use std::ffi::OsStr;
+    let harness = [
+        ("npm_config_userconfig", "/elsewhere/npmrc"),
+        ("pythonnousersite", "0"),
+        ("Npm_Config_Registry", "https://registry.example"),
+    ];
+    let given = || harness.map(|(name, value)| (OsStr::new(name), Some(OsStr::new(value))));
+    let agent = agent_process_env(&[], given()).unwrap();
+    let held = |env: &[(std::ffi::OsString, std::ffi::OsString)], name: &str| {
+        env.iter()
+            .filter(|(known, _)| known.eq_ignore_ascii_case(name))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    for (name, value) in AGENT_HOME_ENV {
+        assert_eq!(held(&agent, name), [(name.into(), value.into())]);
+    }
+    let git = [(
+        OsStr::new("Git_Config_Global"),
+        Some(OsStr::new("/elsewhere")),
+    )];
+    assert!(agent_process_env(&[], git).is_err());
+    let owner = owner_terminal_env(&[], given()).unwrap();
+    for (name, value) in harness {
+        assert_eq!(held(&owner, name), [(name.into(), value.into())]);
+    }
+    let control = harness[2];
+    assert_eq!(
+        held(&agent, control.0),
+        [(control.0.into(), control.1.into())]
+    );
+}

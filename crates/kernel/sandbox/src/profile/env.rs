@@ -139,7 +139,8 @@ pub fn shell_tmp_prefix(tmp: &Path) -> PathBuf {
 /// Builds the environment of every agent process in launch order: `base`, then the
 /// harness's variables (a later value replaces an earlier one and None removes it, but
 /// `HOME`, `TMPDIR` and `TMPPREFIX`, and the tool cache's [`TOOL_CACHE_ENV`] when `base`
-/// sets them, always stay as `base` set them, a tool cache name in any letter case), then `TMPPREFIX` from
+/// sets them, always stay as `base` set them, a tool cache name in any letter case, and a
+/// harness variable never adds an [`AGENT_HOME_ENV`] name in any letter case), then `TMPPREFIX` from
 /// [`shell_tmp_prefix`] when `TMPDIR` is set, then [`AGENT_GIT_ENV`], [`AGENT_TLS_ENV`] and
 /// [`AGENT_HOME_ENV`].
 /// Inputs: the base and harness variables. Output: the variables, or `Invalid` when any
@@ -289,7 +290,10 @@ fn built_env<'a>(
         let pinned = ["HOME", "TMPDIR", "TMPPREFIX"]
             .iter()
             .any(|fixed| same_name(name, OsStr::new(fixed)));
-        if pinned || pinned_cache {
+        let pinned_home = home
+            .iter()
+            .any(|(fixed, _)| name.eq_ignore_ascii_case(fixed));
+        if pinned || pinned_cache || pinned_home {
             continue;
         }
         set(&mut env, name, value);
