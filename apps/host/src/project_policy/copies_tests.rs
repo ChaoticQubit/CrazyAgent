@@ -286,7 +286,12 @@ fn a_nested_copy_that_holds_a_hidden_folder_is_not_moved_and_an_empty_one_is_rem
 
 #[test]
 fn copies_the_launch_cannot_name_one_by_one_are_all_held_where_they_are() {
-    for case in ["a control character", "past the depth", "past the count"] {
+    for case in [
+        "a control character",
+        "past the depth",
+        "past the count",
+        "past the held",
+    ] {
         let folders = folders();
         let project = folders.project.clone();
         let own = project.join(OWN);
@@ -295,10 +300,22 @@ fn copies_the_launch_cannot_name_one_by_one_are_all_held_where_they_are() {
             "past the depth" => own.join(".claude/worktrees/d/".repeat(8)),
             _ => own.join(".claude/worktrees/zz"),
         };
-        if case == "past the count" {
-            for at in 0..600 {
-                std::fs::create_dir_all(own.join(format!(".claude/worktrees/e{at}"))).unwrap();
+        let empty = own.join(".claude/worktrees/empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        for at in 0..4200 {
+            if case != "past the count" {
+                break;
             }
+            std::fs::create_dir_all(own.join(format!(".claude/worktrees/e{at}"))).unwrap();
+        }
+        for at in 0..300 {
+            if case != "past the held" {
+                break;
+            }
+            put(
+                &own.join(format!(".claude/worktrees/h{at}")),
+                "a/b/private/key",
+            );
         }
         put(&project, "a/b/private/key");
         put(&copy, "a/b/private/key");
@@ -316,6 +333,7 @@ fn copies_the_launch_cannot_name_one_by_one_are_all_held_where_they_are() {
         passed.extend(gone(&shell, &above, &project));
         assert!(passed.is_empty(), "{case}: {passed:#?}");
         for profile in [installed.profile(), &shell] {
+            assert!(!runs(profile, &line_of("rmdir", &[&empty])), "{case}");
             let (from, to) = (copy.join("a/plain"), copy.join("a/moved"));
             assert!(runs(profile, &line_of("mv", &[&from, &to])), "{case}");
             std::fs::rename(&to, &from).unwrap();

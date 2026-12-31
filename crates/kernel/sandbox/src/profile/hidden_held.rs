@@ -7,10 +7,12 @@ use std::fs::{self, FileType};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-/// The most folders one look reads or lists, the most copies it names a path in, and how deep
-/// one copy lies in another before the look gives up.
+/// The most folders one look reads or lists, the most hidden paths it finds in copies, the most
+/// bytes of the folders' names it writes, and how deep one copy lies in another before the look
+/// gives up.
 const SEEN_MAX: usize = 4096;
 const HOLDING_MAX: usize = 256;
+const NAMED_BYTES_MAX: usize = 128 * 1024;
 const DEPTH_MAX: usize = 6;
 
 /// The folders of copies to deny the move of, by name, or that the look could not name them all.
@@ -26,6 +28,8 @@ struct Look<'a> {
     state: &'a str,
     seen: usize,
     holding: usize,
+    bytes: usize,
+    walked: BTreeSet<PathBuf>,
     named: BTreeSet<String>,
 }
 
@@ -50,6 +54,8 @@ impl ProjectSandbox {
             state,
             seen: 0,
             holding: 0,
+            bytes: 0,
+            walked: BTreeSet::new(),
             named: BTreeSet::new(),
         };
         let roots = self
@@ -68,6 +74,9 @@ impl ProjectSandbox {
 
 impl Look<'_> {
     fn copies_in(&mut self, folder: &Path, depth: usize) -> Option<()> {
+        if !self.walked.insert(folder.to_owned()) {
+            return Some(());
+        }
         for container in self.containers.clone() {
             let Some(container) = folder_at(folder, &container)? else {
                 continue;
@@ -127,14 +136,20 @@ impl Look<'_> {
             return None;
         }
         let parent = canonical(hidden.parent()?).ok()?;
+        if !parent.starts_with(self.project) {
+            return None;
+        }
         for folder in parent
             .ancestors()
             .take_while(|folder| *folder != self.project)
         {
-            assert!(folder.starts_with(self.project));
-            self.named.insert(written(folder)?);
+            let name = written(folder)?;
+            let length = name.len();
+            if self.named.insert(name) {
+                self.bytes += length;
+            }
         }
-        Some(())
+        (self.bytes <= NAMED_BYTES_MAX).then_some(())
     }
 }
 

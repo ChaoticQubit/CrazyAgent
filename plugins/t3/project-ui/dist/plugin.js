@@ -3945,6 +3945,7 @@ const FAILURES                                      = {
   hidden_path_name_unchecked: "A folder path with non-English letters or symbols can't be checked against Git on this system yet. Pick another.",
   hidden_paths_need_macos: "Hidden folders work only on macOS for now. Remove them all and save.",
   hidden_path_profile_refused: "The sandbox couldn't load the rules for these hidden folders, so nothing was saved. Hide fewer folders, or ones with shorter paths.",
+  hidden_path_profile_unchecked: "CrazyAgent couldn't try these hidden folders in the sandbox, so nothing was saved. Try again.",
   hidden_paths_too_many: "A project can hide at most 8 folders. Remove one and save again.",
 };
 
@@ -3965,7 +3966,7 @@ function inHistory(path        )                {
   const known = tracked.get(path);
   if (known === undefined) return null;
   if (known === false) {
-    return `CrazyAgent found no commit that holds files from ${clean(path)}. Files once staged or stashed may still be readable in the project's Git data.`;
+    return `CrazyAgent found no commit that holds files from ${clean(path)}. Files that Git has staged or stashed from it may still be readable.`;
   }
   return known
     ? `Git tracked files in ${clean(path)} before. Agents can still read those files in the project's Git history. Replace any key that was in them.`

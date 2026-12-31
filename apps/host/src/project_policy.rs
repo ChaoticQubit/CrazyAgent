@@ -729,7 +729,9 @@ impl PolicyCaps<'_> {
                     &hidden.iter().map(Path::new).collect::<Vec<_>>(),
                     self.state_root,
                 )
-                .map_err(|error| rejected(refusal(&error).unwrap_or("hidden_path_unchecked")))?;
+                .map_err(|error| {
+                    rejected(refusal(&error).unwrap_or("hidden_path_profile_unchecked"))
+                })?;
                 hidden
             }
         };
