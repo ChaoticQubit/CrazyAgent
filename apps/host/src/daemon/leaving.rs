@@ -40,7 +40,7 @@ pub(super) fn bound(cut: i32) -> std::io::Result<()> {
 /// them, and the count that refuses new work first.
 #[cfg(unix)]
 pub(super) fn end_agents(agents: Option<&AgentCaps>, installs: &Installs) {
-    let ended = installs.close(|_| agents.map_or(Ok(()), |agents| agents.close(true)));
+    let ended = installs.close(|_| agents.map_or(Ok(()), AgentCaps::leave));
     if let Err(refusal) = ended {
         eprintln!("host_agents_not_ended {refusal:?}");
     }
