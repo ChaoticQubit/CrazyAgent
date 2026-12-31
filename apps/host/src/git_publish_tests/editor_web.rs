@@ -132,6 +132,20 @@ fn a_helper_for_another_server_does_not_stop_this_one() {
     assert!(left.said.contains("not found"), "{}", left.said);
 }
 
+#[test]
+fn a_helper_named_by_a_bare_word_is_none_in_the_folder_of_the_git_that_signs_in() {
+    let case = Case::following();
+    let asks = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let (_server, port) = answers(&case.home(), asks);
+    let remote = format!("https://127.0.0.1:{port}/repo.git");
+    case.settings("[http]\n\tsslVerify = false\n[credential]\n\thelper = !sh h\n");
+    case.git(&["config", "remote.origin.url", &remote]);
+    case.allows(&remote);
+    let ((left, _), ran) = case.fetches_among_planted();
+    assert_ne!(left.unwrap().code, 0);
+    assert!(!ran);
+}
+
 /// Whether git asks a helper that is set for one address when it signs in to another.
 fn git_asks(case: &Case, setting: &str, to: &str) -> bool {
     let helper = "!f() { echo username=u; echo password=p; }; f";
