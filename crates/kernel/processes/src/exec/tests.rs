@@ -1300,6 +1300,57 @@ fn a_run_with_a_process_whose_memory_cannot_be_read_holds_too_much() {
     assert!(over, "a run that cannot be measured went on");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn only_a_process_that_is_not_there_holds_nothing_and_not_for_long() {
+    use rustix::io::Errno;
+    let now = Instant::now();
+    let mut unfound = None;
+    assert!(!memory::over(Ok(Some(7)), 7, &mut unfound, now));
+    assert!(memory::over(Ok(Some(8)), 7, &mut unfound, now));
+    for error in [Errno::PERM, Errno::INVAL, Errno::NOMEM] {
+        assert!(
+            memory::over(Err(error.into()), 7, &mut unfound, now),
+            "{error}"
+        );
+    }
+    let before = memory::UNFOUND_MAX - Duration::from_millis(1);
+    assert!(!memory::over(Ok(None), 7, &mut unfound, now));
+    assert!(!memory::over(Ok(None), 7, &mut unfound, now + before));
+    assert!(memory::over(
+        Ok(None),
+        7,
+        &mut unfound,
+        now + memory::UNFOUND_MAX
+    ));
+    assert!(!memory::over(
+        Ok(Some(1)),
+        7,
+        &mut unfound,
+        now + memory::UNFOUND_MAX
+    ));
+    assert_eq!(unfound, None);
+}
+
+/// A run whose leader exits before the wait for its exit begins is no run that holds too much.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_run_that_ends_as_it_starts_does_not_hold_too_much() {
+    use crate::exit_wait::tests::hooks;
+    let runs = Runs::default();
+    let owner = Owner(9);
+    hooks::exits_first(true);
+    for _ in 0..200 {
+        let id = scripted(&runs, owner, "exit 0");
+        for _ in 0..20 {
+            assert_eq!(runs.holds_over(owner, id, 1 << 30), Ok(false));
+        }
+        let (_, last) = drained(&runs, owner, id);
+        assert_eq!(last.ending, Some(Ending::Code(0)));
+    }
+    hooks::exits_first(false);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_run_whose_memory_limit_is_refused_says_so() {

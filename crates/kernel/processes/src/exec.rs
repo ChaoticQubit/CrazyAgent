@@ -389,7 +389,8 @@ struct Queue {
 /// What ends a run's processes: the group its leader leads on Unix, the kill-on-close job
 /// on Windows, whether the leader was reaped, after which nothing is signalled, whether its
 /// table ended the run before its leader was seen to exit, and on macOS the leader's unique
-/// id, which its descendants name as their forking parent; and what is known of them.
+/// id, which its descendants name as their forking parent, and since when none of its processes
+/// was found when their memory was read; and what is known of them.
 struct Life {
     reaped: bool,
     ended_here: bool,
@@ -397,6 +398,8 @@ struct Life {
     group: u32,
     #[cfg(target_os = "macos")]
     leader: Option<u64>,
+    #[cfg(target_os = "macos")]
+    unfound: Option<Instant>,
     #[cfg(windows)]
     tree: Option<crazyagent_win_sandbox::ProcessTree>,
     containment: Option<Box<dyn Containment>>,
@@ -926,6 +929,8 @@ fn launch(
             .ok()
             .and_then(crazyagent_macos_fs::process_ids)
             .map(|ids| ids.unique),
+        #[cfg(target_os = "macos")]
+        unfound: None,
         #[cfg(windows)]
         tree: match crazyagent_win_sandbox::ProcessTree::hold(&child) {
             Ok(tree) => Some(tree),
@@ -981,7 +986,7 @@ fn launch(
         end_group(&mut life);
         life.reaped = true;
     }
-    let watch = match exit_wait::watch(&mut child) {
+    let watch = match exit_wait::watch_new(&mut child) {
         Ok(watch) => watch,
         Err(_) => return Err(abandoned(&run, child, None)),
     };

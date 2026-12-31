@@ -25,6 +25,8 @@ pub(crate) mod hooks {
         #[cfg(unix)]
         static HOLD: Cell<bool> = const { Cell::new(false) };
         #[cfg(unix)]
+        static EXITS_FIRST: Cell<bool> = const { Cell::new(false) };
+        #[cfg(unix)]
         static ALIVE: RefCell<Option<Arc<()>>> = const { RefCell::new(None) };
         #[cfg(unix)]
         static POLL_ERROR: Cell<Option<rustix::io::Errno>> = const { Cell::new(None) };
@@ -41,6 +43,21 @@ pub(crate) mod hooks {
         ARMS.with(|arms| arms.set(arms.get() + 1));
         if let Some(release) = RELEASE.with(|kept| kept.borrow_mut().take()) {
             std::fs::write(&release, b"").expect("the release file is written");
+        }
+    }
+
+    /// Has each child this thread starts exit before its watch arms. Input: whether to. Output: none.
+    #[cfg(unix)]
+    pub(crate) fn exits_first(on: bool) {
+        EXITS_FIRST.with(|first| first.set(on));
+    }
+
+    /// Waits for the exit of a child when this thread asked for it. Input: the child, which is not
+    /// reaped. Output: none.
+    #[cfg(unix)]
+    pub(crate) fn exited_first(child: &std::process::Child) {
+        while EXITS_FIRST.with(Cell::get) && super::super::has_exited(child) == Ok(false) {
+            std::thread::yield_now();
         }
     }
 
@@ -601,4 +618,18 @@ fn a_watch_that_fails_still_waits_for_the_exit() {
     hooks::answer(None);
     #[cfg(target_os = "linux")]
     hooks::refuse_pidfd(None);
+}
+
+/// A new child that exited before its watch armed keeps its number until it is reaped.
+#[cfg(unix)]
+#[test]
+fn a_new_child_that_exited_before_its_watch_is_not_reaped_by_it() {
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", "exit 3"]);
+    let mut child = crate::spawn_gate::spawn(&mut command).expect("started");
+    hooks::exits_first(true);
+    let watch = watch_new(&mut child).expect("armed");
+    hooks::exits_first(false);
+    assert_eq!(has_exited(&child), Ok(true));
+    assert_eq!(watch.reap(&mut child).expect("its status").code(), Some(3));
 }
