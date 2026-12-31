@@ -1,5 +1,7 @@
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { waitUntil } from "./wait.mjs";
 
 const LAUNCHER = `#!/bin/sh
 here="$(dirname "$0")/.."
@@ -13,7 +15,8 @@ exec /usr/bin/perl "$here/stand-in.pl" "$@"
 /** The extension's side of the bridge: it trades the one-time key for a session, takes what the
  * host asks, shows a terminal by reading it once before saying so, and keeps what was asked in
  * \`asked\` and what the terminals printed in \`ran\`. A call left in \`call\` is made for the run,
- * its answer kept in \`told\`. */
+ * its answer kept in \`told\`, an empty one when the host gave none. Its process id is in
+ * \`bridge\`. */
 const BRIDGE = `
 sub add { open(my $out, ">>", "$data/$_[0]") or die; print $out $_[1]; close $out }
 sub call {
@@ -40,6 +43,7 @@ if ($ENV{"CRAZYAGENT_IDE_SOCKET"} && fork() == 0) {
   my $traded = call(pack("H64", scalar <$key>), "ide.session", {});
   exit 0 unless $traded && $traded->{kind} eq "ok";
   my $session = pack("H64", $traded->{data}{token});
+  put("bridge", $$);
   while (getppid() == $server_pid) {
     if (unlink("$data/press-changes")) {
       my $opened = call($session, "ide.open_changes", {});
@@ -72,6 +76,7 @@ use JSON::PP ();
 my %arg;
 $arg{$ARGV[$_]} = $ARGV[$_ + 1] for 0 .. $#ARGV - 1;
 my $data = $arg{"--server-data-dir"};
+$SIG{PIPE} = "IGNORE";
 sub put { open(my $out, ">", "$data/$_[0]") or die; print $out $_[1]; close $out }
 BRIDGE_SIDE
 open(my $in, "<", $arg{"--connection-token-file"}) or die;
@@ -168,4 +173,48 @@ export function installStandIn(home, repository) {
   mode("fast");
   const probe = (on) => (on ? writeFileSync(join(build, "probe"), "") : rmSync(join(build, "probe")));
   return { ide, build, mode, probe };
+}
+
+/** Waits until a view has loaded the stand-in's page. Until then the app keeps no view of the
+ * editor, and the host ends an editor without one after a quarter of an hour. Inputs: the
+ * server's data folder and the limit in ms. */
+export const pageLoaded = (data, ms = 60_000) =>
+  waitUntil("the stand-in editor's page in a view", () => existsSync(join(data, "loads")), Boolean, ms);
+
+/** Whether a process of the stand-in, named by its file, has ended, and the words for it. */
+function side(data, what, file) {
+  const path = join(data, file);
+  if (!existsSync(path)) return { ended: false, words: `its ${what} has not begun` };
+  const pid = Number(readFileSync(path, "utf8"));
+  let ended = false;
+  try { process.kill(pid, 0); } catch (error) { ended = error.code === "ESRCH"; }
+  return { ended, words: `its ${what} ${pid} ${ended ? "ended" : "runs"}` };
+}
+
+/** What makes calls through the stand-in's bridge, one at a time. Inputs: the server's data
+ * folder and the limit of one call in ms. Output: a function of a call's name and arguments,
+ * which gives the host's answer. It fails at once when the stand-in has ended, and a failure
+ * says what of it still runs, whether the call was taken and what the server printed. */
+export function caller(data, ms = 30_000) {
+  const [asked, told, printed] = [join(data, "call"), join(data, "told"), join(data, "../server.log")];
+  return async (name, args) => {
+    writeFileSync(`${asked}.next`, JSON.stringify({ name, args }));
+    renameSync(`${asked}.next`, asked);
+    const seen = () => {
+      const sides = [side(data, "page server", "pid"), side(data, "bridge", "bridge")];
+      const taken = `the call was ${existsSync(asked) ? "not " : ""}taken`;
+      const log = existsSync(printed) ? `\n${readFileSync(printed, "utf8").slice(-2000)}` : "";
+      return { ended: sides.some((each) => each.ended), words: `${sides.map((each) => each.words).join(", ")}, ${taken}${log}` };
+    };
+    const answer = await waitUntil(`an answer to ${name}`, () => {
+      const { ended } = seen();
+      if (existsSync(told)) return readFileSync(told, "utf8");
+      assert.ok(!ended, `no answer to ${name} can come`);
+      return "";
+    }, Boolean, ms).catch((error) => { throw new Error(`${error.message}\n${seen().words}`); });
+    rmSync(told);
+    const reply = JSON.parse(answer);
+    assert.ok(reply.kind, `the host ended the connection with no answer to ${name}`);
+    return reply;
+  };
 }

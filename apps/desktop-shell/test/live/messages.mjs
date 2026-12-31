@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { settled, until } from "./harness.mjs";
-import { installStandIn } from "./editor-stand-in.mjs";
+import { caller, installStandIn, pageLoaded } from "./editor-stand-in.mjs";
 import { isWhole, said, timesTaken } from "./prompts.mjs";
 import { waitUntil } from "./wait.mjs";
 
@@ -40,7 +40,8 @@ export function plantFiles(folder) {
 }
 
 /** Turns typing into terminals on beside the message box, and opens the project's editor, a
- * stand-in whose calls go over the host's own bridge. Inputs: the app, `go` to a page, the
+ * stand-in whose calls go over the host's own bridge, and stays until its page is in a view,
+ * without which the app would not keep it. Inputs: the app, `go` to a page, the
  * home and the project's id. Output: `call`, which makes one call and returns its answer. */
 export async function openRoutes({ app, go }, home, project) {
   await go("#/settings/terminal");
@@ -49,15 +50,8 @@ export async function openRoutes({ app, go }, home, project) {
   const { ide } = installStandIn(home, ROOT);
   await go(`#/project/${project}/ide`);
   const data = join(ide, "project", project, "server-data");
-  await waitUntil("the stand-in editor", () => existsSync(join(data, "pid")), Boolean, 60_000);
-  return async (name, args) => {
-    writeFileSync(join(data, "call.next"), JSON.stringify({ name, args }));
-    renameSync(join(data, "call.next"), join(data, "call"));
-    const told = join(data, "told");
-    const said = await until(`an answer to ${name}`, () => existsSync(told) && readFileSync(told, "utf8"));
-    rmSync(told);
-    return JSON.parse(said);
-  };
+  await pageLoaded(data);
+  return caller(data);
 }
 
 /** Sends an agent in sight every kind of message, from the box and from the editor, and holds
