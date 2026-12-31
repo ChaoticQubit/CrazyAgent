@@ -861,3 +861,43 @@ fn a_server_whose_input_another_program_looked_at_still_carries_it() {
     drop((lines, heard));
     server.wait().expect("ended");
 }
+
+#[test]
+fn the_bridge_passes_bytes_whatever_the_launch_asks_of_perl() {
+    let folder = tempfile::Builder::new()
+        .prefix("crazyagent-bridge-")
+        .tempdir_in("/private/tmp")
+        .unwrap();
+    for (at, value) in ["S", "I", "SDA", ""].into_iter().enumerate() {
+        let path = folder.path().join(at.to_string());
+        let listener = kernel_processes::spawn_gate::bind_unix_std(&path).unwrap();
+        let mut command = std::process::Command::new("/bin/sh");
+        command
+            .args(["-c", BRIDGE, "sh"])
+            .arg(&path)
+            .env_clear()
+            .env("LC_ALL", "en_US.UTF-8")
+            .env("CRAZYAGENT_ASK_KEY", "key")
+            .env("PERL_UNICODE", value)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut bridge = kernel_processes::spawn_gate::spawn(&mut command).unwrap();
+        let mut input = bridge.stdin.take().unwrap();
+        input.write_all("line \u{e9}\n".as_bytes()).unwrap();
+        let stream = kernel_processes::spawn_gate::accept_unix_std(&listener).unwrap();
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        let mut heard = BufReader::new(stream);
+        let mut said = String::new();
+        let first = heard.read_line(&mut said);
+        let second = heard.read_line(&mut said);
+        drop((input, heard));
+        let _ = bridge.kill();
+        let _ = bridge.wait();
+        assert!(
+            first.is_ok() && second.is_ok(),
+            "[{value}] {first:?} {second:?}"
+        );
+        assert_eq!(said, "key\nline \u{e9}\n", "[{value}]");
+    }
+}

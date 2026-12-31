@@ -31,12 +31,12 @@ pub(super) use kernel_exec_cap::ASK_TOKEN_ENV as TOKEN_ENV;
 const SOCKET_PARENT: &str = "/private/tmp";
 const SOCKET_NAME: &str = "ask";
 
-/// The words the harness runs as the tool's server: the token from its environment as the
-/// first line, then its own input, all to the socket named by the first argument. The token
-/// is never an argument. Its input, which may be a socket, is read only once select(2) finds it
-/// ready, since macOS fails a waiting read of a socket another program looked at while it was
-/// closed, and `-T` keeps a variable of the launch from giving perl code to run.
-const BRIDGE: &str = r#"{ printf '%s\n' "$CRAZYAGENT_ASK_KEY"; exec /usr/bin/perl -T -e 'vec(my $in = "", 0, 1) = 1; while (select(my $ready = $in, undef, undef, undef) > 0 and sysread(STDIN, my $bytes, 65536)) { for (my $at = 0; $at < length $bytes;) { $at += syswrite(STDOUT, $bytes, length($bytes) - $at, $at) || exit 1 } }'; } | exec /usr/bin/nc -U "$1""#;
+/// The words the harness runs as the tool's server: the token from its environment as the first
+/// line, then its own input, to the socket the first argument names; the token is never an
+/// argument. The input may be a socket, read only once select(2) finds it ready: macOS fails a
+/// waiting read of a socket another program looked at while it was closed. `-T` keeps a variable
+/// of the launch from giving perl code to run, `-C0` one from making its handles text.
+const BRIDGE: &str = r#"{ printf '%s\n' "$CRAZYAGENT_ASK_KEY"; exec /usr/bin/perl -C0 -T -e 'vec(my $in = "", 0, 1) = 1; while (select(my $ready = $in, undef, undef, undef) > 0 and sysread(STDIN, my $bytes, 65536)) { for (my $at = 0; $at < length $bytes;) { $at += syswrite(STDOUT, $bytes, length($bytes) - $at, $at) || exit 1 } }'; } | exec /usr/bin/nc -U "$1""#;
 
 /// The harness's own limit on one tool call: far past any wait for a person.
 const CLAUDE_CALL_MS: u64 = 2_147_483_647;

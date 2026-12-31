@@ -432,3 +432,28 @@ fn a_line_another_program_looked_at_while_it_was_closed_ends_no_run() {
     assert!(reaped_within(&mut child, Duration::from_secs(10)));
     assert_eq!(survivors(processes, Duration::from_secs(10)), []);
 }
+
+#[test]
+fn a_warden_arms_and_fires_whatever_the_launch_asks_of_perl() {
+    for value in ["SDA", "D", ""] {
+        let run = DetachingRun::new(&STAND_IN);
+        let mut command = run.command(&run.profile);
+        command
+            .env("LC_ALL", "en_US.UTF-8")
+            .env("PERL_UNICODE", value);
+        let (mut child, warden) = spawn(&mut command).unwrap();
+        let processes = run.processes();
+        let fired = warden.map(|warden| warden.fire(FIRE_TIME));
+        let reaped = reaped_within(&mut child, Duration::from_secs(2));
+        if !reaped {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+        let left = survivors(processes, Duration::from_secs(1));
+        for process in &left {
+            let _ = rustix::process::kill_process(*process, rustix::process::Signal::KILL);
+        }
+        assert_eq!(fired, Some(Ok(())), "[{value}]");
+        assert!(reaped && left.is_empty(), "[{value}] {reaped} {left:?}");
+    }
+}

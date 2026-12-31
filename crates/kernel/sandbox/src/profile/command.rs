@@ -50,9 +50,10 @@ macro_rules! warden_then_harness {
 /// it exits unstarted. Handed a [`warden::WARDEN_FD`], it first forks the run's warden
 /// (see [`warden::Warden`]) and keeps that descriptor and variable from the harness.
 #[cfg(unix)]
-pub const SESSION_SHIM: [&str; 5] = [
+pub const SESSION_SHIM: [&str; 6] = [
     "/usr/bin/perl",
     "-mPOSIX",
+    "-C0",
     "-e",
     concat!(
         r#"setpgrp(0, getpgrp(getppid())) or die "crazyagent: no new session: $!\n"; my $tries = 0; until (POSIX::setsid() > 0) { $!{EPERM} && ++$tries < 200 or die "crazyagent: no new session: $!\n"; select(undef, undef, undef, 0.005) } "#,
@@ -66,9 +67,10 @@ pub const SESSION_SHIM: [&str; 5] = [
 /// harness keeps the pane's terminal and process group. Handed a [`warden::WARDEN_FD`] by
 /// the pane's [`KEEPER`], it forks the run's warden first.
 #[cfg(target_os = "macos")]
-pub const PANE_SHIM: [&str; 5] = [
+pub const PANE_SHIM: [&str; 6] = [
     "/usr/bin/perl",
     "-mPOSIX",
+    "-C0",
     "-e",
     warden_then_harness!(),
     "--",
@@ -95,10 +97,11 @@ pub const PANE_SHIM: [&str; 5] = [
 /// to that record as `S` or `C`; without it both signals are ignored. Its deadline reads count wall
 /// time, so answers do not hasten them.
 #[cfg(target_os = "macos")]
-pub const KEEPER: [&str; 6] = [
+pub const KEEPER: [&str; 7] = [
     "/usr/bin/perl",
     "-mPOSIX",
     "-MSocket",
+    "-C0",
     "-e",
     r#"$^F = 1023; my $why = ""; my ($every, $late, $record) = split(/ /, delete($ENV{CRAZYAGENT_KEEPER_DEADLINE}) // "", 3); !defined($record) || ($every =~ /\A[1-9][0-9]{0,3}\z/ && $late =~ /\A[1-9][0-9]{0,2}\z/ && $record =~ m{\A/}) or die "crazyagent: no deadline\n"; my $state = delete($ENV{CRAZYAGENT_KEEPER_STATE}); if (@ARGV > 2 && $ARGV[1] eq "/usr/bin/sandbox-exec") { !defined($state) or die "crazyagent: two state records\n"; $state = shift(@ARGV) } !defined($state) || $state =~ m{\A/[^\n\0]{1,1000}\z} or die "crazyagent: no state record\n"; my ($next, $armed, $missed, $want) = (time + ($every // 0), 0, 0, ""); my $engine = getppid(); my $left = sub { my $now = getppid(); $now == 1 || $now != $engine }; $SIG{$_} = "IGNORE" for qw(INT QUIT TSTP TTIN TTOU PIPE USR1 USR2); if (defined($state)) { $SIG{USR1} = sub { $want = "S" }; $SIG{USR2} = sub { $want = "C" } } $SIG{HUP} = sub { $why ||= "HUP" }; $SIG{TERM} = sub { $why ||= "TERM" }; $SIG{CHLD} = sub { 1 }; socketpair(my $keep, my $line, AF_UNIX, SOCK_STREAM, PF_UNSPEC) or die "crazyagent: no warden: $!\n"; defined(my $harness = fork()) or die "crazyagent: no warden: $!\n"; if (!$harness) { $SIG{$_} = "DEFAULT" for qw(INT QUIT TSTP TTIN TTOU PIPE HUP TERM CHLD USR1 USR2); close($keep); $ENV{CRAZYAGENT_WARDEN_FD} = fileno($line); exec {$ARGV[0]} @ARGV or die "crazyagent: cannot start $ARGV[0]: $!\n" } close($line); my ($seen, $open, $wanted) = ("", 1, ""); vec($wanted, fileno($keep), 1) = 1; until ($why || waitpid($harness, POSIX::WNOHANG()) > 0) { if (length($want)) { syswrite($keep, $want) if $open; $want = "" } my $ready = $open ? $wanted : ""; if (select($ready, undef, undef, 1) > 0 && defined(my $got = sysread($keep, my $more, 8))) { $open = 0 if !$got; $seen .= $more // ""; if ($seen =~ s/([sc]+)\z// && defined($state)) { my $now = uc(substr($1, -1)); unlink("$state.new"); if (sysopen(my $out, "$state.new", POSIX::O_WRONLY() | POSIX::O_CREAT() | POSIX::O_EXCL(), 0600)) { syswrite($out, $now); close($out); rename("$state.new", $state) or unlink("$state.new") } } } if (!defined($record) && $left->()) { $why = "LEFT"; next } next unless defined($record) && time >= $next; $next = time + $every; my $ahead = 0; if (my @at = lstat($record)) { if (-f _ && $at[4] == $< && $at[7] <= 19 && open(my $in, "<", $record)) { $ahead = (<$in> // "") =~ /\A([0-9]{1,19})\z/ && time < $1 } } if ($ahead) { ($armed, $missed) = (1, 0) } elsif (($armed || $left->()) && ++$missed >= $late) { $why = "LATE" } } kill("KILL", $harness) if $why eq "LATE" || $why eq "LEFT"; shutdown($keep, 1); my $report = ""; my $until = time + 4; while ($open && time < $until && length($report) < 8) { select(my $ready = $wanted, undef, undef, 0.25) > 0 or next; my $got = sysread($keep, my $more, 8); if (!$got) { $open = 0; last } $report .= $more } my $said = $seen . $report; POSIX::_exit(0) if $said =~ /\ABA[sc]*(?:F|R.)\z/s || $said eq "BU" || ($said eq "" && !$open) || $why eq "HUP"; POSIX::_exit(3) if $why eq "LATE"; $SIG{TERM} = "IGNORE"; $SIG{HUP} = "DEFAULT"; sleep(1) until $left->(); POSIX::_exit(3)"#,
     "--",
