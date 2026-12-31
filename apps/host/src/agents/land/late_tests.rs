@@ -149,22 +149,27 @@ fn one_kept_after_restore(case: &Case, agent: &Agent, tree: &str, label: &str) -
     place
 }
 
-/// The rest of a discarded agent's copy can be removed.
+/// The rest of a discarded agent's copy can be removed, and only while there is one is that offered.
 /// Its own commits are not deleted with it.
 #[cfg(target_os = "macos")]
 #[test]
 fn the_rest_of_a_discarded_copy_can_be_removed_and_all_restored() {
     let (mut case, agent, tree, copy) = changed();
+    let left = |case: &Case| {
+        let list = case.caps.list(PLUGIN, "p1".into(), 0).expect("a list");
+        list.items[0].copy_left
+    };
     let press = ready(&case, &agent, Way::Discard);
     own_git(&case, &agent, &copy);
+    assert!(!left(&case));
     stuck(&case, Stuck::Copy, Some("copy goes"), press).expect_err("it stays");
     case.caps = case.restarted();
-    assert!(copy.exists());
+    assert!(left(&case) && copy.exists());
     let rows = activity(&case);
     let button = |row: &&(String, String)| row.1.contains("Remove copy on the agent");
     assert_eq!(rows.iter().filter(button).count(), 1, "{rows:?}");
     case.caps.remove(PLUGIN, agent.id.clone()).expect("removed");
-    assert!(gone(&case, &agent, &copy));
+    assert!(!left(&case) && gone(&case, &agent, &copy));
     case.caps.restore(PLUGIN, agent.id.clone()).expect("back");
     assert_eq!(read(&copy.join(".git/own")), "mine\n");
     assert_eq!(shown(&case, &agent), tree);

@@ -167,6 +167,7 @@ function encodeAgent(value       )       {
     started_ms: encodeU64(value.started_ms),
     session: value.session,
     refused: value.refused,
+    copy_left: value.copy_left,
   };
 }
 
@@ -188,6 +189,7 @@ function decodeAgent(value      )        {
     started_ms: decodeU64(record.started_ms),
     session: record.session           ,
     refused: record.refused                 ,
+    copy_left: record.copy_left           ,
   };
 }
 

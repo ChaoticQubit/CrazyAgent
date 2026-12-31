@@ -73,7 +73,7 @@ function choices(agent: Agent, drawn: Drawn): Tree[] {
     const interrupt = agent.terminal ? [] : [button("Interrupt", `interrupt:${id}`)];
     return [...(shown || drawn.full ? [] : [button("Stop", `stop:${id}`)]), ...interrupt, instructions];
   }
-  if (state === "accepted") return [instructions, button("Remove copy", `remove:${id}`)];
+  if (state === "accepted" || (state === "discarded" && agent.copy_left)) return [instructions, button("Remove copy", `remove:${id}`)];
   const restart = state !== "discarded" && !shown && again(agent, drawn);
   return [...(restart ? [button("Start again", `restart:${id}`)] : []), instructions];
 }

@@ -167,6 +167,7 @@ function encodeAgent(value       )       {
     started_ms: encodeU64(value.started_ms),
     session: value.session,
     refused: value.refused,
+    copy_left: value.copy_left,
   };
 }
 
@@ -188,6 +189,7 @@ function decodeAgent(value      )        {
     started_ms: decodeU64(record.started_ms),
     session: record.session           ,
     refused: record.refused                 ,
+    copy_left: record.copy_left           ,
   };
 }
 
@@ -1404,7 +1406,7 @@ function choices(agent       , drawn       )         {
     const interrupt = agent.terminal ? [] : [button("Interrupt", `interrupt:${id}`)];
     return [...(shown || drawn.full ? [] : [button("Stop", `stop:${id}`)]), ...interrupt, instructions];
   }
-  if (state === "accepted") return [instructions, button("Remove copy", `remove:${id}`)];
+  if (state === "accepted" || (state === "discarded" && agent.copy_left)) return [instructions, button("Remove copy", `remove:${id}`)];
   const restart = state !== "discarded" && !shown && again(agent, drawn);
   return [...(restart ? [button("Start again", `restart:${id}`)] : []), instructions];
 }
