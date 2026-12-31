@@ -9,7 +9,7 @@ use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_INVALID_DATA, ERROR_INVALID_PARAMETER, ERROR_PROCESS_ABORTED,
-    INVALID_HANDLE_VALUE, STILL_ACTIVE, WAIT_TIMEOUT,
+    INVALID_HANDLE_VALUE, STILL_ACTIVE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -25,8 +25,8 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::SystemServices::JOB_OBJECT_MSG_NEW_PROCESS;
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SET_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW, SetThreadPriority,
-    THREAD_PRIORITY_TIME_CRITICAL, TerminateProcess, WaitForSingleObject,
+    PROCESS_SET_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW,
+    SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL, TerminateProcess, WaitForSingleObject,
 };
 
 /// The key of the message that ends the watch; Windows' own messages carry 0.
@@ -34,6 +34,8 @@ const STOP: usize = 1;
 /// As many process numbers as a box can hold, and the two counts before them.
 const NUMBERS: usize = 4096 + 2;
 const ENDED_EXIT_CODE: u32 = 1;
+/// The longest a process that is ending is waited for, in milliseconds.
+const LONGEST_END: u32 = 1_000;
 /// How often the processes met are compared with the job's own list: Windows does not promise to
 /// tell of every new process.
 const EVERY: Duration = Duration::from_millis(100);
@@ -264,39 +266,41 @@ impl Watcher {
     /// Ends a process that has no table and names it on the helper's error output. When it can not
     /// be ended alone, the whole job is ended. Inputs: its number and why it has no table.
     fn refuse(&mut self, pid: u32, code: u32) {
-        match open(pid, PROCESS_TERMINATE) {
-            Ok(process) if !self.has(&process) || ending(&process) => return,
+        let program = match open(pid, PROCESS_TERMINATE) {
+            Ok(process) if !self.has(&process) || ended(&process, 0) => return,
             Ok(process) => {
-                let program = named(pid);
+                let program = named(Some(&process), pid);
                 // SAFETY: the handle is live and was opened for ending the process.
-                let ended =
-                    unsafe { TerminateProcess(process.as_raw_handle(), ENDED_EXIT_CODE) } != 0;
-                if ended {
+                if unsafe { TerminateProcess(process.as_raw_handle(), ENDED_EXIT_CODE) } != 0 {
                     let _ = writeln!(
                         std::io::stderr(),
                         "crazyagent-win-boundary: ended {program} (process {pid}): Windows did not \
                          let CrazyAgent give it the pipe names it needs (error {code}), and without \
                          them it would fail or hang"
                     );
-                }
-                if ended || ending(&process) {
                     return;
                 }
+                if ended(&process, LONGEST_END) {
+                    return;
+                }
+                program
             }
             Err(ERROR_INVALID_PARAMETER) => return,
             Err(_) => {
+                let process = open(pid, 0).ok().filter(|process| self.has(process));
+                let program = named(process.as_ref(), pid);
                 let gone = self
                     .listed()
                     .is_ok_and(|listed| !listed.contains(&(pid as usize)));
                 if gone {
                     return;
                 }
+                program
             }
-        }
+        };
         self.end_all(format!(
-            "Windows let CrazyAgent neither give {} (process {pid}) the pipe names it needs (error \
-             {code}) nor end it, and without them it would fail or hang",
-            named(pid)
+            "Windows let CrazyAgent neither give {program} (process {pid}) the pipe names it needs \
+             (error {code}) nor end it, and without them it would fail or hang"
         ));
     }
 
@@ -363,11 +367,19 @@ enum Heard {
     Nothing,
 }
 
-/// Opens a process for one right and for reading what it is. Output: the process, or the Windows
-/// error code.
+/// Opens a process for one right, for reading what it is and, unless it shuts this user out of that,
+/// for waiting for its end. Output: the process, or the Windows error code.
 fn open(pid: u32, right: u32) -> Result<OwnedHandle, u32> {
+    let least = right | PROCESS_QUERY_LIMITED_INFORMATION;
+    match open_for(pid, least | PROCESS_SYNCHRONIZE) {
+        Err(ERROR_ACCESS_DENIED) => open_for(pid, least),
+        opened => opened,
+    }
+}
+
+fn open_for(pid: u32, rights: u32) -> Result<OwnedHandle, u32> {
     // SAFETY: the call takes plain values.
-    let process = unsafe { OpenProcess(right | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    let process = unsafe { OpenProcess(rights, 0, pid) };
     if process.is_null() {
         return Err(last_error());
     }
@@ -375,20 +387,26 @@ fn open(pid: u32, right: u32) -> Result<OwnedHandle, u32> {
     Ok(unsafe { OwnedHandle::from_raw_handle(process) })
 }
 
-/// Whether a process has ended or is about to.
-fn ending(process: &OwnedHandle) -> bool {
+/// Whether a process has ended or is about to. One that ended with 259, the code Windows also gives
+/// for a running one, is known by waiting for it, where its handle allows that. Inputs: the process
+/// and the longest wait in milliseconds.
+fn ended(process: &OwnedHandle, longest: u32) -> bool {
     let mut code = 0;
     // SAFETY: the handle is live and the answer outlives the call.
     let read = unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) };
-    read != 0 && code != STILL_ACTIVE as u32
+    if read != 0 && code != STILL_ACTIVE as u32 {
+        return true;
+    }
+    // SAFETY: the handle is live.
+    unsafe { WaitForSingleObject(process.as_raw_handle(), longest) == WAIT_OBJECT_0 }
 }
 
 /// The program of a process, for its owner to read: its whole path or, when the process shuts this
-/// user out, the name Windows lists for its number.
-fn named(pid: u32) -> String {
-    open(pid, 0)
-        .ok()
-        .and_then(|process| path_of(&process))
+/// user out, the name Windows lists for its number. Inputs: the open process, whose number no other
+/// program can have meanwhile, or none, and its number.
+fn named(process: Option<&OwnedHandle>, pid: u32) -> String {
+    process
+        .and_then(path_of)
         .or_else(|| listed_name(pid))
         .unwrap_or_else(|| "a program".into())
 }
@@ -489,7 +507,7 @@ mod tests {
             .spawn()
             .unwrap();
         assert_eq!(done.wait().unwrap().code(), Some(STILL_ACTIVE));
-        assert!(ending(&open(done.id(), PROCESS_TERMINATE).unwrap()));
+        assert!(ended(&open(done.id(), PROCESS_TERMINATE).unwrap(), 0));
 
         let mut running = Command::new("cmd")
             .args(["/d", "/c", "pause"])
@@ -497,7 +515,7 @@ mod tests {
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
-        let runs = !ending(&open(running.id(), PROCESS_TERMINATE).unwrap());
+        let runs = !ended(&open(running.id(), PROCESS_TERMINATE).unwrap(), 0);
         running.kill().unwrap();
         running.wait().unwrap();
         assert!(runs);
