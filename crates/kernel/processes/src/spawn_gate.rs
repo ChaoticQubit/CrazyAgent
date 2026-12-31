@@ -100,12 +100,20 @@ pub fn guarded<T>(create: impl FnOnce() -> T) -> T {
     create()
 }
 
+/// Starts a child with the files a child may hold open and not with those this process may. Input:
+/// the configured command, on a thread that holds the gate.
+#[allow(clippy::disallowed_methods)]
+fn started(command: &mut Command) -> io::Result<Child> {
+    #[cfg(unix)]
+    let _lowered = crate::open_files::lowered()?;
+    command.spawn()
+}
+
 /// Starts a child process while no other thread of this process starts one or creates a
 /// socket, so the child inherits only its own pipes. On Windows a `.cmd` or `.bat` program
 /// ([`crate::batch::batch_file`]) and a program neither absolute nor a bare file name
 /// ([`crate::batch::fixed_program`]) are refused. Input: the configured command. Output: the
 /// child, or the error that kept it from starting.
-#[allow(clippy::disallowed_methods)]
 pub fn spawn(command: &mut Command) -> io::Result<Child> {
     #[cfg(windows)]
     if crate::batch::batch_file(std::path::Path::new(command.get_program())) {
@@ -123,7 +131,7 @@ pub fn spawn(command: &mut Command) -> io::Result<Child> {
     }
     #[cfg(any(test, feature = "test-support"))]
     SPAWNED.set(SPAWNED.get() + 1);
-    guarded(|| command.spawn())
+    guarded(|| started(command))
 }
 
 /// Starts a child that also inherits one more open descriptor, at its own number, while no
@@ -131,13 +139,12 @@ pub fn spawn(command: &mut Command) -> io::Result<Child> {
 /// child ever holds it. Input: the configured command and the descriptor to hand over.
 /// Output: the child, or the error that kept it from starting.
 #[cfg(unix)]
-#[allow(clippy::disallowed_methods)]
 pub fn spawn_handing(command: &mut Command, handed: std::os::fd::OwnedFd) -> io::Result<Child> {
     #[cfg(any(test, feature = "test-support"))]
     SPAWNED.set(SPAWNED.get() + 1);
     guarded(move || {
         rustix::io::fcntl_setfd(&handed, rustix::io::FdFlags::empty())?;
-        let child = command.spawn();
+        let child = started(command);
         drop(handed);
         child
     })

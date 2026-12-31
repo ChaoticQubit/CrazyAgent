@@ -27,6 +27,10 @@ pub mod host_root;
 /// Pinned installer recipes: the typed fields of each installer the engine runs, and the
 /// checks that keep every field to its bounds and the bundled lists.
 pub mod install;
+/// The files this process and the programs it starts may hold open: more for this process, and
+/// never more than `select` can wait for because of it for a program.
+#[cfg(unix)]
+pub mod open_files;
 /// Setup's process helpers: bounded command runs, version reads, file hashes and the
 /// private folders setup stages into, with the error code and version types they return.
 pub mod run;
