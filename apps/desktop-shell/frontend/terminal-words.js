@@ -1,5 +1,8 @@
+const HIDDEN_UNREAD = "The sandbox couldn't load the rules for this project's hidden folders, so nothing started. Hide fewer folders, or shorter paths, in the project's settings.";
+
 /** What the terminal says for each refusal and end code of an opening and of a run. */
 export const REFUSED = Object.freeze({
+  hidden_path_profile_refused: HIDDEN_UNREAD,
   agents_already_running: "This agent is running. Stop it to open a terminal.",
   agents_already_closed: "This agent is closed, so it has no terminal.",
   agents_project_no_pool: "This project has no account pool. Make one under Settings, Pools, then pick it in the project's Settings.",
@@ -49,6 +52,7 @@ export const RUN_REFUSED = Object.freeze({
   terminal_shell_unserved: "Project shells run only on macOS in this version, so nothing ran.",
   terminal_unserved: NO_SHELL,
   terminal_shell_refused: NO_SHELL,
+  hidden_path_profile_refused: HIDDEN_UNREAD,
   terminal_shells_full: "Too many terminals are open. Close one first.",
   terminal_limit: "Too many terminals are open. Close one first.",
   agents_project_unknown: "The project's folder could not be found, so nothing ran.",

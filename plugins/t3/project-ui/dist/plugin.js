@@ -1761,7 +1761,21 @@ const FILES             = {
 function files(host      , project        , query        )                            {
   return call(host, FILES, { project, query }, (value) => value            );
 }
-return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, PLACED_OUTSIDE, placedOutside, MOVE_STATE, moveState, README, readme, FILES, files };
+
+const FOLDER_HISTORY             = {
+  name: "project_policy.folder_history",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function folderHistory(
+  host      ,
+  project        ,
+  folder        ,
+)                                  {
+  return call(host, FOLDER_HISTORY, { project, folder }, (value) => value                  );
+}
+return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, PLACED_OUTSIDE, placedOutside, MOVE_STATE, moveState, README, readme, FILES, files, FOLDER_HISTORY, folderHistory };
 })();
 
 const __m5 = (() => {
@@ -2552,6 +2566,11 @@ function prose(value        )         {
   return value.replace(/\r\n?/gu, "\n").replace(HIDDEN, " ");
 }
 
+const HIDDEN_SAVE_REFUSALS                                      = {
+  hidden_path_profile_refused: "The sandbox couldn't load the rules for these hidden folders, so nothing was saved. Hide fewer folders, or ones with shorter paths.",
+  hidden_path_profile_unchecked: "CrazyAgent couldn't try these hidden folders in the sandbox, so nothing was saved. Try again.",
+};
+
 function codeOf(refusal         )         {
   return refusal.kind === "rejected" || refusal.kind === "failed" ? refusal.code : refusal.kind;
 }
@@ -2589,7 +2608,7 @@ function utf8(value        )             {
 function fromUtf8(bytes            )         {
   return decodeURIComponent(Array.from(bytes, (byte) => `%${byte.toString(16).padStart(2, "0")}`).join(""));
 }
-return { PLATFORMS, projectName, prose, codeOf, unread, titled, option, declined, utf8, fromUtf8 };
+return { PLATFORMS, projectName, prose, HIDDEN_SAVE_REFUSALS, codeOf, unread, titled, option, declined, utf8, fromUtf8 };
 })();
 
 const __m9 = (() => {
@@ -3602,7 +3621,7 @@ const __m20 = (() => {
 const { get, save } = __m4;
 const { el, text } = __m0;
 const { ELSEWHERE, UNWRITTEN, picks } = __m19;
-const { codeOf, declined, titled } = __m8;
+const { codeOf, declined, HIDDEN_SAVE_REFUSALS, titled } = __m8;
 const FILES                                                                                       = [
   { value: "allow_all", label: "Allow all changes", means: "The editor, its terminals and its tasks may edit, delete and rename files in agent folders." },
   { value: "no_delete_or_rename", label: "No delete or rename", means: "Files in agent folders can be edited, with Edit anyway too, but not deleted or renamed. Tools that delete as they go fail there." },
@@ -3656,7 +3675,7 @@ async function store(host      , project        , which                   , seen
   const next = which === "files" ? { ide_agent_files: wanted } : { ide_git_hooks: wanted === "true" };
   const { read_paths, hidden_paths, version } = held.value;
   const done = await save(host, project, JSON.stringify({ ...policy, ...next }), read_paths, hidden_paths, version);
-  if (!done.ok) return declined(codeOf(done.refusal)) ? "" : UNWRITTEN;
+  if (!done.ok) return declined(codeOf(done.refusal)) ? "" : HIDDEN_SAVE_REFUSALS[codeOf(done.refusal)] ?? UNWRITTEN;
   made.wrote(which, wanted);
   saved = true;
   return "";
@@ -3684,7 +3703,7 @@ return { editorChoices, editorAct };
 const __m21 = (() => {
 const { choices, get, save, saveFullAccess } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { codeOf, declined, option, titled, unread } = __m8;
+const { codeOf, declined, HIDDEN_SAVE_REFUSALS, option, titled, unread } = __m8;
 const { editorAct, editorChoices } = __m20;
 const FULL_ACCESS_WARNING = "Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops. They can also act as you in CrazyAgent, such as asking or answering questions in another agent's name.";
 const CHANGED = "Agent access changed since you opened it. The page now shows the saved access; make your change again.";
@@ -3878,7 +3897,7 @@ async function commit(host      , project        , at       , picked        , gr
   if (code === "stale_revision") draft = null;
   const words = code === "sandbox_full_unavailable_windows"
     ? "Full access isn't available on Windows in this version."
-    : code === "stale_revision" ? CHANGED : `The access wasn't saved (${clean(code)}).`;
+    : code === "stale_revision" ? CHANGED : HIDDEN_SAVE_REFUSALS[code] ?? `The access wasn't saved (${clean(code)}).`;
   note = { group, words };
 }
 
@@ -3896,9 +3915,9 @@ return { accessSection, accessAct };
 })();
 
 const __m22 = (() => {
-const { get, save } = __m4;
+const { folderHistory, get, save } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { codeOf, declined, titled, unread } = __m8;
+const { codeOf, declined, HIDDEN_SAVE_REFUSALS, titled, unread } = __m8;
 const LISTS
 
     = [
@@ -3908,7 +3927,8 @@ const LISTS
     changed: "These folders changed since you opened them. The list now shows the saved folders; make your change again.",
   },
   {
-    kind: "hidden", title: "Folders agents can't open", means: "Folders inside this project that Git ignores and agents can't see into.",
+    kind: "hidden", title: "Folders agents can't open",
+    means: "Folders inside this project that Git doesn't track. Agents that start after you save can't open them, here or in any agent's copy. Agents with Full access still can. An agent may be able to open one by moving a copy that was made, or got the folder, after it started. Files Git once saved from one, even if only staged or stashed, can stay readable in the project's Git data.",
     none: "No hidden folders.", add: "Hide folder", save: "Save hidden folders",
     changed: "These hidden folders changed since you opened them. The list now shows the saved folders; make your change again.",
   },
@@ -3934,11 +3954,13 @@ const FAILURES                                      = {
   hidden_path_unchecked: "CrazyAgent couldn't check that folder against Git. Try again.",
   hidden_path_name_unchecked: "A folder path with non-English letters or symbols can't be checked against Git on this system yet. Pick another.",
   hidden_paths_need_macos: "Hidden folders work only on macOS for now. Remove them all and save.",
+  ...HIDDEN_SAVE_REFUSALS,
   hidden_paths_too_many: "A project can hide at most 8 folders. Remove one and save again.",
 };
 
 let shown                      = null;
 let drafts                             = {};
+let tracked                                      = new Map();
 let typed = 0;
 let notes                              = {};
 let saved = false;
@@ -3949,14 +3971,28 @@ const stored = (held              , kind      )                    =>
 const same = (a                   , b                   )          =>
   a.length === b.length && a.every((value, at) => value === b[at]);
 
-function folders(held              , each                        )       {
+function inHistory(path        )                {
+  const known = tracked.get(path);
+  if (known === undefined) return null;
+  if (known === false) {
+    return `CrazyAgent found no commit that holds files from ${clean(path)}. Files that Git has staged or stashed from it may still be readable.`;
+  }
+  return known
+    ? `Git tracked files in ${clean(path)} before. Agents can still read those files in the project's Git history. Replace any key that was in them.`
+    : `CrazyAgent couldn't tell whether Git ever tracked files in ${clean(path)}. If it did, agents can still read them in the project's Git data. Replace any key that was in them.`;
+}
+
+function folders(held              , each                        , means        )       {
   const draft = drafts[each.kind];
   const list = draft?.list ?? stored(held, each.kind);
   const field = `${each.kind}-path.turn${typed}`;
   const note = notes[each.kind];
+  const kept = each.kind === "hidden" && draft !== undefined
+    ? draft.list.filter((path) => !draft.base.includes(path)).flatMap((path) => inHistory(path) ?? [])
+    : [];
   return stack(
     heading(each.title),
-    text(each.means, "muted"),
+    text(means, "muted"),
     el(
       { kind: "card" },
       ...(list.length === 0 ? [text(each.none, "muted")] : list.map((path, at) =>
@@ -3965,6 +4001,7 @@ function folders(held              , each                        )       {
       row(button(each.add, `${each.kind}-add`, [field])),
     ),
     ...(note === undefined ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
+    ...kept.map((line) => el({ kind: "notice", text: line, tone: "warning" })),
     ...(draft === undefined ? [] : [row(
       button(each.save, `${each.kind}-save`, [], { look: "primary" }),
       button("Undo", `${each.kind}-undo`),
@@ -3989,9 +4026,8 @@ async function foldersSection(host      , project        , mac         )        
   }
   return stack(
     titled("Sandbox", saved),
-    folders(read.value, LISTS[0] ),
-    folders(read.value, LISTS[1] ),
-    ...(mac ? [] : [text("Hidden folders work only on macOS for now.", "muted")]),
+    folders(read.value, LISTS[0] , LISTS[0] .means),
+    folders(read.value, LISTS[1] , mac ? LISTS[1] .means : "Hidden folders work only on macOS for now."),
   );
 }
 
@@ -3999,6 +4035,12 @@ function change(held              , kind      , list                   )       {
   const base = drafts[kind]?.base ?? stored(held, kind);
   if (same(base, list)) delete drafts[kind];
   else drafts[kind] = { base, list };
+}
+
+async function look(host      , project        , path        )                {
+  const asked = await folderHistory(host, project, path);
+  if (!asked.ok && codeOf(asked.refusal).startsWith("hidden_path")) return;
+  tracked = new Map(tracked).set(path, asked.ok ? asked.value : null);
 }
 
 async function commit(host      , project        , held              , kind      )                {
@@ -4034,7 +4076,8 @@ async function foldersAct(host      , project        , id        , inputs       
     if (path === "") notes[kind] = "Type the full path of a folder.";
     else if (list.includes(path)) notes[kind] = "That folder is already in the list.";
     else {
-      change(shown, kind, [...list, path]);
+      if (kind === "hidden") await look(host, project, path);
+      change(shown, kind, [...(drafts[kind]?.list ?? stored(shown, kind)), path]);
       typed += 1;
     }
   }
@@ -4058,6 +4101,7 @@ const WORDS                                      = {
   hidden_path_not_absolute: "A hidden folder of this project can't be used. Fix the list in the project's settings.",
   hidden_path_not_plain: "A hidden folder of this project can't be used. Fix the list in the project's settings.",
   hidden_path_outside_project: "A hidden folder is outside this project. Fix the list in the project's settings.",
+  hidden_path_profile_refused: "The sandbox couldn't load the rules for this project's hidden folders, so the agent didn't start. Hide fewer folders, or shorter paths, in the project's settings.",
   hidden_path_tracked: "A hidden folder holds files git tracks. Fix the list in the project's settings.",
   project_files_unreadable: "The project's files couldn't be read. Try again.",
   agents_project_not_a_repo: "This project isn't a git repository yet, so agents have nothing to work on.",

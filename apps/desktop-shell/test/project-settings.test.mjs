@@ -18,7 +18,7 @@ const graphIs = (state, more = {}) => ok({ state, built_ms: null, commit: null, 
 const settings = (fixtures = {}) => loadPlugin("project-ui", {
   "projects.setup": SETUP, "projects.overview": overviewOf(), "projects.commands": ok({ items: [], mode: "type_and_run", version: "1" }), "project_policy.get": POLICY, "project_policy.choices": NO_CHOICES,
   "projects.list": ok({ items: [{ id: "p1", name: "Alpha", repository_count: 1 }], more: false }),
-  "project_policy.placed_outside": ok(false),
+  "project_policy.placed_outside": ok(false), "project_policy.folder_history": ok(false),
   "project_policy.move_state": ok(null),
   "model.pools": ok({ pools: [] }), "agent_desk.landing": ok({ branch: null, mode: "squash" }), "agent_desk.graph": graphIs("waiting"), ...fixtures,
 });
@@ -203,6 +203,54 @@ test("a folder save sends the shown version and leaves the policy and the other 
   }]);
 });
 
+const MEANS = "Folders inside this project that Git doesn't track. Agents that start after you save can't open them, here or in any agent's copy. Agents with Full access still can. An agent may be able to open one by moving a copy that was made, or got the folder, after it started. Files Git once saved from one, even if only staged or stashed, can stay readable in the project's Git data.";
+const TRACKED = "Git tracked files in /srv/private before. Agents can still read those files in the project's Git history. Replace any key that was in them.";
+const UNTOLD = "CrazyAgent couldn't tell whether Git ever tracked files in /srv/private. If it did, agents can still read them in the project's Git data. Replace any key that was in them.";
+const NONE = "CrazyAgent found no commit that holds files from /srv/private. Files that Git has staged or stashed from it may still be readable.";
+const historyLines = (page) => texts(page).filter((line) => line !== MEANS && /Git (history|data|has)/.test(line));
+
+test("hiding a folder says before the save what agents can still read in the Git history", async () => {
+  for (const [answer, lines] of [
+    [ok(true), [TRACKED]], [ok(null), [UNTOLD]], [refused("projects_moving"), [UNTOLD]], [ok(false), [NONE]],
+    [refused("hidden_path_missing"), []],
+  ]) {
+    const plugin = await settings({ "project_policy.folder_history": answer });
+    const { page } = await plugin.render(SANDBOX);
+    assert.deepEqual(historyLines(page), []);
+    await plugin.act("hidden-add", { [fieldId(page, "hidden-path")]: "/srv/private" });
+    const { desktop, tui } = await plugin.renderBoth(SANDBOX);
+    for (const shown of [desktop.page, tui.page]) {
+      assert.ok(texts(shown).includes(MEANS));
+      assert.deepEqual(historyLines(shown), lines, JSON.stringify(answer));
+    }
+    assert.deepEqual([sent(plugin, "project_policy.folder_history"), sent(plugin, "project_policy.save")], [[{ project: "p1", folder: "/srv/private" }], []]);
+    await plugin.act("hidden-undo");
+    assert.deepEqual(historyLines((await plugin.render(SANDBOX)).page), []);
+  }
+});
+
+test("a system that is not macOS is told what hidden folders do there and no more", async () => {
+  const { desktop, tui } = await (await settings()).renderBoth({ ...SANDBOX, modifier: "Ctrl" });
+  for (const shown of [desktop.page, tui.page]) {
+    assert.ok(texts(shown).includes("Hidden folders work only on macOS for now."));
+    assert.ok(!texts(shown).includes(MEANS));
+  }
+});
+
+test("the history of a folder is asked for only when it is hidden and goes with it from the list", async () => {
+  const plugin = await settings({
+    "project_policy.get": ok({ policy: null, read_paths: [], hidden_paths: ["/srv/held"], version: "3" }),
+    "project_policy.folder_history": ok(true),
+  });
+  const { page } = await plugin.render(SANDBOX);
+  await plugin.act("read-add", { [fieldId(page, "read-path")]: "/srv/private" });
+  assert.deepEqual(sent(plugin, "project_policy.folder_history"), []);
+  await plugin.act("hidden-add", { [fieldId((await plugin.render(SANDBOX)).page, "hidden-path")]: "/srv/private" });
+  assert.deepEqual(historyLines((await plugin.render(SANDBOX)).page), [TRACKED]);
+  await plugin.act("hidden-remove:1");
+  assert.deepEqual(historyLines((await plugin.render(SANDBOX)).page), []);
+});
+
 test("folders changed elsewhere drop the unsaved change and say so", async () => {
   let paths = ["/srv/docs"];
   const plugin = await settings({ "project_policy.get": () => ok({ policy: null, read_paths: paths, hidden_paths: [], version: "1" }) });
@@ -219,7 +267,7 @@ test("folders changed elsewhere drop the unsaved change and say so", async () =>
 test("a folder CrazyAgent refuses is explained in words", async () => {
   for (const [kind, code, words] of [
     ["read", "read_path_credentials", "keys or sign-ins"], ["read", "read_path_missing", "isn't there"],
-    ["hidden", "hidden_path_outside_project", "inside the project"], ["hidden", "hidden_path_tracked", "Git tracks"],
+    ["hidden", "hidden_path_outside_project", "inside the project"], ["hidden", "hidden_path_tracked", "Git tracks"], ["hidden", "hidden_path_profile_refused", "couldn't load the rules"],
   ]) {
     const plugin = await settings({ "project_policy.save": refused(code) });
     const { page } = await plugin.render(SANDBOX);

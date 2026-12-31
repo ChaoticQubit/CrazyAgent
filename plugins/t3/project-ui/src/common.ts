@@ -39,6 +39,12 @@ export function prose(value: string): string {
   return value.replace(/\r\n?/gu, "\n").replace(HIDDEN, " ");
 }
 
+/** The sentence for each refusal of a save whose hidden folders the sandbox did not take. */
+export const HIDDEN_SAVE_REFUSALS: { readonly [code: string]: string } = {
+  hidden_path_profile_refused: "The sandbox couldn't load the rules for these hidden folders, so nothing was saved. Hide fewer folders, or ones with shorter paths.",
+  hidden_path_profile_unchecked: "CrazyAgent couldn't try these hidden folders in the sandbox, so nothing was saved. Try again.",
+};
+
 /** The code a refusal carries, or its kind when it has none. Input: the refusal. Output: the
  * word. */
 export function codeOf(refusal: Refusal): string {

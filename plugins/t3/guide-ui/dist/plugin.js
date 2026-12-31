@@ -2962,6 +2962,11 @@ function prose(value        )         {
   return value.replace(/\r\n?/gu, "\n").replace(HIDDEN, " ");
 }
 
+const HIDDEN_SAVE_REFUSALS                                      = {
+  hidden_path_profile_refused: "The sandbox couldn't load the rules for these hidden folders, so nothing was saved. Hide fewer folders, or ones with shorter paths.",
+  hidden_path_profile_unchecked: "CrazyAgent couldn't try these hidden folders in the sandbox, so nothing was saved. Try again.",
+};
+
 function codeOf(refusal         )         {
   return refusal.kind === "rejected" || refusal.kind === "failed" ? refusal.code : refusal.kind;
 }
@@ -2999,7 +3004,7 @@ function utf8(value        )             {
 function fromUtf8(bytes            )         {
   return decodeURIComponent(Array.from(bytes, (byte) => `%${byte.toString(16).padStart(2, "0")}`).join(""));
 }
-return { PLATFORMS, projectName, prose, codeOf, unread, titled, option, declined, utf8, fromUtf8 };
+return { PLATFORMS, projectName, prose, HIDDEN_SAVE_REFUSALS, codeOf, unread, titled, option, declined, utf8, fromUtf8 };
 })();
 
 const __m12 = (() => {

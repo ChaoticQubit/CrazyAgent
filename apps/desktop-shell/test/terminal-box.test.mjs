@@ -56,6 +56,7 @@ const REFUSALS = [
   ["terminal_limit", /Too many terminals/u, "Try again", null],
   ["agents_copy_missing", /copy of the project is gone/u, "Try again", null],
   ["agents_project_missing", /folder is missing/u, "Try again", null],
+  ["hidden_path_profile_refused", /couldn't load the rules[^]*nothing started/u, "Try again", null],
   ["agents_copy_end_unknown", /even after a restart of this computer[^]*Start a new agent/u, "Try again", null],
   ["agents_copy_nested_repository", /another Git repository inside it/u, "Try again", null],
   ["agents_copy_runs_programs", /middle of a rebase or cherry-pick/u, "Try again", null],

@@ -2,7 +2,8 @@ use crate::access::AccessHooks;
 use crate::paths::canonical;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 /// The most folders one project may keep its agents out of.
@@ -233,15 +234,70 @@ pub fn checked(text: &str, project_root: &Path) -> Result<PathBuf, &'static str>
     if !plain {
         return Err("hidden_path_not_plain");
     }
-    let real = canonical(typed).map_err(|_| "hidden_path_missing")?;
+    let root = canonical(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+    let inside = |path: &Path| path.starts_with(&root) && path != root;
+    let led = landing(typed);
+    if !inside(&led) {
+        return Err("hidden_path_outside_project");
+    }
+    let real = canonical(&led).map_err(|_| "hidden_path_missing")?;
     if !real.is_dir() {
         return Err("hidden_path_not_folder");
     }
-    let root = canonical(project_root).unwrap_or_else(|_| project_root.to_path_buf());
-    if !real.starts_with(&root) || real == root {
+    if !inside(&real) {
         return Err("hidden_path_outside_project");
     }
     Ok(real)
+}
+
+/// The most links followed while finding where a path leads.
+const LINKS_MAX: usize = 40;
+
+/// Where a path leads, whether or not anything is there: each link is followed, also one to
+/// nothing, `..` steps out of what was reached, and the part that exists is spelled as the disk
+/// spells it. Input: an absolute path. Output: the path.
+fn landing(typed: &Path) -> PathBuf {
+    let mut ahead: Vec<PathBuf> = typed
+        .components()
+        .rev()
+        .map(|part| PathBuf::from(part.as_os_str()))
+        .collect();
+    let mut reached = PathBuf::new();
+    let mut links = 0;
+    while let Some(part) = ahead.pop() {
+        match part.components().next() {
+            Some(Component::CurDir) | None => {}
+            Some(Component::ParentDir) => {
+                reached.pop();
+            }
+            _ => {
+                reached.push(&part);
+                if links < LINKS_MAX
+                    && let Ok(target) = fs::read_link(&reached)
+                {
+                    links += 1;
+                    reached.pop();
+                    ahead.extend(
+                        target
+                            .components()
+                            .rev()
+                            .map(|part| PathBuf::from(part.as_os_str())),
+                    );
+                }
+            }
+        }
+    }
+    reached
+        .ancestors()
+        .find_map(|there| {
+            let rest = reached.strip_prefix(there).ok()?;
+            let there = canonical(there).ok()?;
+            Some(match rest.as_os_str().is_empty() {
+                true => there,
+                false => there.join(rest),
+            })
+        })
+        .unwrap_or(reached)
 }
 
 /// Checks a project's whole list of hidden folders as [`checked`] does, at most
@@ -280,7 +336,6 @@ pub fn any_tracked(
     folders: &[PathBuf],
 ) -> Result<bool, &'static str> {
     use std::io::Read;
-    use std::path::Component;
     use std::process::Stdio;
     let unchecked = "hidden_path_unchecked";
     if folders.is_empty() {
@@ -449,6 +504,25 @@ mod tests {
             checked("relative/notes", root.path()),
             Err("hidden_path_not_absolute")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_back_through_an_outside_folder_is_judged_alike_whether_it_is_there() {
+        let scratch = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(scratch.path()).unwrap();
+        let [root, outside] = ["project", "outside"].map(|name| base.join(name));
+        let private = root.join("private");
+        fs::create_dir_all(&private).unwrap();
+        fs::create_dir_all(outside.join("folder")).unwrap();
+        fs::write(outside.join("file"), "x").unwrap();
+        for through in ["folder", "file", "missing"] {
+            let back = format!("{}/{through}/../../project", outside.display());
+            let answer = checked(&format!("{back}/private"), &root);
+            assert_eq!(answer, Ok(private.clone()), "{through}");
+            let gone = checked(&format!("{back}/gone"), &root);
+            assert_eq!(gone, Err("hidden_path_missing"), "{through}");
+        }
     }
 
     #[test]

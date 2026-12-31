@@ -57,3 +57,8 @@ capability project_policy.files(project: text, query: text) -> FileList
   needs: project_policy.read
   access: read
   words: "Find your project's files by name"
+capability project_policy.folder_history(project: text, folder: text) -> option<bool>
+  tier: kernel
+  needs: project_policy.read
+  access: read
+  words: "See whether Git ever tracked files in a folder of your project"

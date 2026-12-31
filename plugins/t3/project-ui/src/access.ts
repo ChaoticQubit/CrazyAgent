@@ -3,7 +3,7 @@ import { choices, get, save, saveFullAccess } from "../../../../crates/sdk/ts/sr
 import type { PolicyChoices, StoredPolicy, ToolchainRow } from "../../../../crates/sdk/ts/src/generated/project_policy.ts";
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-import { codeOf, declined, option, titled, unread } from "./common.ts";
+import { codeOf, declined, HIDDEN_SAVE_REFUSALS, option, titled, unread } from "./common.ts";
 import { editorAct, editorChoices } from "./editor-access.ts";
 
 type Level = { readonly value: string; readonly label: string; readonly means: string };
@@ -211,7 +211,7 @@ async function commit(host: Host, project: string, at: Shown, picked: Picked, gr
   if (code === "stale_revision") draft = null;
   const words = code === "sandbox_full_unavailable_windows"
     ? "Full access isn't available on Windows in this version."
-    : code === "stale_revision" ? CHANGED : `The access wasn't saved (${clean(code)}).`;
+    : code === "stale_revision" ? CHANGED : HIDDEN_SAVE_REFUSALS[code] ?? `The access wasn't saved (${clean(code)}).`;
   note = { group, words };
 }
 

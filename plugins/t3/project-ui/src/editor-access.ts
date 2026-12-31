@@ -4,7 +4,7 @@ import type { StoredPolicy } from "../../../../crates/sdk/ts/src/generated/proje
 import { el, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { ELSEWHERE, UNWRITTEN, picks } from "../../../../crates/sdk/ts/src/picks.ts";
-import { codeOf, declined, titled } from "./common.ts";
+import { codeOf, declined, HIDDEN_SAVE_REFUSALS, titled } from "./common.ts";
 
 type Files = "allow_all" | "no_delete_or_rename" | "read_only";
 type Stored = { readonly [key: string]: unknown; readonly access?: unknown; readonly ide_git_hooks?: unknown; readonly ide_agent_files?: unknown };
@@ -65,7 +65,7 @@ async function store(host: Host, project: string, which: "files" | "hooks", seen
   const next = which === "files" ? { ide_agent_files: wanted } : { ide_git_hooks: wanted === "true" };
   const { read_paths, hidden_paths, version } = held.value;
   const done = await save(host, project, JSON.stringify({ ...policy, ...next }), read_paths, hidden_paths, version);
-  if (!done.ok) return declined(codeOf(done.refusal)) ? "" : UNWRITTEN;
+  if (!done.ok) return declined(codeOf(done.refusal)) ? "" : HIDDEN_SAVE_REFUSALS[codeOf(done.refusal)] ?? UNWRITTEN;
   made.wrote(which, wanted);
   saved = true;
   return "";

@@ -2846,6 +2846,11 @@ function prose(value        )         {
   return value.replace(/\r\n?/gu, "\n").replace(HIDDEN, " ");
 }
 
+const HIDDEN_SAVE_REFUSALS                                      = {
+  hidden_path_profile_refused: "The sandbox couldn't load the rules for these hidden folders, so nothing was saved. Hide fewer folders, or ones with shorter paths.",
+  hidden_path_profile_unchecked: "CrazyAgent couldn't try these hidden folders in the sandbox, so nothing was saved. Try again.",
+};
+
 function codeOf(refusal         )         {
   return refusal.kind === "rejected" || refusal.kind === "failed" ? refusal.code : refusal.kind;
 }
@@ -2883,7 +2888,7 @@ function utf8(value        )             {
 function fromUtf8(bytes            )         {
   return decodeURIComponent(Array.from(bytes, (byte) => `%${byte.toString(16).padStart(2, "0")}`).join(""));
 }
-return { PLATFORMS, projectName, prose, codeOf, unread, titled, option, declined, utf8, fromUtf8 };
+return { PLATFORMS, projectName, prose, HIDDEN_SAVE_REFUSALS, codeOf, unread, titled, option, declined, utf8, fromUtf8 };
 })();
 
 const __m8 = (() => {
@@ -3206,6 +3211,7 @@ const WORDS                                      = {
   hidden_path_not_absolute: "A hidden folder of this project can't be used. Fix the list in the project's settings.",
   hidden_path_not_plain: "A hidden folder of this project can't be used. Fix the list in the project's settings.",
   hidden_path_outside_project: "A hidden folder is outside this project. Fix the list in the project's settings.",
+  hidden_path_profile_refused: "The sandbox couldn't load the rules for this project's hidden folders, so the agent didn't start. Hide fewer folders, or shorter paths, in the project's settings.",
   hidden_path_tracked: "A hidden folder holds files git tracks. Fix the list in the project's settings.",
   project_files_unreadable: "The project's files couldn't be read. Try again.",
   agents_project_not_a_repo: "This project isn't a git repository yet, so agents have nothing to work on.",
@@ -4383,7 +4389,21 @@ const FILES             = {
 function files(host      , project        , query        )                            {
   return call(host, FILES, { project, query }, (value) => value            );
 }
-return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, PLACED_OUTSIDE, placedOutside, MOVE_STATE, moveState, README, readme, FILES, files };
+
+const FOLDER_HISTORY             = {
+  name: "project_policy.folder_history",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function folderHistory(
+  host      ,
+  project        ,
+  folder        ,
+)                                  {
+  return call(host, FOLDER_HISTORY, { project, folder }, (value) => value                  );
+}
+return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, PLACED_OUTSIDE, placedOutside, MOVE_STATE, moveState, README, readme, FILES, files, FOLDER_HISTORY, folderHistory };
 })();
 
 const __m22 = (() => {

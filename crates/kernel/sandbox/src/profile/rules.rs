@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use super::readable::{READ_TIME, UNREAD, read_by_seatbelt};
 use super::*;
 
 /// The rule that has a run open no pipe and no device but `/dev/null` for reading, since the open
@@ -153,6 +155,7 @@ impl ProjectSandbox {
             }
             text.push_str(")\n");
         }
+        text.push_str(&self.hidden_copies_rule());
         if !self.kept_out.is_empty() {
             text.push_str(KEPT_OUT_DENY);
             for path in &self.kept_out {
@@ -709,15 +712,15 @@ impl ProjectSandbox {
             make_config_parents(self.hooks, &self.agent_home, self.engine_home == Some(true))?;
         }
         let profile = self.profile();
+        let hidden = cfg!(target_os = "macos") && !self.hidden.is_empty();
+        let over = |reason| invalid(if hidden { UNREAD } else { reason });
         if !sbpl_overlong(&profile).is_empty() {
-            return Err(invalid(
+            return Err(over(
                 "a path or name in the sandbox profile is longer than Seatbelt reads",
             ));
         }
         if profile.len() > PROFILE_BYTES_MAX {
-            return Err(invalid(
-                "the sandbox profile is larger than its 512 KiB cap",
-            ));
+            return Err(over("the sandbox profile is larger than its 512 KiB cap"));
         }
         let staging = parent.join(format!(".{name}.{}.tmp", std::process::id()));
         let mut file = OpenOptions::new()
@@ -728,8 +731,13 @@ impl ProjectSandbox {
             .open(&staging)?;
         let written = file
             .write_all(profile.as_bytes())
-            .and_then(|()| file.sync_all())
-            .and_then(|()| fs::rename(&staging, &target));
+            .and_then(|()| file.sync_all());
+        let git = self.only_git.as_ref().map(|[git, _]| git.as_path());
+        if hidden && written.is_ok() && !read_by_seatbelt(&staging, git, READ_TIME) {
+            let _ = fs::remove_file(&staging);
+            return Err(invalid(UNREAD));
+        }
+        let written = written.and_then(|()| fs::rename(&staging, &target));
         if let Err(error) = written {
             let _ = fs::remove_file(&staging);
             return Err(error.into());

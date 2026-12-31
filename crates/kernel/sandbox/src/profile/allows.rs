@@ -417,8 +417,9 @@ impl ProjectSandbox {
     /// Keeps one folder inside a granted root out of the agent's reach, read and write, as
     /// the secret paths are; the graph step hides the project's `.crazyagent/` from graphify.
     /// Input: a clean absolute path below a root, in a real parent folder, absent or a real
-    /// folder. Output: the narrowed sandbox, or `Invalid`. Seatbelt holds it, the Linux
-    /// bubblewrap backends too where no second mount shows it; plain Landlock and Windows refuse.
+    /// folder. Output: the narrowed sandbox, or `Invalid`. Seatbelt holds it, and holds a folder
+    /// inside the project in every copy of the project too. The Linux bubblewrap backends hold
+    /// the folder alone, where no second mount shows it; plain Landlock and Windows refuse.
     pub fn hide(mut self, folder: &Path) -> Result<Self, SandboxError> {
         if self.hidden.len() >= HIDDEN_MAX {
             return Err(invalid("too many hidden folders"));

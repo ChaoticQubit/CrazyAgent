@@ -228,6 +228,25 @@ fn a_save_is_checked_versioned_and_read_back() {
     });
 }
 
+#[cfg(unix)]
+#[test]
+fn a_projects_page_is_told_whether_git_ever_tracked_a_folder() {
+    let folders = folders();
+    let secret = text(&folders.project.join("secret"));
+    with_policies(&folders, |policies, _| {
+        let asked =
+            |project: &str| policies.folder_history("project-ui", project.into(), secret.clone());
+        assert_eq!(asked(PROJECT), Ok(Some(false)));
+        fs::write(folders.project.join("secret/key"), "held").unwrap();
+        git(&folders.project, &["add", "secret/key"]);
+        git(&folders.project, &["commit", "-q", "-m", "in"]);
+        git(&folders.project, &["rm", "-q", "--cached", "secret/key"]);
+        git(&folders.project, &["commit", "-q", "-m", "out"]);
+        assert_eq!(asked(PROJECT), Ok(Some(true)));
+        assert!(asked("process-2").is_err());
+    });
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn a_hidden_folder_is_closed_in_the_installed_profile_even_inside_a_read_folder() {
@@ -577,4 +596,39 @@ fn a_new_project_starts_on_its_own_branch_or_sandboxed_with_the_open_network() {
         ..kernel_sandbox::policy::AgentPolicy::default()
     };
     assert_eq!(made, expected);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn hidden_folders_whose_sandbox_rules_cannot_be_read_are_refused_at_save_and_at_start() {
+    let folders = folders();
+    let hidden: Vec<String> = (0..8)
+        .map(|at| {
+            let folder = folders.project.join(vec![format!("{at}sk"); 80].join("/"));
+            fs::create_dir_all(&folder).unwrap();
+            text(&folder)
+        })
+        .collect();
+    let code = "hidden_path_profile_refused";
+    with_policies(&folders, |policies, _| {
+        let save = |hidden: &[String], version| {
+            policies.save(
+                "project-ui",
+                PROJECT.to_owned(),
+                None,
+                vec![],
+                hidden.to_vec(),
+                version,
+            )
+        };
+        let refused = save(&hidden, 0);
+        assert!(
+            matches!(&refused, Err(Refusal::Rejected { code: named }) if named == code),
+            "{refused:?}"
+        );
+        assert_eq!(save(&hidden[..1], 0), Ok(1));
+    });
+    let mut paths = LaunchPaths::hiding(&hidden[0]);
+    paths.hidden = hidden;
+    assert_eq!(invalid_code(build(&folders, &paths)), code);
 }

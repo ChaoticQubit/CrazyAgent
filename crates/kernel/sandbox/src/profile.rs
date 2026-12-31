@@ -26,6 +26,11 @@ pub mod warden;
 /// Each grant checks its input and returns `Invalid` for one the profile cannot hold.
 mod allows;
 
+/// The rule writer that keeps a project's hidden folders closed in every copy of the project.
+mod hidden_copies;
+mod hidden_held;
+pub mod readable;
+
 /// The rule writers that turn a sandbox into its Seatbelt profile text, and the install,
 /// command and wrap steps that start an agent under that profile. Input: a built sandbox.
 /// Output: the profile, the installed file and the confined command.

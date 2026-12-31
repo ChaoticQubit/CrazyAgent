@@ -1029,6 +1029,28 @@ fn a_run_narrowed_to_git_starts_no_other_program() {
     assert!(!sandbox().profile().contains("(deny process-exec)\n"));
 }
 
+/// A run narrowed to one git that also hides a folder installs.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_run_narrowed_to_git_with_a_hidden_folder_installs() {
+    let (scratch, [project, home, tmp]) = folders();
+    let [private, profiles] = [project.join("private"), tmp.with_file_name("profiles")];
+    fs::create_dir(&private).unwrap();
+    fs::create_dir(&profiles).unwrap();
+    let mut find = std::process::Command::new("/usr/bin/xcrun");
+    let found = kernel_processes::spawn_gate::collected(find.args(["--find", "git"])).unwrap();
+    let git = std::path::PathBuf::from(String::from_utf8(found.stdout).unwrap().trim());
+    let network = SandboxNetwork::Only(Vec::new());
+    let sandbox = ProjectSandbox::new(&STAND_IN, &project, &home, &tmp, network)
+        .unwrap()
+        .starting_only_git(&git)
+        .unwrap()
+        .hide(&private)
+        .unwrap();
+    sandbox.install(&profiles.join("git.sb")).unwrap();
+    drop(scratch);
+}
+
 /// A run narrowed to one git opens no pipe and no device but `/dev/null`, by the last rule on
 /// reads; one that is not narrowed keeps its rules.
 #[cfg(unix)]

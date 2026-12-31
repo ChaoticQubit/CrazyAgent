@@ -30,6 +30,8 @@ use store::{Basis, Ended, Store};
 mod agent_tests;
 mod build;
 #[cfg(all(test, target_os = "macos"))]
+mod copies_tests;
+#[cfg(all(test, target_os = "macos"))]
 mod hidden_tests;
 #[cfg(all(test, target_os = "macos"))]
 mod removal_tests;

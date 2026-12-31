@@ -43,6 +43,18 @@ test("an access save the host refuses says why beside Save agent access and keep
   }
 });
 
+test("an access save refused over the hidden folders says so in words", async () => {
+  for (const [code, words] of [["hidden_path_profile_refused", "couldn't load the rules"], ["hidden_path_profile_unchecked", "couldn't try these"]]) {
+    const plugin = await settings({ "project_policy.save": refused(code) });
+    await plugin.render(ACCESS);
+    await plugin.act("network:https", {});
+    await plugin.act("access-save");
+    const said = texts((await plugin.render(ACCESS)).page);
+    assert.ok(said.some((line) => line.includes(words)), code);
+    assert.ok(!said.some((line) => line.includes(code)), code);
+  }
+});
+
 test("access changed elsewhere is told in the group whose pick was dropped", async () => {
   for (const [id, inputs, last] of PICKS) {
     let version = "3";
@@ -59,13 +71,13 @@ test("access changed elsewhere is told in the group whose pick was dropped", asy
 
 test("a folder save the host refuses says why beside the button of its own list", async () => {
   for (const kind of ["read", "hidden"]) {
-    const plugin = await settings({ "project_policy.save": refused("confirm_refused") });
+    const plugin = await settings({ "project_policy.save": refused("confirm_refused"), "project_policy.folder_history": ok(false) });
     const { page } = await plugin.render(SANDBOX);
     await plugin.act(`${kind}-add`, { [fieldId(page, `${kind}-path`)]: "/srv/new" });
     await plugin.act(`${kind}-save`);
     const after = (await plugin.render(SANDBOX)).page;
     const order = placed(after).filter((each) => ["notice", "read-add", "read-save", "hidden-add", "hidden-save"].includes(each));
-    assert.deepEqual(order, kind === "read" ? ["read-add", "notice", "read-save", "hidden-add"] : ["read-add", "hidden-add", "notice", "hidden-save"]);
+    assert.deepEqual(order, kind === "read" ? ["read-add", "notice", "read-save", "hidden-add"] : ["read-add", "hidden-add", "notice", "notice", "hidden-save"]);
     assert.ok(texts(after).includes("The folders weren't saved (confirm_refused)."));
   }
 });
