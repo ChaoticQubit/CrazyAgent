@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use kernel_processes::finding::Places;
+use kernel_processes::finding::{in_temp_of, temp_roots};
 
 use super::super::editor::address::address;
 use super::super::editor::mirror::COPIES;
@@ -425,14 +425,14 @@ fn every_block_ssh_uses_is_judged_and_none_for_other_servers() {
 fn a_connection_shared_in_the_temp_folder_is_refused_for_its_own_server_alone() {
     let case = Case::following();
     let _scope = LayoutScope::enter(&case.layout);
-    let root = case.layout.state_root();
-    let places = Places::from_environment(Some(root), host_finding_seed(&case.layout));
+    let hooks = host_finding_seed(&case.layout).hooks;
+    let temps = temp_roots(&hooks);
     let home = case.home();
     let trust = Trust {
         theirs: Vec::new(),
         open: Box::new(move |step| {
             let made_here = step.at.starts_with(&home) || home.starts_with(&step.at);
-            !made_here && places.open_to_agents(step)
+            !made_here && in_temp_of(&hooks, &step.at, &temps)
         }),
         home: case.home(),
         looked_in: Vec::new(),
