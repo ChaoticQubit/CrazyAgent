@@ -1,6 +1,6 @@
 use std::ffi::{CStr, CString};
 use std::fs::File;
-use std::io::{Read as _, Write as _};
+use std::io::{ErrorKind, Read as _, Write as _};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 
@@ -8,7 +8,7 @@ use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
 use rustix::io::Errno;
 use rustix::path::Arg;
 
-use super::UNSAFE;
+use super::{UNSAFE, in_time};
 
 const FOLDER: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
@@ -26,6 +26,12 @@ const NEW: OFlags = OFlags::WRONLY
 
 /// The most bytes of a file whose text is looked at.
 const TEXT_BYTES_MAX: u64 = 64 << 20;
+
+/// The most bytes of an index, a message or a log that is kept.
+pub(super) const KEPT_BYTES_MAX: u64 = 256 << 20;
+
+/// The most bytes copied before the time is asked again.
+pub(super) const PIECE_BYTES: usize = 1 << 20;
 
 /// What an entry of a folder is.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -195,18 +201,44 @@ pub(in crate::agents) fn write(
     settled(&file)
 }
 
-/// Copies the bytes of a plain file, when there is one, into a new one of the same name.
+/// Copies the bytes of a plain file, when there is one, into a new one of the same name, in pieces.
+/// Inputs: the folders, the name and whether the time for the work is over, asked for each piece.
 pub(super) fn copy(
     from: BorrowedFd<'_>,
     to: BorrowedFd<'_>,
     name: &CStr,
+    over: &dyn Fn() -> bool,
 ) -> Result<(), &'static str> {
     let Some(mut file) = plain(from, name)? else {
         return Ok(());
     };
     let mut made = new(to, name)?;
-    std::io::copy(&mut file, &mut made).map_err(|_| UNSAFE)?;
-    settled(&made)
+    let mut piece = vec![0; PIECE_BYTES];
+    loop {
+        in_time(over)?;
+        match file.read(&mut piece) {
+            Ok(0) => return settled(&made),
+            Ok(read) => made.write_all(&piece[..read]).map_err(|_| UNSAFE)?,
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(_) => return Err(UNSAFE),
+        }
+    }
+}
+
+/// [`copy`] for a file that no work makes larger than [`KEPT_BYTES_MAX`], refused above that.
+pub(super) fn copy_small(
+    from: BorrowedFd<'_>,
+    to: BorrowedFd<'_>,
+    name: &CStr,
+    over: &dyn Fn() -> bool,
+) -> Result<(), &'static str> {
+    let size = plain(from, name)?.map(|file| file.metadata().map(|found| found.len()));
+    let size = size.transpose().map_err(|_| UNSAFE)?.unwrap_or_default();
+    if size > KEPT_BYTES_MAX {
+        eprintln!("{UNSAFE} a file of {size} bytes in the git folder");
+        return Err(UNSAFE);
+    }
+    copy(from, to, name, over)
 }
 
 /// Whether two open folders are one.

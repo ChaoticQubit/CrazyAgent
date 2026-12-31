@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::ControlFlow;
 
 use kernel_storage::folder::{Below, folders_of};
@@ -208,13 +208,26 @@ pub(super) fn of_everything(lost: &Lost, what: &str) -> bool {
         .any(|loss| loss.of == Of::Everything && loss.path == what.as_bytes())
 }
 
-/// Whether a file is lost by itself or with a folder it is in. Inputs: what is lost and its path.
-pub(super) fn holds(lost: &Lost, path: &[u8]) -> bool {
-    lost.iter().any(|loss| match loss.of {
-        Of::File => loss.path == path,
-        Of::Folder => path.starts_with(&loss.path),
-        Of::Everything | Of::Repository => false,
-    })
+/// The files and folders that are lost, to be asked for many paths.
+pub(super) struct Known<'a> {
+    files: HashSet<&'a [u8]>,
+    folders: HashSet<&'a [u8]>,
+}
+
+impl<'a> Known<'a> {
+    pub(super) fn of(lost: &'a Lost) -> Self {
+        let paths = |of: Of| lost.iter().filter(move |loss| loss.of == of);
+        let folder = |loss: &'a Loss| loss.path.strip_suffix(b"/");
+        Self {
+            files: paths(Of::File).map(|loss| &loss.path[..]).collect(),
+            folders: paths(Of::Folder).filter_map(folder).collect(),
+        }
+    }
+
+    /// Whether a file is lost by itself or with a folder it is in. Input: its path.
+    pub(super) fn holds(&self, path: &[u8]) -> bool {
+        self.files.contains(path) || folders_of(path).any(|folder| self.folders.contains(folder))
+    }
 }
 
 /// Adds what is lost, without what is in a folder that is lost already.

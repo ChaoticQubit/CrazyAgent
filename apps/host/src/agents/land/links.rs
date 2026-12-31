@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::io::{BufReader, Read};
 use std::ops::ControlFlow;
 
 use landing::{Verb, tree};
@@ -10,7 +9,6 @@ use super::super::records::Record;
 use super::ignored;
 use super::large::UNREAD;
 use super::lost::{self, Loss, Lost};
-use crate::plain_file;
 use kernel_storage::folder::Below;
 
 /// The refusal of an accept that would leave files or commits behind in the agent's copy.
@@ -25,9 +23,6 @@ const FOLDER: u32 = 0o040_000;
 
 /// What a listing of a tree starts the line of a link with.
 const LINK_LINE: &[u8] = b"160000 ";
-
-/// What the name of a file an index leaves some of its entries to starts with.
-const SHARED: &[u8] = b"sharedindex.";
 
 /// The folders git holds as a link to a commit of another repository, each with that commit.
 type Links = BTreeMap<Vec<u8>, String>;
@@ -55,24 +50,14 @@ fn of(git: &Git<'_>, tree: &str) -> Result<Links, &'static str> {
         .collect())
 }
 
-/// Whether the index of an agent's copy may hold a link, told from its bytes alone so that a copy
-/// without one costs no git run. One that cannot be read may.
-fn may_hold(record: &Record) -> bool {
-    let gitdir = AgentCaps::lease(record).gitdir;
-    let whole = Below::open(&gitdir).and_then(|folder| folder.names(b""));
-    if !whole.is_ok_and(|names| !names.iter().any(|(name, _)| name.starts_with(SHARED))) {
-        return true;
-    }
-    let Ok(index) = plain_file::opened(&gitdir.join("index")) else {
-        return true;
-    };
-    let mut last = u32::MAX;
-    BufReader::new(index).bytes().any(|byte| {
-        let Ok(byte) = byte else {
-            return true;
-        };
-        last = last << 8 | u32::from(byte);
-        last == LINK || last == FOLDER
+/// Whether the index an agent's copy was staged in may hold a link, told from its bytes alone so that
+/// a copy without one costs no git run.
+fn may_hold(git: &Git<'_>) -> bool {
+    git.index_may_hold(|index| {
+        let modes = [LINK, FOLDER].map(u32::to_be_bytes);
+        index
+            .windows(4)
+            .any(|mode| modes.iter().any(|of| mode == of))
     })
 }
 
@@ -131,7 +116,7 @@ pub(super) fn outgrown(
     record: &Record,
     tree: &str,
 ) -> Result<Vec<u8>, &'static str> {
-    if !may_hold(record) {
+    if !may_hold(git) {
         return Ok(Vec::new());
     }
     let mut links = of(git, tree)?;
@@ -157,7 +142,7 @@ pub(super) fn outgrown(
 /// The folders of links that are no repository and hold files, or were not all looked through,
 /// which git does not look at and a discard does not keep. Inputs: the git, the record and the tree or commit of what it keeps.
 pub(super) fn unlooked(git: &Git<'_>, record: &Record, tree: &str) -> Lost {
-    if !may_hold(record) {
+    if !may_hold(git) {
         return Lost::new();
     }
     let (Ok(links), Ok(mut look)) = (of(git, tree), Look::new(git, record)) else {
@@ -194,7 +179,7 @@ pub(super) struct Behind {
 /// reads of a copy may. Inputs: the git, the record and the tree accepted.
 pub(super) fn behind(git: &Git<'_>, record: &Record, tree: &str) -> Result<Behind, &'static str> {
     let mut behind = Behind::default();
-    if !may_hold(record) {
+    if !may_hold(git) {
         return Ok(behind);
     }
     let read = git.within(git.limits.copy_within, || {

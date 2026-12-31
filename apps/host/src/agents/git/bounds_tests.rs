@@ -27,6 +27,16 @@ fn copied() -> (Case, PathBuf, Lease) {
     (case, copy, AgentCaps::lease(&record))
 }
 
+/// A case with a working copy that is no agent's, whose index git locks in its place, and its lease.
+fn owned() -> (Case, PathBuf, Lease) {
+    let case = Case::new();
+    let path = case.project.join(".crazyagent/worktrees/own");
+    let at = path.to_str().expect("a path");
+    git(&case.project, &["worktree", "add", "-q", "--detach", at]);
+    let gitdir = case.project.join(".git/worktrees/own");
+    (case, path.clone(), Lease { gitdir, path })
+}
+
 fn pipe(at: &Path) {
     let made = Command::new("/usr/bin/mkfifo").arg(at).status();
     assert!(made.expect("mkfifo runs").success(), "{at:?}");
@@ -79,7 +89,7 @@ fn a_run_without_input_has_its_input_ended() {
 
 #[test]
 fn a_lock_that_was_there_before_the_run_stays() {
-    let (case, _, lease) = copied();
+    let (case, _, lease) = owned();
     let mut git = case.caps.git(&case.project);
     git.settings(&lease).expect("the settings");
     let lock = lease.gitdir.join("index.lock");
@@ -111,7 +121,7 @@ fn known(command: &mut Command) -> io::Result<(Child, Option<Box<dyn Containment
 
 #[test]
 fn the_lock_of_the_hosts_own_git_goes_when_it_is_killed() {
-    let (case, copy, lease) = copied();
+    let (case, copy, lease) = owned();
     let mut git = case.caps.git(&case.project);
     git.settings(&lease).expect("the settings");
     let runs = Runs::contained(known);
@@ -154,7 +164,7 @@ fn unended(command: &mut Command) -> io::Result<(Child, Option<Box<dyn Containme
 
 #[test]
 fn a_run_whose_end_is_not_confirmed_fails_and_keeps_its_lock() {
-    let (case, copy, lease) = copied();
+    let (case, copy, lease) = owned();
     let mut settled = case.caps.git(&case.project);
     settled.settings(&lease).expect("the settings");
     let runs = Runs::contained(unended);

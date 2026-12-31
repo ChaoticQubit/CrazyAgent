@@ -1,5 +1,5 @@
 use std::fs;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -11,7 +11,7 @@ use sdk::generated::agents::{Agent, CleanupMode, CleanupSettings, Provide as _};
 use super::super::large::tests::{NOT_KEPT, changed, code, sparse, unkept};
 use super::super::putback_tests::{on_disk, put};
 use super::super::settle_tests::leftovers;
-use super::super::steps::acting;
+use super::super::steps::{acting, stops};
 use crate::agents::AgentCaps;
 use crate::agents::records::Removal;
 use crate::agents::tests::{Case, PLUGIN, finished, git, shown};
@@ -237,7 +237,7 @@ const STOPS: [&str; 2] = ["copy goes", "copy removed"];
 pub(in crate::agents) fn killed_at<T>(stop: &'static str, press: impl FnOnce() -> T) {
     let act = move |point: &str| {
         if point == stop {
-            resume_unwind(Box::new("stopped"));
+            stops();
         }
     };
     let ran = catch_unwind(AssertUnwindSafe(|| acting(act, press)));

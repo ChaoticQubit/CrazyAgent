@@ -8,7 +8,7 @@ use super::super::own_branch;
 use super::super::records::{Record, State};
 use super::super::{AgentCaps, Held, failed, rejected};
 use super::in_the_way::{self, Tracked};
-use super::large::UNREAD;
+use super::large::{UNREAD, of_index};
 use super::shared;
 use super::steps::at;
 use super::{change_id, open, subject};
@@ -162,7 +162,7 @@ impl Update<'_> {
 impl AgentCaps {
     /// Merges the target branch's newer commits into a stopped agent's copy, and joins them to
     /// the agent's own commits. All of it is made before the first file is changed, so a
-    /// refusal leaves the copy as it was. Then the files change, then the agent's branch, then
+    /// refusal leaves the copy and its index as they were. Then the files change, then the agent's branch, then
     /// the record. A stop between two of them loses nothing, and the next update goes on from
     /// there. A copy with a git folder of its own keeps its commits and its index as they are.
     /// The copy is looked through first, while every other agent goes on, for folders that are a
@@ -241,6 +241,8 @@ impl AgentCaps {
         at("update made");
         if merged != tree {
             in_the_way::clear(git, &lease.path, &tree, &merged, Tracked::FromTree)?;
+            let placed = git.place_index(&lease);
+            placed.map_err(|code| of_index(git, code))?;
             git.output(&Verb::SwitchFiles {
                 lease: Some(lease),
                 from: tree.clone(),

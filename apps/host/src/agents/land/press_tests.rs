@@ -172,7 +172,9 @@ fn a_copy_is_read_beside_thousands_of_large_files() {
     assert_eq!(files.len(), 5_000);
     let repository = case.caps.git(&record.root);
     let long = Duration::from_secs(600);
-    let (part, seen) = repository.within(long, || beside(&repository, &record, &ignored, &files));
+    let (part, seen) = repository.within(long, || {
+        beside(&repository, &record, &ignored, &files, None)
+    });
     let Ok(seen) = seen else {
         panic!("the copy was not read");
     };

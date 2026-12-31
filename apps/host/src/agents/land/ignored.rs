@@ -8,13 +8,14 @@ use kernel_processes::exec::Said;
 use landing::Verb;
 
 use super::super::activity::{self, Told};
+use super::super::aside::late::{Since, written_beside};
 use super::super::discarded_git;
 use super::super::git::Git;
 use super::super::records::Record;
 use super::super::turn::Turn;
 use super::super::{AgentCaps, now_ms};
 use super::list::Bytes;
-use super::lost::{self, Loss, Lost};
+use super::lost::{self, Known, Loss, Lost};
 use super::steps::{at, now};
 use super::way::{Way, parted};
 use kernel_storage::folder::{Below, Stood, folders_of};
@@ -111,8 +112,8 @@ pub(super) fn unopened(copy: &Below, said: &Said) -> Option<Vec<Vec<u8>>> {
 }
 
 /// The paths git ignores in a copy, a folder with a slash at its end, and the folders git
-/// could not open. Output: the paths, or the failure, also when what git said does not tell for
-/// certain which folders it left out.
+/// could not open, sorted and none of them in another one. Output: the paths, or the failure, also
+/// when what git said does not tell for certain which folders it left out.
 pub(super) fn listed(
     git: &Git<'_>,
     record: &Record,
@@ -127,7 +128,18 @@ pub(super) fn listed(
     }
     paths.sort();
     paths.dedup();
-    Ok(paths)
+    let mut listed: Vec<Vec<u8>> = Vec::with_capacity(paths.len());
+    for path in paths {
+        if !listed.last().is_some_and(|last| below(last, &path)) {
+            listed.push(path);
+        }
+    }
+    Ok(listed)
+}
+
+/// Whether a path is in a folder that ends with a slash.
+fn below(folder: &[u8], path: &[u8]) -> bool {
+    folder.ends_with(b"/") && path.starts_with(folder)
 }
 
 /// A name in a folder and what stands there.
@@ -292,15 +304,43 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// The paths git ignores in a copy as [`listed`] gives them, without the folders tools make again.
-fn worth_keeping(
-    git: &Git<'_>,
-    record: &Record,
-    copy: &Below,
-) -> Result<Vec<Vec<u8>>, &'static str> {
-    let mut paths = listed(git, record, copy)?;
+/// The paths git ignores in a copy, of those [`listed`] gives, without the folders tools make again.
+fn worth_keeping(mut paths: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
     paths.retain(|path| !path.strip_suffix(b"/").is_some_and(made));
-    Ok(paths)
+    paths
+}
+
+/// What tells whether a copy changed while the files git ignores were moved out of it: what was
+/// ignored before the first of them went and the moments the moves began and ended. Git is not asked
+/// what it ignores after them, since an ignore file may be among those that are out and a folder that
+/// was closed may be open.
+pub(super) struct Moves {
+    since: Since,
+    listed: Vec<Vec<u8>>,
+}
+
+impl Moves {
+    /// Whether a path, that of a folder with a slash at its end, was ignored or in a folder git
+    /// could not open.
+    pub(super) fn ignored(&self, path: &[u8]) -> bool {
+        let after = self.listed.partition_point(|listed| listed[..] <= *path);
+        let last = after.checked_sub(1).map(|at| &self.listed[at]);
+        last.is_some_and(|listed| listed == path || below(listed, path))
+    }
+
+    /// Whether something was written, made or moved into a copy since the moves began, beside what a
+    /// discard loses and the folders tools make again where git ignored them. Yes where that cannot
+    /// be told in the time of the git. Inputs: the git, the record and what a discard loses.
+    pub(super) fn written_since(&self, git: &Git<'_>, record: &Record, lost: &Lost) -> bool {
+        let every = lost::of_everything(lost, EVERY);
+        let lost = Known::of(lost);
+        let left_out = |path: &[u8], folder: bool| match folder {
+            true => (every || made(path)) && self.ignored(&[path, b"/"].concat()),
+            false => (every && self.ignored(path)) || lost.holds(path),
+        };
+        let copy = AgentCaps::worktree(record);
+        written_beside(&copy, self.since, &|| git.over(), &left_out)
+    }
 }
 
 /// Whether a file git ignores in an agent's copy may have changed after a moment. Folders
@@ -310,12 +350,12 @@ pub(in super::super) fn ignored_since(git: &Git<'_>, record: &Record, moment: u6
     let Ok(copy) = Below::open(&AgentCaps::worktree(record)) else {
         return true;
     };
-    let Ok(paths) = worth_keeping(git, record, &copy) else {
+    let Ok(paths) = listed(git, record, &copy) else {
         return true;
     };
     let over = || git.over();
     let mut walk = Walk::new(&copy, None, &over);
-    walk.all(&paths);
+    walk.all(&worth_keeping(paths));
     if walk.cut || !walk.lost.is_empty() {
         return true;
     }
@@ -488,11 +528,30 @@ impl Ignored {
     /// project's git folder, by renames, so they take no more room than before. What tools
     /// make again and the largest files past the bound stay in the copy, and so does what is left
     /// when the time of the git is over. A folder that is closed to its owner is opened for the move
-    /// and has its mode again once its files are back. Output: what a discard then loses of them.
-    pub(super) fn set_aside(&self, git: &Git<'_>, record: &Record) -> Lost {
-        let Ok(paths) = worth_keeping(git, record, &self.copy) else {
-            return Lost::from([Loss::everything(EVERY, "Git could not list them")]);
+    /// and has its mode again once its files are back. Input: the moment of the last look at the copy
+    /// before this. Output: what a discard then loses of them, and what tells whether the copy
+    /// changed meanwhile.
+    pub(super) fn set_aside(&self, git: &Git<'_>, record: &Record, looked: u64) -> (Lost, Moves) {
+        let (listed, lost) = match listed(git, record, &self.copy) {
+            Ok(listed) => {
+                let lost = self.kept_aside(git, worth_keeping(listed.clone()));
+                (listed, lost)
+            }
+            Err(_) => {
+                let lost = Loss::everything(EVERY, "Git could not list them");
+                (Vec::new(), Lost::from([lost]))
+            }
         };
+        let since = Since {
+            files: looked,
+            folders: now_ms(),
+        };
+        (lost, Moves { since, listed })
+    }
+
+    /// Moves ignored files as [`Ignored::set_aside`] does. Inputs: the git and the paths. Output:
+    /// what a discard then loses of them.
+    fn kept_aside(&self, git: &Git<'_>, paths: Vec<Vec<u8>>) -> Lost {
         if paths.is_empty() {
             return Lost::new();
         }
@@ -524,23 +583,6 @@ impl Ignored {
             walk.lost.insert(Loss::everything(EVERY, NO_TIME));
         }
         walk.lost
-    }
-
-    /// Whether the copy holds a file git ignores that is not known to be lost, as one that was
-    /// written while the others were moved out. One that cannot be looked at in the time of the git
-    /// counts. Inputs: the git, the record and what a discard loses.
-    pub(super) fn has_more(&self, git: &Git<'_>, record: &Record, lost: &Lost) -> bool {
-        if lost::of_everything(lost, EVERY) {
-            return false;
-        }
-        let Ok(paths) = worth_keeping(git, record, &self.copy) else {
-            return true;
-        };
-        let over = || git.over();
-        let mut walk = Walk::new(&self.copy, None, &over);
-        walk.all(&paths);
-        let mut found = walk.found.iter();
-        walk.cut || !walk.lost.is_subset(lost) || found.any(|(_, path)| !lost::holds(lost, path))
     }
 
     /// The Git repositories in the copy beside its own, and what could not be looked through for
@@ -684,7 +726,26 @@ impl Ignored {
         Ok(())
     }
 
-    /// Moves the files of one part back until the time is over. Inputs: the part, the modes the
+    /// Whether a file that was set aside is in the copy again with the same bytes and mode, as a file
+    /// git tracks in a folder it could not open is after a restore. Inputs: its path there and in the
+    /// copy.
+    fn is_there(&self, path: &[u8], to: &[u8]) -> io::Result<bool> {
+        let (Some(mut aside), Some(mut there)) = (self.git.file(path)?, self.copy.file(to)?) else {
+            return Ok(false);
+        };
+        let of = |file: &File| file.metadata().map(|of| (of.len(), of.permissions()));
+        let aside_of = of(&aside)?;
+        if aside_of != of(&there)? || aside_of.0 > BYTES_MAX {
+            return Ok(false);
+        }
+        let (mut kept, mut found) = (Vec::new(), Vec::new());
+        aside.read_to_end(&mut kept)?;
+        there.read_to_end(&mut found)?;
+        Ok(kept == found)
+    }
+
+    /// Moves the files of one part back until the time is over, the ignore files first, so that what
+    /// stays in the copy stays ignored. Inputs: the part, the modes the
     /// folders of the copy had and whether it is.
     fn part_back(
         &self,
@@ -695,13 +756,15 @@ impl Ignored {
         if over() {
             return Ok(());
         }
-        let Kept { folders, files } = all_in(&self.git, part)?;
+        let Kept { folders, mut files } = all_in(&self.git, part)?;
+        files.sort_by_key(|path| parted(path).1 != b".gitignore");
         let (mut aside, mut copy) = (Way::new(&self.git), Way::new(&self.copy));
         for path in files.iter().take_while(|_| !over()) {
             let to = &path[part.len() + 1..];
             let mode = |folder: &[u8]| modes.get(folder).map(|mode| mode | OWNERS);
             match moved(&mut aside, path, &mut copy, to, mode) {
                 Ok(()) => at("ignored file back"),
+                Err(_) if self.is_there(path, to).unwrap_or(false) => self.git.remove_own(path)?,
                 Err(error) => eprintln!("agents_put_back_failed {}", error.kind()),
             }
         }
