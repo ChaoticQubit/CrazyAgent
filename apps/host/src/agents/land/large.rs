@@ -153,11 +153,12 @@ pub(super) fn staged_again(
     let lease = AgentCaps::lease(record);
     let staged = || {
         git.no_programs(&lease)?;
-        git.look_again(&lease)?;
-        git.stage_all(&lease)?;
-        indexed(git, record, entries)?;
-        let lease = lease.clone();
-        git.id(&Verb::WriteTree { lease })
+        git.look_again(&lease, || {
+            git.stage_all(&lease)?;
+            indexed(git, record, entries)?;
+            let lease = lease.clone();
+            git.id(&Verb::WriteTree { lease })
+        })
     };
     let tree = staged()
         .or_else(|code| match git.look_forgotten() {

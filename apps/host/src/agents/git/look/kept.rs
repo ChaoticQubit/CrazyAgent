@@ -1,14 +1,18 @@
 use std::collections::VecDeque;
 use std::hash::{BuildHasher as _, RandomState};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
 
 use kernel_storage::folder::{Below, Stood};
 use landing::{Lease, Verb};
 
-use super::super::Git;
+use super::super::{FAILED, Git};
 use super::names::{self, Name};
 use super::{Look, Part};
+#[cfg(test)]
+use crate::layout::LayoutScope;
 
 /// The most bytes the kept looks of all copies take together. One that is larger is not kept.
 const BYTES_MAX: usize = 128 << 20;
@@ -108,67 +112,112 @@ fn agent(gitdir: &Path) -> Option<&str> {
     gitdir.file_name()?.to_str()
 }
 
+/// Whether a file stands again that the copy's own index holds and the last look does not. Inputs:
+/// that look and the lease of the copy. Output: yes also where the copy cannot be read.
+fn is_back(last: &Kept, lease: &Lease) -> bool {
+    if last.less.is_empty() {
+        return false;
+    }
+    let Ok(copy) = Below::open(&lease.path) else {
+        return true;
+    };
+    last.less.iter().any(|name| match copy.stood(&name.path) {
+        Ok(Stood::Nothing) => false,
+        Ok(Stood::Folder(_)) => name.is_link,
+        _ => true,
+    })
+}
+
+/// Whether every file the last look added to the copy's own index that still stands is one git lists
+/// as new. Inputs: that look, the list and the lease of the copy.
+fn all_new(last: &Kept, listed: &[u8], lease: &Lease) -> bool {
+    let mut new: Vec<&[u8]> = listed.split(|byte| *byte == 0).collect();
+    new.sort_unstable();
+    let is_new = |name: &Name| match name.is_link {
+        true => new
+            .binary_search(&&[&name.path[..], b"/"].concat()[..])
+            .is_ok(),
+        false => new.binary_search(&&name.path[..]).is_ok(),
+    };
+    let mut unlike = last.more.iter().filter(|name| !is_new(name)).peekable();
+    if unlike.peek().is_none() {
+        return true;
+    }
+    let Ok(copy) = Below::open(&lease.path) else {
+        return false;
+    };
+    unlike.all(|name| matches!(copy.stood(&name.path), Ok(Stood::Nothing)))
+}
+
 impl Git<'_> {
-    /// Begins the look at an agent's copy with the index the last one staged, so that git reads no
-    /// file again that did not change since. It begins with the copy's own index where that is another
-    /// one by now, and where a file of the last look would not be staged as it was, since git ignores
-    /// it now, has it under another name or takes its folder for a repository. Does nothing for a
-    /// look that goes on. Input: the lease of the copy. Output: done, or the failure of a copy whose
-    /// own index cannot be read, with [`Git::locked`] set while another git holds it.
-    pub(crate) fn look_again(&self, lease: &Lease) -> Result<(), &'static str> {
-        let Some(looks) = self.looks.filter(|_| self.is_of_agent(&lease.gitdir)) else {
-            return Ok(());
+    /// Stages an agent's copy, with a look that begins with the index the last one staged, so that
+    /// git reads no file again that did not change since. It begins with the copy's own index where
+    /// that is another one by now, and where a file it holds and the last look had lost is back. A look
+    /// that goes on is left as it is. Another git meanwhile lists the files that a look which begins
+    /// with the copy's own index would stage as new. Inputs: the lease of the copy and what stages it.
+    /// Output: what that gave, or the failure, with [`Git::locked`] set while another git holds the
+    /// index, also where a file of the last look would not be staged as it was, since git ignores it
+    /// now, has it under another name or takes its folder for a repository.
+    pub(crate) fn look_again<T>(
+        &self,
+        lease: &Lease,
+        stage: impl FnOnce() -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
+        let Some((last, anew)) = self.look_on(lease)? else {
+            return stage();
         };
-        if !self.look_begun(&lease.gitdir)? {
-            return Ok(());
-        }
-        let last = {
-            let look = self.look.borrow();
-            let own = &look.as_ref().expect("a look has begun").own;
-            agent(&lease.gitdir).and_then(|id| looks.of(id, own))
+        let (layout, exec, runs, root) = (self.layout, self.exec, self.runs, self.root);
+        let (wait_max, limits, until) = (self.wait_max, self.limits, self.until.get());
+        let over = AtomicBool::new(false);
+        let listed = || {
+            #[cfg(test)]
+            let _scope = LayoutScope::enter(layout);
+            let quit = || over.load(Ordering::Relaxed);
+            let mut git = Git::new(layout, exec, runs, root, wait_max);
+            git.limits = limits;
+            git.until.set(until);
+            git.quit = Some(&quit);
+            git.look.replace(Some(anew));
+            let lease = lease.clone();
+            git.output(&Verb::Untracked { lease })
         };
-        let Some(last) = last.filter(|last| self.stages_as(last, lease)) else {
-            return Ok(());
-        };
-        if let Some(look) = self.look.borrow_mut().as_mut() {
-            look.parts.retain(|part| !part.is_index());
-            look.parts.extend(last.index.iter().cloned());
-            look.from = Some(last);
-        }
-        Ok(())
+        thread::scope(|scope| {
+            let listed = thread::Builder::new().spawn_scoped(scope, listed);
+            let staged = stage();
+            over.store(staged.is_err(), Ordering::Relaxed);
+            let new = listed.ok().and_then(|listed| listed.join().ok()?.ok());
+            let staged = staged?;
+            let same = new.is_some_and(|new| all_new(&last, &new, lease));
+            same.then_some(staged).ok_or(FAILED)
+        })
     }
 
-    /// Whether a look that begins with the copy's own index would hold the same names as the last one
-    /// for every file that still stands. Inputs: the last look and the lease of the copy.
-    fn stages_as(&self, last: &Kept, lease: &Lease) -> bool {
-        let Ok(copy) = Below::open(&lease.path) else {
-            return false;
+    /// Begins a look with the last one, unless one goes on. Input: the lease of the copy. Output: the
+    /// last look and one that begins with the copy's own index, where these may not stage the same.
+    fn look_on(&self, lease: &Lease) -> Result<Option<(Arc<Kept>, Look)>, &'static str> {
+        let looks = self.looks.filter(|_| self.is_of_agent(&lease.gitdir));
+        let Some(looks) = looks else {
+            return Ok(None);
         };
-        let back = |name: &Name| match copy.stood(&name.path) {
-            Ok(Stood::Nothing) => false,
-            Ok(Stood::Folder(_)) => name.is_link,
-            _ => true,
-        };
-        if last.less.iter().any(back) {
-            return false;
+        if !self.look_begun(&lease.gitdir)? {
+            return Ok(None);
         }
-        if last.more.is_empty() {
-            return true;
-        }
-        let lease = lease.clone();
-        let Ok(out) = self.output(&Verb::Untracked { lease }) else {
-            return false;
+        let mut look = self.look.borrow_mut();
+        let look = look.as_mut().expect("a look has begun");
+        let last = agent(&lease.gitdir).and_then(|id| looks.of(id, &look.own));
+        let Some(last) = last.filter(|last| !is_back(last, lease)) else {
+            return Ok(None);
         };
-        let mut new: Vec<&[u8]> = out.split(|byte| *byte == 0).collect();
-        new.sort_unstable();
-        let is_new = |name: &Name| match name.is_link {
-            true => new
-                .binary_search(&&[&name.path[..], b"/"].concat()[..])
-                .is_ok(),
-            false => new.binary_search(&&name.path[..]).is_ok(),
+        let anew = Look {
+            of: look.of.clone(),
+            own: look.own.clone(),
+            parts: look.own.clone(),
+            from: None,
         };
-        let mut unlike = last.more.iter().filter(|name| !is_new(name));
-        unlike.all(|name| matches!(copy.stood(&name.path), Ok(Stood::Nothing)))
+        look.parts.retain(|part| !part.is_index());
+        look.parts.extend(last.index.iter().cloned());
+        look.from = Some(Arc::clone(&last));
+        Ok((!last.more.is_empty()).then_some((last, anew)))
     }
 
     /// Drops the last look at a copy when the look that goes on began with it and failed, as it does
