@@ -2,6 +2,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use kernel_processes::exec::{Containment, Runs};
@@ -84,6 +85,53 @@ fn a_lock_that_was_there_before_the_run_stays() {
     assert!(git.cut());
     let kept = fs::read_to_string(&lock);
     assert_eq!(kept.expect("the lock"), "of another git\n");
+}
+
+/// The process of the last run [`known`] started.
+static STARTED: AtomicU32 = AtomicU32::new(0);
+
+/// Says that the processes of a run all ended.
+struct Ended;
+
+impl Containment for Ended {
+    fn end(self: Box<Self>) -> Result<(), &'static str> {
+        Ok(())
+    }
+}
+
+fn known(command: &mut Command) -> io::Result<(Child, Option<Box<dyn Containment>>)> {
+    let child = kernel_processes::spawn_gate::spawn(command)?;
+    STARTED.store(child.id(), Ordering::SeqCst);
+    Ok((child, Some(Box::new(Ended))))
+}
+
+#[test]
+fn the_lock_of_the_hosts_own_git_goes_when_it_is_killed() {
+    let (case, copy, lease) = copied();
+    let mut git = case.caps.git(&case.project);
+    git.settings(&lease).expect("the settings");
+    let runs = Runs::contained(known);
+    git.runs = &runs;
+    git.wait_max = SOON;
+    sparse(&copy.join("long.bin"), 1 << 40);
+    let lock = lease.gitdir.join("index.lock");
+    let taken = lock.clone();
+    let staged = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let began = Instant::now();
+            while !taken.exists() && began.elapsed() < SOON {
+                std::thread::yield_now();
+            }
+            let started = STARTED.load(Ordering::SeqCst).cast_signed();
+            let started = rustix::process::Pid::from_raw(started).expect("a process");
+            let killed = rustix::process::kill_process(started, rustix::process::Signal::KILL);
+            killed.expect("it still runs");
+        });
+        git.stage_all(&lease)
+    });
+    assert_eq!(staged, Err(super::FAILED));
+    assert!(!git.cut(), "nothing stopped it for a limit");
+    assert!(!lock.exists());
 }
 
 /// Says that the processes of a run did not all end.

@@ -3,12 +3,19 @@ use std::time::Duration;
 use sdk::Refusal;
 
 use super::super::records::{Record, State};
-use super::super::writer::boot;
+use super::super::writer::{boot, since_boot};
 use super::super::{AgentCaps, Held, now_ms};
 use super::below::{Below, Stood};
 
 /// The refusal while another git holds the index the host reads an agent's copy with.
 pub(in super::super) const LOCKED: &str = "agents_copy_locked";
+
+/// Whether an index lock counts as left: no git of this boot can hold one that is older, and one
+/// may hold it for up to `longest`. Inputs: the lock's age, how long ago the computer started and
+/// `longest`.
+fn is_left(age: Duration, since_boot: Duration, longest: Duration) -> bool {
+    age >= longest.min(since_boot)
+}
 
 impl AgentCaps {
     /// Frees the index of an open agent's copy from a git that stopped with it, once nothing of
@@ -31,7 +38,7 @@ impl AgentCaps {
         let left = matches!(root.stood(&lock), Ok(Stood::Thing(_)))
             && root.changed_ms(&lock).is_ok_and(|at| {
                 let age = Duration::from_millis(now_ms().saturating_sub(at));
-                age >= self.git_limits.lock_left
+                is_left(age, since_boot(), self.git_limits.lock_left)
             });
         if left {
             match root.remove_own(&lock) {

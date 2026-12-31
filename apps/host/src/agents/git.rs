@@ -74,9 +74,9 @@ pub(crate) const COPY_WITHIN: Duration = Duration::from_secs(20);
 /// lines holds about ten times its size, so files of up to about 200 MB merge.
 const MEMORY_MAX: u64 = 2 << 30;
 
-/// The least age of an index lock that counts as left. A git of the owner's in the copy may hold a
-/// newer one.
-const LOCK_LEFT: Duration = Duration::from_secs(5);
+/// The least age of an index lock that counts as left. A commit of the owner's in the copy holds one
+/// for as long as its editor is open.
+const LOCK_LEFT: Duration = Duration::from_secs(60 * 60);
 
 /// What the host's git may take of the computer.
 #[derive(Clone, Copy, Debug)]
@@ -85,7 +85,8 @@ pub(crate) struct Limits {
     pub(crate) copy_within: Duration,
     /// The most bytes of memory one run holds.
     pub(crate) memory: u64,
-    /// How long ago a git that is gone must have taken the index of a copy for it to be freed.
+    /// How long ago a git that is gone must have taken the index of a copy for it to be freed while
+    /// this computer runs on.
     pub(crate) lock_left: Duration,
 }
 
@@ -148,6 +149,8 @@ pub(crate) struct Git<'a> {
     cut: Cell<bool>,
     /// Whether the last run was not seen to end.
     left: Cell<bool>,
+    /// Whether the last run ended without an answer of its own, as one that is killed does.
+    broken: Cell<bool>,
     /// Whether the last run writes the index of a copy and another git held it as it began.
     locked: Cell<bool>,
     owner: OnceCell<Identity>,
@@ -246,6 +249,7 @@ impl<'a> Git<'a> {
             until: Cell::new(None),
             cut: Cell::new(false),
             left: Cell::new(false),
+            broken: Cell::new(false),
             locked: Cell::new(false),
             owner: OnceCell::new(),
             hooks: RefCell::default(),
@@ -440,6 +444,7 @@ impl<'a> Git<'a> {
         let over = self.over();
         self.cut.set(over);
         self.left.set(false);
+        self.broken.set(false);
         self.locked.set(false);
         if over {
             return Err(FAILED);
@@ -480,7 +485,8 @@ impl<'a> Git<'a> {
                 self.confined(&installed, &leaves, program, words, input, &enough)
             })
             .and_then(|ran| then(&leaves.home, ran));
-        if let Some(lock) = locked.filter(|_| self.cut() && !self.left.get()) {
+        let ended = (self.cut() || self.broken.get()) && !self.left.get();
+        if let Some(lock) = locked.filter(|_| ended) {
             let _ = fs::remove_file(lock);
         }
         torn_down(&leaves.folder, &leaves.profile);
@@ -575,6 +581,7 @@ impl<'a> Git<'a> {
             .and_then(|()| self.given(leaves.owner, run.id(), input))
             .and_then(|()| self.collected(leaves.owner, run, &|| enough(&leaves.home)));
         if self.ended(leaves.owner, run.id()) {
+            self.broken.set(ran.is_err());
             return ran;
         }
         self.left.set(true);
