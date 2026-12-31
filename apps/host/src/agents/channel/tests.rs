@@ -866,7 +866,7 @@ fn a_server_whose_input_another_program_looked_at_still_carries_it() {
 fn the_bridge_passes_bytes_whatever_the_launch_asks_of_perl() {
     let folder = tempfile::Builder::new()
         .prefix("crazyagent-bridge-")
-        .tempdir_in("/private/tmp")
+        .tempdir_in(std::fs::canonicalize("/tmp").unwrap())
         .unwrap();
     for (at, value) in ["S", "I", "SDA", ""].into_iter().enumerate() {
         let path = folder.path().join(at.to_string());
