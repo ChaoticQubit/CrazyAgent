@@ -7,6 +7,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use late::Since;
 use notes::Notes;
@@ -107,6 +108,10 @@ struct Queue {
     running: Option<std::thread::JoinHandle<()>>,
 }
 
+/// The longest one folder is looked through, while the others wait for their deletion. One that is
+/// not looked through by then stays for good, as one that was written into does.
+const LOOK_WITHIN: Duration = Duration::from_secs(30);
+
 /// What the thread that deletes shares with the host.
 struct Shared {
     queue: Mutex<Queue>,
@@ -132,14 +137,15 @@ impl Shared {
         activity::tell(&self.state, record, told(place), now_ms());
     }
 
-    /// Leaves a folder to the owner when something was written into it after it was decided on.
+    /// Leaves a folder to the owner when something was written into it after it was decided on, or
+    /// that cannot be told. It is not looked through again and can be removed as a leftover.
     /// Nothing can be written there by its old path any more. Inputs: the folder and the record of
     /// its agent. Output: whether it stays.
     fn stays(&self, folder: &Path, owner: Option<&Record>) -> bool {
         let Some(since) = self.notes.since(folder) else {
             return false;
         };
-        if !late::written(folder, since) {
+        if !late::written(folder, since, LOOK_WITHIN) {
             self.notes.looked_through(folder);
             return false;
         }

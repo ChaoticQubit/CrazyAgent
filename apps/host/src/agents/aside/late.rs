@@ -4,6 +4,7 @@ use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use kernel_storage::folder::{Below, Stood};
 use serde::{Deserialize, Serialize};
@@ -38,51 +39,112 @@ fn moved(folder: &Path) -> bool {
     })
 }
 
-/// Whether something was written, made or moved into a folder after what is in it was decided on, yes
-/// where that cannot be told. The folder's own time says nothing, and neither does what its owner
-/// may not look into, since nobody could write there. Inputs: the folder and the moments.
-pub(super) fn written(top: &Path, since: Since) -> bool {
-    let Ok(copy) = Below::open(top) else {
-        return true;
-    };
-    let mut folders = vec![Vec::new()];
-    let mut left = LOOKED_AT_MAX;
-    while let Some(folder) = folders.pop() {
-        let below = match copy.below(&folder) {
-            Ok(Some(below)) => below,
-            Ok(None) => continue,
-            Err(error) if error.kind() == ErrorKind::PermissionDenied => continue,
-            Err(_) => return true,
+/// The most folders a look holds open, one in the other. What lies below them is opened again from
+/// the top once they are closed.
+const HELD_MAX: usize = 64;
+
+/// A look through a folder for what came after it was decided on.
+struct Look<'a> {
+    top: &'a Path,
+    since: Since,
+    until: Instant,
+    left: usize,
+}
+
+impl Look<'_> {
+    /// Looks at what one folder holds. Inputs: the folder, open, and its path below the top.
+    /// Output: the folders in it, or none where something is new or cannot be told.
+    fn through(&mut self, folder: &Below, path: &[u8]) -> Option<Vec<Vec<u8>>> {
+        let names = match folder.names(b"") {
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => return Some(Vec::new()),
+            Ok(names) if names.len() <= self.left => names,
+            _ => return None,
         };
-        let names = match below.names(b"") {
-            Err(error) if error.kind() == ErrorKind::PermissionDenied => continue,
-            Ok(names) if names.len() <= left => names,
-            _ => return true,
-        };
-        left -= names.len();
+        self.left -= names.len();
+        let mut folders = Vec::new();
         for (name, _) in names {
-            let looked = below
+            if Instant::now() >= self.until {
+                return None;
+            }
+            let looked = folder
                 .stood(&name)
-                .and_then(|stood| Ok((stood, below.changed_ms(&name)?)));
+                .and_then(|stood| Ok((stood, folder.changed_ms(&name)?)));
             let (stood, at) = match looked {
                 Err(error) if error.kind() == ErrorKind::PermissionDenied => continue,
-                Err(_) => return true,
+                Err(_) => return None,
                 Ok(looked) => looked,
             };
             let is_folder = matches!(stood, Stood::Folder(_));
-            if !is_folder && at > since.files || at > since.folders {
-                return true;
+            if !is_folder && at > self.since.files || at > self.since.folders {
+                return None;
             }
             if is_folder {
-                let path = match folder.is_empty() {
-                    true => name,
-                    false => [&folder[..], b"/", &name].concat(),
-                };
-                if at > since.files && moved(&top.join(OsStr::from_bytes(&path))) {
-                    return true;
+                let place = || self.top.join(OsStr::from_bytes(&joined(path, &name)));
+                if at > self.since.files && moved(&place()) {
+                    return None;
                 }
-                folders.push(path);
+                folders.push(name);
             }
+        }
+        Some(folders)
+    }
+}
+
+/// The path of an entry of the folder at `path`, which is empty for the top.
+fn joined(path: &[u8], name: &[u8]) -> Vec<u8> {
+    match path.is_empty() {
+        true => name.to_vec(),
+        false => [path, b"/", name].concat(),
+    }
+}
+
+/// Whether something was written, made or moved into a folder after what is in it was decided on, yes
+/// where that cannot be told, also when the look is not over in time. The folder's own time says nothing, and neither does what its owner may not look
+/// into, since nobody could write there. Inputs: the folder, the moments and the longest the look
+/// takes.
+pub(super) fn written(top: &Path, since: Since, within: Duration) -> bool {
+    let Ok(copy) = Below::open(top) else {
+        return true;
+    };
+    let mut look = Look {
+        top,
+        since,
+        until: Instant::now() + within,
+        left: LOOKED_AT_MAX,
+    };
+    let mut later = vec![Vec::new()];
+    while let Some(path) = later.pop() {
+        let mut next = match copy.below(&path) {
+            Ok(found) => found.map(|folder| (folder, path)),
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => None,
+            Err(_) => return true,
+        };
+        let mut held: Vec<(Below, Vec<u8>, Vec<Vec<u8>>)> = Vec::new();
+        loop {
+            if let Some((folder, path)) = next.take() {
+                let Some(folders) = look.through(&folder, &path) else {
+                    return true;
+                };
+                held.push((folder, path, folders));
+            }
+            let depth = held.len();
+            let Some((folder, path, folders)) = held.last_mut() else {
+                break;
+            };
+            let Some(name) = folders.pop() else {
+                held.pop();
+                continue;
+            };
+            let below = joined(path, &name);
+            if depth == HELD_MAX {
+                later.push(below);
+                continue;
+            }
+            next = match folder.below(&name) {
+                Ok(found) => found.map(|folder| (folder, below)),
+                Err(error) if error.kind() == ErrorKind::PermissionDenied => None,
+                Err(_) => return true,
+            };
         }
     }
     false
