@@ -84,7 +84,10 @@ impl Case {
             fs::create_dir_all(folder).expect("a fixture folder");
         }
         let worktree = linked_worktree(&project);
-        let legacy = legacy.map(|name| base.join(name));
+        let legacy = legacy.map(|name| {
+            name.split('/')
+                .fold(base.clone(), |path, part| path.join(part))
+        });
         if let Some(legacy) = &legacy {
             fs::create_dir_all(legacy).expect("the legacy folder");
             fs::write(legacy.join("engine.db"), b"legacy-secret").expect("the legacy store");
@@ -647,7 +650,8 @@ fn another_plugins_run_answers_unknown() {
 /// point: a root inside the bound project or a worktree inside the root refuses the start
 /// `exec_sandbox_refused`; with the root outside every grant, the child reads a worktree
 /// control file and is refused the root and each 2.4.4 secret file and folder. On Linux,
-/// whose kernel refuses a worktree-confined launch, the control read is refused the same.
+/// whose kernel refuses a worktree-confined launch, and on Windows, where the host builds no
+/// agent sandbox, the control read is refused the same.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[test]
 fn each_2_4_4_secret_path_read_from_a_confined_child_is_refused() {
@@ -669,9 +673,8 @@ fn each_2_4_4_secret_path_read_from_a_confined_child_is_refused() {
     case.bind(A);
     let control = case.worktree.join("control.txt");
     fs::write(&control, b"control-bytes").unwrap();
-    if cfg!(target_os = "linux") {
-        let path = control.to_str().expect("a UTF-8 fixture path");
-        let started = case.start(A, pipe("cat", &[path], &case.worktree));
+    if cfg!(any(target_os = "linux", windows)) {
+        let started = case.start(A, reading(&case, &control, false));
         assert_eq!(started.err(), Some(failed(SANDBOX_REFUSED)));
         assert_eq!(case.leaves(), (0, 0));
         return;
@@ -717,17 +720,24 @@ const SECRET_FOLDERS_2_4_4: &[&str] = &[
     "backups",
 ];
 
-/// Starts a confined child that prints a file or lists a folder. Inputs: the case, the path
-/// and whether it is a folder. Output: the run.
+/// A launch that prints a file or lists a folder. Inputs: the case, the path and whether it
+/// is a folder. Output: the launch.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-fn reader(case: &Case, path: &Path, folder: bool) -> Run {
+fn reading(case: &Case, path: &Path, folder: bool) -> Launch {
     let path = path.to_str().expect("a UTF-8 fixture path");
-    let launch = match (cfg!(windows), folder) {
+    match (cfg!(windows), folder) {
         (true, false) => pipe("cmd.exe", &["/c", "type", path], &case.worktree),
         (true, true) => pipe("cmd.exe", &["/c", "dir", "/b", path], &case.worktree),
         (false, false) => pipe("cat", &[path], &case.worktree),
         (false, true) => pipe("ls", &["-a", path], &case.worktree),
-    };
+    }
+}
+
+/// Starts a confined child that prints a file or lists a folder. Inputs: as [`reading`].
+/// Output: the run.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn reader(case: &Case, path: &Path, folder: bool) -> Run {
+    let launch = reading(case, path, folder);
     case.start(A, launch).expect("the reader starts")
 }
 

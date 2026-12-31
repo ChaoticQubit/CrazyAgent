@@ -1,4 +1,6 @@
-use super::{LaunchPaths, PolicyCaps, launch_paths};
+#[cfg(unix)]
+use super::LaunchPaths;
+use super::{PolicyCaps, launch_paths};
 use crate::layout::HostLayout;
 #[cfg(unix)]
 use crate::layout::{LayoutScope, agent_sandbox};
@@ -27,6 +29,7 @@ const PROJECT: &str = "process-1";
 
 pub(super) struct Folders {
     _temp: tempfile::TempDir,
+    #[cfg(unix)]
     root: PathBuf,
     pub(super) layout: HostLayout,
     pub(super) project: PathBuf,
@@ -76,6 +79,7 @@ pub(super) fn folders() -> Folders {
     );
     Folders {
         _temp: temp,
+        #[cfg(unix)]
         root,
         layout,
         project,
@@ -211,17 +215,15 @@ fn a_save_is_checked_versioned_and_read_back() {
             save(None, &[&state], &[], 0).is_err(),
             "the state root stays closed"
         );
-        if cfg!(windows) {
-            assert_eq!(save(None, &[], hidden, 0), Err(unavailable()));
-            let stored = policies.get("project-ui", PROJECT.to_owned()).unwrap();
-            assert_eq!(stored.version, 0);
-            return;
-        }
         assert_eq!(save(None, &[], hidden, 0), Ok(1));
         assert_eq!(code(save(None, &[], &[], 0)), "stale_revision");
         let stored = policies.get("project-ui", PROJECT.to_owned()).unwrap();
         assert_eq!((stored.hidden_paths, stored.version), (kept.clone(), 1));
-        assert_eq!(launch_paths(storage, PROJECT).unwrap().hidden, kept);
+        let launched = launch_paths(storage, PROJECT);
+        match AgentAccess::Sandboxed.refusal() {
+            None => assert_eq!(launched.unwrap().hidden, kept),
+            Some(_) => assert_eq!(launched.err(), Some(unavailable())),
+        }
         assert!(!kernel_plugin_host::manifest::is_plugin_id(super::OWNER));
     });
 }
@@ -345,15 +347,16 @@ fn a_launch_takes_the_saved_choices_and_refuses_what_it_cannot_hold() {
                 .unwrap()
         };
         let launched = || launch_paths(storage, PROJECT).map(|paths| paths.policy().clone());
+        if cfg!(windows) {
+            assert_eq!(launched(), Err(unavailable()));
+            assert_eq!(save(None, 0), 1);
+            assert_eq!(launched(), Err(unavailable()));
+            return;
+        }
         let new = launched().unwrap();
         assert_eq!(new, kernel_sandbox::policy::AgentPolicy::default());
         assert_eq!(new.access, AgentAccess::Sandboxed);
         assert_eq!(new.network, AgentNetwork::Open);
-        if cfg!(windows) {
-            let refused = policies.save("project-ui", PROJECT.to_owned(), None, vec![], vec![], 0);
-            assert_eq!(refused, Err(unavailable()));
-            return;
-        }
         let chosen = r#"{"access":"sandboxed","toolchains":[{"toolchain":"node","allowed":false}],"network":"none"}"#;
         save(Some(chosen), 0);
         let held = launched().unwrap();
@@ -388,14 +391,16 @@ fn a_launch_takes_the_saved_choices_and_refuses_what_it_cannot_hold() {
         let lower = warned(super::FULL_ACCESS_WARNING, chosen);
         assert_eq!(lower, Err(Refusal::Rejected { code }));
         assert_eq!(launched().unwrap().access, AgentAccess::Sandboxed);
-        if AgentAccess::Full.refusal().is_none() {
-            warned(super::FULL_ACCESS_WARNING, full).unwrap();
-        }
         match AgentAccess::Full.refusal() {
-            None => assert_eq!(launched().unwrap().access, AgentAccess::Full),
+            None => {
+                warned(super::FULL_ACCESS_WARNING, full).unwrap();
+                assert_eq!(launched().unwrap().access, AgentAccess::Full);
+            }
             Some((_, code)) => {
                 let code = code.into();
-                assert_eq!(launched(), Err(Refusal::Failed { code }));
+                let refused = warned(super::FULL_ACCESS_WARNING, full);
+                assert_eq!(refused, Err(Refusal::Rejected { code }));
+                assert_eq!(launched().unwrap().access, AgentAccess::Sandboxed);
             }
         }
     });

@@ -472,7 +472,7 @@ fn a_connection_shared_in_the_temp_folder_is_refused_for_its_own_server_alone() 
     kept(vec![bare], &trust).unwrap();
     fs::create_dir(case.home().join(".ssh")).unwrap();
     let judged = |host: &str| {
-        let text = format!("Host {host}\n ControlPath /tmp/ssh-%r@%h:%p\n");
+        let text = format!("Host {host}\n ControlPath /var/tmp/ssh-%r@%h:%p\n");
         fs::write(case.home().join(".ssh/config"), text).unwrap();
         trust.unasked(
             &address("git@github.com:o/x.git").unwrap(),

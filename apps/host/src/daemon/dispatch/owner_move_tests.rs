@@ -437,10 +437,14 @@ fn a_move_is_refused_with_nothing_changed() {
         "do": "shell", "project": "p1", "rows": 24, "cols": 80,
     }));
     let opened: Value = serde_json::from_slice(&opened).unwrap();
-    assert!(opened["terminal"].is_string(), "{opened}");
-    assert_eq!(rig.plan()["refused"], "projects_move_terminals");
-    rig.dispatch
-        .terminal(json!({ "do": "close", "id": opened["terminal"] }));
+    if cfg!(target_os = "macos") {
+        assert!(opened["terminal"].is_string(), "{opened}");
+        assert_eq!(rig.plan()["refused"], "projects_move_terminals");
+        rig.dispatch
+            .terminal(json!({ "do": "close", "id": opened["terminal"] }));
+    } else {
+        assert_eq!(opened["refused"], "terminal_shell_refused", "{opened}");
+    }
     assert_eq!(rig.plan()["can_move"], true);
 
     assert_eq!(files(&rig.kept), before);
