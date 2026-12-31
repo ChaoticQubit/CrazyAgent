@@ -70,6 +70,10 @@ pub(crate) const DETACHED: &str = "agents_head_detached";
 /// agent, which is longer than looking again through a large copy takes.
 pub(crate) const COPY_WITHIN: Duration = Duration::from_secs(20);
 
+/// The longest the files that were moved out of agents' copies take to be moved back. What is left
+/// then waits for the next start.
+const BACK_WITHIN: Duration = Duration::from_secs(60);
+
 /// The longest a change of the project's files, or making an agent's copy again, takes until it is
 /// given up and taken back.
 const CHANGE_WITHIN: Duration = Duration::from_secs(240);
@@ -87,6 +91,8 @@ const LOCK_LEFT: Duration = Duration::from_secs(60 * 60);
 pub(crate) struct Limits {
     /// The longest the runs that read an agent's copy for one call take together.
     pub(crate) copy_within: Duration,
+    /// The longest moving files back into copies takes.
+    pub(crate) back_within: Duration,
     /// The longest changing the project's files or making a copy again takes.
     pub(crate) change_within: Duration,
     /// The most bytes of memory one run holds.
@@ -102,6 +108,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             copy_within: COPY_WITHIN,
+            back_within: BACK_WITHIN,
             change_within: CHANGE_WITHIN,
             memory: MEMORY_MAX,
             output: OUTPUT_BYTES_MAX,

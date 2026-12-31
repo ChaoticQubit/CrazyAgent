@@ -227,6 +227,16 @@ impl AgentCaps {
                 self.taken_out(&git, &record, &ignored, &rest, moved)
             })?;
             Self::may_lose(&mut held, id, &lost, without)?;
+            let as_read = held.apart(|| {
+                git.within(git.limits.copy_within, || {
+                    Self::unmoved(&git, &record, &rest, moved)?;
+                    match ignored.has_more(&git, &record, &lost) {
+                        true => Err(moved),
+                        false => Ok(()),
+                    }
+                })
+            });
+            as_read.map_err(failed)?;
             let record = self.discard_rest(&mut held, id, &rest)?;
             Ok((rest.part, record))
         });
@@ -244,7 +254,8 @@ impl AgentCaps {
     }
 
     /// Looks through a copy that was read for a discard, then moves the files git ignores out of it
-    /// once no read looks at it and it is still as it was read. No other agent waits for any of it, since none can read this copy until the
+    /// once no read looks at it and it is still as it was read, which the caller checks again after
+    /// the moves. No other agent waits for any of it, since none can read this copy until the
     /// decision is over. Inputs: the git, the record, its files outside the copy, what was read and what
     /// another tree is refused with. Output: what a discard would lose, or the refusal.
     fn taken_out(

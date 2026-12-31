@@ -34,6 +34,7 @@ mod shared;
 pub(super) mod steps;
 pub(super) mod swap;
 pub(super) mod update;
+mod way;
 
 /// The most bytes of the first task line a commit message quotes.
 const SUBJECT_BYTES_MAX: usize = 72;
@@ -820,6 +821,10 @@ impl AgentCaps {
         Ok(Accepted { commit })
     }
 }
+
+#[cfg(test)]
+#[path = "land/apart_tests.rs"]
+mod apart_tests;
 
 #[cfg(test)]
 #[path = "land/disk_tests.rs"]
