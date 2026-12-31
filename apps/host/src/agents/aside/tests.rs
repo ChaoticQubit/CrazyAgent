@@ -221,11 +221,11 @@ fn only_what_came_after_the_moment_counts_as_written() {
     let later = a_moment(&clock);
     assert!(!written(&top, since(first, later)));
     assert!(written(&top, since(first, first)), "a folder changed");
-    fs::rename(outside.join("c/.git"), top.join("a/.git")).expect("moved in");
-    assert!(written(&top, since(first, u64::MAX)), "a repository");
-    fs::rename(top.join("a/.git"), top.join("a/d")).expect("moved");
+    fs::rename(outside.join("c"), top.join("a/c")).expect("moved in");
+    assert!(written(&top, since(first, u64::MAX)), "moved in");
+    fs::remove_dir_all(top.join("a/c/.git")).expect("taken out by the host");
     assert!(!written(&top, since(first, u64::MAX)));
-    assert!(written(&top, since(u64::MAX, later)), "a folder moved in");
+    assert!(written(&top, since(u64::MAX, later)), "a folder is new");
     assert!(written(
         &held.path().join("none"),
         since(u64::MAX, u64::MAX)

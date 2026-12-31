@@ -1,4 +1,8 @@
+use std::ffi::OsStr;
+use std::fs;
 use std::io::ErrorKind;
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 
 use kernel_storage::folder::{Below, Stood};
@@ -23,6 +27,15 @@ impl Since {
             folders: at,
         }
     }
+}
+
+/// Whether a folder was last changed by its own move or its rights, which leave the time its content
+/// changed as it was, and not by what was put in or taken out, which sets both. Yes where that cannot
+/// be told. Input: the folder.
+fn moved(folder: &Path) -> bool {
+    fs::symlink_metadata(folder).map_or(true, |found| {
+        (found.ctime(), found.ctime_nsec()) != (found.mtime(), found.mtime_nsec())
+    })
 }
 
 /// Whether something was written, made or moved into a folder after what is in it was decided on, yes
@@ -57,12 +70,7 @@ pub(super) fn written(top: &Path, since: Since) -> bool {
                 Ok(looked) => looked,
             };
             let is_folder = matches!(stood, Stood::Folder(_));
-            let own_git = name.eq_ignore_ascii_case(b".git");
-            let decided = match is_folder && !own_git {
-                true => since.folders,
-                false => since.files,
-            };
-            if at > decided {
+            if !is_folder && at > since.files || at > since.folders {
                 return true;
             }
             if is_folder {
@@ -70,6 +78,9 @@ pub(super) fn written(top: &Path, since: Since) -> bool {
                     true => name,
                     false => [&folder[..], b"/", &name].concat(),
                 };
+                if at > since.files && moved(&top.join(OsStr::from_bytes(&path))) {
+                    return true;
+                }
                 folders.push(path);
             }
         }

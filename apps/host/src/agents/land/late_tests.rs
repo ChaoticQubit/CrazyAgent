@@ -72,6 +72,68 @@ fn a_repository_made_while_a_copy_is_discarded_is_kept_and_told() {
     removed(&case, &place);
 }
 
+/// Makes a repository with one commit. Input: its folder.
+fn repository(at: &Path) {
+    put(at, "work.txt", "work\n");
+    git(at, &["init", "-q"]);
+    git(at, &["add", "-A"]);
+    git(at, &["commit", "-qm", "the owner's"]);
+}
+
+/// A case whose copy has a tracked folder and one that git ignores.
+fn with_ignored() -> (Case, Agent, String, PathBuf) {
+    let (case, agent, _, copy) = changed();
+    put(&copy, ".gitignore", "/.env\n/cache/\n");
+    put(&copy, "sub/notes.txt", "a\n");
+    put(&copy, "cache/made.txt", "made\n");
+    let tree = shown(&case, &agent);
+    (case, agent, tree, copy)
+}
+
+/// One moved in where git looks stops the discard. One moved in where git ignores all comes back with
+/// the ignored files.
+#[test]
+fn a_repository_moved_in_while_a_copy_is_discarded_is_not_lost() {
+    for (place, refused) in [("sub", true), ("cache", false)] {
+        let (case, agent, tree, copy) = with_ignored();
+        let outside = case.project.with_file_name("moved");
+        repository(&outside);
+        let to = copy.join(place).join("moved");
+        let at = to.clone();
+        let act = move |point: &str| {
+            if point == "copy looked through" {
+                fs::rename(&outside, &at).expect("moved in");
+            }
+        };
+        let id = agent.id.clone();
+        let done = acting(act, || case.caps.discard(PLUGIN, id, tree.clone()));
+        assert_eq!(done.is_err(), refused, "{place} {done:?}");
+        if !refused {
+            assert_eq!(kept(&case), Vec::<PathBuf>::new());
+            let restored = case.caps.restore(PLUGIN, agent.id.clone());
+            restored.expect("restored");
+        }
+        let said = git(&to, &["log", "--format=%s"]);
+        assert_eq!(said, "the owner's", "{place}");
+    }
+}
+
+/// What the host itself takes out of an ignored repository is not a change of the owner.
+#[test]
+fn a_copy_with_an_ignored_repository_is_not_kept() {
+    let (case, agent, tree, copy) = with_ignored();
+    let own = copy.join("cache/own");
+    repository(&own);
+    let done = case.caps.discard(PLUGIN, agent.id.clone(), tree);
+    done.expect("discarded");
+    assert_eq!(kept(&case), Vec::<PathBuf>::new());
+    let told = |row: &(String, String)| row.1.contains("changed when it was about to be deleted");
+    assert!(!activity(&case).iter().any(told));
+    let restored = case.caps.restore(PLUGIN, agent.id.clone());
+    restored.expect("restored");
+    assert_eq!(git(&own, &["log", "--format=%s"]), "the owner's");
+}
+
 #[test]
 fn a_file_written_as_a_copy_goes_is_kept_and_told() {
     for way in [Way::Discard, Way::Accept, Way::Days] {
