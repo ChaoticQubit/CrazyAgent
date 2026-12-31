@@ -154,6 +154,7 @@ impl Agents for Heard {
             started_ms: 1,
             session: true,
             refused: None,
+            copy_left: false,
         }])
     }
 

@@ -42,7 +42,7 @@ pub(crate) fn opening(program: PathBuf, words: &'static [&'static str]) -> Brows
             .stderr(Stdio::null())
             .stdout(Stdio::null())
             .stdin(Stdio::null());
-        let Ok(mut opened) = opener.spawn() else {
+        let Ok(mut opened) = kernel_processes::spawn_gate::spawn(&mut opener) else {
             return;
         };
         let reaper = std::thread::Builder::new().name("sign-in-browser".into());

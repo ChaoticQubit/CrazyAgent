@@ -17,6 +17,7 @@ use landing::diff::DIFF_BYTES_MAX;
 use landing::reads::{self, Tip};
 use landing::{Identity, LISTING_BYTES_MAX, Lease, Prefix, Verb};
 
+use super::land::large::UNREAD;
 use super::land::list::{INDEX_LOCK, Lock, Noted};
 use super::land::settle::{INDEX_LEFT, UNSETTLED};
 use super::land::steps::{at, git_began, git_ended};
@@ -69,6 +70,9 @@ pub(crate) const DETACHED: &str = "agents_head_detached";
 /// The longest the git runs that read an agent's copy take together while the host holds every
 /// agent, which is longer than looking again through a large copy takes.
 pub(crate) const COPY_WITHIN: Duration = Duration::from_secs(20);
+
+/// What git says of a folder it cannot open, before its name.
+const UNOPENED: &[u8] = b"warning: could not open directory '";
 
 /// The most memory the processes of one git run hold together. A merge of a text file of short
 /// lines holds about ten times its size, so files of up to about 200 MB merge.
@@ -213,6 +217,19 @@ fn starved(code: i32, said: &Said) -> bool {
     const DIED: i32 = 128;
     let mut lines = said.data.split(|byte| *byte == b'\n');
     code == DIED && lines.any(|line| line.starts_with(STARVED))
+}
+
+/// Whether git passed over a folder that lies too deep for it, or for the files it may hold open,
+/// which it only warns of. Input: what it said.
+fn passed_over(said: &Said) -> bool {
+    const TOO_MANY: [&[u8]; 2] = [b": Too many open files", b": Too many open files in system"];
+    const TOO_LONG: &[u8] = b": File name too long";
+    let mut lines = said.data.split(|byte| *byte == b'\n');
+    lines.any(|line| {
+        let unopened = line.starts_with(UNOPENED) && line.ends_with(TOO_LONG);
+        unopened
+            || (line.starts_with(b"warning: ") && TOO_MANY.iter().any(|end| line.ends_with(end)))
+    })
 }
 
 impl Ran {
@@ -390,11 +407,15 @@ impl<'a> Git<'a> {
                 .take(PACKS_MAX)
                 .count()
         });
-        self.output(&Verb::StageAll {
+        let staged = self.run(&Verb::StageAll {
             lease: lease.clone(),
             packed: packs < PACKS_MAX,
-        })
-        .map(drop)
+        })?;
+        let (_, said) = staged.heard()?;
+        match passed_over(&said) {
+            true => Err(UNREAD),
+            false => Ok(()),
+        }
     }
 
     /// The output of a verb that must end with 0. Input: the verb. Output: the bytes.

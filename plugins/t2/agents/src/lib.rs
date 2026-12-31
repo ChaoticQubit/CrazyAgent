@@ -30,6 +30,7 @@ fn agent(from: agents::Agent) -> Agent {
         started_ms: from.started_ms,
         session: from.session,
         refused: from.refused,
+        copy_left: from.copy_left,
     }
 }
 

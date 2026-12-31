@@ -141,6 +141,10 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         eprintln!("host_says {}", refusal.words);
         return refusal.code.to_owned();
     }
+    #[cfg(unix)]
+    if let Err(error) = kernel_processes::open_files::raise() {
+        eprintln!("host_open_files_unraised {error}");
+    }
     let layout = match HostLayout::current() {
         Ok(layout) => layout,
         Err(refusal) => return refusal.to_owned(),

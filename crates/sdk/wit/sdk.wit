@@ -58,6 +58,7 @@ interface agent-desk-types {
     started-ms: u64,
     session: bool,
     refused: option<string>,
+    copy-left: bool,
   }
 
   record activity {
@@ -347,6 +348,7 @@ interface agents-types {
     started-ms: u64,
     session: bool,
     refused: option<string>,
+    copy-left: bool,
   }
 
   record activity {

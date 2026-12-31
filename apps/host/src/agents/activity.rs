@@ -138,6 +138,9 @@ pub(super) enum Told<'a> {
     CopyUnremoved,
     /// A disk is mounted in the agent's copy, so all of the copy is still there.
     CopyHoldsDisk,
+    /// Something was written into the agent's copy after it was decided on, or not all of it could be
+    /// looked at, so it is not deleted and is at this place, given from the project's folder.
+    CopyAside(&'a Path),
     /// Some of what was made for the agent could not be deleted and is at this place, given from
     /// the project's folder.
     PartLeft(&'a Path),
@@ -210,6 +213,7 @@ impl Told<'_> {
             | Self::CopyStays
             | Self::CopyUnremoved
             | Self::CopyHoldsDisk
+            | Self::CopyAside(_)
             | Self::LeftOut(_) => "files_kept",
             Self::Left(_) | Self::Unlinked | Self::CopyInPart | Self::PartLeft(_) => "files_left",
             Self::OldIndex => "index_left",
@@ -268,6 +272,10 @@ impl Told<'_> {
             Self::CopyHoldsDisk => format!(
                 "A disk is mounted in the agent's copy for \"{goal}\", so the copy was not deleted. It is in {}/worktrees/{agent} in the project's folder. Eject the disk, then use Remove copy on the agent",
                 kernel_common::names::CRAZYAGENT_DIRECTORY
+            ),
+            Self::CopyAside(place) => format!(
+                "Files in the agent's copy for \"{goal}\" changed when it was about to be deleted, or could not all be checked, so the copy was kept. It is in {} in the project's folder. Remove under Left over copies deletes it",
+                place.display()
             ),
             Self::PartLeft(place) => format!(
                 "Some files of the agent's copy for \"{goal}\" could not be deleted. They are in {} in the project's folder. CrazyAgent tries again when it starts. {PART_LEFT_HELP}",

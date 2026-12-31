@@ -5,6 +5,7 @@ use std::path::Path;
 use landing::Verb;
 
 use super::super::activity::{self, Told};
+use super::super::aside::late::Since;
 use super::super::records::{Record, Removal};
 use super::super::turn::Turn;
 use super::super::{AgentCaps, Held, aside, git, now_ms};
@@ -13,11 +14,14 @@ use crate::project_policy::caches;
 
 impl AgentCaps {
     /// Notes in a closed agent's record how far the deletion of its copy is. A disk without room
-    /// for the note does not keep the copy.
+    /// for the note does not keep the copy. One that begins is noted with the moment.
     pub(in super::super) fn noted_removal(held: &mut Held, id: &str, removal: Removal) {
         let noted = held.records.get(id).filter(|of| of.removal != removal);
         if let Some(mut record) = noted.cloned() {
             record.removal = removal;
+            if removal == Removal::Going {
+                record.removal_ms = now_ms();
+            }
             Self::kept_noted(held, record);
         }
     }
@@ -41,16 +45,18 @@ impl AgentCaps {
     /// Removes the copy of a closed agent, or all that is left of one, as [`Self::copy_out`] does,
     /// while every agent can be looked at. One that fails is not tried again by itself: a copy that
     /// was whole before and still stands is whole, and Activity tells of any other that stands. One
-    /// git could not start for is as it was. Inputs: the turn and the record as it was before the
-    /// press. Output: done, or why the copy, its admin folder or its branch is still there.
+    /// git could not start for is as it was. Inputs: the turn, the record as it was before the
+    /// press, and since when what is written into the copy keeps it, none for one the owner has
+    /// deleted as it is. Output: done, or why the copy, its admin folder or its branch is still there.
     pub(in super::super) fn deleted(
         &self,
         held: &mut Turn<'_>,
         record: &Record,
+        since: Option<Since>,
     ) -> Result<(), &'static str> {
         let removed = held.apart(|| {
             at("copy goes");
-            self.copy_out(record)
+            self.copy_out(record, since)
         });
         let stands = stands(&Self::worktree(record));
         let now = match removed {
@@ -91,20 +97,24 @@ impl AgentCaps {
         })
     }
 
-    /// Removes an agent's copy as [`Self::copy_out`] does and tells of a disk in it.
+    /// Removes an agent's copy as [`Self::copy_out`] does and tells of a disk in it. What was written
+    /// into one whose deletion had begun since then keeps it.
     pub(in super::super) fn remove_copy(&self, record: &Record) -> Result<(), &'static str> {
-        self.disk_told(record, self.copy_out(record))
+        let begun = record.removal != Removal::None;
+        let since = begun.then(|| Since::moment(record.removal_ms));
+        self.disk_told(record, self.copy_out(record, since))
     }
 
     /// Removes an agent's worktree, its admin folder, its branch and its own tool caches. The
     /// worktree goes out of its place whole or stays there whole, and is deleted meanwhile. Each
     /// folder must be the real folder at its own path, so a link removes nothing outside the
     /// project. Nothing is removed where git may not change the project
-    /// ([`super::super::git::Git::may_change`]).
-    fn copy_out(&self, record: &Record) -> Result<(), &'static str> {
+    /// ([`super::super::git::Git::may_change`]). Inputs: the record and since when what is written
+    /// into the worktree keeps it, beside the others and told of, none for one that goes as it is.
+    fn copy_out(&self, record: &Record, since: Option<Since>) -> Result<(), &'static str> {
         let git = self.git(&record.root);
         git.may_change()?;
-        self.set_copy_aside(record)?;
+        self.set_copy_aside(record, since)?;
         let branch = git.run(&Verb::BranchCommit {
             branch: record.branch.clone(),
         })?;
@@ -132,6 +142,10 @@ pub(super) mod tests;
 #[cfg(test)]
 #[path = "hold_tests.rs"]
 mod hold_tests;
+
+#[cfg(test)]
+#[path = "late_tests.rs"]
+mod late_tests;
 
 #[cfg(all(test, target_os = "macos"))]
 #[path = "removal_state_tests.rs"]

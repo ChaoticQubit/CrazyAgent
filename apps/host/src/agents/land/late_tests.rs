@@ -1,0 +1,238 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use sdk::generated::agents::{Agent, Provide as _};
+
+use super::super::large::tests::{changed, read};
+use super::super::putback_tests::put;
+use super::super::settle_tests::activity;
+use super::super::steps::acting;
+#[cfg(target_os = "macos")]
+use super::tests::{Stuck, own_git, stuck};
+use super::tests::{WAYS, Way, gone, killed_at, ready};
+use crate::agents::tests::{Case, PLUGIN, git, shown};
+
+/// The copies that stay beside the others once every deletion is over.
+fn kept(case: &Case) -> Vec<PathBuf> {
+    case.caps.leaving.wait();
+    let copies = fs::read_dir(case.project.join(".crazyagent/worktrees")).expect("the copies");
+    let paths = copies.map(|entry| entry.expect("an entry").path());
+    let aside = |path: &PathBuf| path.to_string_lossy().contains("-removed-");
+    paths.filter(aside).collect()
+}
+
+/// Checks that one copy stays, which is told of once and can be removed, and that a restore gives the
+/// agent's changes back beside it. Output: where it is.
+fn one_kept(case: &Case, agent: &Agent, tree: &str, label: &str) -> PathBuf {
+    let [place] = kept(case).try_into().expect(label);
+    let from_project = place.strip_prefix(&case.project).expect("in the project");
+    let said = format!("It is in {} in", from_project.display());
+    let rows = activity(case);
+    let told = |row: &&(String, String)| row.0 == "files_kept" && row.1.contains(&said);
+    assert_eq!(rows.iter().filter(told).count(), 1, "{label} {rows:?}");
+    let _ = case.caps.undo(PLUGIN, agent.id.clone());
+    let restored = case.caps.restore(PLUGIN, agent.id.clone());
+    restored.expect(label);
+    assert_eq!(shown(case, agent), tree, "{label}");
+    assert_eq!(kept(case), std::slice::from_ref(&place), "{label}");
+    let listed = case.caps.leftovers(PLUGIN, "p1".into(), 0);
+    let name = place.file_name().expect("a name").to_string_lossy();
+    assert_eq!(listed.expect("a list").items, [&*name], "{label}");
+    place
+}
+
+fn removed(case: &Case, place: &Path) {
+    let name = place.file_name().expect("a name").to_string_lossy();
+    let done = case
+        .caps
+        .remove_leftover(PLUGIN, "p1".into(), name.into_owned());
+    done.expect("removed");
+    assert!(!place.exists());
+}
+
+#[test]
+fn a_repository_made_while_a_copy_is_discarded_is_kept_and_told() {
+    let (case, agent, _, copy) = changed();
+    put(&copy, "sub/notes.txt", "a\n");
+    let tree = shown(&case, &agent);
+    let at = copy.join("sub");
+    let act = move |point: &str| {
+        if point == "copy looked through" {
+            git(&at, &["init", "-q"]);
+            git(&at, &["add", "-A"]);
+            git(&at, &["commit", "-qm", "the owner's"]);
+        }
+    };
+    let id = agent.id.clone();
+    acting(act, || case.caps.discard(PLUGIN, id, tree.clone())).expect("discarded");
+    assert!(gone(&case, &agent, &copy));
+    let place = one_kept(&case, &agent, &tree, "a repository");
+    let said = git(&place.join("sub"), &["log", "--format=%s"]);
+    assert_eq!(said, "the owner's");
+    removed(&case, &place);
+}
+
+/// Makes a repository with one commit. Input: its folder.
+fn repository(at: &Path) {
+    put(at, "work.txt", "work\n");
+    git(at, &["init", "-q"]);
+    git(at, &["add", "-A"]);
+    git(at, &["commit", "-qm", "the owner's"]);
+}
+
+/// A case whose copy has a tracked folder and one that git ignores.
+fn with_ignored() -> (Case, Agent, String, PathBuf) {
+    let (case, agent, _, copy) = changed();
+    put(&copy, ".gitignore", "/.env\n/cache/\n");
+    put(&copy, "sub/notes.txt", "a\n");
+    put(&copy, "cache/made.txt", "made\n");
+    let tree = shown(&case, &agent);
+    (case, agent, tree, copy)
+}
+
+/// One moved in where git looks stops the discard. One moved in where git ignores all comes back with
+/// the ignored files.
+#[test]
+fn a_repository_moved_in_while_a_copy_is_discarded_is_not_lost() {
+    for (place, refused) in [("sub", true), ("cache", false)] {
+        let (case, agent, tree, copy) = with_ignored();
+        let outside = case.project.with_file_name("moved");
+        repository(&outside);
+        let to = copy.join(place).join("moved");
+        let at = to.clone();
+        let act = move |point: &str| {
+            if point == "copy looked through" {
+                fs::rename(&outside, &at).expect("moved in");
+            }
+        };
+        let id = agent.id.clone();
+        let done = acting(act, || case.caps.discard(PLUGIN, id, tree.clone()));
+        assert_eq!(done.is_err(), refused, "{place} {done:?}");
+        if !refused {
+            assert_eq!(kept(&case), Vec::<PathBuf>::new());
+            let restored = case.caps.restore(PLUGIN, agent.id.clone());
+            restored.expect("restored");
+        }
+        let said = git(&to, &["log", "--format=%s"]);
+        assert_eq!(said, "the owner's", "{place}");
+    }
+}
+
+/// What the host itself takes out of an ignored repository is not a change of the owner.
+#[test]
+fn a_copy_with_an_ignored_repository_is_not_kept() {
+    let (case, agent, tree, copy) = with_ignored();
+    let own = copy.join("cache/own");
+    repository(&own);
+    let done = case.caps.discard(PLUGIN, agent.id.clone(), tree);
+    done.expect("discarded");
+    assert_eq!(kept(&case), Vec::<PathBuf>::new());
+    let told = |row: &(String, String)| row.1.contains("changed when it was about to be deleted");
+    assert!(!activity(&case).iter().any(told));
+    let restored = case.caps.restore(PLUGIN, agent.id.clone());
+    restored.expect("restored");
+    assert_eq!(git(&own, &["log", "--format=%s"]), "the owner's");
+}
+
+#[test]
+fn a_file_written_as_a_copy_goes_is_kept_and_told() {
+    for way in [Way::Discard, Way::Accept, Way::Days] {
+        let label = format!("{way:?}");
+        let (case, agent, tree, copy) = changed();
+        let press = ready(&case, &agent, way);
+        let at = copy.clone();
+        let act = move |point: &str| {
+            if point == "copy goes" {
+                put(&at, "late.txt", "late\n");
+            }
+        };
+        acting(act, press).expect(&label);
+        let place = one_kept(&case, &agent, &tree, &label);
+        assert_eq!(read(&place.join("late.txt")), "late\n", "{label}");
+        removed(&case, &place);
+    }
+}
+
+#[test]
+fn a_copy_whose_removal_was_cut_short_is_looked_through_before_it_goes() {
+    for (way, late) in WAYS.into_iter().flat_map(|way| [(way, true), (way, false)]) {
+        let label = format!("{way:?} {late}");
+        let (mut case, agent, tree, copy) = changed();
+        killed_at("copy goes", ready(&case, &agent, way));
+        if late {
+            put(&copy, "late.txt", "the owner's\n");
+        }
+        case.caps = case.restarted();
+        case.caps.list(PLUGIN, "p1".into(), 0).expect("a list");
+        assert!(gone(&case, &agent, &copy), "{label}");
+        if late {
+            let place = one_kept(&case, &agent, &tree, &label);
+            assert_eq!(read(&place.join("late.txt")), "the owner's\n", "{label}");
+        } else {
+            assert_eq!(kept(&case), Vec::<PathBuf>::new(), "{label}");
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn what_was_written_into_the_rest_of_a_copy_outlives_a_restore() {
+    for way in [Way::Discard, Way::Days] {
+        let label = format!("{way:?}");
+        let (mut case, agent, tree, copy) = changed();
+        let press = ready(&case, &agent, way);
+        if way == Way::Days {
+            killed_at("copy goes", press);
+            case.caps = case.restarted();
+            let list = || case.caps.list(PLUGIN, "p1".into(), 0);
+            stuck(&case, Stuck::Copy, None, list).expect("a list");
+        } else {
+            stuck(&case, Stuck::Copy, Some("copy goes"), press).expect_err("it stays");
+        }
+        put(&copy, "late.txt", "the owner's\n");
+        let place = one_kept_after_restore(&case, &agent, &tree, &label);
+        assert_eq!(read(&place.join("late.txt")), "the owner's\n", "{label}");
+        assert!(!copy.join("late.txt").exists(), "{label}");
+    }
+}
+
+/// Restores an agent whose copy is still there, then checks what [`one_kept`] does.
+#[cfg(target_os = "macos")]
+fn one_kept_after_restore(case: &Case, agent: &Agent, tree: &str, label: &str) -> PathBuf {
+    let _ = case.caps.undo(PLUGIN, agent.id.clone());
+    let restored = case.caps.restore(PLUGIN, agent.id.clone());
+    restored.expect(label);
+    assert_eq!(shown(case, agent), tree, "{label}");
+    let [place] = kept(case).try_into().expect(label);
+    let name = place.file_name().expect("a name").to_string_lossy();
+    let rows = activity(case);
+    let told = |row: &&(String, String)| row.0 == "files_kept" && row.1.contains(&*name);
+    assert_eq!(rows.iter().filter(told).count(), 1, "{label} {rows:?}");
+    place
+}
+
+/// The rest of a discarded agent's copy can be removed, and only while there is one is that offered.
+/// Its own commits are not deleted with it.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_rest_of_a_discarded_copy_can_be_removed_and_all_restored() {
+    let (mut case, agent, tree, copy) = changed();
+    let left = |case: &Case| {
+        let list = case.caps.list(PLUGIN, "p1".into(), 0).expect("a list");
+        list.items[0].copy_left
+    };
+    let press = ready(&case, &agent, Way::Discard);
+    own_git(&case, &agent, &copy);
+    assert!(!left(&case));
+    stuck(&case, Stuck::Copy, Some("copy goes"), press).expect_err("it stays");
+    case.caps = case.restarted();
+    assert!(left(&case) && copy.exists());
+    let rows = activity(&case);
+    let button = |row: &&(String, String)| row.1.contains("Remove copy on the agent");
+    assert_eq!(rows.iter().filter(button).count(), 1, "{rows:?}");
+    case.caps.remove(PLUGIN, agent.id.clone()).expect("removed");
+    assert!(!left(&case) && gone(&case, &agent, &copy));
+    case.caps.restore(PLUGIN, agent.id.clone()).expect("back");
+    assert_eq!(read(&copy.join(".git/own")), "mine\n");
+    assert_eq!(shown(&case, &agent), tree);
+}

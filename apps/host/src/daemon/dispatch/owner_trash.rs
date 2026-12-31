@@ -1,6 +1,7 @@
 use super::Dispatch;
 use crate::daemon::requests::refused;
 use crate::sdk_storage::{HostLog, StorageCaps};
+use kernel_processes::spawn_gate;
 use kernel_storage::fs_home::{held, home};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -33,7 +34,7 @@ fn to_trash(folder: &Path) -> bool {
 fn succeeds_on(mut command: Command, folder: &Path) -> bool {
     command.arg(folder);
     command.stdin(Stdio::null()).stdout(Stdio::null());
-    matches!(command.status(), Ok(status) if status.success())
+    matches!(spawn_gate::status(&mut command), Ok(status) if status.success())
 }
 
 /// A project's folder that may go to the Trash: a real folder of this user directly inside

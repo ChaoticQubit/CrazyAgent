@@ -1,6 +1,8 @@
 use std::fs;
+use std::os::unix::fs::MetadataExt as _;
+use std::path::Path;
 #[cfg(target_os = "macos")]
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use std::process::Command;
 
@@ -14,6 +16,7 @@ use sdk::generated::agents::Agent;
 use sdk::generated::agents::Provide;
 
 use super::is_aside;
+use super::late::{Since, written};
 #[cfg(target_os = "macos")]
 use crate::agents::land::settle_tests::activity;
 #[cfg(target_os = "macos")]
@@ -145,7 +148,10 @@ fn a_start_deletes_what_the_host_before_it_set_aside() {
     let set_aside = |case: &Case| {
         fs::create_dir_all(copies.join("ag-1-2/deep")).expect("folders");
         let folder = copies.join("ag-1-2");
-        let aside = case.caps.leaving.set_aside(&folder, &copies, "ag-1-2");
+        let aside = case
+            .caps
+            .leaving
+            .set_aside(&folder, &copies, "ag-1-2", None);
         aside.expect("set aside").expect("a folder")
     };
     let (first, second) = (set_aside(&case), set_aside(&case));
@@ -156,6 +162,76 @@ fn a_start_deletes_what_the_host_before_it_set_aside() {
     assert!(second.exists() && copies.join("mine").exists());
 }
 
+/// A host that stopped before it looked through what it set aside looks through it at its next start.
+#[test]
+fn a_start_looks_through_what_the_host_before_it_did_not() {
+    let mut case = Case::new();
+    let copies = case.project.join(PLACES[0]);
+    let set_aside = |agent: &str, moment: u64| {
+        let folder = copies.join(agent);
+        fs::create_dir_all(folder.join("deep")).expect("folders");
+        let since = Some(Since::moment(moment));
+        let aside = case.caps.leaving.set_aside(&folder, &copies, agent, since);
+        aside.expect("set aside").expect("a folder")
+    };
+    let (written, whole) = (set_aside("ag-1-2", 1), set_aside("ag-3-4", u64::MAX));
+    for _ in 0..2 {
+        restart(&mut case);
+        assert!(written.join("deep").exists() && !whole.exists());
+    }
+}
+
+/// A moment after all that was written so far and before all that is written from now on. Input: a
+/// file to read the disk's clock from.
+fn a_moment(clock: &Path) -> u64 {
+    let written = || {
+        fs::write(clock, "x").expect("a file");
+        let written = fs::metadata(clock).expect("its times");
+        u64::try_from(written.ctime() * 1000 + written.ctime_nsec() / 1_000_000).expect("a time")
+    };
+    let before = written();
+    let mut later = std::iter::repeat_with(written).take(1 << 20);
+    let moment = later.find(|at| *at > before);
+    let moment = moment.expect("the clock goes on");
+    let mut after = std::iter::repeat_with(written).take(1 << 20);
+    assert!(after.any(|at| at > moment), "the clock goes on");
+    moment
+}
+
+/// What counts as written into a folder after a moment, and what does not.
+#[test]
+fn only_what_came_after_the_moment_counts_as_written() {
+    let held = tempfile::tempdir().expect("a folder");
+    let [top, outside] = ["top", "outside"].map(|name| held.path().join(name));
+    let clock = held.path().join("clock");
+    let since = |files, folders| Since { files, folders };
+    fs::create_dir_all(top.join("a/b")).expect("folders");
+    fs::create_dir_all(outside.join("c/.git")).expect("folders");
+    for file in [
+        top.join("a/b/file"),
+        top.join("gone"),
+        outside.join("c/.git/HEAD"),
+    ] {
+        fs::write(file, "x").expect("a file");
+    }
+    let first = a_moment(&clock);
+    fs::remove_file(top.join("gone")).expect("removed");
+    assert!(!written(&top, since(first, first)), "nothing is new");
+    fs::remove_file(top.join("a/b/file")).expect("taken out by the host");
+    let later = a_moment(&clock);
+    assert!(!written(&top, since(first, later)));
+    assert!(written(&top, since(first, first)), "a folder changed");
+    fs::rename(outside.join("c"), top.join("a/c")).expect("moved in");
+    assert!(written(&top, since(first, u64::MAX)), "moved in");
+    fs::remove_dir_all(top.join("a/c/.git")).expect("taken out by the host");
+    assert!(!written(&top, since(first, u64::MAX)));
+    assert!(written(&top, since(u64::MAX, later)), "a folder is new");
+    assert!(written(
+        &held.path().join("none"),
+        since(u64::MAX, u64::MAX)
+    ));
+}
+
 /// A folder the owner puts in the place of one that waits to be deleted stays.
 #[test]
 fn a_folder_that_takes_the_place_of_a_waiting_one_stays() {
@@ -164,7 +240,7 @@ fn a_folder_that_takes_the_place_of_a_waiting_one_stays() {
     let folder = place.join("ag-1-2");
     fs::create_dir(&folder).expect("a folder");
     let leaving = super::Leaving::new(&place, &place);
-    let aside = leaving.set_aside(&folder, &place, "ag-1-2");
+    let aside = leaving.set_aside(&folder, &place, "ag-1-2", None);
     let aside = aside.expect("set aside").expect("a folder");
     fs::rename(&aside, place.join("mine")).expect("the owner moved it");
     fs::create_dir(&aside).expect("the owner's folder");
@@ -179,7 +255,11 @@ fn a_note_is_of_one_folder_wherever_its_project_is_and_unread_notes_name_none() 
     let [before, after] = ["before", "after"].map(|name| held.path().join(name));
     let notes = || super::Notes::read(held.path());
     fs::create_dir_all(before.join("ag-1")).expect("folders");
-    let name = notes().add(&before.join("ag-1"), |time| format!("ag-1-removed-{time}"));
+    let name = notes().add(
+        &before.join("ag-1"),
+        |time| format!("ag-1-removed-{time}"),
+        None,
+    );
     let name = name.expect("noted");
     fs::rename(before.join("ag-1"), before.join(&name)).expect("set aside");
     fs::rename(&before, &after).expect("the project moved");
@@ -307,7 +387,9 @@ fn a_folder_locked_against_its_own_move_is_set_aside_whole() {
         shut(&folder, list, mode, lock);
         let what = format!("{list:?} {mode} {lock}");
         let leaving = super::Leaving::new(state.path(), state.path());
-        let aside = leaving.set_aside(&folder, &place, "ag-1").expect(&what);
+        let aside = leaving
+            .set_aside(&folder, &place, "ag-1", None)
+            .expect(&what);
         let aside = aside.expect("a folder");
         assert!(!folder.exists(), "{what}");
         let work = fs::read_to_string(aside.join("work"));

@@ -41,6 +41,19 @@ const boxes = (page) => page.nodes.filter((node) => node.component.kind === "des
 const only = (...items) => ok({ items, more: false });
 const fieldIds = (page) => page.nodes.filter((node) => node.component.kind === "field" && node.component.id !== "find.query").map((node) => node.component.id);
 
+test("the rest of a discarded agent's copy can be removed, and only while there is one", async () => {
+  const discarded = (id, copy_left) => ({ ...agent(id, "discarded"), copy_left });
+  const items = [discarded("ag-4", true), discarded("ag-5", false)];
+  const list = ok({ items, more: false });
+  const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.list": list, "agent_desk.finished": list, "agent_desk.remove": ok(null) }));
+  const { desktop, tui } = await plugin.renderBoth({ page: "agents", target });
+  for (const drawn of [desktop, tui]) {
+    const offered = actions(drawn.page);
+    assert.ok(offered.includes("remove:ag-4"));
+    assert.ok(!offered.includes("remove:ag-5"));
+  }
+});
+
 test("agents show with their name, state and the buttons their state allows, the finished ones folded", async () => {
   const plugin = await loadPlugin("agents-ui", fixtures());
   const { desktop, tui } = await plugin.renderBoth({ page: "agents", target });

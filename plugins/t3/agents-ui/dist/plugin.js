@@ -167,6 +167,7 @@ function encodeAgent(value       )       {
     started_ms: encodeU64(value.started_ms),
     session: value.session,
     refused: value.refused,
+    copy_left: value.copy_left,
   };
 }
 
@@ -188,6 +189,7 @@ function decodeAgent(value      )        {
     started_ms: decodeU64(record.started_ms),
     session: record.session           ,
     refused: record.refused                 ,
+    copy_left: record.copy_left           ,
   };
 }
 
@@ -951,6 +953,7 @@ const WORDS                                      = {
   agents_project_left_changed: "The change was stopped, but some of your files could not be put back. The project's Activity says which folder they are in.",
   agents_ignored_files_not_kept: "Nothing was discarded: some files in the agent's copy can't be kept. The Changes page lists them.",
   agents_copy_remove_failed: "The agent's copy could not be deleted. Check that you may change every file in the project's .crazyagent/worktrees folder, then try again.",
+  agents_too_many_open_files: "CrazyAgent has too many files open right now, so the agent's copy was not deleted. Try again in a moment. If this stays, restart CrazyAgent.",
   agents_copy_holds_disk: "A disk is mounted inside the agent's copy, so it was not deleted. Eject the disk, then try again.",
   agents_files_set_aside: "The change was stopped and your branch is as it was. Files you saved meanwhile were moved to a folder. The project's Activity says which.",
   agents_your_files_changed: "A file in your project changed at that moment, so the change was stopped and your branch is as it was. Try again.",
@@ -1407,7 +1410,7 @@ function choices(agent       , drawn       )         {
     const interrupt = agent.terminal ? [] : [button("Interrupt", `interrupt:${id}`)];
     return [...(shown || drawn.full ? [] : [button("Stop", `stop:${id}`)]), ...interrupt, instructions];
   }
-  if (state === "accepted") return [instructions, button("Remove copy", `remove:${id}`)];
+  if (state === "accepted" || (state === "discarded" && agent.copy_left)) return [instructions, button("Remove copy", `remove:${id}`)];
   const restart = state !== "discarded" && !shown && again(agent, drawn);
   return [...(restart ? [button("Start again", `restart:${id}`)] : []), instructions];
 }

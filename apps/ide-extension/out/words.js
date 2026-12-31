@@ -110,6 +110,7 @@ const SENTENCES = {
     agents_disk_cannot_lock: "This project is on a disk that cannot lock Git's files safely, so nothing was changed. Move it to this computer's disk, then try again.",
     agents_copy_unreadable: "The agent's copy cannot be read right now, so nothing was changed. Try again.",
     agents_copy_remove_failed: "The agent's copy could not be removed. Check that the project's folder can be changed, then try again.",
+    agents_too_many_open_files: "CrazyAgent has too many files open right now, so the agent's copy was not deleted. Try again in a moment. If this stays, restart CrazyAgent.",
     agents_copy_holds_disk: "A disk is mounted inside the agent's copy, so it was not removed. Eject the disk, then try again.",
     agents_project_folder_unsafe: "The project's folder or its .git folder is missing or is now a link, so nothing was changed.",
     agents_git_failed: "Git could not do this. Try again.",
