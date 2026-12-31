@@ -19,7 +19,7 @@ use landing::{Identity, LISTING_BYTES_MAX, Lease, Prefix, Verb};
 
 use super::land::list::{INDEX_LOCK, Lock, Noted};
 use super::land::settle::{INDEX_LEFT, UNSETTLED};
-use super::land::steps::{at, git_began, git_ended};
+use super::land::steps::{at, git_began, git_ended, now};
 use super::land::swap::lease_name;
 use crate::layout::{HostLayout, repo_sandbox};
 use crate::own_lock::{Same, tells_apart};
@@ -307,7 +307,7 @@ impl<'a> Git<'a> {
     /// Inputs: the longest they take together and what starts them. Output: what that gave.
     pub(crate) fn within<T>(&self, longest: Duration, work: impl FnOnce() -> T) -> T {
         let before = self.until.get();
-        let until = Instant::now() + longest;
+        let until = now() + longest;
         let until = before.map_or(until, |before| before.min(until));
         self.until.set(Some(until));
         let done = work();
@@ -327,9 +327,7 @@ impl<'a> Git<'a> {
 
     /// Whether the time its runs have together is over.
     pub(crate) fn over(&self) -> bool {
-        self.until
-            .get()
-            .is_some_and(|until| Instant::now() >= until)
+        self.until.get().is_some_and(|until| now() >= until)
     }
 
     /// What a verb that writes to a file wrote there, read from the run's own home so that
@@ -649,13 +647,13 @@ impl<'a> Git<'a> {
     /// Gives a run its input as fast as it takes it and ends it, also when there is none. A run
     /// without any may have ended before.
     fn given(&self, owner: Owner, id: RunId, input: &[u8]) -> Result<(), &'static str> {
-        let deadline = self.deadline(Instant::now());
+        let deadline = self.deadline(now());
         for part in input.chunks(INPUT_BYTES) {
             while let Err(code) = self.runs.write(owner, id, part) {
                 if code != INPUT_FULL {
                     return Err(code);
                 }
-                if Instant::now() >= deadline || self.quit.is_some_and(|quit| quit()) {
+                if now() >= deadline || self.quit.is_some_and(|quit| quit()) {
                     self.cut.set(true);
                     return Err(FAILED);
                 }
@@ -672,11 +670,11 @@ impl<'a> Git<'a> {
     /// another process of the run did not.
     fn ended(&self, owner: Owner, id: RunId) -> bool {
         let end = self.runs.kill(owner, id);
-        let until = Instant::now() + END_WITHIN;
+        let until = now() + END_WITHIN;
         let seen = loop {
             match self.runs.read(owner, id, 0).map(|read| read.ending) {
                 Ok(Some(ending)) => break matches!(ending, Ending::Code(_) | Ending::Signal(_)),
-                Ok(None) if Instant::now() < until => std::thread::sleep(POLL),
+                Ok(None) if now() < until => std::thread::sleep(POLL),
                 _ => break false,
             }
         };
@@ -694,7 +692,7 @@ impl<'a> Git<'a> {
         run: Apart,
         enough: &dyn Fn() -> bool,
     ) -> Result<Ran, &'static str> {
-        let deadline = self.deadline(Instant::now());
+        let deadline = self.deadline(now());
         let mut out = Vec::new();
         let (mut at, mut whole) = (0, 0);
         loop {
@@ -736,7 +734,7 @@ impl<'a> Git<'a> {
                 return Ok(Ran { code: 0, out, said });
             }
             if quiet {
-                if Instant::now() >= deadline {
+                if now() >= deadline {
                     self.cut.set(true);
                     return Err(FAILED);
                 }

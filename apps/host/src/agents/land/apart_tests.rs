@@ -5,7 +5,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::mpsc;
 use std::time::Duration;
 
 use sdk::generated::agents::{Agent, Provide as _};
@@ -15,7 +14,7 @@ use super::putback_tests::{Thing, finished, on_disk, put};
 use super::removal::hold_tests::{LEVELS, few, few_or_none};
 use super::removal::tests::{in_the_midst, killed_at};
 use super::settle_tests::{activity, leftovers};
-use super::steps::acting;
+use super::steps::{acting, later};
 #[cfg(target_os = "macos")]
 use super::{
     removal::tests::own_git,
@@ -31,17 +30,8 @@ const LATE: &str = "Every file Git ignores (there was no time to keep all of the
 /// How many chains of folders with a file at their end these rows make.
 const CHAINS: usize = 20;
 
-/// A time for a look or a move that is short enough to wait for.
-const SHORT: Duration = Duration::from_secs(6);
-
 /// Time enough for a look or a move on a busy computer.
 const LONG: Duration = Duration::from_secs(120);
-
-/// Waits until a time has gone by.
-fn waited(long: Duration) {
-    let (_still, never) = mpsc::channel::<()>();
-    assert!(never.recv_timeout(long).is_err());
-}
 
 /// Acts at the first time a press passes a point.
 fn once(at: &'static str, act: impl FnOnce() + 'static) -> impl FnMut(&str) + 'static {
@@ -116,8 +106,8 @@ fn ignored_files_far_down_do_not_make_other_agents_wait() {
 #[test]
 fn a_discard_whose_time_is_over_keeps_every_ignored_file_in_the_copy_and_says_so() {
     let (mut case, agent, tree, copy, had) = ignored_far_down();
-    case.caps.git_limits.copy_within = SHORT;
-    let cut = || once("ignored file out", || waited(SHORT));
+    case.caps.git_limits.copy_within = LONG;
+    let cut = || once("ignored file out", || later(LONG));
     let refused = acting(cut(), || discard(&case, &agent, &tree));
     assert_eq!(code(refused), NOT_KEPT);
     assert_eq!(unkept(&case, &agent), [LATE]);
@@ -166,9 +156,9 @@ fn a_file_written_while_the_ignored_files_are_moved_keeps_the_copy() {
 #[test]
 fn a_restore_whose_time_is_over_leaves_the_rest_aside_for_the_next_start() {
     let (mut case, agent, tree, copy, had) = ignored_far_down();
-    case.caps.git_limits.back_within = SHORT;
+    case.caps.git_limits.back_within = LONG;
     discard(&case, &agent, &tree).expect("discarded");
-    let cut = once("ignored file back", || waited(SHORT));
+    let cut = once("ignored file back", || later(LONG));
     acting(cut, || restore(&case, &agent));
     assert_ne!(on_disk(&copy), had);
     let aside = format!(".git/crazyagent-ignored-{}", agent.id);
@@ -262,8 +252,8 @@ fn files_far_down_do_not_make_other_agents_wait_for_an_accept_an_undo_or_a_resto
 fn a_change_of_the_project_whose_time_is_over_is_taken_back() {
     let (mut case, agent, tree, _, had) = changed_far_down();
     let usual = case.caps.git_limits.change_within;
-    let cut = || once("placed", || waited(SHORT));
-    case.caps.git_limits.change_within = SHORT;
+    let cut = || once("placed", || later(LONG));
+    case.caps.git_limits.change_within = LONG;
     let refused = acting(cut(), || accept(&case, &agent, &tree));
     assert_eq!(code(refused), "agents_landing_write_failed");
     assert_eq!(on_disk(&case.project), had);
@@ -271,8 +261,8 @@ fn a_change_of_the_project_whose_time_is_over_is_taken_back() {
     case.caps.git_limits.change_within = usual;
     accept(&case, &agent, &tree).expect("accepted");
     let after = on_disk(&case.project);
-    case.caps.git_limits.change_within = SHORT;
-    let gone = once("aside", || waited(SHORT));
+    case.caps.git_limits.change_within = LONG;
+    let gone = once("aside", || later(LONG));
     let refused = acting(gone, || undo(&case, &agent));
     assert_eq!(code(refused), "agents_landing_write_failed");
     assert_eq!(on_disk(&case.project), after);
@@ -290,6 +280,11 @@ fn a_restore_whose_copy_is_not_made_in_time_is_refused_and_can_be_done_again() {
     case.caps.git_limits.change_within = Duration::ZERO;
     let refused = case.caps.restore(PLUGIN, agent.id.clone());
     refused.expect_err("no time");
+    assert!(!copy.exists());
+    case.caps.git_limits.change_within = LONG;
+    let cut = once("copy begun", || later(LONG));
+    let refused = acting(cut, || case.caps.restore(PLUGIN, agent.id.clone()));
+    refused.expect_err("no more time");
     assert!(!copy.exists());
     case.caps.git_limits.change_within = usual;
     restore(&case, &agent);

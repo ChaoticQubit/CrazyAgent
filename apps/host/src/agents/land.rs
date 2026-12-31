@@ -663,6 +663,7 @@ impl AgentCaps {
     /// still discarded, and the commit of the changes.
     fn copy_again(&self, git: &Git<'_>, record: &Record, kept: &str) -> Result<(), &'static str> {
         Self::checkout(git, record, &Self::worktree(record))?;
+        at("copy begun");
         let lease = Self::lease(record);
         in_the_way::clear(git, &lease.path, &record.base, kept, Tracked::FromTree)?;
         git.output(&Verb::SwitchFiles {

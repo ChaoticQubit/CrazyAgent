@@ -15,7 +15,7 @@ use super::super::turn::Turn;
 use super::super::{AgentCaps, now_ms};
 use super::list::Bytes;
 use super::lost::{self, Loss, Lost};
-use super::steps::at;
+use super::steps::{at, now};
 use super::way::{Way, parted};
 use kernel_storage::folder::{Below, Stood, folders_of};
 
@@ -402,7 +402,7 @@ impl AgentCaps {
     pub(super) fn ignored_back(&self, held: &mut Turn<'_>) {
         let open = |record: &&Record| super::open(record).is_ok();
         let records: Vec<Record> = held.records.all().filter(open).cloned().collect();
-        let until = Instant::now() + self.git_limits.back_within;
+        let until = now() + self.git_limits.back_within;
         held.apart(|| {
             for record in &records {
                 if record.own_branch {
@@ -423,12 +423,12 @@ impl AgentCaps {
     /// Moves an agent's ignored files into its copy again within `back_within`. Activity names the
     /// folder of those that stay aside, which the next start moves.
     pub(super) fn back(&self, ignored: &Ignored, record: &Record) {
-        let until = Instant::now() + self.git_limits.back_within;
+        let until = now() + self.git_limits.back_within;
         self.back_until(ignored, record, until);
     }
 
     fn back_until(&self, ignored: &Ignored, record: &Record, until: Instant) {
-        if let Some(place) = ignored.put_back(&|| Instant::now() >= until) {
+        if let Some(place) = ignored.put_back(&|| now() >= until) {
             let told = Told::Left(std::slice::from_ref(&place));
             activity::tell(self.layout.state_root(), record, told, now_ms());
         }

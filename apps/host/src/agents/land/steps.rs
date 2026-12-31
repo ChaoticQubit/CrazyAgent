@@ -3,7 +3,8 @@ use std::cell::{Cell, RefCell};
 #[cfg(test)]
 use std::collections::BTreeMap;
 #[cfg(test)]
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use std::time::Instant;
 
 use landing::Verb;
 
@@ -15,12 +16,31 @@ thread_local! {
     static ACT: RefCell<Option<Act>> = const { RefCell::new(None) };
     static RUNS: RefCell<Option<Vec<GitRun>>> = const { RefCell::new(None) };
     static MARKS: Cell<usize> = const { Cell::new(0) };
+    static LATER: Cell<Duration> = const { Cell::new(Duration::ZERO) };
     static DONE: RefCell<Calls> = const { RefCell::new(Calls::new()) };
 }
 
 /// How often each kind of file work was done while other agents waited.
 #[cfg(test)]
 pub(crate) type Calls = BTreeMap<&'static str, usize>;
+
+/// The moment a limit of file work is measured at.
+#[cfg(not(test))]
+pub(crate) fn now() -> Instant {
+    Instant::now()
+}
+
+/// The moment a limit of file work is measured at, later by what [`later`] was given.
+#[cfg(test)]
+pub(crate) fn now() -> Instant {
+    Instant::now() + LATER.get()
+}
+
+/// Has this thread go on as if a time had gone by. Input: the time.
+#[cfg(test)]
+pub(crate) fn later(by: Duration) {
+    LATER.set(LATER.get() + by);
+}
 
 /// Marks this thread, while it lives, as one the calls of other agents wait for.
 pub(crate) struct Mark(());
