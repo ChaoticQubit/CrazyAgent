@@ -8,7 +8,11 @@ const TREE: &str = "2222222222222222222222222222222222222222";
 
 fn words(verb: &Verb) -> Result<Vec<String>, &'static str> {
     let prefix = Prefix {
-        repo: PathBuf::from("/srv/project"),
+        repo: PathBuf::from(if cfg!(windows) {
+            r"C:\srv\project"
+        } else {
+            "/srv/project"
+        }),
         none: "/dev/null".to_owned(),
         hooks: Vec::new(),
     };
