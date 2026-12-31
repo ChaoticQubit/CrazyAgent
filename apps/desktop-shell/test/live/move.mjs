@@ -194,6 +194,7 @@ try {
   watched = await watch(() => app?.pids() ?? []);
   await passProfile(app);
   await press("Choose folder", ".frame-main", "Set up tools");
+  await press("Skip for now", ".frame-main", "Choose your harnesses");
   await press("Skip for now", ".frame-main", "Add an account");
 
   const alpha = await add(join(work, "alpha"));

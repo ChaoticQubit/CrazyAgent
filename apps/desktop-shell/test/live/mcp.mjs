@@ -49,6 +49,7 @@ try {
   await go("#/home");
   await passProfile(app);
   await press("Choose folder", ".frame-main", "Set up tools");
+  await press("Skip for now", ".frame-main", "Choose your harnesses");
   await press("Skip for now", ".frame-main", "Add an account");
   await press("New project", ".frame-main", "Create project");
   await until("the name focused", () => app.page(`return document.activeElement?.tagName === "INPUT"`));

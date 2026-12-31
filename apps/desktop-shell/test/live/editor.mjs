@@ -49,6 +49,7 @@ try {
   await go("#/home");
   await passProfile(app);
   await press("Choose folder", ".frame-main", "Set up tools");
+  await press("Skip for now", ".frame-main", "Choose your harnesses");
   await press("Skip for now", ".frame-main", "Add an account");
   const create = async (name) => {
     await press("New project", ".frame-main", "Create project");

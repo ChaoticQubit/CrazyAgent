@@ -54,6 +54,7 @@ try {
   };
   await press("Choose folder", ".frame-main", "Set up tools");
   await app.snapshot("set-up-tools");
+  await press("Skip for now", ".frame-main", "Choose your harnesses");
   await press("Skip for now", ".frame-main", "Add an account");
   await press("Clone from GitHub", ".frame-main", "Sign in to GitHub to see your repositories.");
   await app.snapshot("clone-signed-out");
