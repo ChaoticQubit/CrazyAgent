@@ -57,8 +57,8 @@ pub(super) fn start(
 }
 
 /// Starts the program suspended in the container with its capabilities and its screen, puts it
-/// in the job, then resumes it. A child that cannot join the job or resume is terminated before
-/// it runs. Inputs: the request, the container and capability SIDs, the job and the screen.
+/// in the job, gives it its pipe names, then resumes it. A child for which one of these fails is
+/// terminated before it runs. Inputs: the request, the container and capability SIDs, the job and the screen.
 /// Output: the running program, or why it did not start.
 pub(super) fn begin(
     request: &Request,
@@ -82,6 +82,13 @@ pub(super) fn begin(
         terminate(&child.process);
         return Err(BoundaryError::Windows {
             step: "put the agent in its job",
+            code,
+        });
+    }
+    if let Err(code) = job.name_pipes(&child.process) {
+        terminate(&child.process);
+        return Err(BoundaryError::Windows {
+            step: "give the agent its pipe names",
             code,
         });
     }
