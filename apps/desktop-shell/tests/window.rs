@@ -397,7 +397,6 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             || name == "context-menu.js"
             || name == "ask-fit.js"
             || name == "ask-seen.js"
-            || name == "terminals.js"
             || name == "tag.js"
             || name == "dom.js"
             || name == "held-picks.js"
@@ -465,13 +464,18 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
                 "./terminal-settings.js",
                 "./theme.js",
             ]
+        } else if name == "terminals.js" {
+            &["./terminal-words.js"]
         } else if name == "terminal-box.js" {
             &["./terminals.js"]
         } else if name == "editor-box.js" {
             &["./editor-push.js", "./editor-words.js", "./terminal-box.js"]
         } else if name == "editor-asks.js" {
             &["./editor-words.js", "./terminals.js"]
-        } else if name == "editor-push.js" || name == "editor-words.js" {
+        } else if name == "editor-push.js"
+            || name == "editor-words.js"
+            || name == "terminal-words.js"
+        {
             &[]
         } else if name == "terminal-settings.js" {
             &["./theme.js"]
