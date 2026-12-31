@@ -27,45 +27,53 @@ const EVERY: Duration = Duration::from_secs(1);
 /// untouched session and whether its running terminal was left without the task.
 type Seen = (String, State, u64, bool, bool);
 
+/// The agents, the starts by id and state, and the count of changes to the projects' graphs.
+type Found = (Vec<Seen>, Vec<(String, String)>, u64);
+
 /// What the last look found, with the count of changes to the projects' graphs, and whether
 /// pages are still to be told of it.
-struct Watcher {
-    seen: (Vec<Seen>, u64),
+pub(super) struct Watcher {
+    seen: Found,
     owed: bool,
 }
 
 impl Watcher {
     /// A watcher that takes the agents as they stand as already known.
-    fn new(agents: &AgentCaps) -> Self {
-        let held = agents.held();
+    pub(super) fn new(agents: &AgentCaps) -> Self {
+        let held = agents.held.look();
         Self {
             seen: states(agents, &held),
             owed: false,
         }
     }
 
-    /// Records how each ended run ended and sends one `AgentsChanged` when an id, a state,
-    /// a start time, an untyped task or a graph differs from the last look. The agents lock is let go before the store is written.
+    /// Records how each ended run ended and sends one `AgentsChanged` when what the lists show
+    /// of an id, a state, a start time, an untyped task or a graph differs from the last look.
+    /// A change that has the turn is not waited for, and runs are recorded at a later look.
+    /// The agents lock is let go before the store is written.
     /// Inputs: the agents, the store's writer, the switches and the serving flag.
     ///
     /// # Errors
     ///
     /// The refusal of the write, which the next look tries again, or of a record that
     /// could not be written.
-    fn pass(
+    pub(super) fn pass(
         &mut self,
         agents: &AgentCaps,
         db: &mut Connection,
         switches: &dyn Switches,
         serving: &Arc<Serving>,
     ) -> Result<(), Refusal> {
-        let (reaped, found) = {
-            let mut held = agents.held();
-            let reaped = agents
-                .reap(&mut held)
-                .and_then(|()| agents.end_unseen(&mut held, Instant::now()));
-            (reaped, states(agents, &held))
-        };
+        let mut reaped = Ok(());
+        let settled = agents.held.look_settled(|held| {
+            reaped = agents
+                .reap(held)
+                .and_then(|()| agents.end_unseen(held, Instant::now()));
+            Ok::<(), Refusal>(())
+        });
+        let held = settled?;
+        let found = states(agents, &held);
+        drop(held);
         if found != self.seen {
             self.seen = found;
             self.owed = true;
@@ -80,10 +88,14 @@ impl Watcher {
     }
 }
 
-fn states(agents: &AgentCaps, held: &Held) -> (Vec<Seen>, u64) {
+/// The agents as the lists show them: the records that no start stands for, the starts, and
+/// the count of changes to the graphs.
+fn states(agents: &AgentCaps, held: &Held) -> Found {
     let records = &held.records;
     let seen = records
         .all()
+        .filter(|record| !held.making.contains(&record.id))
+        .filter(|record| !held.starts.holds(&record.id))
         .map(|record| {
             let untouched = records.untouched(&record.id);
             let unsent = record.state == State::Running
@@ -98,7 +110,7 @@ fn states(agents: &AgentCaps, held: &Held) -> (Vec<Seen>, u64) {
             )
         })
         .collect();
-    (seen, agents.graphs.changes())
+    (seen, held.starts.seen(), agents.graphs.changes())
 }
 
 /// Watches the agents on a blocking thread until the host stops. Inputs: the state folder,
@@ -391,7 +403,7 @@ mod tests {
         let mut writer = Writer::new(&case);
         case.start().expect("started");
         let mut watcher = Watcher {
-            seen: (Vec::new(), 0),
+            seen: (Vec::new(), Vec::new(), 0),
             owed: true,
         };
         thread::scope(|scope| {

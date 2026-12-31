@@ -93,6 +93,14 @@ impl Starts {
         shown
     }
 
+    /// Each start a list shows, by id and state.
+    pub(super) fn seen(&self) -> Vec<(String, String)> {
+        let shown = self.0.iter().filter(|(_, start)| !start.stopped);
+        shown
+            .map(|(id, start)| (id.clone(), start.agent.state.clone()))
+            .collect()
+    }
+
     /// The agent of a start, which its caller is now told of. Input: the id.
     fn tell(&mut self, id: &str) -> Option<Agent> {
         let start = self.0.get_mut(id)?;

@@ -9,9 +9,13 @@ use sdk::launch::{Asked, Bundle};
 use super::*;
 use crate::agents::desk::{Briefing, Desk, Outcome};
 use crate::agents::tests::{Case, Counted, PLUGIN};
+use crate::agents::watch::Watcher;
 use crate::agents::{Accounts, Picked};
 use crate::editor::bridge::Agents;
 use crate::poll_support::poll_until;
+use crate::sdk_emit::tests::logged;
+use crate::serving::Serving;
+use crate::switches::HostSwitches;
 use crate::workflow_graphs::WORKFLOW_PLUGIN;
 
 /// A harness that waits to be typed to.
@@ -51,6 +55,7 @@ struct Slow {
     pick: Door,
     bundle: Door,
     refuses: Mutex<bool>,
+    breaks: Mutex<bool>,
 }
 
 struct Shared(Arc<Slow>);
@@ -58,6 +63,8 @@ struct Shared(Arc<Slow>);
 impl Accounts for Shared {
     fn pick(&self, harness: &str, project: &str, task: &str) -> Result<Picked, &'static str> {
         self.0.pick.pass();
+        let breaks = *self.0.breaks.lock().expect("flag");
+        assert!(!breaks, "the pick breaks");
         if *self.0.refuses.lock().expect("flag") {
             return Err("agents_account_choice_refused");
         }
@@ -301,4 +308,49 @@ fn a_workflow_start_is_answered_only_once_its_agent_runs() {
     slow.pick.shut(false);
     assert_eq!(answered.recv_timeout(LONGEST), Ok("running".to_owned()));
     workflow.join().expect("ran");
+}
+
+/// A look of the watcher that sends through a store of its own.
+fn watched(case: &Case, caps: Arc<AgentCaps>) -> impl FnMut() -> usize {
+    let mut db = crate::store::open(&case.state_root()).expect("the store");
+    let switches = HostSwitches::load(&db);
+    let serving = Arc::new(Serving::new());
+    let mut watcher = Watcher::new(&caps);
+    move || {
+        watcher
+            .pass(&caps, &mut db, &switches, &serving)
+            .expect("looked");
+        let told = logged(&db);
+        let told = told.iter().filter(|line| line.1.contains("AgentsChanged"));
+        told.count()
+    }
+}
+
+#[test]
+fn a_slow_start_is_told_to_the_pages_once_when_it_ends_however_it_ends() {
+    for ending in ["running", "refused", "stopped", "broken"] {
+        let case = Case::new();
+        let (caps, slow) = provided(&case);
+        let mut told = watched(&case, Arc::clone(&caps));
+        *slow.refuses.lock().expect("flag") = ending == "refused";
+        *slow.breaks.lock().expect("flag") = ending == "broken";
+        slow.pick.shut(true);
+        let asked = start(&caps, "fix it").expect("answered");
+        slow.pick.reached();
+        let begun = told();
+        assert_eq!(begun, 1, "{ending}: the start itself");
+        assert_eq!(told(), begun, "{ending}: nothing has changed");
+        if ending == "stopped" {
+            caps.stop(PLUGIN, asked.id.clone()).expect("stopped");
+            assert!(listed(&caps).is_empty());
+        } else {
+            slow.pick.shut(false);
+            until(|| listed(&caps).iter().all(|agent| agent.state != "starting"));
+        }
+        assert_eq!(told(), begun + 1, "{ending}");
+        slow.pick.shut(false);
+        until(|| !caps.held.look().starts.going(&asked.id));
+        drop(caps.held.turn());
+        assert_eq!(told(), begun + 1, "{ending}: told once");
+    }
 }
