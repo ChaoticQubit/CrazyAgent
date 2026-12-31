@@ -287,7 +287,7 @@ mod running;
 #[cfg(unix)]
 pub(crate) mod uv_tool;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows_agents))]
 pub(crate) use running::lock_within;
 pub use running::{Counted, Installs};
 pub(crate) use running::{HOST_STOPPING, STOP_LAPSED, Task};
