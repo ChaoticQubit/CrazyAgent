@@ -1251,7 +1251,7 @@ return { NODES_MAX, ITEMS_MAX, TABLE_COLUMNS_MAX, DIFF_LINES_MAX, KEEP_BYTES_MAX
 })();
 
 const __m7 = (() => {
-const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}]/gu;
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029\u3164\u2800\u034f]/gu;
 
 const visible = (value        )         => value.replaceAll("\t", "    ").replace(HIDDEN, "�");
 return { visible };

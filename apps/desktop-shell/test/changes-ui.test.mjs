@@ -573,6 +573,17 @@ test("an accept that is stopped says why in words", async () => {
   }
 });
 
+test("characters that draw a line end or nothing are marked in the diff", async () => {
+  const blanks = ["\u2028", "\u2029", "\u3164", "\u2800", "\u034f"];
+  const lines = rows("@.@@ -1,1 +1,5 @@", ...blanks.map((blank, at) => `+.a${at}${blank}b`));
+  const plugin = await loadPlugin("changes-ui", fixtures({ "agent_desk.diff": ok(part({ lines })) }));
+  const shown = texts(await draw(plugin)).join("\n");
+  for (const [at, blank] of blanks.entries()) {
+    assert.ok(shown.includes(`a${at}\ufffdb`), `U+${blank.codePointAt(0).toString(16)}`);
+    assert.ok(!shown.includes(blank));
+  }
+});
+
 test("the file being read can be opened in the editor, in the agent's copy at its first change", async () => {
   const lines = rows("@.@@ -3,2 +7,4 @@ fn main", "+.new");
   const plugin = await loadPlugin("changes-ui", fixtures({ "agent_desk.diff": ok(part({ lines })) }));
