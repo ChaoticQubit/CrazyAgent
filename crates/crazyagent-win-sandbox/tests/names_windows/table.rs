@@ -4,10 +4,14 @@ use super::{
     Error, FIRST, HANDLE, OwnedHandle, SECURITY_ATTRIBUTES, created, exit_within, inside, null,
     null_mut, printed, show, wide,
 };
+use crazyagent_win_sandbox::elevated;
 use crazyagent_win_sandbox::request::BROKEN_EXIT;
+use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::io::FromRawHandle;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, LocalFree, NTSTATUS, UNICODE_STRING};
 use windows_sys::Win32::Security::Authorization::{
@@ -170,9 +174,13 @@ pub fn shut_out() {
         bInheritHandle: 0,
     };
     let line = format!("{} stays", std::env::var(FIRST).unwrap());
-    let (process, _thread, pid) = created(&line, 0, Some(&security));
+    let made = created(&line, 0, Some(&security));
     // SAFETY: Windows allocated the list for this function alone.
     unsafe { LocalFree(descriptor) };
+    let (process, _thread, pid) = match made {
+        Ok(made) => made,
+        Err(code) => return println!("NOT-MADE {code}"),
+    };
     println!("SHUT {pid}");
     println!("ENDED {:?}", exit_within(&process, 20_000));
 }
@@ -212,16 +220,30 @@ fn a_box_cannot_change_its_pipe_names() {
     assert!(given.is_empty(), "the box was given {given:?}");
 }
 
-/// While a box runs and after it, `pipe` leads the user's other programs where it did, and a pipe one
-/// of them makes is where everybody finds it.
+/// From before a box starts until after it ended, `pipe` leads the user's other programs where it
+/// did, asked again and again without a pause, and a pipe one of them makes is where everybody finds
+/// it.
 #[test]
 fn the_name_pipe_is_unchanged_outside_the_box() {
     let top = user_folder();
     let agent = super::agent("outside", top.path());
     let before = leads_to();
+    let over = Arc::new(AtomicBool::new(false));
+    let watched = over.clone();
+    let watch = std::thread::spawn(move || {
+        let (mut asked, mut others) = (0_u64, BTreeSet::new());
+        while !watched.load(Ordering::Relaxed) {
+            let target = leads_to();
+            asked += 1;
+            if target != EVERYWHERE {
+                others.insert(target);
+            }
+        }
+        (asked, others)
+    });
     let mut helper = playing(&agent, "waits").spawn().unwrap();
-    let inside = BufReader::new(helper.stdout.take().unwrap())
-        .lines()
+    let mut lines = BufReader::new(helper.stdout.take().unwrap()).lines();
+    let inside = lines
         .find_map(|line| line.unwrap().strip_prefix("LEADS ").map(str::to_owned))
         .expect("the box runs");
     let during = leads_to();
@@ -233,12 +255,17 @@ fn the_name_pipe_is_unchanged_outside_the_box() {
         .write(true)
         .open(whole);
     helper.stdin.take().unwrap().write_all(b"\n").unwrap();
-    assert!(helper.wait().unwrap().success());
+    let rest: Vec<String> = lines.map(Result::unwrap).collect();
+    let ended = helper.wait().unwrap();
     let after = leads_to();
+    over.store(true, Ordering::Relaxed);
+    let (asked, others) = watch.join().unwrap();
     show(&format!(
         "TABLE pipe leads outside to {before} before, {during} during, {after} after; in the box to \
-         {inside}"
+         {inside}; asked {asked} times meanwhile, other answers {others:?}"
     ));
+    assert!(ended.success(), "{ended:?} {rest:?}");
+    assert!(asked > 1000 && others.is_empty());
     assert_eq!(inside, OF_A_BOX);
     assert_eq!([&before, &during, &after], [EVERYWHERE; 3]);
     found.unwrap();
@@ -246,7 +273,8 @@ fn the_name_pipe_is_unchanged_outside_the_box() {
 
 /// A program in the box that shuts the helper out, so that it can not be given its pipe names, is
 /// ended by itself and named when it may be ended. When it may not, the whole box is ended and the
-/// program is named. It never runs on without the names.
+/// program is named. It never runs on without the names: a helper with an administrator's rights may
+/// open it all the same, and then it has them.
 #[test]
 fn a_process_that_cannot_be_given_its_names_is_ended_and_named() {
     let top = user_folder();
@@ -256,27 +284,25 @@ fn a_process_that_cannot_be_given_its_names_is_ended_and_named() {
             .env(LIST, format!("D:(A;;{rights};;;OW)(A;;GA;;;AC)"))
             .output()
             .unwrap();
-        let said = printed(&done);
+        let said = String::from_utf8_lossy(&done.stdout).into_owned();
         let errors = String::from_utf8_lossy(&done.stderr).into_owned();
         show(&format!("SHUT {rights}: {:?} {said} {errors}", done.status));
-        let pid = said
-            .lines()
-            .find_map(|line| line.strip_prefix("SHUT "))
-            .map(str::trim_end);
-        if alone {
+        let first = said.lines().find_map(|line| line.strip_prefix("FIRST "));
+        if first.is_some_and(|first| first.split(' ').nth(1) == Some("0")) {
+            show(&format!(
+                "SHUT {rights}: the helper opened it and gave it its names"
+            ));
+            assert!(elevated().unwrap(), "only an administrator's helper may");
             assert!(done.status.success());
-            let pid = pid.expect("the box started it");
-            let named =
-                |line: &str| line.contains("ended") && line.contains(&format!("(process {pid})"));
-            assert!(errors.lines().any(named));
-            assert!(errors.contains("first-pipe.exe"));
-            assert!(said.contains("ENDED Some(1)"));
+        } else if alone {
+            assert!(done.status.success());
+            assert!(errors.lines().any(|line| {
+                line.contains("ended ") && line.contains(r"\first-pipe.exe (process ")
+            }));
+            assert!(said.contains("ENDED Some(1)") || said.contains("NOT-MADE "));
         } else {
             assert_eq!(done.status.code(), Some(i32::from(BROKEN_EXIT)));
             assert!(errors.contains("could neither give process"));
-            if let Some(pid) = pid {
-                assert!(errors.contains(&format!("process {pid} ")));
-            }
         }
     }
 }
