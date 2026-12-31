@@ -194,7 +194,7 @@ fn a_restore_whose_time_is_over_leaves_the_rest_aside_for_the_next_start() {
 fn a_start_stopped_while_it_puts_ignored_files_back_is_finished_by_the_next() {
     let (mut case, agent, tree, copy, had) = ignored_far_down();
     killed_at("ignored files out", || discard(&case, &agent, &tree));
-    killed_at("ignored file back", || case.restarted());
+    killed_at("ignored file back", || drop(case.restarted()));
     assert_ne!(on_disk(&copy), had);
     case.caps = case.restarted();
     assert_eq!(on_disk(&copy), had);

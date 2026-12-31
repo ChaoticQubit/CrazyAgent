@@ -77,6 +77,7 @@ fn a_copy_that_is_being_discarded_is_not_read_and_is_whole_for_the_next_change()
     assert_eq!(read(&copy.join(".env")), "KEY=mine\n");
     assert_eq!(leftovers(&case), Vec::<PathBuf>::new());
     let files = unkept(&case, &agent);
+    assert_eq!(files, ["sub/endless.bin (larger than 512 MB)"]);
     press(&case, &agent, Some(&files)).expect("discarded");
     case.caps.restore(PLUGIN, id()).expect("restored");
     assert_eq!(shown(&case, &agent), tree);

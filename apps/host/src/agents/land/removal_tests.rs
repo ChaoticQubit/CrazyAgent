@@ -1,3 +1,4 @@
+use std::fmt::Debug;
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -234,14 +235,16 @@ fn a_project_moves_only_once_a_copy_is_deleted() {
 const STOPS: [&str; 2] = ["copy goes", "copy removed"];
 
 /// Stops at a point as a killed host does, with nothing cleaned up. Input: the point and the press.
-pub(in crate::agents) fn killed_at<T>(stop: &'static str, press: impl FnOnce() -> T) {
+pub(in crate::agents) fn killed_at<T: Debug>(stop: &'static str, press: impl FnOnce() -> T) {
     let act = move |point: &str| {
         if point == stop {
             stops();
         }
     };
     let ran = catch_unwind(AssertUnwindSafe(|| acting(act, press)));
-    assert!(ran.is_err(), "it passes {stop}");
+    if let Ok(ended) = ran {
+        panic!("it passes {stop}: {ended:?}");
+    }
 }
 
 #[test]
