@@ -307,12 +307,38 @@ fn net_code(error: ExchangeError) -> &'static str {
     }
 }
 
+/// The system's curl in an empty environment but for what it needs to run. Output: the
+/// command, with no argument.
+#[cfg(not(windows))]
+fn curl_program() -> Command {
+    let mut command = Command::new("/usr/bin/curl");
+    command.env_clear().env("PATH", "/usr/bin:/bin");
+    command
+}
+
+/// The curl that Windows ships in its system folder, named by the system and never by a
+/// variable or the search path, with the Windows folder Winsock reads. Output: the command,
+/// with no argument.
+#[cfg(windows)]
+fn curl_program() -> Command {
+    let system = crazyagent_win_sandbox::system_folder().expect("Windows names its system folder");
+    let windows = system
+        .parent()
+        .expect("the system folder is inside Windows");
+    let mut command = Command::new(system.join("curl.exe"));
+    command
+        .env_clear()
+        .env("SystemRoot", windows)
+        .env("PATH", &system);
+    command
+}
+
 /// The curl command of one request, with today's GitHub exchange flags: no `.curlrc`, no
 /// redirects, one allowed scheme, [`CURL_TIME`] and a bounded size, the config only on stdin and an
 /// empty environment. Input: whether the host is loopback, which allows plain http only.
 /// Output: the command, whose arguments and environment hold no URL, header or secret.
 fn curl(loopback: bool) -> Command {
-    let mut command = Command::new("/usr/bin/curl");
+    let mut command = curl_program();
     command
         .arg("-q")
         .args(["--silent", "--show-error", "--globoff"])
@@ -323,8 +349,6 @@ fn curl(loopback: bool) -> Command {
         .args(["--max-filesize", &BODY_BYTES_MAX.to_string()])
         .args(["--write-out", "\n%header{x-oauth-scopes}\n%{http_code}"])
         .args(["--config", "-"])
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
         .current_dir("/")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
