@@ -245,3 +245,42 @@ fn a_helper_is_for_the_addresses_git_asks_it_for() {
     let ssh = address("ssh://git@far.invalid/a/repo.git").unwrap();
     assert!(!ssh.signs_in_by("far.invalid"));
 }
+
+#[test]
+fn a_helper_is_for_an_address_however_its_slashes_are_written() {
+    let case = Case::new();
+    for path in [
+        "/a/repo.git/",
+        "/a/repo.git",
+        "/a/repo.git//",
+        "//a/repo.git",
+        "/a//repo.git",
+        "/a//repo.git/",
+        "/a/",
+        "//",
+    ] {
+        let to = format!("https://far.invalid{path}");
+        for tail in [
+            "",
+            "/",
+            "//",
+            "/a",
+            "/a/",
+            "/a//",
+            "//a",
+            "/a/repo.git",
+            "/a/repo.git/",
+            "/a/repo.git//",
+            "//a/repo.git",
+            "/a//repo.git",
+        ] {
+            for scheme in ["https://", ""] {
+                let setting = format!("{scheme}far.invalid{tail}");
+                let git = git_asks(&case, &setting, &to);
+                let host = address(&to).unwrap().signs_in_by(&setting);
+                let open = !scheme.is_empty() && tail.contains("//");
+                assert!(git == host || (open && host), "{setting} for {to}: {git}");
+            }
+        }
+    }
+}
