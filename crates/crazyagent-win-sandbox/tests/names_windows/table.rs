@@ -1,14 +1,14 @@
 use super::agent_windows::{Agent, user_folder};
-use super::held::{NtCreateSymbolicLinkObject, counted_text, give, own_table};
 use super::{
-    Error, FIRST, HANDLE, OwnedHandle, SECURITY_ATTRIBUTES, created, exit_within, inside, null,
-    null_mut, printed, show, wide,
+    Error, FAILING, FIRST, HANDLE, OwnedHandle, SECURITY_ATTRIBUTES, created, exit_within, inside,
+    null, null_mut, printed, show, wide,
 };
 use crazyagent_win_sandbox::elevated;
 use crazyagent_win_sandbox::request::BROKEN_EXIT;
 use std::collections::BTreeSet;
+use std::ffi::c_void;
 use std::io::{BufRead, BufReader, Write};
-use std::os::windows::io::FromRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,11 +28,31 @@ const EVERYWHERE: &str = r"\Device\NamedPipe";
 const OF_A_BOX: &str = r"\Device\NamedPipe\LOCAL";
 /// The access list a program in the box gives a process it starts.
 const LIST: &str = "CRAZYAGENT_TEST_LIST";
+const TABLE_LIST: &str = "D:(A;;GA;;;OW)(A;;0x20003;;;AC)";
+const DIRECTORY_ALL: u32 = 0x000F_000F;
+const PROCESS_DEVICE_MAP: i32 = 23;
 const IGNORE_CASE: u32 = 0x40;
 const LINK_ALL: u32 = 0x000F_0001;
 
 #[link(name = "ntdll")]
 unsafe extern "system" {
+    fn NtCreateDirectoryObject(
+        made: *mut HANDLE,
+        access: u32,
+        of: *const OBJECT_ATTRIBUTES,
+    ) -> NTSTATUS;
+    fn NtCreateSymbolicLinkObject(
+        made: *mut HANDLE,
+        access: u32,
+        of: *const OBJECT_ATTRIBUTES,
+        target: *const UNICODE_STRING,
+    ) -> NTSTATUS;
+    fn NtSetInformationProcess(
+        process: HANDLE,
+        class: i32,
+        value: *const c_void,
+        size: u32,
+    ) -> NTSTATUS;
     fn NtOpenDirectoryObject(
         opened: *mut HANDLE,
         access: u32,
@@ -43,6 +63,72 @@ unsafe extern "system" {
         access: u32,
         of: *const OBJECT_ATTRIBUTES,
     ) -> NTSTATUS;
+}
+
+/// A text as the kernel takes it, which must not outlive `units`.
+fn counted_text(units: &[u16]) -> UNICODE_STRING {
+    let bytes = size_of_val(units) as u16;
+    UNICODE_STRING {
+        Length: bytes,
+        MaximumLength: bytes,
+        Buffer: units.as_ptr().cast_mut(),
+    }
+}
+
+/// This row's own table of names, in which `pipe` leads to `target`. Output: the table and its
+/// entry, or the status Windows gave.
+fn own_table(target: &str) -> Result<(OwnedHandle, OwnedHandle), NTSTATUS> {
+    let mut list: *mut c_void = null_mut();
+    // SAFETY: the text ends in a zero and the answer outlives the call.
+    let read = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            wide(TABLE_LIST).as_ptr(),
+            SDDL_REVISION_1,
+            &mut list,
+            null_mut(),
+        )
+    };
+    assert_ne!(read, 0, "{}", std::io::Error::last_os_error());
+    let [name, target] = ["pipe", target].map(|text| text.encode_utf16().collect::<Vec<u16>>());
+    let (name, target) = (counted_text(&name), counted_text(&target));
+    let mut of = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+        SecurityDescriptor: list.cast(),
+        Attributes: IGNORE_CASE,
+        ..Default::default()
+    };
+    let (mut table, mut link): (HANDLE, HANDLE) = (null_mut(), null_mut());
+    // SAFETY: every structure, text and answer outlives both calls; each new handle is owned here
+    // alone, and the list is freed once.
+    unsafe {
+        let first = NtCreateDirectoryObject(&mut table, DIRECTORY_ALL, &of);
+        if first < 0 {
+            LocalFree(list);
+            return Err(first);
+        }
+        let table = OwnedHandle::from_raw_handle(table);
+        of.RootDirectory = table.as_raw_handle();
+        of.ObjectName = &raw const name;
+        let second = NtCreateSymbolicLinkObject(&mut link, LINK_ALL, &of, &target);
+        LocalFree(list);
+        if second < 0 {
+            return Err(second);
+        }
+        Ok((table, OwnedHandle::from_raw_handle(link)))
+    }
+}
+
+fn give(process: HANDLE, table: &OwnedHandle) -> NTSTATUS {
+    let table = table.as_raw_handle();
+    // SAFETY: both handles are live and the value is one handle, as the class asks.
+    unsafe {
+        NtSetInformationProcess(
+            process,
+            PROCESS_DEVICE_MAP,
+            (&raw const table).cast(),
+            size_of::<HANDLE>() as u32,
+        )
+    }
 }
 
 /// What `pipe` leads to for this process, or the Windows error code.
@@ -273,36 +359,48 @@ fn the_name_pipe_is_unchanged_outside_the_box() {
 
 /// A program in the box that shuts the helper out, so that it can not be given its pipe names, is
 /// ended by itself and named when it may be ended. When it may not, the whole box is ended and the
-/// program is named. It never runs on without the names: a helper with an administrator's rights may
-/// open it all the same, and then it has them.
+/// refusal names the program, also when the program does not even say what it is. It is the same when
+/// Windows did not tell of the program. It never runs on without the names: a helper with an
+/// administrator's rights may open it all the same, and then it has them.
 #[test]
 fn a_process_that_cannot_be_given_its_names_is_ended_and_named() {
     let top = user_folder();
     let agent = super::agent("shuts", top.path());
-    for (rights, alone) in [("0x101000", false), ("0x101001", true)] {
+    for (failing, rights, alone) in [
+        ("", "0x101000", false),
+        ("", "0x100000", false),
+        ("", "0x101001", true),
+        ("deaf", "0x101000", false),
+        ("deaf", "0x100000", false),
+        ("deaf", "0x101001", true),
+    ] {
         let done = inside(&agent, "shuts-out")
+            .env(FAILING, failing)
             .env(LIST, format!("D:(A;;{rights};;;OW)(A;;GA;;;AC)"))
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&done.stdout).into_owned();
         let errors = String::from_utf8_lossy(&done.stderr).into_owned();
-        show(&format!("SHUT {rights}: {:?} {said} {errors}", done.status));
+        show(&format!(
+            "SHUT {failing} {rights}: {:?} {said} {errors}",
+            done.status
+        ));
+        let named =
+            |line: &str, how: &str| line.contains(how) && line.contains("first-pipe.exe (process ");
         let first = said.lines().find_map(|line| line.strip_prefix("FIRST "));
-        if first.is_some_and(|first| first.split(' ').nth(1) == Some("0")) {
+        if first.is_some_and(|first| first.split(' ').nth(3) == Some("0")) {
             show(&format!(
-                "SHUT {rights}: the helper opened it and gave it its names"
+                "SHUT {failing} {rights}: the helper opened it and gave it its names"
             ));
             assert!(elevated().unwrap(), "only an administrator's helper may");
             assert!(done.status.success());
         } else if alone {
             assert!(done.status.success());
-            assert!(errors.lines().any(|line| {
-                line.contains("ended ") && line.contains(r"\first-pipe.exe (process ")
-            }));
+            assert!(errors.lines().any(|line| named(line, ": ended ")));
             assert!(said.contains("ENDED Some(1)") || said.contains("NOT-MADE "));
         } else {
             assert_eq!(done.status.code(), Some(i32::from(BROKEN_EXIT)));
-            assert!(errors.contains("could neither give process"));
+            assert!(errors.lines().any(|line| named(line, ": agent ended: ")));
         }
     }
 }

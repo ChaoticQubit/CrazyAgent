@@ -104,12 +104,19 @@ impl Agent {
     }
 
     pub fn command(&self, program: &str, args: &[&str]) -> Command {
+        self.command_with(&[], program, args)
+    }
+
+    /// The helper's command with more of its own flags. Inputs: the flags, the agent's program and
+    /// the program's arguments. Output: the command.
+    pub fn command_with(&self, flags: &[&str], program: &str, args: &[&str]) -> Command {
         let tmp = self.root.join("tmp");
         let helper = std::env::var_os(OTHER_HELPER).unwrap_or_else(|| HELPER.into());
         let mut command = Command::new(helper);
         command
             .arg("--profile")
             .arg(&self.profile)
+            .args(flags)
             .arg("--")
             .arg(program)
             .args(args)
