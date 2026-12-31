@@ -10,7 +10,7 @@ path = "src/lib.rs"
 
 [features]
 test-principals = []
-test-times = []
+test-watch = []
 
 [[bin]]
 name = "crazyagent-win-boundary"

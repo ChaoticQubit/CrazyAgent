@@ -19,6 +19,8 @@ pub mod principals;
 compile_error!(
     "test-principals impersonates lowered tokens for tests only and never reaches a release build"
 );
+#[cfg(all(feature = "test-watch", not(debug_assertions)))]
+compile_error!("test-watch makes the helper fail on request and never reaches a release build");
 pub mod private;
 pub mod profile;
 pub mod quote;
