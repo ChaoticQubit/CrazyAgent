@@ -11,7 +11,7 @@ use super::super::settle_tests::activity;
 use super::super::steps::acting;
 #[cfg(target_os = "macos")]
 use super::tests::{Stuck, stuck};
-use super::tests::{WAYS, Way, gone, killed_at, own_git, ready};
+use super::tests::{WAYS, Way, gone, killed_at, own_git, patient, ready};
 use crate::agents::AgentCaps;
 use crate::agents::tests::{Case, PLUGIN, git, shown};
 
@@ -209,6 +209,7 @@ fn a_copy_whose_removal_was_cut_short_is_looked_through_before_it_goes() {
     for (way, late) in WAYS.into_iter().flat_map(|way| [(way, true), (way, false)]) {
         let label = format!("{way:?} {late}");
         let (mut case, agent, tree, copy) = changed();
+        patient(&mut case, way);
         killed_at("copy goes", ready(&case, &agent, way));
         if late {
             put(&copy, "late.txt", "the owner's\n");

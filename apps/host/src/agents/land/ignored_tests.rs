@@ -7,7 +7,7 @@ use kernel_processes::exec::Said;
 use sdk::generated::agents::{Agent, Provide};
 
 use super::ignored::{ignored_since, unopened};
-use super::large::tests::{NOT_KEPT, UNREAD, code};
+use super::large::tests::{NOT_KEPT, SOON, UNREAD, code};
 use super::putback_tests::{Thing, commit, file, finished, on_disk, put};
 use super::settle_tests::{activity, leftovers, stopped_at};
 use super::steps::acting;
@@ -401,7 +401,8 @@ fn an_ignored_file_that_cannot_be_moved_is_named_and_the_copy_stays_whole() {
 
 #[test]
 fn a_folder_with_too_many_files_to_look_through_is_named_once() {
-    let (case, agent, copy) = ignoring();
+    let (mut case, agent, copy) = ignoring();
+    case.caps.git_limits.copy_within = SOON;
     for folder in 0..3 {
         let folder = copy.join(format!("logs/{folder}"));
         fs::create_dir_all(&folder).expect("a folder");
@@ -420,7 +421,8 @@ fn a_folder_with_too_many_files_to_look_through_is_named_once() {
 
 /// An agent whose discard was refused because one folder holds too many files to look through.
 fn refused_for_too_many() -> (Case, Agent, PathBuf, String) {
-    let (case, agent, copy) = ignoring();
+    let (mut case, agent, copy) = ignoring();
+    case.caps.git_limits.copy_within = SOON;
     put(&copy, ".env", "KEY=mine\n");
     fs::create_dir_all(copy.join("logs")).expect("a folder");
     for number in 0..20_001 {
@@ -462,6 +464,7 @@ fn a_restarted_host_shows_what_cannot_be_kept_again_before_it_goes_on() {
     assert_eq!(read.files.len(), 1, "{:?}", read.files);
     assert!(read.files[0].starts_with("logs/ ("), "{:?}", read.files);
     case.caps = case.restarted();
+    case.caps.git_limits.copy_within = SOON;
     let without = |case: &Case, tree: &str| {
         let (id, files) = (agent.id.clone(), read.files.clone());
         case.caps
