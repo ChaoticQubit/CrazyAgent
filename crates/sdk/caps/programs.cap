@@ -10,6 +10,11 @@ capability programs.elsewhere(program: text) -> option<text>
   needs: programs.find
   access: read
   words: "See where the agent tools are installed on this computer"
+capability programs.refused(program: text) -> option<text>
+  tier: kernel
+  needs: programs.find
+  access: read
+  words: "See where the agent tools are installed on this computer"
 capability programs.pin(program: text) -> option<Pin>
   tier: kernel
   needs: programs.find

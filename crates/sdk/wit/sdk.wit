@@ -1482,6 +1482,8 @@ interface harness {
 
   find: func(id: string) -> result<harness-found, refusal>;
 
+  refused: func(id: string) -> result<option<string>, refusal>;
+
   choose-path: func(id: string, path: option<string>) -> result<harness-found, refusal>;
 
   sign-in: func(
@@ -2756,6 +2758,8 @@ interface programs {
   find: func(program: string) -> result<list<program>, refusal>;
 
   elsewhere: func(program: string) -> result<option<string>, refusal>;
+
+  refused: func(program: string) -> result<option<string>, refusal>;
 
   pin: func(program: string) -> result<option<programs-pin>, refusal>;
 }

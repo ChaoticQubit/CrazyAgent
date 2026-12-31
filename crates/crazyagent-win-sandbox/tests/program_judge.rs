@@ -1,7 +1,7 @@
 use crazyagent_win_sandbox::dacl::{
     ADMINISTRATORS, ALL_APPLICATION_PACKAGES, OWNER_RIGHTS, SYSTEM, TRUSTED_INSTALLER,
 };
-use crazyagent_win_sandbox::private::{Facts, judge_program};
+use crazyagent_win_sandbox::private::{Facts, SECOND_NAME, judge_program};
 
 const USER: [u8; 28] = [
     1, 5, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 233, 3, 0, 0,
@@ -132,8 +132,8 @@ fn another_account_that_may_change_a_program_is_refused() {
     assert!(judge_program(&program(None), &USER).is_err());
 }
 
-/// A program that is a link or a junction, has a second name or sits on a network volume
-/// is refused. These are the twins of the Unix regular-file and link-count checks, read
+/// A program that is a link or a junction, that this user owns under a second name or that
+/// sits on a network volume is refused. These are the twins of the Unix regular-file and link-count checks, read
 /// from the handle's own facts.
 #[test]
 fn a_linked_second_named_or_network_program_is_refused() {
@@ -191,22 +191,53 @@ fn a_label_that_lets_a_lower_integrity_process_write_a_program_is_refused() {
     assert_eq!(judge_program(&inherit_only, &USER), Ok(()));
 }
 
-/// The system's own programs carry a second name in its component store, so a program
-/// TrustedInstaller owns may have more than one name while its list still gives no one else
-/// a right to change it. A program the user, SYSTEM or the administrators own keeps one.
+/// A system or an installer may keep a file under more than one name, so a
+/// program SYSTEM, the administrators or TrustedInstaller own may have several while no one
+/// else, this user included, has a right to change it: all names share one access list, so
+/// a right given through a name elsewhere would hold for the program too.
 #[test]
-fn only_a_trusted_installer_program_may_have_more_than_one_name() {
-    let mut inbox = program(Some(program_list(&[])));
-    inbox.owner = TRUSTED_INSTALLER.to_vec();
-    inbox.links = 2;
-    assert_eq!(judge_program(&inbox, &USER), Ok(()));
-    let mut writable = inbox.clone();
-    writable.list = Some(program_list(&[(ALLOW, 0, CHANGES[0], &USERS[..])]));
-    assert!(judge_program(&writable, &USER).is_err());
-    for owner in [&USER[..], &SYSTEM, &ADMINISTRATORS] {
-        let mut named_twice = program(Some(program_list(&[])));
-        named_twice.owner = owner.to_vec();
-        named_twice.links = 2;
-        assert!(judge_program(&named_twice, &USER).is_err(), "{owner:?}");
+fn a_program_only_the_system_may_change_may_have_more_than_one_name() {
+    let system_list = |extra: &[(u8, u8, u32, &[u8])]| {
+        let mut entries: Vec<(u8, u8, u32, &[u8])> = vec![
+            (ALLOW, 0, FULL, &SYSTEM[..]),
+            (ALLOW, 0, FULL, &ADMINISTRATORS[..]),
+            (ALLOW, 0, READ_EXECUTE, &USERS[..]),
+            (ALLOW, 0, READ_EXECUTE, &ALL_APPLICATION_PACKAGES[..]),
+        ];
+        entries.extend_from_slice(extra);
+        Some(acl(&entries))
+    };
+    for owner in [&SYSTEM[..], &ADMINISTRATORS, &TRUSTED_INSTALLER] {
+        let mut shared = program(system_list(&[]));
+        shared.owner = owner.to_vec();
+        for links in [2, 4] {
+            shared.links = links;
+            assert_eq!(judge_program(&shared, &USER), Ok(()), "{owner:?} {links}");
+        }
+        for other in [&USER[..], &USERS, &CONTAINER, &OTHER_USER] {
+            for right in CHANGES {
+                shared.list = system_list(&[(ALLOW, 0, right, other)]);
+                assert!(
+                    judge_program(&shared, &USER).is_err(),
+                    "{owner:?} {other:?} {right:#x}"
+                );
+            }
+        }
+        shared.list = None;
+        assert!(judge_program(&shared, &USER).is_err(), "{owner:?}");
+        shared.list = system_list(&[]);
+        shared.label = Some(acl(&[(LABEL, 0, NO_WRITE_UP, &LOW[..])]));
+        assert!(judge_program(&shared, &USER).is_err(), "{owner:?}");
     }
+    for owner in [&USER[..], &OTHER_USER] {
+        let mut owned = program(system_list(&[]));
+        owned.owner = owner.to_vec();
+        owned.links = 2;
+        let refused = judge_program(&owned, &USER).expect_err("refused");
+        assert_eq!(refused == SECOND_NAME, owner == &USER[..], "{refused}");
+    }
+    let mut open = program(system_list(&[(ALLOW, 0, FULL, &USERS[..])]));
+    open.links = 2;
+    let refused = judge_program(&open, &USER).expect_err("refused");
+    assert_ne!(refused, SECOND_NAME);
 }

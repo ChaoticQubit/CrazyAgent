@@ -213,7 +213,7 @@ impl Publishing {
         .cloning_with(Box::new(move |state_root, home| {
             let mut setup = Setup::github(state_root, home);
             setup.web = web.clone();
-            setup.git = Box::new(|| Some(vec!["/usr/bin/git".into()]));
+            setup.git = Box::new(|| Ok(vec!["/usr/bin/git".into()]));
             setup
         }));
         let case = Self {

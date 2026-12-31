@@ -5,6 +5,7 @@ use sdk::Refusal;
 use sdk::generated::programs::{Pin, Program, Provide};
 
 use crate::layout::{self, HostLayout};
+use crate::sdk_exec::{resolve_in, resolve_program};
 
 #[cfg(all(test, unix))]
 mod tests;
@@ -69,7 +70,7 @@ fn own_folders(layout: &HostLayout, program: &str) -> Option<Vec<PathBuf>> {
     #[cfg(not(unix))]
     {
         let _ = layout;
-        linked.then(Vec::new)
+        Some(Vec::new())
     }
 }
 
@@ -141,20 +142,34 @@ impl Programs {
             if found.len() == FOUND_MAX {
                 break;
             }
-            let file = folder.join(program);
-            let Ok(resolved) = finding::resolve_entry(&file, &self.places) else {
+            let Ok(resolved) = resolve_in(folder, program, &self.places, cfg!(windows)) else {
                 continue;
             };
-            let Some(path) = file.to_str().filter(|path| path.len() <= PATH_BYTES_MAX) else {
+            let Some(path) = resolved
+                .entry
+                .to_str()
+                .filter(|path| path.len() <= PATH_BYTES_MAX)
+            else {
                 continue;
             };
             if found.iter().any(|(one, _)| one == path) {
                 continue;
             }
-            found.push((path.to_owned(), resolved));
+            let path = path.to_owned();
+            found.push((path, resolved));
         }
         assert!(found.len() <= FOUND_MAX);
         found
+    }
+
+    /// Whether a folder holds a file of the name that is passed over because someone else
+    /// could replace it. Input: the name. Output: the answer.
+    #[cfg(unix)]
+    pub(crate) fn replaceable(&self, program: &str) -> bool {
+        self.folders.iter().any(|folder| {
+            resolve_in(folder, program, &self.places, cfg!(windows))
+                .is_err_and(|missing| crate::start_checks::replaceable(&missing))
+        })
     }
 
     fn search(&self, program: &str) -> Vec<Program> {
@@ -259,6 +274,10 @@ impl Provide for HostPrograms {
         Programs::of_owner(&self.0, places, seed).elsewhere(caller, program)
     }
 
+    fn refused(&self, caller: &'static str, program: String) -> Result<Option<String>, Refusal> {
+        Programs::of(&self.0, &program).refused(caller, program)
+    }
+
     fn pin(&self, _: &'static str, program: String) -> Result<Option<Pin>, Refusal> {
         known(&program)?;
         Ok(pinned(&program))
@@ -280,6 +299,17 @@ impl Provide for Programs {
             return Ok(None);
         }
         Ok(self.search(&program).into_iter().next().map(|one| one.path))
+    }
+
+    fn refused(&self, _: &'static str, program: String) -> Result<Option<String>, Refusal> {
+        known(&program)?;
+        let passed_over = resolve_program(&program, &self.places).err();
+        Ok(passed_over
+            .as_ref()
+            .and_then(crate::start_checks::open_part)
+            .and_then(Path::to_str)
+            .filter(|part| part.len() <= PATH_BYTES_MAX)
+            .map(str::to_owned))
     }
 
     fn pin(&self, _: &'static str, program: String) -> Result<Option<Pin>, Refusal> {

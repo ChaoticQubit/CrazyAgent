@@ -1027,7 +1027,7 @@ fn a_clone_and_a_move_of_the_projects_folder_refuse_each_other() {
     rig.dispatch = rig.dispatch.with_agents(Arc::new(agents.restarted()));
     rig.worker = rig.worker.cloning_with(Box::new(|state_root, home| {
         let mut setup = Setup::github(state_root, home);
-        setup.git = Box::new(|| None);
+        setup.git = Box::new(|| Err("github_git_missing"));
         setup
     }));
     let root = rig.root.path().canonicalize().unwrap();
@@ -1165,7 +1165,7 @@ fn queued_clone() -> (Rig, PathBuf, Arc<Mutex<Vec<String>>>) {
     rig.worker = rig.worker.cloning_with(Box::new(move |state_root, home| {
         let mut setup = Setup::github(state_root, home);
         setup.web = web.clone();
-        setup.git = Box::new(|| Some(vec![GIT.into()]));
+        setup.git = Box::new(|| Ok(vec![GIT.into()]));
         setup
     }));
     rig.act("github.sign_in");

@@ -220,7 +220,7 @@ async function signedOut(host: Host, account: Account): Promise<boolean> {
   if (out.ok) return true;
   problem = why(out.refusal);
   const code = "code" in out.refusal ? out.refusal.code : "";
-  return code === "agents_sign_out_unconfirmed" || code === "exec_program_missing";
+  return ["agents_sign_out_unconfirmed", "exec_program_missing", "exec_program_replaceable", "exec_program_second_name"].includes(code);
 }
 
 async function onSignIn(host: Host, held: Account, id: string, inputs: { readonly [id: string]: string }): Promise<void> {

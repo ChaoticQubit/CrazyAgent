@@ -1,7 +1,7 @@
 use crate::dacl::{
-    ACL_HEADER_BYTES, ADMINISTRATORS, FILE_CHANGES, INHERITED, SYSTEM, TRUSTED_INSTALLER, allowing,
-    held_only_by, inherited_grantee, inherited_label, label, labelled, list_from, other_writer,
-    spans, trusted_owner,
+    ACL_HEADER_BYTES, ADMINISTRATORS, FILE_CHANGES, INHERITED, SYSTEM, allowing, held_only_by,
+    inherited_grantee, inherited_label, label, labelled, list_from, other_writer, spans,
+    trusted_owner,
 };
 
 #[cfg(windows)]
@@ -12,6 +12,9 @@ pub use crate::win::private::{
     rename, repair, same, secret_file, secret_file_deletable, set_basic, stat, store_dir,
     sync_folder, unlock, user_sid,
 };
+
+/// Why [`judge_program`] refuses a program whose one fault is a second name.
+pub const SECOND_NAME: &str = "a program has more than one name";
 
 const FULL_ACCESS: u32 = 0x001f_01ff;
 const FOLDER_INHERIT: u8 = 0x03;
@@ -65,26 +68,30 @@ pub fn judge_store_before_label(facts: &Facts, user: &[u8]) -> Result<(), &'stat
 }
 
 /// Judges a program the engine starts with its own rights to install or update a harness:
-/// no link or junction, one name unless TrustedInstaller owns it (the system's programs keep
-/// a second name in its component store), a local volume, a trusted owner, a list giving no
-/// other SID a right that changes it, and no label letting a lower integrity process write
-/// it. Inputs: the facts and the user's SID. Output: Ok, or the reason it is refused.
+/// no link or junction, a local volume, a trusted owner, a list giving no other SID a right
+/// that changes it, and no label letting a lower integrity process write it. It has one name
+/// unless SYSTEM, the administrators or TrustedInstaller own it and only they may change it,
+/// as a program installed for all users is: every name shares the one list, so what
+/// the user may change under another name could change here. That refusal, [`SECOND_NAME`],
+/// is given only to a program without another fault. Inputs: the facts and the user's
+/// SID. Output: Ok, or the reason it is refused.
 pub fn judge_program(facts: &Facts, user: &[u8]) -> Result<(), &'static str> {
     if facts.reparse {
         return Err("a program is a link or a junction");
     }
-    if facts.links != 1 && facts.owner != TRUSTED_INSTALLER {
-        return Err("a program has more than one name");
-    }
     if facts.remote {
         return Err("a program is on a network volume");
     }
-    held_only_by(&facts.owner, facts.list.as_deref(), user, FILE_CHANGES)?;
+    let list = facts.list.as_deref();
+    held_only_by(&facts.owner, list, user, FILE_CHANGES)?;
     if let Some(sacl) = facts.label.as_deref()
         && let Some((level, policy)) = label(sacl)?
         && (level < MEDIUM_LEVEL || policy & NO_WRITE_UP == 0)
     {
         return Err("a lower integrity process may change a program");
+    }
+    if facts.links != 1 && held_only_by(&facts.owner, list, &SYSTEM, FILE_CHANGES).is_err() {
+        return Err(SECOND_NAME);
     }
     Ok(())
 }

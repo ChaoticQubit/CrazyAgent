@@ -11,7 +11,10 @@ use sdk::Refusal;
 use sdk::generated::git_remote::{self, Cloned};
 use sdk::generated::secrets::Secret;
 
+use crate::sdk_exec::program_words;
 use crate::sdk_install::Installs;
+use crate::start_checks::{PROGRAM_REPLACEABLE, PROGRAM_SECOND_NAME};
+use clone::{GIT_REPLACEABLE, GIT_SECOND_NAME, NO_GIT};
 
 pub use cli::Cli;
 #[cfg(unix)]
@@ -58,7 +61,7 @@ impl Default for Limits {
 /// pushing are on for this system.
 pub struct Setup {
     pub web: url::Url,
-    pub git: Box<dyn Fn() -> Option<Vec<OsString>>>,
+    pub git: Box<dyn Fn() -> Result<Vec<OsString>, &'static str>>,
     pub home: Option<PathBuf>,
     pub records: PathBuf,
     pub pushes: PathBuf,
@@ -86,17 +89,24 @@ impl Setup {
 }
 
 /// The words that start the git the host's one tool finder gives, with no folder an agent
-/// can write.
-fn host_git() -> Option<Vec<OsString>> {
-    let layout = crate::layout::installed_layout()?;
+/// can write, or why there are none.
+fn host_git() -> Result<Vec<OsString>, &'static str> {
+    let layout = crate::layout::installed_layout().ok_or(NO_GIT)?;
     git_in(&crate::search_places::places(&layout))
 }
 
-/// The words that start the git found in the places. Input: the places. Output: the words.
-fn git_in(places: &kernel_processes::finding::Places) -> Option<Vec<OsString>> {
-    crate::sdk_exec::resolve_program("git", places)
-        .ok()
-        .map(|found| found.argv())
+/// The words that start the git found in the places. Input: the places. Output: the words,
+/// [`GIT_REPLACEABLE`] for a git someone else could replace, [`GIT_SECOND_NAME`] or
+/// [`NO_GIT`].
+pub(crate) fn git_in(
+    places: &kernel_processes::finding::Places,
+) -> Result<Vec<OsString>, &'static str> {
+    match program_words("git", places) {
+        Ok((program, words)) => Ok(std::iter::once(program).chain(words).collect()),
+        Err(PROGRAM_REPLACEABLE) => Err(GIT_REPLACEABLE),
+        Err(PROGRAM_SECOND_NAME) => Err(GIT_SECOND_NAME),
+        Err(_) => Err(NO_GIT),
+    }
 }
 
 /// The `git_remote` provider of one job.

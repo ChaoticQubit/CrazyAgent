@@ -421,6 +421,16 @@ function find(host      , id        )                                {
   return call(host, FIND, { id }, (value) => value                );
 }
 
+const REFUSED             = {
+  name: "harness.refused",
+  tier: "t2",
+  needs: "harness.read",
+};
+
+function refused(host      , id        )                                 {
+  return call(host, REFUSED, { id }, (value) => value                 );
+}
+
 const CHOOSE_PATH             = {
   name: "harness.choose_path",
   tier: "t3",
@@ -526,7 +536,7 @@ function decodeHarnessEvent(kind        , body      )                      {
       return null;
   }
 }
-return { LIST, list, VERSIONS, versions, FIND, find, CHOOSE_PATH, choosePath, SIGN_IN, signIn, SIGN_IN_STATUS, signInStatus, SIGN_IN_CODE, signInCode, SIGN_IN_CANCEL, signInCancel, SIGN_OUT, signOut, HARNESS_EVENT_KINDS, decodeHarnessEvent };
+return { LIST, list, VERSIONS, versions, FIND, find, REFUSED, refused, CHOOSE_PATH, choosePath, SIGN_IN, signIn, SIGN_IN_STATUS, signInStatus, SIGN_IN_CODE, signInCode, SIGN_IN_CANCEL, signInCancel, SIGN_OUT, signOut, HARNESS_EVENT_KINDS, decodeHarnessEvent };
 })();
 
 const __m3 = (() => {
@@ -2733,6 +2743,10 @@ const WORDS                                      = {
   agents_sign_out_unconfirmed: "Signed out here, but the program didn't confirm it.",
   agents_no_account: "This account is gone.",
   exec_program_missing: "Its program isn't installed. Install it in Settings, Harnesses.",
+  exec_program_replaceable:
+    "Someone else who uses this computer could replace its program, so CrazyAgent didn't start it. Install it again in its usual folder, or let only you and administrators change that folder, then try again.",
+  exec_program_second_name:
+    "Its program has a second name on this disk, and a change made under that name would change it too, so CrazyAgent didn't start it. If you installed it with pnpm, install it again with npm. Otherwise install it again with its own installer. Then try again.",
   capability_needs_owner: "Not confirmed, so nothing changed.",
   owner_declined: "Not confirmed, so nothing changed.",
 };

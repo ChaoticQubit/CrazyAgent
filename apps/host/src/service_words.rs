@@ -4,6 +4,7 @@
 
 use crate::sdk_service::{HOOKS, OsManager, host_service};
 use crate::sdk_update::link_terminal;
+use crate::start_checks::{self, RunBy};
 use kernel_processes::host_root;
 use kernel_processes::service::{Service, ServiceError, persistable};
 use std::ffi::OsString;
@@ -78,6 +79,16 @@ fn refuse_other_link(home: &Path, command: &Path) -> Result<(), String> {
     ))
 }
 
+/// Whether a service word may run for the account that runs it: a word that writes files or
+/// starts the service may not for an administrator. Inputs: the word and the account. Output:
+/// nothing, or what its owner reads.
+fn may_run(word: &str, by: RunBy) -> Result<(), &'static str> {
+    if !["install", "start", "link-cli"].contains(&word) {
+        return Ok(());
+    }
+    start_checks::may_start(by).map_err(|refusal| refusal.command)
+}
+
 /// Answers one service word. Input: the arguments after `service`. Output: success, 1 with
 /// the failure on stderr, or 2 with the usage.
 pub(crate) fn run(args: &[OsString]) -> ExitCode {
@@ -86,6 +97,10 @@ pub(crate) fn run(args: &[OsString]) -> ExitCode {
         [word, told] if told == "--replace" => (word.to_str().unwrap_or_default(), true),
         _ => ("", false),
     };
+    if let Err(words) = may_run(word, start_checks::run_by()) {
+        eprintln!("{words}");
+        return ExitCode::FAILURE;
+    }
     let said = match word {
         "link-cli" => link_cli(replace),
         "install" => own_service(true).and_then(|own| act(word, replace, &own, &OsManager)),

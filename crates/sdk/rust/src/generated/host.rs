@@ -907,6 +907,12 @@ pub trait Host {
     /// Calls harness.find (harness.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn harness_find(&self, id: alloc::string::String) -> Result<harness::HarnessFound, Refusal>;
 
+    /// Calls harness.refused (harness.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn harness_refused(
+        &self,
+        id: alloc::string::String,
+    ) -> Result<core::option::Option<alloc::string::String>, Refusal>;
+
     /// Calls harness.choose_path (harness.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn harness_choose_path(
         &self,
@@ -1629,6 +1635,12 @@ pub trait Host {
 
     /// Calls programs.elsewhere (programs.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn programs_elsewhere(
+        &self,
+        program: alloc::string::String,
+    ) -> Result<core::option::Option<alloc::string::String>, Refusal>;
+
+    /// Calls programs.refused (programs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn programs_refused(
         &self,
         program: alloc::string::String,
     ) -> Result<core::option::Option<alloc::string::String>, Refusal>;
