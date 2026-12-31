@@ -252,7 +252,8 @@ fn a_key_is_taken_only_after_the_owner_saw_where_it_goes() {
 
 #[test]
 fn a_typed_path_of_any_length_can_be_sent_and_is_shown_whole_before_it_is_used() {
-    let path = format!("/{}/end", "deep".repeat(200));
+    let root = if cfg!(windows) { "C:/" } else { "/" };
+    let path = format!("{root}{}/end", "deep".repeat(200));
     for reviewed in [false, true] {
         let mut app = home();
         let page = app.pages[0].serial;
