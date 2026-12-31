@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use kernel_sandbox::paths;
@@ -12,16 +13,17 @@ use crate::layout::shell_access;
 use crate::project_policy::LaunchPaths;
 
 /// What a running agent or shell was started with, and what its home holds of its caches.
-pub(super) struct Began {
-    pub(super) had: Had,
+pub(crate) struct Began {
+    pub(crate) had: Had,
     pub(super) caches: Carried,
 }
 
 /// What a launch gave: its level, network, toolchains, hidden folders and extra read folders,
-/// and for an agent its shared folders choice. Written down, it is read back only whole.
+/// and for an agent its shared folders choice. Written down, it is read back only whole. Every
+/// field takes part in the names of tool caches, so each is in one order for the same choices.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Had {
+pub(crate) struct Had {
     access: AgentAccess,
     network: AgentNetwork,
     toolchains: Vec<Toolchain>,
@@ -39,13 +41,16 @@ impl Began {
     }
 
     /// What a launch gets. Inputs: the launch's paths and the project's folder.
-    pub(super) fn under(paths: &LaunchPaths, project: &Path) -> Self {
+    pub(crate) fn under(paths: &LaunchPaths, project: &Path) -> Self {
         let policy = paths.policy();
+        let mut shared = policy.shared_folders.clone();
+        shared.chosen.sort();
+        shared.secrets.sort();
         let had = Had {
             access: policy.access,
             network: policy.network,
             toolchains: policy.allowed(project),
-            shared: Some(policy.shared_folders.clone()),
+            shared: Some(shared),
             hidden: settled(paths.hidden_folders()),
             reads: settled(paths.read_folders()),
             shared_cache: policy.tool_cache == ToolCacheScope::Shared,
@@ -116,12 +121,13 @@ impl Had {
     }
 }
 
-/// Each saved folder as the disk names it now, one that cannot be resolved as written.
+/// Each saved folder as the disk names it now, one that cannot be resolved as written, sorted and
+/// each once.
 fn settled(folders: &[String]) -> Vec<PathBuf> {
-    folders
-        .iter()
-        .map(|text| paths::canonical(Path::new(text)).unwrap_or_else(|_| PathBuf::from(text)))
-        .collect()
+    let named =
+        |text: &String| paths::canonical(Path::new(text)).unwrap_or_else(|_| PathBuf::from(text));
+    let each: BTreeSet<PathBuf> = folders.iter().map(named).collect();
+    each.into_iter().collect()
 }
 
 /// Whether one of `folders` is neither one of `covering` nor inside one.

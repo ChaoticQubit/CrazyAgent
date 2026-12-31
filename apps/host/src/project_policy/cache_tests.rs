@@ -4,10 +4,12 @@ use super::tests::{Folders, build};
 use super::{LaunchPaths, launch_policy};
 use crate::layout::{Checkout, LayoutScope, agent_sandbox_running, remove_cache_entry};
 use kernel_sandbox::net::SandboxNetwork;
-use kernel_sandbox::policy::{AgentAccess, HomeCaches, ToolCacheScope};
+use kernel_sandbox::policy::{
+    AgentAccess, AgentNetwork, HomeCaches, ToolCacheScope, ToolchainChoice,
+};
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use kernel_sandbox::shared_folders::{SharedAccess, SharedScope};
-use kernel_sandbox::toolchains::ToolHomes;
+use kernel_sandbox::toolchains::{ToolHomes, Toolchain};
 use std::fs;
 use std::os::fd::AsFd;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -22,7 +24,7 @@ fn launch(
     let mut paths = choice(SharedScope::All, shared, &[]);
     paths.policy.access = access;
     paths.policy.tool_cache = scope;
-    paths.caching(agent)
+    paths.caching(agent, 7, std::iter::empty())
 }
 
 fn variable(installed: &InstalledSandbox, name: &str) -> Option<PathBuf> {
@@ -75,6 +77,94 @@ fn agents_share_a_cache_only_with_the_same_access() {
         }
     }
     assert!(reads(&sandbox, &narrow.join("pnpm-store/probe")));
+}
+
+/// Runs share a cache only on one account and with everything a launch gives the same, whatever
+/// order the owner picked the folders in; under One per agent an agent's own cache follows the
+/// same rule.
+#[test]
+fn a_cache_is_shared_only_on_one_account_and_with_the_same_reach() {
+    let folders = prepared();
+    let inside = |name: &str| folders.project.join(name).to_str().unwrap().to_owned();
+    fs::write(folders.project.join("data/.env"), "value").unwrap();
+    let beside = folders.project.with_file_name("beside");
+    fs::create_dir(&beside).unwrap();
+    let beside = beside.to_str().unwrap().to_owned();
+    type Change = Box<dyn Fn(&mut LaunchPaths)>;
+    let [data, models] = [inside("data"), inside("models")];
+    let both = [data.clone(), models.clone()];
+    let changes: [(&str, Change); 9] = [
+        (
+            "no network",
+            Box::new(|to| to.policy.network = AgentNetwork::None),
+        ),
+        (
+            "one port",
+            Box::new(|to| to.policy.network = AgentNetwork::Https),
+        ),
+        (
+            "a hidden folder",
+            Box::new(move |to| to.hidden.push(data.clone())),
+        ),
+        (
+            "two hidden folders",
+            Box::new(move |to| to.hidden.extend(both.clone())),
+        ),
+        (
+            "an extra read folder",
+            Box::new(move |to| to.reads.push(beside.clone())),
+        ),
+        (
+            "a toolchain",
+            Box::new(|to| {
+                to.policy.toolchains.push(ToolchainChoice {
+                    toolchain: Toolchain::Rust,
+                    allowed: true,
+                });
+            }),
+        ),
+        (
+            "a secret shared back",
+            Box::new(|to| to.policy.shared_folders.secrets.push("data/.env".into())),
+        ),
+        (
+            "chosen folders",
+            Box::new(|to| {
+                to.policy.shared_folders.scope = SharedScope::Chosen;
+                to.policy.shared_folders.chosen = vec!["data".into(), "models".into()];
+            }),
+        ),
+        (
+            "another account",
+            Box::new(|to| *to = to.clone().caching("a1", 8, std::iter::empty())),
+        ),
+    ];
+    for scope in [ToolCacheScope::Shared, ToolCacheScope::PerAgent] {
+        let first = launch(AgentAccess::Sandboxed, scope, SharedAccess::ReadOnly, "a1");
+        let mut found = vec![("nothing", cache(&folders, &first).expect("a cache"))];
+        let mut same = Vec::new();
+        for (what, change) in &changes {
+            let mut paths = first.clone();
+            change(&mut paths);
+            let made = cache(&folders, &paths).expect(what);
+            same.extend(
+                found
+                    .iter()
+                    .filter(|(_, held)| *held == made)
+                    .map(|(with, _)| (*what, *with)),
+            );
+            found.push((*what, made));
+        }
+        assert_eq!(same, [], "{scope:?}: these share a cache");
+        for (_, change) in &changes {
+            let mut paths = first.clone();
+            change(&mut paths);
+            let made = cache(&folders, &paths);
+            paths.hidden.reverse();
+            paths.policy.shared_folders.chosen.reverse();
+            assert_eq!(cache(&folders, &paths), made, "{scope:?}: in another order");
+        }
+    }
 }
 
 #[test]

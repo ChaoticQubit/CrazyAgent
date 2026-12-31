@@ -6,6 +6,7 @@ use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::PathBuf;
 
 const PROJECT: &str = "/a/project";
+const AGENT: (&str, u64) = ("a1", 7);
 
 thread_local! {
     static CUT: Cell<usize> = const { Cell::new(0) };
@@ -61,22 +62,26 @@ impl Root {
 
     fn out(&self, home: &Path) {
         assert_eq!(
-            move_out(&self.runtime(), PROJECT, "a1", NARROW, home),
+            move_out(&self.runtime(), PROJECT, AGENT, NARROW, home),
             Ok(())
         );
     }
 
     fn back(&self, allowed: bool, name: &str) -> (Got, PathBuf) {
         let home = self.home(name);
-        let got = move_in(&self.runtime(), PROJECT, "a1", &home, |note| {
+        let got = move_in(&self.runtime(), PROJECT, AGENT, &home, |note| {
             assert_eq!(note, NARROW);
-            allowed
+            if allowed {
+                Verdict::Take
+            } else {
+                Verdict::Clear
+            }
         });
         (got, home)
     }
 
     fn shelf(&self) -> PathBuf {
-        project_folder(&self.runtime(), PROJECT).join(shelf("a1"))
+        project_folder(&self.runtime(), PROJECT).join(shelf("a1", 7))
     }
 
     fn shelves(&self) -> Vec<String> {
@@ -114,8 +119,8 @@ fn narrow() -> Got {
     Ok(Some(NARROW.to_owned()))
 }
 
-fn shelf(agent: &str) -> String {
-    format!("{}{KEPT}", prefix(agent))
+fn take(_: &str) -> Verdict {
+    Verdict::Take
 }
 
 #[test]
@@ -140,7 +145,8 @@ fn only_the_two_caches_move_and_another_agent_gets_none() {
     assert!(!first.join(".cache").exists() && !first.join(".npm/_cacache").exists());
     let other = root.home("other");
     let runtime = root.runtime();
-    assert_eq!(move_in(&runtime, PROJECT, "a2", &other, |_| true), Ok(None));
+    let got = move_in(&runtime, PROJECT, ("a2", 7), &other, take);
+    assert_eq!(got, Ok(None));
     assert_eq!(held(&other), (false, false));
     let (_, home) = root.back(true, "second");
     assert!(!home.join(".npm/_npx").exists());
@@ -169,7 +175,7 @@ fn a_link_in_the_new_homes_npm_folder_gets_no_cache_and_keeps_none() {
     let outside = root.home("outside");
     let home = root.home("second");
     symlink(&outside, home.join(".npm")).unwrap();
-    let got = move_in(&root.runtime(), PROJECT, "a1", &home, |_| true);
+    let got = move_in(&root.runtime(), PROJECT, AGENT, &home, take);
     assert_eq!(got, Err(UNMOVED));
     assert!(!home.join(".cache").exists() && !outside.join("_cacache").exists());
     assert!(root.shelves().is_empty());
@@ -193,7 +199,7 @@ fn a_cut_after_each_rename_ends_in_a_right_note_or_empty_caches() {
         let root = Root::new();
         let first = root.filled("first");
         cut_at(rename, || {
-            move_out(&root.runtime(), PROJECT, "a1", NARROW, &first)
+            move_out(&root.runtime(), PROJECT, AGENT, NARROW, &first)
         });
         let (got, home) = root.back(false, "second");
         assert_eq!((got, held(&home)), (Ok(None), (false, false)), "{rename}");
@@ -202,7 +208,7 @@ fn a_cut_after_each_rename_ends_in_a_right_note_or_empty_caches() {
         root.out(&root.filled("first"));
         let second = root.home("second");
         cut_at(rename, || {
-            move_in(&root.runtime(), PROJECT, "a1", &second, |_| true)
+            move_in(&root.runtime(), PROJECT, AGENT, &second, take)
         });
         let (got, home) = root.back(false, "third");
         assert_eq!((got, held(&home)), (Ok(None), (false, false)), "{rename}");
@@ -216,12 +222,13 @@ fn unclear(root: &Root, what: &str) {
     assert!(root.shelves().is_empty(), "{what}");
 }
 
+/// One shelf of an agent whose note cannot be read empties them all.
 #[test]
-fn two_shelves_or_a_note_that_cannot_be_read_give_no_caches() {
+fn a_note_that_cannot_be_read_gives_no_caches() {
     let root = Root::new();
     root.out(&root.filled("first"));
-    fs::create_dir(root.shelf().with_file_name(format!("{}wide", prefix("a1")))).unwrap();
-    unclear(&root, "two shelves");
+    fs::create_dir(root.shelf().with_file_name(shelf("a1", 8))).unwrap();
+    unclear(&root, "another account's without a note");
 
     let spoils: [Spoil; 4] = [
         ("no note", |note| fs::remove_file(note).unwrap()),
@@ -248,7 +255,7 @@ fn a_note_too_long_to_read_back_is_not_written() {
     let root = Root::new();
     let note = "x".repeat(NOTE_BYTES_MAX + 1);
     let first = root.filled("first");
-    let moved = move_out(&root.runtime(), PROJECT, "a1", &note, &first);
+    let moved = move_out(&root.runtime(), PROJECT, AGENT, &note, &first);
     assert_eq!(moved, Err("home_cache_note_too_long"));
     assert!(root.shelves().is_empty());
 }
@@ -260,7 +267,7 @@ fn a_stray_that_cannot_be_reached_is_reported() {
     let runtime = root.runtime();
     for (project, name) in [(PROJECT, "one"), ("/b/project", "two")] {
         let home = root.filled(name);
-        assert_eq!(move_out(&runtime, project, "a1", NARROW, &home), Ok(()));
+        assert_eq!(move_out(&runtime, project, AGENT, NARROW, &home), Ok(()));
     }
     let shut = project_folder(&runtime, "/b/project");
     fs::set_permissions(&shut, fs::Permissions::from_mode(0o755)).unwrap();
@@ -269,21 +276,59 @@ fn a_stray_that_cannot_be_reached_is_reported() {
         Err("tool_cache_folder_refused")
     );
     assert!(root.shelves().is_empty());
-    assert!(shut.join(shelf("a1")).is_dir());
+    assert!(shut.join(shelf("a1", 7)).is_dir());
 }
 
 #[test]
 fn a_shelf_goes_with_its_agent_and_a_stray_one_at_the_next_start() {
     let root = Root::new();
     let runtime = root.runtime();
-    for (agent, name) in [("a1", "one"), ("a2", "two"), ("a3", "three")] {
-        let home = root.filled(name);
-        assert_eq!(move_out(&runtime, PROJECT, agent, NARROW, &home), Ok(()));
+    for agent in ["a1", "a2", "a3"] {
+        for account in [7, 8] {
+            let home = root.filled(&format!("{agent}-{account}"));
+            let moved = move_out(&runtime, PROJECT, (agent, account), NARROW, &home);
+            assert_eq!(moved, Ok(()));
+        }
     }
+    let both = |agent| [shelf(agent, 7), shelf(agent, 8)];
     assert_eq!(set_aside_agents(&runtime, PROJECT, &["a1"]), Ok(()));
-    let mut left = [shelf("a2"), shelf("a3")];
+    let mut left = [both("a2"), both("a3")].concat();
     left.sort();
     assert_eq!(root.shelves(), left);
     assert_eq!(set_aside_strays(&runtime, &["a3"]), Ok(()));
-    assert_eq!(root.shelves(), [shelf("a3")]);
+    assert_eq!(root.shelves(), both("a3"));
+}
+
+/// A run gets its own account's shelf before another's, one left waits, and a run's end replaces
+/// only the shelf of its account.
+#[test]
+fn each_account_has_a_shelf_and_a_run_takes_its_own_first() {
+    let root = Root::new();
+    let runtime = root.runtime();
+    let out = |account: u64, name: &str| {
+        let home = root.filled(name);
+        let note = account.to_string();
+        let moved = move_out(&runtime, PROJECT, ("a1", account), &note, &home);
+        assert_eq!(moved, Ok(()));
+    };
+    let into = |account, name: &str, judge: fn(&str) -> Verdict| {
+        let home = root.home(name);
+        let got = move_in(&runtime, PROJECT, ("a1", account), &home, judge);
+        let note = got.expect("clear");
+        assert_eq!(held(&home), (note.is_some(), note.is_some()), "{name}");
+        note
+    };
+    for (account, name) in [(7, "one"), (8, "two"), (8, "two again")] {
+        out(account, name);
+    }
+    assert_eq!(root.shelves(), [shelf("a1", 7), shelf("a1", 8)]);
+    assert_eq!(into(8, "own", take).as_deref(), Some("8"));
+    assert_eq!(root.shelves(), [shelf("a1", 7)]);
+    assert_eq!(into(8, "left", |_| Verdict::Leave), None);
+    assert_eq!(root.shelves(), [shelf("a1", 7)]);
+    assert_eq!(into(8, "another's", take).as_deref(), Some("7"));
+    out(7, "three");
+    out(8, "four");
+    assert_eq!(into(9, "cleared", |_| Verdict::Clear), None);
+    assert!(root.shelves().is_empty());
 }

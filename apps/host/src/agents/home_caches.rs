@@ -23,6 +23,7 @@ pub(super) struct Carried {
 pub(super) struct Starting<'a> {
     pub(super) project: &'a Path,
     pub(super) agent: &'a str,
+    pub(super) account: u64,
     pub(super) harness: &'a str,
     pub(super) began: &'a Began,
     pub(super) servers: Vec<&'a Server>,
@@ -96,65 +97,45 @@ pub(super) fn discard_strays(layout: &HostLayout, held: &Held) {
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
     use std::path::Path;
 
-    use kernel_sandbox::home_cache;
+    use kernel_sandbox::home_cache::{self, Verdict};
     use kernel_sandbox::policy::HomeCaches;
-    use sdk::launch::{Runs, Server};
     use serde::{Deserialize, Serialize};
-    use sha2::{Digest as _, Sha256};
 
     use super::{Held, HostLayout, Starting};
     use crate::agents::began::Had;
     use crate::agents::records::State;
-    use crate::project_policy::caches::{named, removing};
+    use crate::project_policy::caches::{Served, named, removing, served};
 
     pub(super) struct Kept {
         project: String,
         agent: String,
+        account: u64,
         note: String,
     }
 
-    /// One tool server a run was given: a digest of its program and arguments or of its address,
-    /// since an owner may write a password in either, and the names of its keys, never a value.
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(deny_unknown_fields)]
-    pub(super) struct Served {
-        runs: String,
-        keys: BTreeSet<String>,
-    }
-
-    impl Served {
-        fn of(server: &Server) -> Self {
-            let words = match &server.runs {
-                Runs::Command { program, args } => serde_json::json!({ program: args }),
-                Runs::Url(url) => serde_json::json!(url),
-            };
-            Self {
-                runs: format!("{:x}", Sha256::digest(words.to_string())),
-                keys: server.secrets.iter().map(|key| key.name.clone()).collect(),
-            }
-        }
-    }
-
-    /// One run that filled the caches: its harness, whether it worked in the owner's checkout
-    /// or could write all of it, what it had and the tool servers it was given, by name.
+    /// One run that filled the caches: its harness, the number of its account, whether it worked
+    /// in the owner's checkout or could write all of it, what it had and the tool servers it was
+    /// given, by name.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     pub(super) struct Filler {
         pub(super) harness: String,
+        pub(super) account: u64,
         pub(super) in_checkout: bool,
         pub(super) had: Had,
         pub(super) servers: BTreeMap<String, Served>,
     }
 
     impl Filler {
-        /// Whether this run may not have what the other one left: it is another harness's, or
-        /// it holds more, which a tool server or a key of one the other was not given is at
-        /// every level.
+        /// Whether this run may not have what the other one left: it is another harness's or on
+        /// another account, or it holds more, which a tool server or a key of one the other was
+        /// not given is at every level.
         fn beyond(&self, other: &Self) -> bool {
             self.harness != other.harness
+                || self.account != other.account
                 || (self.in_checkout && !other.in_checkout)
                 || self.had.wider_than(&other.had)
                 || self.servers.iter().any(|(name, held)| {
@@ -181,31 +162,40 @@ mod macos {
         fillers
     }
 
+    /// What becomes of a shelf at a run's start. One only other accounts filled waits for them,
+    /// save under Clear every launch. Inputs: the runs its note names, none when it cannot be
+    /// read, the run and the project's choice.
+    fn judged(fillers: Option<&[Filler]>, run: &Filler, choice: HomeCaches) -> Verdict {
+        match (choice, fillers) {
+            (_, None) | (HomeCaches::ClearEveryLaunch, _) => Verdict::Clear,
+            (HomeCaches::Keep, Some(_)) => Verdict::Take,
+            (HomeCaches::ClearWhenRaised, Some(fillers)) => {
+                if !fillers.iter().any(|one| run.beyond(one)) {
+                    Verdict::Take
+                } else if fillers.iter().all(|one| one.account != run.account) {
+                    Verdict::Leave
+                } else {
+                    Verdict::Clear
+                }
+            }
+        }
+    }
+
     pub(super) fn take_in(layout: &HostLayout, starting: &Starting<'_>) -> Option<Kept> {
         let project = named(starting.project)?;
         let run = Filler {
             harness: starting.harness.to_owned(),
+            account: starting.account,
             in_checkout: starting.in_checkout || !starting.began.confined(),
             had: starting.began.had.clone(),
-            servers: starting
-                .servers
-                .iter()
-                .map(|server| (server.name.clone(), Served::of(server)))
-                .collect(),
+            servers: served(starting.servers.iter().copied()),
         };
-        let allowed = |note: &str| {
-            fillers(note).is_some_and(|fillers| match starting.choice {
-                HomeCaches::Keep => true,
-                HomeCaches::ClearWhenRaised => !fillers.iter().any(|one| run.beyond(one)),
-                HomeCaches::ClearEveryLaunch => false,
-            })
-        };
+        let judge = |note: &str| judged(fillers(note).as_deref(), &run, starting.choice);
         let mut held = None;
         removing(layout, |runtime| {
-            let (agent, home) = (starting.agent, starting.home);
-            held = Some(home_cache::move_in(
-                runtime, &project, agent, home, allowed,
-            )?);
+            let whose = (starting.agent, starting.account);
+            let moved = home_cache::move_in(runtime, &project, whose, starting.home, judge);
+            held = Some(moved?);
             Ok(())
         });
         let note = held.filter(|_| starting.choice != HomeCaches::ClearEveryLaunch)?;
@@ -213,13 +203,15 @@ mod macos {
         Some(Kept {
             project,
             agent: starting.agent.to_owned(),
+            account: starting.account,
             note: serde_json::to_string(&joined(before, run)).ok()?,
         })
     }
 
     pub(super) fn put_out(layout: &HostLayout, kept: &Kept, home: &Path) {
         removing(layout, |runtime| {
-            home_cache::move_out(runtime, &kept.project, &kept.agent, &kept.note, home)
+            let whose = (kept.agent.as_str(), kept.account);
+            home_cache::move_out(runtime, &kept.project, whose, &kept.note, home)
         });
     }
 
@@ -252,6 +244,7 @@ mod macos {
             let paths = LaunchPaths::under_hiding(policy, hidden);
             Filler {
                 harness: "claude-code".into(),
+                account: 7,
                 in_checkout: false,
                 had: Began::under(&paths, Path::new("/a/project")).had,
                 servers: BTreeMap::new(),
@@ -290,6 +283,41 @@ mod macos {
                 ..sandboxed()
             };
             assert!(other.beyond(&held) && held.beyond(&other));
+            let another = Filler {
+                account: 8,
+                ..sandboxed()
+            };
+            assert!(another.beyond(&held) && held.beyond(&another));
+        }
+
+        /// A raise clears what the run's own account left, alone or with another, and leaves what
+        /// only another account filled.
+        #[test]
+        fn a_shelf_of_another_account_waits_and_a_raise_clears_ones_own() {
+            use HomeCaches::{ClearEveryLaunch, ClearWhenRaised, Keep};
+            let on = |account, run| Filler { account, ..run };
+            let own = || on(7, sandboxed());
+            let raised = on(
+                7,
+                run(AgentAccess::Full, AgentNetwork::Open, "/a/project/keys"),
+            );
+            let theirs = || on(8, sandboxed());
+            let cases = [
+                (vec![own()], own(), Verdict::Take),
+                (vec![own()], raised.clone(), Verdict::Clear),
+                (vec![theirs()], own(), Verdict::Leave),
+                (vec![theirs()], raised, Verdict::Leave),
+                (vec![own(), theirs()], own(), Verdict::Clear),
+            ];
+            for (fillers, run, verdict) in cases {
+                let judged = |choice| judged(Some(&fillers), &run, choice);
+                assert_eq!(judged(ClearWhenRaised), verdict, "{fillers:?} {run:?}");
+                assert_eq!(judged(Keep), Verdict::Take);
+                assert_eq!(judged(ClearEveryLaunch), Verdict::Clear);
+            }
+            for choice in HomeCaches::ALL {
+                assert_eq!(judged(None, &own(), choice), Verdict::Clear);
+            }
         }
 
         fn given(keys: &[&str], run: Filler) -> Filler {
@@ -357,7 +385,12 @@ mod macos {
             let lacking = note.replace(r#""network":"open","#, "");
             let unknown = note.replace(r#""network":"#, r#""later":1,"network":"#);
             let unserved = note.replace(r#","servers":{}"#, "");
-            for spoiled in ["", "[]", "{}", &lacking, &unknown, &unshared, &unserved] {
+            let unnumbered = note.replace(r#""account":7,"#, "");
+            let spoils = [&lacking, &unknown, &unshared, &unserved, &unnumbered];
+            for spoiled in ["", "[]", "{}"]
+                .into_iter()
+                .chain(spoils.map(String::as_str))
+            {
                 assert_ne!(spoiled, note);
                 assert_eq!(fillers(spoiled), None, "{spoiled}");
             }
