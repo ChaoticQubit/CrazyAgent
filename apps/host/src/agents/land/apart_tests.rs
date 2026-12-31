@@ -1,7 +1,3 @@
-//! What a press moves or writes, however much of it there is, while the calls of other agents go
-//! on: how little of it they wait for, and how it ends when it is cut, when the host stops in the
-//! middle of it and when somebody else writes there meanwhile.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;

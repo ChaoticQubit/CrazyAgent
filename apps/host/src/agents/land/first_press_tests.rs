@@ -1,6 +1,3 @@
-//! A discard of a copy that nobody changed meanwhile, whatever git ignores in it, and what is left
-//! in the copy's index once somebody did.
-
 use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;

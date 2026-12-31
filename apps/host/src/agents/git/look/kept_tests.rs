@@ -1,5 +1,3 @@
-//! A look that goes on from the last one at the same copy.
-
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

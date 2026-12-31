@@ -1,5 +1,3 @@
-//! What comes into a copy, or goes out of it, while a discard moves the files git ignores out.
-
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::Command;
