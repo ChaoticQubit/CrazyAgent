@@ -870,6 +870,8 @@ const WORDS                                      = {
   agents_copy_unsafe:
     "This agent's copy has Git files the app can't make safe for Full access, so the agent didn't start. Set the project back to its earlier access level, or start a new agent.",
   agents_proxy_unavailable: "The agent's network couldn't be set up, so it didn't start.",
+  agents_places_closed:
+    "Agents can't start: the administrator step wasn't done on this computer, or part of it is missing. Run the CrazyAgent installer again and choose Yes when it asks. The rest of CrazyAgent works without it.",
   agents_network_unavailable: "Agents can't run with a network choice on this computer yet.",
   agents_project_no_pool: "This project has no account pool, so agents and their terminals can't start. Make a pool with your account, then pick it in the project's Settings.",
   agents_no_account: "No account in this project's pool is signed in for this harness. Check the pool's accounts.",

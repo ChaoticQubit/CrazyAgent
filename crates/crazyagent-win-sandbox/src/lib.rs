@@ -7,6 +7,7 @@ pub mod grants;
 pub mod name;
 pub mod opening;
 pub mod pipe;
+pub mod places;
 pub mod plan;
 /// Test only: lowered principals a test thread impersonates, a restricted token (R4) and the
 /// user's medium duplicate (R6), behind the `test-principals` feature that only a
@@ -29,7 +30,8 @@ pub use win::runs_under;
 
 #[cfg(windows)]
 pub use win::{
-    BoundaryError, ProcessTree, changeable_part, container_sid, elevated, elevated_on_request,
-    file_id, final_name, listener_beside, owner_only, program_trusted, release, run, system_folder,
+    BoundaryError, Place, PlaceError, ProcessTree, administrators_only, changeable_part,
+    closed_to_agents, container_sid, elevated, elevated_on_request, file_id, final_name,
+    fixed_drives, listener_beside, owner_only, program_trusted, release, run, system_folder,
     unreadable_drive_root, unreadable_read_root, unreadable_root, wait_for_exit,
 };

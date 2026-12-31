@@ -51,9 +51,9 @@ pub(super) struct Agent {
 }
 
 impl LaunchPaths {
-    /// Lets the launch of one agent have a tool cache. Inputs: the agent's id, the number of
-    /// its account and the plugins' servers it is given, one that its sandbox cannot read
-    /// included.
+    /// Names the agent the launch starts: its sandbox is an agent's and may have a tool cache.
+    /// Inputs: the agent's id, the number of its account and the plugins' servers it is given,
+    /// one that its sandbox cannot read included.
     #[cfg(unix)]
     pub(crate) fn caching<'a>(
         mut self,

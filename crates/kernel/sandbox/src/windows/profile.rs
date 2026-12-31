@@ -280,7 +280,8 @@ pub fn container_name(sandbox: &ProjectSandbox) -> String {
     container_for(sandbox.project_root(), sandbox.agent_home())
 }
 
-/// The boundary profile for a policy: container, network capabilities, read and writable
+/// The boundary profile for a policy: container, network capabilities, CrazyAgent's own
+/// capability for an agent's sandbox only ([`ProjectSandbox::for_agent`]), read and writable
 /// roots, the protected paths kept read-only but git's config lock, and the project's root
 /// `context` while `.crazyagent` is a real folder, since the state folder then holds the
 /// context the engine reads ([`crate::access::AccessHooks::state_folder`]) and a missing root
@@ -293,7 +294,10 @@ pub fn boundary_profile(
     sandbox: &ProjectSandbox,
     grants: &Path,
 ) -> Result<BoundaryProfile, SandboxError> {
-    let capabilities = capabilities(sandbox.network())?;
+    let mut capabilities = capabilities(sandbox.network())?;
+    if sandbox.is_agents() {
+        capabilities.push(Capability::AgentPlaces);
+    }
     let read_roots = sandbox
         .read_roots()
         .iter()

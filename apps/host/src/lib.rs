@@ -25,6 +25,10 @@ pub mod generated_served {
 }
 #[cfg(test)]
 mod agent_desk_tests;
+/// Whether the administrator step of the Windows installer was done, and the code an agent's
+/// start is refused with where it was not.
+#[cfg_attr(not(test), expect(dead_code))]
+mod agent_places;
 /// The `agents.*` provider: one agent per git worktree of a project, its harness run inside
 /// the host's agent sandbox, and its changes accepted or discarded by the owner.
 #[cfg(any(unix, windows_agents))]

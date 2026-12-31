@@ -3,8 +3,8 @@ use super::container::sid;
 use super::{BoundaryError, last_error, windows};
 use crate::dacl::{
     ALL_APPLICATION_PACKAGES, ANCESTOR_CHANGES, DENY_TYPES, DRIVE_ROOT_RIGHTS, FILE_CHANGES,
-    OWN_FOLDER_CHANGES, Part, SID_BYTES_MAX, first_changeable_part, held_only_by, holds_allow,
-    read_root_refused,
+    OWN_FOLDER_CHANGES, Part, SID_BYTES_MAX, SYSTEM, first_changeable_part, held_only_by,
+    holds_allow, read_root_refused,
 };
 use crate::plan::granted_read_roots;
 use crate::profile::BoundaryProfile;
@@ -74,19 +74,37 @@ pub fn owner_only(program: &Path) -> Result<(), BoundaryError> {
         return Err(BoundaryError::Refused("a program path is not absolute"));
     }
     let user = user_sid().map_err(windows("read the engine's user"))?;
+    held_by(program, &user)
+}
+
+/// Refuses a program that anyone but SYSTEM, the administrators and TrustedInstaller can
+/// change, this user too: the check of [`owner_only`] with no one else let through. A program
+/// that passes may be started with an administrator's rights. Input: the absolute program
+/// path. Output: Ok, or the refusal or the failed step.
+pub fn administrators_only(program: &Path) -> Result<(), BoundaryError> {
+    if !program.is_absolute() {
+        return Err(BoundaryError::Refused("a program path is not absolute"));
+    }
+    held_by(program, &SYSTEM)
+}
+
+/// Refuses a program unless it, its folder and every folder above can be changed only by
+/// SYSTEM, the administrators, TrustedInstaller and `user`. Inputs: the absolute program path
+/// and that account's SID. Output: Ok, or the refusal or the failed step.
+fn held_by(program: &Path, user: &[u8]) -> Result<(), BoundaryError> {
     let mut folders = program.ancestors().skip(1);
     let own = folders
         .next()
         .ok_or(BoundaryError::Refused("a program has no folder"))?;
-    changed_only_by(program, &user, FILE_CHANGES)?;
-    changed_only_by(own, &user, OWN_FOLDER_CHANGES)?;
+    changed_only_by(program, user, FILE_CHANGES)?;
+    changed_only_by(own, user, OWN_FOLDER_CHANGES)?;
     let mut checked = 0;
     for folder in folders {
         checked += 1;
         if checked > FOLDERS_MAX {
             return Err(BoundaryError::Refused("a program sits too deep"));
         }
-        changed_only_by(folder, &user, ANCESTOR_CHANGES)?;
+        changed_only_by(folder, user, ANCESTOR_CHANGES)?;
     }
     assert!(checked <= FOLDERS_MAX);
     Ok(())
@@ -209,7 +227,7 @@ fn drive_root(path: &Path) -> Option<&Path> {
 /// Whether the volume whose root is `root` keeps access lists (`FILE_PERSISTENT_ACLS`); FAT
 /// and exFAT do not, so no list there keeps a container out. Input: the root, with its
 /// trailing separator. Output: the answer, false too when Windows cannot say.
-fn keeps_access_lists(root: &Path) -> bool {
+pub(super) fn keeps_access_lists(root: &Path) -> bool {
     let wide: Vec<u16> = root
         .as_os_str()
         .encode_wide()

@@ -20,11 +20,13 @@ pub const GUARDED_MAX: usize = 64;
 /// The most processes one agent's job may run at once.
 pub const ACTIVE_PROCESSES_MAX: u32 = 4096;
 
-/// A capability the agent's container starts with. `internetClient` is the only one: it opens
-/// outbound internet access, and an agent without it has no network.
+/// A capability the agent's container starts with. `internetClient` opens outbound internet
+/// access, and an agent without it has no network. The other is CrazyAgent's own
+/// ([`crate::places::CAPABILITY`]): it opens what an administrator opened to agents only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Capability {
     InternetClient,
+    AgentPlaces,
 }
 
 impl Capability {
@@ -32,11 +34,14 @@ impl Capability {
     pub fn name(self) -> &'static str {
         match self {
             Self::InternetClient => "internetClient",
+            Self::AgentPlaces => crate::places::CAPABILITY_NAME,
         }
     }
 
     fn parse(text: &str) -> Option<Self> {
-        (text == "internetClient").then_some(Self::InternetClient)
+        [Self::InternetClient, Self::AgentPlaces]
+            .into_iter()
+            .find(|capability| capability.name() == text)
     }
 }
 
@@ -335,7 +340,7 @@ mod tests {
     fn sample() -> BoundaryProfile {
         BoundaryProfile {
             container: "crazyagent.0123456789abcdef0123456789abcdef".into(),
-            capabilities: vec![Capability::InternetClient],
+            capabilities: vec![Capability::InternetClient, Capability::AgentPlaces],
             read_roots: vec![r"C:\Program Files\nodejs".into()],
             write_roots: vec![
                 r"C:\Users\mira\Projects\shop".into(),
@@ -370,6 +375,7 @@ mod tests {
         let text = sample().encode().unwrap();
         assert!(text.starts_with("crazyagent-win-boundary 2\ncontainer crazyagent."));
         assert!(text.contains(&format!("\ngrants {GRANTS}\n")));
+        assert!(text.contains("\ncapability internetClient\ncapability crazyagent.agents\n"));
         assert!(text.contains("\nwrite C:\\Users\\mira\\Projects\\shop\n"));
         assert!(text.contains("\nreadonly C:\\Users\\mira\\Projects\\shop\\context\n"));
         assert!(text.contains("\nhidden C:\\Users\\mira\\.ssh\n"));
@@ -489,7 +495,7 @@ mod tests {
             "a capability is listed twice"
         );
         let relative = good.replace(r"write C:\Users\mira\Projects\shop", r"write Projects\shop");
-        assert_eq!(decode_error(&relative).line, 6);
+        assert_eq!(decode_error(&relative).line, 7);
         let grants_line = format!("grants {GRANTS}\n");
         assert_eq!(
             decode_error(&good.replace(&grants_line, "")).reason,
