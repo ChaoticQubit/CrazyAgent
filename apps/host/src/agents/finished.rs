@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::activity::{self, Told};
 use super::land::ignored::ignored_since;
-use super::land::remove_real_folder;
+use super::land::{links, remove_real_folder};
 use super::records::{Record, State};
 use super::{AgentCaps, Held, discarded_git, failed, git, kept, now_ms, rejected};
 
@@ -100,7 +100,7 @@ impl AgentCaps {
     }
 
     /// Removes the copy of an accepted agent unless it was written to since, files git ignores
-    /// included, or cannot all be looked at within `check_within`. Such a copy, and one that
+    /// included, holds a repository or files git does not look at, or cannot all be looked at within `check_within`. Such a copy, and one that
     /// could not be removed, stays until the owner removes it: it is not looked at again, and
     /// Activity says once that it stays and why. Where git cannot start at all the copy waits
     /// for the next call.
@@ -110,7 +110,9 @@ impl AgentCaps {
         let git = self.git(&root);
         let same = git.within(self.check_within, || {
             let (_, tree) = Self::agent_snapshot(&git, &record)?;
-            Ok(tree == accepted && !ignored_since(&git, &record, record.accepted_at_ms))
+            Ok(tree == accepted
+                && !ignored_since(&git, &record, record.accepted_at_ms)
+                && !links::holds_apart(&git, &record, accepted))
         });
         let removed = same.and_then(|same| match same {
             true => self.remove_landed(&record).map(|()| true),

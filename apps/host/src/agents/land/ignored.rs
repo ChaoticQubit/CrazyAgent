@@ -109,7 +109,11 @@ pub(super) fn unopened(copy: &Below, said: &Said) -> Option<Vec<Vec<u8>>> {
 /// The paths git ignores in a copy, a folder with a slash at its end, and the folders git
 /// could not open. Output: the paths, or the failure, also when what git said does not tell for
 /// certain which folders it left out.
-fn listed(git: &Git<'_>, record: &Record, copy: &Below) -> Result<Vec<Vec<u8>>, &'static str> {
+pub(super) fn listed(
+    git: &Git<'_>,
+    record: &Record,
+    copy: &Below,
+) -> Result<Vec<Vec<u8>>, &'static str> {
     let lease = AgentCaps::lease(record);
     let (out, said) = git.run(&Verb::Ignored { lease })?.heard()?;
     let mut paths = unopened(copy, &said).ok_or(UNCLEAR)?;

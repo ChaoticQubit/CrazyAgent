@@ -29,6 +29,7 @@ pub(super) mod ignored;
 mod in_the_way;
 pub(super) mod large;
 mod left_lock;
+pub(super) mod links;
 pub(super) mod list;
 pub(super) mod lost;
 mod outside_merges;
@@ -103,9 +104,8 @@ impl AgentCaps {
         let git = self
             .git(&record.root)
             .until(Instant::now() + self.check_within);
-        let lease = Self::lease(record);
         let staged = || {
-            Self::staged(&git, &lease)
+            Self::staged_copy(&git, record)
                 .map_err(|code| failed(if git.cut() { UNCHECKED } else { code }))
         };
         let tree = staged()?;
@@ -184,6 +184,12 @@ impl AgentCaps {
         staged().map_err(|code| large::of_index(git, code))
     }
 
+    /// Stages everything in an agent's copy as [`AgentCaps::staged`] does, the files of what is a
+    /// repository no more too.
+    pub(super) fn staged_copy(git: &Git<'_>, record: &Record) -> Result<String, &'static str> {
+        large::staged_with(git, record, b"")
+    }
+
     /// The agent's last commit in a copy that shares the project's git folder, which git is asked
     /// for where no file says it plainly. Output: it, none for a copy with a git folder of its own
     /// or an agent without a branch, or the failure when git cannot tell.
@@ -223,7 +229,9 @@ impl AgentCaps {
     ) -> Result<(String, String), &'static str> {
         let over = head.unwrap_or(&record.base);
         let made = git.within(git.limits.copy_within, || {
-            Self::snapshot(git, &Self::lease(record), over, subject(&record.task))
+            let tree = Self::staged_copy(git, record)?;
+            let commit = Self::committed(git, tree.clone(), over, subject(&record.task))?;
+            Ok((commit, tree))
         });
         made.map_err(|code| if git.cut() { large::UNREAD } else { code })
     }
@@ -291,9 +299,10 @@ impl AgentCaps {
     /// Stops an agent and puts its changes on the project's chosen branch, else the one it
     /// started from, as the chosen kind of commit with `message` as typed, refused unless
     /// they are the tree `shown`, the one the owner's diff was read at, read as `read` says,
-    /// and refused when the agent merged work the project does not have, which Activity names,
-    /// or decided on lines of the branch the diff does not show ([`CONFLICT`]).
-    /// A copy that was written to since it was read is not removed.
+    /// and refused when the agent merged work the project does not have or when git holds a link in
+    /// place of a folder that would be left behind, both of which Activity names, or when it decided on lines of the branch the diff does not show ([`CONFLICT`]).
+    /// A copy that was written to since it was read, or that has a submodule checked out, is not
+    /// removed.
     pub(super) fn accepted(
         &self,
         held: &mut Held,
@@ -315,6 +324,12 @@ impl AgentCaps {
         let (snapshot, tree) = made.map_err(|code| Self::unread(held, &record, code))?;
         may_land(&git, &record.base, &snapshot, &tree, shown, read)
             .map_err(|code| failed(if code == MOVED { moved } else { code }))?;
+        let behind = links::behind(&git, &record, &tree).map_err(failed)?;
+        if !behind.left.is_empty() {
+            let told = Told::Behind(&behind.left);
+            activity::tell(self.layout.state_root(), &record, told, now_ms());
+            return Err(failed(links::LEAVES));
+        }
         let landing = Self::landing_of(held, &record.project);
         let to = landing.map(|landing| {
             let chosen = landing.branch.is_some();
@@ -332,7 +347,7 @@ impl AgentCaps {
         let (mode, chosen, target, tip) = to?;
         let (old, _) = tip.map_err(failed)?;
         let copied = tree.clone();
-        record.copy_changed = false;
+        record.copy_changed = !behind.checked_out.is_empty();
         let mut kept = snapshot.clone();
         let mut own = None;
         if mode == LandingMode::Merge {
@@ -380,7 +395,10 @@ impl AgentCaps {
             why: Why::Accept,
         };
         let indexed = self.landed(held, &git, &to, record.clone())?;
-        if Self::cleanup_settings(held).mode == CleanupMode::OnceLanded {
+        if record.copy_changed {
+            let told = Told::LeftOut(&behind.checked_out);
+            activity::tell(self.layout.state_root(), &record, told, now_ms());
+        } else if Self::cleanup_settings(held).mode == CleanupMode::OnceLanded {
             self.clean_up(held, record, &copied);
         }
         up_to_date(indexed)?;
@@ -477,7 +495,11 @@ impl AgentCaps {
         let mut record = Self::record(held, id)?;
         let root = record.root.clone();
         let git = self.git(&root);
-        let mut lost = git.within(git.limits.copy_within, || ignored.set_aside(&git, &record));
+        let mut lost = git.within(git.limits.copy_within, || {
+            let mut lost = links::unlooked(&git, &record, &rest.snapshot);
+            lost.extend(ignored.set_aside(&git, &record));
+            lost
+        });
         lost.extend(rest.lost.iter().cloned());
         let none = Lost::new();
         let known = held.unkept.get(id).unwrap_or(&none);

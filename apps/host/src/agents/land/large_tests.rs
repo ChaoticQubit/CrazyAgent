@@ -15,7 +15,7 @@ use crate::agents::tests::{Case, PLUGIN, finished, git, shown};
 pub(in super::super) const SOON: Duration = Duration::from_secs(60);
 
 pub(super) const UNREAD: &str = "agents_copy_unread";
-pub(super) const NOT_KEPT: &str = "agents_ignored_files_not_kept";
+pub(in super::super) const NOT_KEPT: &str = "agents_ignored_files_not_kept";
 pub(super) const READING: &str = "agents_changes_reading";
 const ENDLESS: &str = "sub/endless.bin (larger than 512 MB)";
 pub(super) const ALL: &str =
@@ -29,7 +29,7 @@ pub(in super::super) fn code<T: std::fmt::Debug>(refused: Result<T, Refusal>) ->
 }
 
 /// A file of a size that takes no room on the disk.
-pub(super) fn sparse(at: &Path, bytes: u64) {
+pub(in super::super) fn sparse(at: &Path, bytes: u64) {
     fs::create_dir_all(at.parent().expect("a parent")).expect("its folder");
     let file = fs::File::create(at).expect("a file");
     file.set_len(bytes).expect("its length");
@@ -66,7 +66,7 @@ fn without(case: &Case, agent: &Agent, files: &[String]) -> Result<(), Refusal> 
     done
 }
 
-pub(super) fn unkept(case: &Case, agent: &Agent) -> Vec<String> {
+pub(in super::super) fn unkept(case: &Case, agent: &Agent) -> Vec<String> {
     let unkept = case.caps.unkept(PLUGIN, agent.id.clone());
     unkept.expect("a list").files
 }

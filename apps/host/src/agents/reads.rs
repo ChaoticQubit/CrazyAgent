@@ -435,7 +435,7 @@ impl Reader {
             (Some((old, new)), _) => (old.clone(), new.clone(), String::new()),
             (None, Some(kept)) => (record.base.clone(), kept.clone(), String::new()),
             (None, None) => {
-                let tree = AgentCaps::staged(git, &AgentCaps::lease(record))?;
+                let tree = AgentCaps::staged_copy(git, record)?;
                 (record.base.clone(), tree.clone(), tree)
             }
         };

@@ -8,6 +8,7 @@ const LINES_MAX: usize = sdk::LIST_ITEMS_MAX;
 /// The most entries of a copy that are looked at for repositories.
 const LOOKED_AT_MAX: usize = 1_000_000;
 
+const OF_A_LINK: &str = "a submodule's folder, whose files Git does not look at";
 const OF_ITS_OWN: &str = "a Git repository of its own, with its commits and files";
 const UNSEEN: &str = "too many files to look through for Git repositories";
 const CLOSED: &str = "it could not be looked through for Git repositories";
@@ -70,6 +71,16 @@ impl Loss {
     /// What is in a folder, or an unknown part of it. Inputs: its path and why.
     pub(super) fn folder(path: &[u8], why: &'static str) -> Self {
         Self::new(Of::Folder, &[path, b"/"].concat(), why)
+    }
+
+    /// The files in the folder of a link to another repository. Input: its path.
+    pub(super) fn of_link(path: &[u8]) -> Self {
+        Self::folder(path, OF_A_LINK)
+    }
+
+    /// What was not looked through for repositories.
+    pub(super) fn unseen() -> Self {
+        Self::everything("Other files in the agent's copy", UNSEEN)
     }
 
     /// One file. Inputs: its path and why.
@@ -167,7 +178,7 @@ pub(super) fn repositories(copy: &Below, ignored: &[Vec<u8>], over: impl Fn() ->
         };
         looked_at += entries.len();
         if looked_at > LOOKED_AT_MAX || over() {
-            lost.insert(Loss::everything("Other files in the agent's copy", UNSEEN));
+            lost.insert(Loss::unseen());
             return lost;
         }
         let own = |(name, _): &(Vec<u8>, bool)| name.eq_ignore_ascii_case(b".git");

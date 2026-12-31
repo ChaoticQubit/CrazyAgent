@@ -17,7 +17,8 @@ const FILE_BYTES_MAX: u64 = 16 * 1024 * 1024;
 const GOAL_BYTES_MAX: usize = 120;
 const TEXT_BYTES_MAX: usize = 600;
 const AGENT_BYTES_MAX: usize = 64;
-/// The most bytes shown of what a merge says of itself, and the most merges named in a row.
+/// The most bytes shown of what a merge says of itself or of a folder's path, and the most of
+/// either named in a row.
 const MERGE_BYTES_MAX: usize = 72;
 const MERGES_NAMED_MAX: usize = 2;
 const PAGE_ROWS: usize = 64;
@@ -125,6 +126,12 @@ pub(super) enum Told<'a> {
     CopyStays,
     /// The agent merged these from outside the project's branch, so nothing was accepted.
     Merged(&'a [Outside]),
+    /// Git holds a link in place of these folders of the agent's copy, whose files or commits an
+    /// accept would leave behind, so nothing was accepted.
+    Behind(&'a [Vec<u8>]),
+    /// The project holds a link in place of these folders of the agent's copy, which were left out
+    /// of an accept, so the copy is not removed.
+    LeftOut(&'a [Vec<u8>]),
     /// The project moved, and a git link of the agent's copy still names its old folder.
     Unlinked,
 }
@@ -148,6 +155,26 @@ fn merges(all: &[Outside]) -> String {
     names.join(" and ")
 }
 
+/// The first folders of an agent's copy and how many more there are, in words.
+fn folders(all: &[Vec<u8>]) -> String {
+    let named = all.iter().take(MERGES_NAMED_MAX).map(|folder| {
+        let path = String::from_utf8_lossy(folder).replace(char::is_control, " ");
+        let mut said = goal(&path);
+        if said.len() > MERGE_BYTES_MAX {
+            said.truncate(said.floor_char_boundary(MERGE_BYTES_MAX));
+            said.push_str("...");
+        }
+        format!("{said}/")
+    });
+    let mut names: Vec<String> = named.collect();
+    match all.len().saturating_sub(MERGES_NAMED_MAX) {
+        0 => {}
+        1 => names.push("1 more folder".to_owned()),
+        more => names.push(format!("{more} more folders")),
+    }
+    names.join(" and ")
+}
+
 /// The folders of a row, in words.
 fn named(places: &[PathBuf]) -> String {
     let names: Vec<String> = places
@@ -162,10 +189,10 @@ impl Told<'_> {
         match self {
             Self::Settled { done: true, .. } => "landing_finished",
             Self::Settled { done: false, .. } => "landing_undone",
-            Self::Kept(_) | Self::CopyStays => "files_kept",
+            Self::Kept(_) | Self::CopyStays | Self::LeftOut(_) => "files_kept",
             Self::Left(_) | Self::Unlinked => "files_left",
             Self::OldIndex => "index_left",
-            Self::Merged(_) => "not_accepted",
+            Self::Merged(_) | Self::Behind(_) => "not_accepted",
         }
     }
 
@@ -195,6 +222,15 @@ impl Told<'_> {
             Self::Merged(all) => format!(
                 "The changes for \"{goal}\" were not accepted, because the agent merged work your branch does not have: {}. Nothing in your project was changed",
                 merges(all)
+            ),
+            Self::Behind(all) => format!(
+                "The changes for \"{goal}\" were not accepted, because Git holds only a link in place of {} in the agent's copy, and the files and commits in there would have stayed behind. Nothing in your project was changed",
+                folders(all)
+            ),
+            Self::LeftOut(all) => format!(
+                "The accepted changes for \"{goal}\" are without what is in {}, because your project holds only a link there. The agent's copy was kept for it. It is in {}/worktrees/{agent} in the project's folder. Remove copy on the agent deletes it",
+                folders(all),
+                kernel_common::names::CRAZYAGENT_DIRECTORY
             ),
             Self::CopyStays => format!(
                 "Files in the agent's copy for \"{goal}\" changed after you accepted it, or could not all be checked, so the copy was kept. It is in {}/worktrees/{agent} in the project's folder. Remove copy on the agent deletes it",
@@ -331,7 +367,12 @@ pub(super) fn tell(state_root: &Path, record: &Record, told: Told<'_>, at_ms: u6
     };
     let once = matches!(
         told,
-        Told::Kept(_) | Told::Left(_) | Told::Unlinked | Told::Merged(_)
+        Told::Kept(_)
+            | Told::Left(_)
+            | Told::Unlinked
+            | Told::Merged(_)
+            | Told::Behind(_)
+            | Told::LeftOut(_)
     );
     if once && holds(&file, row.agent, row.kind, Some(&row.text)) {
         return;

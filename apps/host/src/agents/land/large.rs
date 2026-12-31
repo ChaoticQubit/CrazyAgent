@@ -13,7 +13,7 @@ use super::ignored::Ignored;
 use super::left_lock::LOCKED;
 use super::lost::{Loss, Lost};
 use super::steps::at;
-use super::{MOVED, subject};
+use super::{MOVED, links, subject};
 
 /// The refusal of a copy git did not read whole.
 pub(in super::super) const UNREAD: &str = "agents_copy_unread";
@@ -108,20 +108,37 @@ fn missing(git: &Git<'_>, record: &Record) -> Result<BTreeSet<Vec<u8>>, &'static
     Ok(gone.iter().map(entry).collect())
 }
 
-/// Stages everything in a copy and puts entries into its index. Output: the tree, or the failure
-/// as [`AgentCaps::staged`] gives it.
-fn staged_with(git: &Git<'_>, record: &Record, entries: &[u8]) -> Result<String, &'static str> {
+/// Stages everything in an agent's copy, the files of what is a repository no more too, and puts
+/// entries into its index. Output: the tree, or the failure as [`AgentCaps::staged`] gives it.
+pub(super) fn staged_with(
+    git: &Git<'_>,
+    record: &Record,
+    entries: &[u8],
+) -> Result<String, &'static str> {
     let lease = AgentCaps::lease(record);
-    let staged = || {
-        git.no_programs(&lease)?;
-        git.stage_all(&lease)?;
-        if !entries.is_empty() {
-            let lease = lease.clone();
-            let put = git.told(&Verb::IndexInfo { lease }, entries);
-            put.map_err(|_| FAILED)?;
+    let put = |entries: &[u8]| {
+        if entries.is_empty() {
+            return Ok(());
         }
         let lease = lease.clone();
+        let put = git.told(&Verb::IndexInfo { lease }, entries);
+        put.map(drop).map_err(|_| FAILED)
+    };
+    let tree = || {
+        git.stage_all(&lease)?;
+        put(entries)?;
+        let lease = lease.clone();
         git.id(&Verb::WriteTree { lease })
+    };
+    let staged = || {
+        git.no_programs(&lease)?;
+        let first = tree()?;
+        let outgrown = links::outgrown(git, record, &first)?;
+        if outgrown.is_empty() {
+            return Ok(first);
+        }
+        put(&outgrown)?;
+        tree()
     };
     staged().map_err(|code| of_index(git, code))
 }
