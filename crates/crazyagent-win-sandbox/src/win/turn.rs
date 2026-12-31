@@ -1,4 +1,5 @@
 use super::{BoundaryError, owner, private, windows};
+use crate::private::Store;
 use crate::wait::Wait;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -101,8 +102,9 @@ fn unless_busy<T>(done: io::Result<T>) -> io::Result<Option<T>> {
 }
 
 /// Opens the lock file, making its folder and it when they are missing, private from their first
-/// moment and closed to programs of a lower level. Neither may be a link or junction or lie behind
-/// one below the account's own folder, and neither can be moved or deleted while it is open.
+/// moment. Programs of a lower level can open neither; a folder from an earlier version is closed to
+/// them here. Neither may be a link or junction or lie behind one below the account's own folder, and
+/// neither can be moved or deleted while it is open.
 /// Input: the account's own folder. Output: the folder and the file, or why they cannot be used.
 fn opened(home: &Path) -> io::Result<(File, File)> {
     let look = |path: &Path| {
@@ -114,7 +116,7 @@ fn opened(home: &Path) -> io::Result<(File, File)> {
     let path = really(&look(home)?)?.join(FOLDER);
     let above = path.parent().expect("the folder has one above it");
     lies_at(&look(above)?, above)?;
-    let folder = private::dir(&path)?;
+    let folder = private::store_dir(&path, Store::Secret)?;
     lies_at(&folder, &path)?;
     let name = path.join(FILE);
     let file = match private::file(&name, false) {
