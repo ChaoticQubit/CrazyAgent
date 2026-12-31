@@ -1,5 +1,5 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
-import { get, save } from "../../../../crates/sdk/ts/src/generated/project_policy.ts";
+import { folderHistory, get, save } from "../../../../crates/sdk/ts/src/generated/project_policy.ts";
 import type { StoredPolicy } from "../../../../crates/sdk/ts/src/generated/project_policy.ts";
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
@@ -18,7 +18,8 @@ const LISTS: readonly {
     changed: "These folders changed since you opened them. The list now shows the saved folders; make your change again.",
   },
   {
-    kind: "hidden", title: "Folders agents can't open", means: "Folders inside this project that Git ignores and agents can't see into.",
+    kind: "hidden", title: "Folders agents can't open",
+    means: "Folders inside this project that Git ignores. Agents can't open them, here or in any agent's copy. Agents with Full access still can. If Git ever tracked files in one, agents can still read those in the project's Git history.",
     none: "No hidden folders.", add: "Hide folder", save: "Save hidden folders",
     changed: "These hidden folders changed since you opened them. The list now shows the saved folders; make your change again.",
   },
@@ -49,6 +50,7 @@ const FAILURES: { readonly [code: string]: string } = {
 
 let shown: StoredPolicy | null = null;
 let drafts: { [kind in Kind]?: Draft } = {};
+let tracked: ReadonlyMap<string, boolean | null> = new Map();
 let typed = 0;
 let note = "";
 let saved = false;
@@ -59,13 +61,26 @@ const stored = (held: StoredPolicy, kind: Kind): readonly string[] =>
 const same = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((value, at) => value === b[at]);
 
-function folders(held: StoredPolicy, each: (typeof LISTS)[number]): Tree {
+/** What agents can still read of a folder about to be hidden. Input: its path. Output: the
+ * sentences, or null for a folder Git never tracked or that was not looked at. */
+function inHistory(path: string): string | null {
+  const known = tracked.get(path);
+  if (known === undefined || known === false) return null;
+  return known
+    ? `Git tracked files in ${clean(path)} before. Agents can still read those files in the project's Git history. Replace any key that was in them.`
+    : `CrazyAgent couldn't tell whether Git ever tracked files in ${clean(path)}. If it did, agents can still read them in the project's Git history. Replace any key that was in them.`;
+}
+
+function folders(held: StoredPolicy, each: (typeof LISTS)[number], means: string): Tree {
   const draft = drafts[each.kind];
   const list = draft?.list ?? stored(held, each.kind);
   const field = `${each.kind}-path.turn${typed}`;
+  const kept = each.kind === "hidden" && draft !== undefined
+    ? draft.list.filter((path) => !draft.base.includes(path)).flatMap((path) => inHistory(path) ?? [])
+    : [];
   return stack(
     heading(each.title),
-    text(each.means, "muted"),
+    text(means, "muted"),
     el(
       { kind: "card" },
       ...(list.length === 0 ? [text(each.none, "muted")] : list.map((path, at) =>
@@ -73,6 +88,7 @@ function folders(held: StoredPolicy, each: (typeof LISTS)[number]): Tree {
       el({ kind: "field", id: field, label: "Folder path", value: "", multiline: false }),
       row(button(each.add, `${each.kind}-add`, [field])),
     ),
+    ...kept.map((line) => el({ kind: "notice", text: line, tone: "warning" })),
     ...(draft === undefined ? [] : [row(
       button(each.save, `${each.kind}-save`, [], { look: "primary" }),
       button("Undo", `${each.kind}-undo`),
@@ -101,9 +117,8 @@ export async function foldersSection(host: Host, project: string, mac: boolean):
   return stack(
     titled("Sandbox", saved),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
-    folders(read.value, LISTS[0]!),
-    folders(read.value, LISTS[1]!),
-    ...(mac ? [] : [text("Hidden folders work only on macOS for now.", "muted")]),
+    folders(read.value, LISTS[0]!, LISTS[0]!.means),
+    folders(read.value, LISTS[1]!, mac ? LISTS[1]!.means : "Hidden folders work only on macOS for now."),
   );
 }
 
@@ -111,6 +126,15 @@ function change(held: StoredPolicy, kind: Kind, list: readonly string[]): void {
   const base = drafts[kind]?.base ?? stored(held, kind);
   if (same(base, list)) delete drafts[kind];
   else drafts[kind] = { base, list };
+}
+
+/** Looks once whether Git ever tracked files in a folder being hidden. A folder a save would
+ * refuse is left to the save; any other failure counts as not known. Inputs: the host, the project
+ * id and the path. Output: none. */
+async function look(host: Host, project: string, path: string): Promise<void> {
+  const asked = await folderHistory(host, project, path);
+  if (!asked.ok && codeOf(asked.refusal).startsWith("hidden_path")) return;
+  tracked = new Map(tracked).set(path, asked.ok ? asked.value : null);
 }
 
 async function commit(host: Host, project: string, held: StoredPolicy, kind: Kind): Promise<void> {
@@ -149,7 +173,8 @@ export async function foldersAct(host: Host, project: string, id: string, inputs
     if (path === "") note = "Type the full path of a folder.";
     else if (list.includes(path)) note = "That folder is already in the list.";
     else {
-      change(shown, kind, [...list, path]);
+      if (kind === "hidden") await look(host, project, path);
+      change(shown, kind, [...(drafts[kind]?.list ?? stored(shown, kind)), path]);
       typed += 1;
     }
   }

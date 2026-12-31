@@ -3905,7 +3905,7 @@ return { accessSection, accessAct };
 })();
 
 const __m22 = (() => {
-const { get, save } = __m4;
+const { folderHistory, get, save } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf, declined, titled, unread } = __m8;
 const LISTS
@@ -3917,7 +3917,8 @@ const LISTS
     changed: "These folders changed since you opened them. The list now shows the saved folders; make your change again.",
   },
   {
-    kind: "hidden", title: "Folders agents can't open", means: "Folders inside this project that Git ignores and agents can't see into.",
+    kind: "hidden", title: "Folders agents can't open",
+    means: "Folders inside this project that Git ignores. Agents can't open them, here or in any agent's copy. Agents with Full access still can. If Git ever tracked files in one, agents can still read those in the project's Git history.",
     none: "No hidden folders.", add: "Hide folder", save: "Save hidden folders",
     changed: "These hidden folders changed since you opened them. The list now shows the saved folders; make your change again.",
   },
@@ -3948,6 +3949,7 @@ const FAILURES                                      = {
 
 let shown                      = null;
 let drafts                             = {};
+let tracked                                      = new Map();
 let typed = 0;
 let note = "";
 let saved = false;
@@ -3958,13 +3960,24 @@ const stored = (held              , kind      )                    =>
 const same = (a                   , b                   )          =>
   a.length === b.length && a.every((value, at) => value === b[at]);
 
-function folders(held              , each                        )       {
+function inHistory(path        )                {
+  const known = tracked.get(path);
+  if (known === undefined || known === false) return null;
+  return known
+    ? `Git tracked files in ${clean(path)} before. Agents can still read those files in the project's Git history. Replace any key that was in them.`
+    : `CrazyAgent couldn't tell whether Git ever tracked files in ${clean(path)}. If it did, agents can still read them in the project's Git history. Replace any key that was in them.`;
+}
+
+function folders(held              , each                        , means        )       {
   const draft = drafts[each.kind];
   const list = draft?.list ?? stored(held, each.kind);
   const field = `${each.kind}-path.turn${typed}`;
+  const kept = each.kind === "hidden" && draft !== undefined
+    ? draft.list.filter((path) => !draft.base.includes(path)).flatMap((path) => inHistory(path) ?? [])
+    : [];
   return stack(
     heading(each.title),
-    text(each.means, "muted"),
+    text(means, "muted"),
     el(
       { kind: "card" },
       ...(list.length === 0 ? [text(each.none, "muted")] : list.map((path, at) =>
@@ -3972,6 +3985,7 @@ function folders(held              , each                        )       {
       el({ kind: "field", id: field, label: "Folder path", value: "", multiline: false }),
       row(button(each.add, `${each.kind}-add`, [field])),
     ),
+    ...kept.map((line) => el({ kind: "notice", text: line, tone: "warning" })),
     ...(draft === undefined ? [] : [row(
       button(each.save, `${each.kind}-save`, [], { look: "primary" }),
       button("Undo", `${each.kind}-undo`),
@@ -3997,9 +4011,8 @@ async function foldersSection(host      , project        , mac         )        
   return stack(
     titled("Sandbox", saved),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
-    folders(read.value, LISTS[0] ),
-    folders(read.value, LISTS[1] ),
-    ...(mac ? [] : [text("Hidden folders work only on macOS for now.", "muted")]),
+    folders(read.value, LISTS[0] , LISTS[0] .means),
+    folders(read.value, LISTS[1] , mac ? LISTS[1] .means : "Hidden folders work only on macOS for now."),
   );
 }
 
@@ -4007,6 +4020,12 @@ function change(held              , kind      , list                   )       {
   const base = drafts[kind]?.base ?? stored(held, kind);
   if (same(base, list)) delete drafts[kind];
   else drafts[kind] = { base, list };
+}
+
+async function look(host      , project        , path        )                {
+  const asked = await folderHistory(host, project, path);
+  if (!asked.ok && codeOf(asked.refusal).startsWith("hidden_path")) return;
+  tracked = new Map(tracked).set(path, asked.ok ? asked.value : null);
 }
 
 async function commit(host      , project        , held              , kind      )                {
@@ -4042,7 +4061,8 @@ async function foldersAct(host      , project        , id        , inputs       
     if (path === "") note = "Type the full path of a folder.";
     else if (list.includes(path)) note = "That folder is already in the list.";
     else {
-      change(shown, kind, [...list, path]);
+      if (kind === "hidden") await look(host, project, path);
+      change(shown, kind, [...(drafts[kind]?.list ?? stored(shown, kind)), path]);
       typed += 1;
     }
   }
