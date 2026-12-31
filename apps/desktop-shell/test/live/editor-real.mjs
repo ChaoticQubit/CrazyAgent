@@ -6,7 +6,7 @@ import { copies, install } from "./editor-copies.mjs";
 import { closeInTerminalApp, editorHolds } from "./editor-holds.mjs";
 import { outside } from "./editor-panel.mjs";
 import { installProbe, probeOf } from "./editor-probe.mjs";
-import { dispose, home, keepOffGitHub, passProfile, settled, start, until } from "./harness.mjs";
+import { agree, dispose, home, keepOffGitHub, passProfile, settled, start, until } from "./harness.mjs";
 import { waitUntil } from "./wait.mjs";
 
 /** Runs the editor CrazyAgent fetches, not a stand-in, in the real app on a throwaway home: the
@@ -109,7 +109,7 @@ try {
         || !document.querySelector(".frame-main").innerText.includes("Not saved yet.")`));
       if (await page(`return document.querySelector(".ask-panel") !== null`)) {
         approved = Date.now();
-        await app.tap("Confirm", ".ask-panel");
+        await agree(app);
       }
       await until("the saved choice", async () => !(await app.text()).includes("Not saved yet."));
       await settled(app);

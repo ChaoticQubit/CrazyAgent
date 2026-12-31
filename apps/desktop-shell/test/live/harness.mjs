@@ -17,6 +17,7 @@ const STEP_MS = 30_000;
 const QUIET_READS = 7;
 const CHANGES_SHOWN = 6;
 const CHANGE_CHARS = 160;
+const PAGE_DOWN = "121 \uF72D bare";
 const LIST_BYTES_MAX = 64 * 1024 * 1024;
 export const run = (program, args) => execFileSync(program, args, { cwd: ROOT, encoding: "utf8", maxBuffer: LIST_BYTES_MAX });
 run("cargo", ["build", "--locked", "-p", "crazyagent-host", "-p", "crazyagent-desktop-shell", "--features", "crazyagent-host/test-support"]);
@@ -59,6 +60,41 @@ export async function settled(app) {
     console.error(`the page changed ${changes.length} times in ${reads} reads, last:\n${changes.slice(-CHANGES_SHOWN).join("\n")}`);
     throw error;
   });
+}
+
+/** Answers yes on the owner's sheet as a person does: reads it to its end with Page Down, presses
+ * its button and sees it go. Input: the app. Output: nothing, or a failure with the sheet's own
+ * words for why it is not confirmed. */
+export async function agree(app) {
+  const sheet = async () => JSON.parse(await app.page(`
+    const button = document.querySelector(".ask-panel .btn.primary");
+    return JSON.stringify(button === null ? null : {
+      verb: button.innerText.trim(), armed: !button.disabled, read: button.getAttribute("aria-disabled") !== "true",
+      says: document.getElementById("ask-more")?.innerText ?? "" })`));
+  const open = await until("the owner's sheet", async () => {
+    const now = await sheet();
+    return now?.armed ? now : null;
+  });
+  let says = open.says;
+  try {
+    await until("the sheet read to its end", async () => {
+      const now = await sheet();
+      assert.ok(now !== null, "the sheet went before it was answered");
+      says = now.says;
+      if (now.read) return true;
+      await app.send("stroke", PAGE_DOWN);
+      return false;
+    });
+    await app.tap(open.verb, ".ask-panel");
+    await until("the sheet to close", async () => {
+      const now = await sheet();
+      says = now?.says ?? says;
+      return now === null;
+    });
+  } catch (error) {
+    console.error(`the owner's sheet says: ${says}`);
+    throw error;
+  }
 }
 
 /** The part of a page that differs between two reads, with a little before it. Inputs: the two
