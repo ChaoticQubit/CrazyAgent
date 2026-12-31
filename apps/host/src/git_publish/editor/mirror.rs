@@ -167,8 +167,10 @@ impl<'a> Signed<'a> {
         Ok(sign_in::found(&ran.out))
     }
 
-    /// A git with none of the host's variables but those a sign-in needs, in the private folder.
+    /// A git with none of the host's variables but those a sign-in needs, in the private folder
+    /// and with no look at a repository above it.
     fn plain(&self) -> Command {
+        let above = self.folder.folder.parent();
         let mut command = Command::new(&self.git);
         let passed = PASSED
             .into_iter()
@@ -179,7 +181,7 @@ impl<'a> Signed<'a> {
             .envs(TOLD)
             .env("PATH", &self.path)
             .env("HOME", &self.owner.home)
-            .env("GIT_CEILING_DIRECTORIES", &self.folder.folder)
+            .env("GIT_CEILING_DIRECTORIES", above.unwrap_or(Path::new("/")))
             .current_dir(&self.folder.folder);
         command
     }
