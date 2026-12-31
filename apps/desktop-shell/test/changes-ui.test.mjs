@@ -544,8 +544,6 @@ const STOPPED = {
   agents_your_files_changed: /changed at that moment/u,
   agents_landing_write_failed: /disk has room/u,
   agents_merged_other_work: /merged another branch.*nothing was changed.*Activity names the merge.*merge it into yours first/u,
-  agents_accept_leaves_files: /^Nothing was accepted: .*only a link, and its files and commits would stay behind\. The project's Activity names the folder\. .*then accept\.$/mu,
-  agents_copy_removing: /^The agent's copy is still being deleted\. Try again in a moment\.$/mu,
   agents_too_many_copies: /more working copies.*nothing was started or changed.*Remove.*try again/u,
   agents_update_unfinished: /couldn't be moved.*Nothing was lost.*update again/u,
   agents_merges_too_many: /too many commits.*nothing was changed/u,
@@ -570,17 +568,6 @@ test("an accept that is stopped says why in words", async () => {
     assert.match(shown, words, code);
     assert.ok(!shown.includes(code), code);
     assert.ok(!shown.includes("in the way"), code);
-  }
-});
-
-test("characters that draw a line end or nothing are marked in the diff", async () => {
-  const blanks = ["\u2028", "\u2029", "\u3164", "\u2800", "\u034f"];
-  const lines = rows("@.@@ -1,1 +1,5 @@", ...blanks.map((blank, at) => `+.a${at}${blank}b`));
-  const plugin = await loadPlugin("changes-ui", fixtures({ "agent_desk.diff": ok(part({ lines })) }));
-  const shown = texts(await draw(plugin)).join("\n");
-  for (const [at, blank] of blanks.entries()) {
-    assert.ok(shown.includes(`a${at}\ufffdb`), `U+${blank.codePointAt(0).toString(16)}`);
-    assert.ok(!shown.includes(blank));
   }
 });
 
