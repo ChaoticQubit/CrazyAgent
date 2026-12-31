@@ -221,12 +221,15 @@ struct Second(&'static str);
 
 impl Second {
     /// Makes the account and has it run a batch file of a folder, until that says it is done. Rows
-    /// run at once, so each has a name of its own, of at most 20 characters.
+    /// run at once, so each has a name of its own, of at most 20 characters, and waits until the
+    /// Windows service that starts programs as another account runs.
     fn runs(name: &'static str, folder: &Path, batch: &Path) -> Self {
         let second = Self(name);
         second.delete();
         let script = format!(
             "$ErrorActionPreference = 'Stop'; \
+             Start-Service seclogon -ErrorAction SilentlyContinue; \
+             (Get-Service seclogon).WaitForStatus('Running', '00:00:30'); \
              $word = ConvertTo-SecureString ([guid]::NewGuid().ToString('N') + 'aA1!') -AsPlainText -Force; \
              New-LocalUser -Name {name} -Password $word | Out-Null; \
              Add-LocalGroupMember -SID 'S-1-5-32-545' -Member {name}; \
