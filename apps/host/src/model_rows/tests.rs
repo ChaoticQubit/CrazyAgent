@@ -414,6 +414,7 @@ fn attempts(db: &rusqlite::Connection) -> i64 {
 
 /// A click spends only while the owner chose One click, only for the Free resets screen,
 /// and only the owner's confirmed verb may loosen a spend setting.
+#[cfg(unix)]
 #[test]
 fn a_reset_is_used_only_by_the_owners_choice() {
     let root = tempfile::tempdir().unwrap();
@@ -510,7 +511,33 @@ fn a_spend_with_a_sheet_needs_the_owners_confirm() {
     assert_eq!(attempts(&store::open(root.path()).unwrap()), 0);
 }
 
+/// A host that spends no free reset refuses a spend and records none, and still lets no screen
+/// loosen a spend setting.
+#[cfg(not(unix))]
+#[test]
+fn a_host_that_spends_no_reset_refuses_one_and_keeps_the_owners_choices() {
+    let root = tempfile::tempdir().unwrap();
+    let db = store::open(root.path()).unwrap();
+    seed_resets(&db);
+    acting_as("usage-ui", &db, &Names::default(), |call| {
+        let refused = call("model.spend_reset_now", r#"{"account":"1"}"#);
+        assert_eq!(refused["code"], "usage_spend_unserved", "{refused}");
+        for (field, value) in [
+            ("spend_confirm", "one_click"),
+            ("all_limited", "auto_spend"),
+        ] {
+            let input = json!({"field": field, "value": value}).to_string();
+            let loose = call("model.set_money", &input);
+            assert_eq!(loose["code"], "money_needs_owner", "{loose}");
+        }
+        let other = call("model.allow_spend", r#"{"field":"prices","value":"off"}"#);
+        assert_eq!(other["code"], "money_choice_invalid", "{other}");
+    });
+    assert_eq!(attempts(&db), 0);
+}
+
 /// Choosing where Claude free resets are read from asks for every limit again.
+#[cfg(unix)]
 #[test]
 fn a_new_resets_source_asks_for_the_limits_again() {
     let root = tempfile::tempdir().unwrap();

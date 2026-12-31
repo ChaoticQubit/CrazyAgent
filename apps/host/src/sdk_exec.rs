@@ -336,6 +336,8 @@ impl ExecCaps {
             &binding.paths,
         )
         .map_err(|error| {
+            #[cfg(test)]
+            eprintln!("sandbox refused: {error:?}");
             refusal_code(&error)
                 .or_else(|| crate::project_policy::refusal(&error))
                 .unwrap_or(SANDBOX_REFUSED)

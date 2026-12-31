@@ -159,6 +159,13 @@ fn invalid_code(result: Result<InstalledSandbox, SandboxError>) -> String {
     }
 }
 
+/// The refusal of a level that cannot run on this computer.
+fn unavailable() -> Refusal {
+    Refusal::Failed {
+        code: kernel_sandbox::policy::AGENT_ACCESS_UNAVAILABLE.to_owned(),
+    }
+}
+
 #[test]
 fn a_save_is_checked_versioned_and_read_back() {
     let folders = folders();
@@ -197,6 +204,12 @@ fn a_save_is_checked_versioned_and_read_back() {
             save(None, &[&state], &[], 0).is_err(),
             "the state root stays closed"
         );
+        if cfg!(windows) {
+            assert_eq!(save(None, &[], hidden, 0), Err(unavailable()));
+            let stored = policies.get("project-ui", PROJECT.to_owned()).unwrap();
+            assert_eq!(stored.version, 0);
+            return;
+        }
         assert_eq!(save(None, &[], hidden, 0), Ok(1));
         assert_eq!(code(save(None, &[], &[], 0)), "stale_revision");
         let stored = policies.get("project-ui", PROJECT.to_owned()).unwrap();
@@ -264,6 +277,7 @@ fn a_hidden_folder_is_closed_in_the_installed_profile_even_inside_a_read_folder(
     assert!(!cat(&legacy.join(ENGINE_DATABASE)));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_hidden_folder_outside_the_project_or_gone_refuses_the_launch() {
     let folders = folders();
@@ -328,6 +342,11 @@ fn a_launch_takes_the_saved_choices_and_refuses_what_it_cannot_hold() {
         assert_eq!(new, kernel_sandbox::policy::AgentPolicy::default());
         assert_eq!(new.access, AgentAccess::Sandboxed);
         assert_eq!(new.network, AgentNetwork::Open);
+        if cfg!(windows) {
+            let refused = policies.save("project-ui", PROJECT.to_owned(), None, vec![], vec![], 0);
+            assert_eq!(refused, Err(unavailable()));
+            return;
+        }
         let chosen = r#"{"access":"sandboxed","toolchains":[{"toolchain":"node","allowed":false}],"network":"none"}"#;
         save(Some(chosen), 0);
         let held = launched().unwrap();

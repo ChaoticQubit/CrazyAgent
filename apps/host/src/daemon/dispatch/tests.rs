@@ -90,7 +90,9 @@ fn the_render_rule_follows_each_capabilitys_access() {
         match known.access {
             sdk::Access::Write => {
                 assert_eq!(render["refused"], CALL_IN_RENDER, "{}", known.name);
-                assert!(act["refused"].is_null(), "{}", known.name);
+                let unserved = !cfg!(unix) && known.name == "mcp.check";
+                let refused = unserved.then_some("mcp_check_unserved");
+                assert_eq!(act["refused"].as_str(), refused, "{}", known.name);
             }
             sdk::Access::Read => {
                 assert!(render["refused"].is_null(), "{}", known.name);

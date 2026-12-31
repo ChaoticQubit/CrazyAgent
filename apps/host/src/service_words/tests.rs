@@ -139,8 +139,12 @@ impl Control for Played {
     fn pause(&self) {}
 }
 
-/// A folder for the row's program that no other user can change.
+/// A folder for the row's program that no other user can change: beside the test binary, or
+/// on Windows, where others may write to the checkout's disk, in the user's temp folder.
 fn own_folder() -> tempfile::TempDir {
+    if cfg!(windows) {
+        return tempfile::tempdir().unwrap();
+    }
     let beside = std::env::current_exe().unwrap();
     tempfile::tempdir_in(beside.parent().unwrap()).unwrap()
 }
