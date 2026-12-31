@@ -40,7 +40,7 @@ pub(super) fn bound(cut: i32) -> std::io::Result<()> {
 /// them, and the count that refuses new work first.
 #[cfg(unix)]
 pub(super) fn end_agents(agents: Option<&AgentCaps>, installs: &Installs) {
-    let ended = installs.close(|_| agents.map_or(Ok(()), AgentCaps::leave));
+    let ended = installs.leave(|| agents.map_or(Ok(()), AgentCaps::leave));
     if let Err(refusal) = ended {
         eprintln!("host_agents_not_ended {refusal:?}");
     }
@@ -66,6 +66,18 @@ mod tests {
         assert_eq!(agents.running(), Some(0));
         let listed = agents.list(PLUGIN, "p1".into(), 0).expect("listed");
         assert_eq!(listed.items[0].state, "stopped");
+        assert!(installs.begin(Task::Landings).is_none());
+    }
+
+    #[test]
+    fn a_host_that_leaves_takes_no_new_work_when_an_end_is_not_confirmed() {
+        let mut case = Case::new();
+        let agents = case.never_confirming();
+        agents
+            .start(PLUGIN, "p1".into(), "claude-code".into(), "wait".into())
+            .expect("started");
+        let installs = Installs::default();
+        end_agents(Some(agents), &installs);
         assert!(installs.begin(Task::Landings).is_none());
     }
 }
