@@ -436,3 +436,26 @@ fn a_box_message_is_one_bracketed_paste_then_enter() {
     pane.on_ended(&Ending::Lost);
     assert_eq!(pane.message("late"), Err("native_terminal_keys_off"));
 }
+
+#[test]
+fn an_unfinished_character_is_shown_as_unknown_when_output_is_lost_or_the_program_ends() {
+    let rows = |pane: &Pane| pane.copy(true).unwrap();
+    let mut pane = attached(b"ab\xd0");
+    assert_eq!(rows(&pane).trim_end(), "ab");
+    pane.on_dropped(7);
+    assert!(
+        rows(&pane).starts_with("ab\u{fffd}\n[7 bytes"),
+        "{}",
+        rows(&pane)
+    );
+    pane.on_output(b"\xbec\xf0\x9f\x98");
+    pane.on_ended(&Ending::Exited(None));
+    assert!(
+        rows(&pane).contains("c\u{fffd}\n[the program ended]"),
+        "{}",
+        rows(&pane)
+    );
+    assert!(pane.on_attached(20, 4) && pane.on_output(b"\xd0"));
+    assert!(pane.on_attached(20, 4) && pane.on_output(b"\xbed"));
+    assert_eq!(rows(&pane).trim_end(), "\u{fffd}d");
+}
