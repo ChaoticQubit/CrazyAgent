@@ -262,7 +262,8 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
   }
 
   /** Opens a target in the box, once the box has a place. A start that already goes on is
-   * not asked for a second time; its request waits for it. */
+   * not asked for a second time; its request waits for it. An older opening that ends at a
+   * terminal a newer one shows keeps its view there, the one the shell did not close. */
   async function launch() {
     if (pending?.again && Date.now() - pending.since > RUN_WAIT_MS) {
       pending = null;
@@ -286,19 +287,24 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     const title = runs || target.kind === "shell" || target.kind === "session" ? unused(asked) : asked;
     const item = known ?? { terminal: null, title, view: null, note: "", sent: "", project, shell: runs || target.kind === "shell" };
     let view = null;
+    let heir = false;
     const events = hear(item, () => view);
     changed();
     try {
       const sent = target.kind === "agent" && project !== null ? { ...target, project } : target;
       const opened = await invoke("terminal_open", { target: sent, title: item.title, rect: at.rect, viewport: at.viewport, events });
       view = opened.view;
+      const before = items.get(opened.terminal);
+      const taken = !latest() && before !== undefined && before.view !== null;
+      if (taken) Object.assign(item, { title: before.title, project: before.project, shell: before.shell });
       Object.assign(item, { terminal: opened.terminal, view, note: "", sent: "", gone: false, behind: false, since: Date.now() });
       if (target.kind !== "open") tries = 0;
       items.set(item.terminal, item);
       if (target.kind === "shell" && pending?.auto && keyOf(pending.target) === key) {
         pending = { target: { kind: "open", terminal: item.terminal }, title: item.title, auto: true };
       }
-      if (!latest()) leave(item);
+      if (taken) heir = selected === item.terminal;
+      else if (!latest()) leave(item);
       else {
         selected = item.terminal;
         message = "";
@@ -322,7 +328,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
       opening.delete(key);
     }
     changed();
-    const shown = view !== null && latest();
+    const shown = view !== null && (latest() || heir);
     if (shown && !typing()) reveal();
     const placed = place();
     if (shown && selected === item.terminal && keys() && !typing()) {
