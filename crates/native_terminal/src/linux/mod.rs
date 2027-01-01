@@ -1,7 +1,10 @@
 mod clip;
+mod frame;
 mod keys;
 mod line;
 mod place;
+#[cfg(all(test, target_os = "linux"))]
+mod rows;
 mod seat;
 #[cfg(target_os = "linux")]
 mod signals;
@@ -9,6 +12,8 @@ mod signals;
 mod surface;
 #[cfg(all(test, target_os = "linux"))]
 mod surface_tests;
+#[cfg(target_os = "linux")]
+mod view;
 #[cfg(target_os = "linux")]
 mod wayland;
 #[cfg(target_os = "linux")]

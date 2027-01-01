@@ -184,10 +184,11 @@ impl Window {
         self.presented = Some(Instant::now());
     }
 
-    /// Whether the last frame was taken: X11 says nothing of it, so one is once the screen had
-    /// the time to draw it. Output: the answer.
-    pub fn taken(&self) -> bool {
-        self.presented.is_none_or(|at| at.elapsed() >= self.frame)
+    /// How long the screen still has for the last frame: X11 says nothing of it, so one counts as
+    /// taken once the screen had the time to draw it. Output: the time, zero once it was taken.
+    pub fn left(&self) -> Duration {
+        self.presented
+            .map_or(Duration::ZERO, |at| self.frame.saturating_sub(at.elapsed()))
     }
 }
 
