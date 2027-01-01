@@ -1,11 +1,14 @@
+use crate::grant_words;
 use crate::hidden_paths::HIDDEN_MAX;
 use crate::lines::HELD_NOT_PUT_BACK_EXIT;
 use crate::linux::cgroup::{AGAIN_TIME, Group, LAST_TIME, RUN_GROUP, WATCHING};
+use crate::linux::nest_life::{self, RUN_LIFE};
 use crate::linux::places::{BOUND, Bound, bound_entry};
 use crate::paths::clean_absolute;
 use crate::ports::{
     KEPT_PORTS_MAX, OWNER_PORTS, PICKED_PORTS_START, PROXY_PORTS, RELAY_PORTS, REMOTES_MAX,
 };
+use crate::profile::consts::TOOL_ROOTS_MAX;
 use crate::run_group::is_run_group;
 use ::landlock::RulesetStatus;
 use crazyagent_linux_supervisor::rules::GitOwn;
@@ -38,6 +41,14 @@ pub const BWRAP_PATHS: &[&str] = &["/usr/bin/bwrap", "/bin/bwrap", "/usr/local/b
 
 pub(crate) const GRANTS_MAX: usize = 1024;
 
+/// The most entries one launch is let write, each granted by itself, as Landlock cannot hold a name
+/// out of a folder it grants whole. Each costs the engine and the helper some system calls.
+pub(crate) const WRITES_MAX: usize = 16 * 1024;
+
+/// The most bytes the names of those entries take, which every program up to the helper is given as
+/// arguments and Linux takes two MiB of.
+pub(crate) const WRITES_BYTES_MAX: usize = 1024 * 1024;
+
 /// The most places the call supervisor holds in one launch, some eight for each copy.
 pub(crate) const HELD_MAX: usize = 2 * GRANTS_MAX;
 
@@ -47,7 +58,13 @@ const READ: &str = "--read";
 
 const WRITE: &str = "--write";
 
+pub(crate) const WRITE_IN: &str = "--write-in";
+
 pub(crate) const GIT_WRITE: &str = "--git-write";
+
+pub(crate) const READ_FILES: &str = "--read-files";
+
+pub(crate) const READ_FILES_NOT: &str = "--read-files-not";
 
 pub(crate) const CONNECT: &str = "--connect";
 
@@ -296,7 +313,14 @@ impl HelperRequest {
                 Some(OPEN_SOCKETS) => policy.open_sockets = true,
                 Some(READ) => policy.read.push(absolute(rest.next())?),
                 Some(WRITE) => policy.write.push(absolute(rest.next())?),
+                Some(WRITE_IN) => {
+                    let folder = absolute(rest.next())?;
+                    let names = rest.next().unwrap_or_default();
+                    policy.write.extend(grant_words::read(&folder, &names)?);
+                }
                 Some(GIT_WRITE) => policy.git_write.push(absolute(rest.next())?),
+                Some(READ_FILES) => policy.files.push(absolute(rest.next())?),
+                Some(READ_FILES_NOT) => policy.files_not.push(absolute(rest.next())?),
                 Some(CONNECT) => policy.connect.push(port(rest.next())?),
                 Some(KEEP_FREE) => policy.keep_free.push(port(rest.next())?),
                 Some(DIE_WITH) if policy.die_with.is_none() => {
@@ -328,6 +352,8 @@ impl HelperRequest {
         let bare = policy.read.is_empty()
             && policy.write.is_empty()
             && policy.git_write.is_empty()
+            && policy.files.is_empty()
+            && policy.files_not.is_empty()
             && policy.connect.is_empty()
             && policy.die_with.is_none()
             && !policy.nested
@@ -401,8 +427,12 @@ fn run_request(
         return Err(format!("{PRIVATE_MOUNTS} needs {NESTED}"));
     }
     let program = absolute(rest.next())?;
-    if policy.read.len() + policy.write.len() + policy.git_write.len() > HELPER_PATHS_MAX {
+    let whole = policy.read.len() + policy.git_write.len();
+    if whole > HELPER_PATHS_MAX || policy.write.len() > WRITES_MAX + 64 {
         return Err("too many path grants".into());
+    }
+    if policy.files.len() > TOOL_ROOTS_MAX || policy.files_not.len() > GRANTS_MAX {
+        return Err("too many folders to read file by file".into());
     }
     Ok(HelperRequest::Run {
         policy: Box::new(policy),
@@ -687,7 +717,8 @@ fn die_with_parent(parent: u32) -> Result<(), String> {
 /// filter to itself, moves into a session of its own and then replaces itself with the
 /// harness, or with a guard stays as its parent and ends with its exit code ([`supervise`]);
 /// a nest becomes bubblewrap, which starts a run inside its namespaces ([`nest`]). A helper given
-/// a control group joins it before all of that ([`joined`]).
+/// a control group joins it before all of that ([`joined`]), and a nested one hands the engine the
+/// first process of its namespace ([`nest_life::hand_over`]).
 /// Route and bridge flags may lead a nest, and bridge flags the run or probe inside it
 /// ([`read_request`]). No mode runs while the environment holds a variable that loads code
 /// ([`LOADER_REFUSED`]), or before it closed the descriptors it inherited unnamed
@@ -713,7 +744,15 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let life = match nest_life::socket() {
+        Ok(life) => life.filter(|_| nests(&request)),
+        Err(reason) => {
+            eprintln!("crazyagent-landlock: {reason}");
+            return ExitCode::from(3);
+        }
+    };
     let named: Vec<RawFd> = [
+        life,
         bridge.as_ref().and_then(|bridge| bridge.fd),
         started,
         named_descriptor(&request),
@@ -727,6 +766,12 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
     }
     if let Err(reason) = joined() {
         eprintln!("crazyagent-landlock: control group: {reason}");
+        return ExitCode::from(3);
+    }
+    if let (Some(life), HelperRequest::Run { .. }) = (life, &request)
+        && let Err(reason) = nest_life::hand_over(life)
+    {
+        eprintln!("crazyagent-landlock: {reason}");
         return ExitCode::from(3);
     }
     let (policy, launch) = match request {
@@ -770,6 +815,16 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         } => (*policy, Some((program, args))),
     };
     hold(&policy, launch, bridge.as_ref(), started)
+}
+
+/// Whether a request is one of the two that start a nested run, outside bubblewrap and inside it.
+/// Input: the request. Output: the answer.
+fn nests(request: &HelperRequest) -> bool {
+    match request {
+        HelperRequest::Nest { .. } => true,
+        HelperRequest::Run { policy, .. } => policy.nested,
+        _ => false,
+    }
 }
 
 /// Moves the helper into the control group the engine made for its run ([`RUN_GROUP`]), before it
@@ -974,6 +1029,7 @@ fn hold(
     let error = Command::new(&program)
         .args(args)
         .env_remove(RUN_GROUP)
+        .env_remove(RUN_LIFE)
         .exec();
     eprintln!(
         "crazyagent-landlock: cannot start {}: {error}",
@@ -1003,7 +1059,10 @@ fn supervise(
 ) -> ExitCode {
     assert!(policy.guard != Guard::default());
     let mut harness = Command::new(program);
-    harness.args(args).env_remove(RUN_GROUP);
+    harness
+        .args(args)
+        .env_remove(RUN_GROUP)
+        .env_remove(RUN_LIFE);
     let held = Supervised {
         writes: Some(writes),
         ..policy.guard.supervised(&policy.connect)

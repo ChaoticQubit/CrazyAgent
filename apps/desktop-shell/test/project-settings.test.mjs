@@ -18,7 +18,7 @@ const graphIs = (state, more = {}) => ok({ state, built_ms: null, commit: null, 
 const settings = (fixtures = {}) => loadPlugin("project-ui", {
   "projects.setup": SETUP, "projects.overview": overviewOf(), "projects.commands": ok({ items: [], mode: "type_and_run", version: "1" }), "project_policy.get": POLICY, "project_policy.choices": NO_CHOICES,
   "projects.list": ok({ items: [{ id: "p1", name: "Alpha", repository_count: 1 }], more: false }),
-  "project_policy.placed_outside": ok(false), "project_policy.folder_history": ok(false),
+  "project_policy.placed_outside": ok(false), "project_policy.folder_history": ok(false), "project_policy.read_folders": ok([]),
   "project_policy.move_state": ok(null),
   "model.pools": ok({ pools: [] }), "agent_desk.landing": ok({ branch: null, mode: "squash" }), "agent_desk.graph": graphIs("waiting"), ...fixtures,
 });

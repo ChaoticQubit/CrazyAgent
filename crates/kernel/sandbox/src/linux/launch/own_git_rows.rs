@@ -87,8 +87,12 @@ impl Site {
     }
 
     pub(in crate::linux) fn agent(&self) -> ProjectSandbox {
+        self.agent_on(SandboxNetwork::Only(Vec::new()))
+    }
+
+    /// The policy of [`Site::agent`] on another network.
+    pub(in crate::linux) fn agent_on(&self, network: SandboxNetwork) -> ProjectSandbox {
         let [home, tmp] = ["home", "tmp"].map(|name| self.root.join(name));
-        let network = SandboxNetwork::Only(Vec::new());
         ProjectSandbox::new(&STAND_IN, &self.project, &home, &tmp, network).unwrap()
     }
 

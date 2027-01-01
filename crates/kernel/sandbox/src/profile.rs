@@ -25,6 +25,8 @@ pub mod warden;
 /// after [`ProjectSandbox::new`], its read-only accessors and its Linux network checks.
 /// Each grant checks its input and returns `Invalid` for one the profile cannot hold.
 mod allows;
+#[cfg(unix)]
+pub(crate) use self::allows::system_read_roots;
 
 /// The rule writer that keeps a project's hidden folders closed in every copy of the project.
 mod hidden_copies;
@@ -273,6 +275,7 @@ pub struct ProjectSandbox {
     worktrees: Vec<PathBuf>,
     read_roots: Vec<PathBuf>,
     tool_roots: Vec<PathBuf>,
+    extra_reads: Vec<PathBuf>,
     tool_files: Vec<PathBuf>,
     execs: Vec<PathBuf>,
     #[cfg(unix)]
@@ -393,6 +396,7 @@ impl ProjectSandbox {
             worktrees: Vec::new(),
             read_roots: Vec::new(),
             tool_roots: Vec::new(),
+            extra_reads: Vec::new(),
             tool_files: Vec::new(),
             execs: Vec::new(),
             #[cfg(unix)]

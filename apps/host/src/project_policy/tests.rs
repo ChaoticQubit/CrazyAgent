@@ -632,3 +632,36 @@ fn hidden_folders_whose_sandbox_rules_cannot_be_read_are_refused_at_save_and_at_
     paths.hidden = hidden;
     assert_eq!(invalid_code(build(&folders, &paths)), code);
 }
+
+#[test]
+fn a_projects_page_is_told_how_its_extra_folders_are_read_on_linux_alone() {
+    let folders = folders();
+    let docs = folders
+        .project
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("docs");
+    fs::create_dir(&docs).unwrap();
+    with_policies(&folders, |policies, _| {
+        let told = || {
+            policies
+                .read_folders("project-ui", PROJECT.to_owned())
+                .unwrap()
+        };
+        assert!(told().is_empty());
+        let reads = vec![text(&docs)];
+        let saved = policies.save("project-ui", PROJECT.to_owned(), None, reads, vec![], 0);
+        assert_eq!(saved, Ok(1));
+        let paths: Vec<String> = told().into_iter().map(|folder| folder.path).collect();
+        let listed = if cfg!(target_os = "linux") {
+            vec![text(&docs)]
+        } else {
+            vec![]
+        };
+        assert_eq!(paths, listed);
+        let gone = policies.read_folders("project-ui", "gone-1".to_owned());
+        assert!(gone.is_err());
+    });
+}

@@ -57,19 +57,59 @@ pub(crate) fn granted_place(path: &Path) -> Result<Option<OwnedFd>, String> {
         let Component::Normal(name) = component else {
             return Err(link());
         };
-        place = match rustix::fs::openat(&place, name, flags, Mode::empty()) {
-            Ok(next) => next,
-            Err(Errno::NOTDIR) => return Err(link()),
-            Err(_) => return Ok(None),
-        };
-        let Ok(stat) = rustix::fs::fstat(&place) else {
-            return Ok(None);
-        };
-        if FileType::from_raw_mode(stat.st_mode) == FileType::Symlink {
-            return Err(link());
+        match part(&place, name, &link)? {
+            Some(next) => place = next,
+            None => return Ok(None),
         }
     }
     Ok(Some(place))
+}
+
+/// Opens one part of a granted path as [`granted_place`] does. Inputs: the open folder it is in, its
+/// name and the refusal of a link. Output: as of [`granted_place`].
+fn part(
+    folder: &OwnedFd,
+    name: &OsStr,
+    link: &impl Fn() -> String,
+) -> Result<Option<OwnedFd>, String> {
+    let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let place = match rustix::fs::openat(folder, name, flags, Mode::empty()) {
+        Ok(place) => place,
+        Err(Errno::NOTDIR) => return Err(link()),
+        Err(_) => return Ok(None),
+    };
+    let Ok(stat) = rustix::fs::fstat(&place) else {
+        return Ok(None);
+    };
+    if FileType::from_raw_mode(stat.st_mode) == FileType::Symlink {
+        return Err(link());
+    }
+    Ok(Some(place))
+}
+
+/// Opens granted places one after the other as [`granted_place`] does, keeping the folder of the
+/// last one open, so the many entries of one folder are each one step from it.
+#[derive(Default)]
+pub(crate) struct Places {
+    last: Option<(PathBuf, OwnedFd)>,
+}
+
+impl Places {
+    /// Opens the next place. Input and output: as of [`granted_place`].
+    pub(crate) fn open(&mut self, path: &Path) -> Result<Option<OwnedFd>, String> {
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+            return granted_place(path);
+        };
+        if self.last.as_ref().is_none_or(|(last, _)| last != folder) {
+            self.last = granted_place(folder)?.map(|place| (folder.to_path_buf(), place));
+        }
+        let Some((_, place)) = &self.last else {
+            return Ok(None);
+        };
+        part(place, name, &|| {
+            format!("{GRANT_BECAME_LINK}: {}", path.display())
+        })
+    }
 }
 
 /// Opens each grant root bubblewrap binds through [`granted_place`] and records the device

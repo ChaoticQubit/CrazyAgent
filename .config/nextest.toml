@@ -11,3 +11,7 @@ archive.include = [
 
 [profile.farm.junit]
 path = "junit.xml"
+
+[[profile.farm.overrides]]
+filter = 'package(crazyagent-kernel-sandbox) and (test(/^linux::launch::deep_rows::/) or test(a_nested_agent_on_a_terminal_starts_with_as_many_names))'
+threads-required = "num-test-threads"

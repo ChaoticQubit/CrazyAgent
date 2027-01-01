@@ -1,4 +1,5 @@
 use crate::error::{SandboxError, invalid};
+use crate::grant_words;
 use crate::hidden_paths::HIDDEN_MAX;
 use crate::host::{AgentGap, GitGap};
 use crate::kept_answer::{FileMark, KeptAnswer};
@@ -534,7 +535,7 @@ impl LinuxSandbox {
 
     /// Whether stopping a run in this sandbox ends every process it started, those in a session of
     /// their own included: bubblewrap's process namespace ends with its outer process
-    /// ([`NEST_ARGS`]), while under the plain Landlock helper only the control group a contained
+    /// ([`NEST_ARGS`]) or with its first ([`crate::linux::nest_life`]), while under the plain Landlock helper only the control group a contained
     /// start gives the run ([`crate::linux::cgroup::contained`]) does. Output: the answer.
     pub(crate) fn ends_every_session(&self) -> bool {
         !matches!(self.backend, LinuxBackend::Landlock { .. })
@@ -666,6 +667,13 @@ impl LinuxSandbox {
                 )
             }
             LinuxBackend::Bubblewrap { bwrap, helper } => {
+                for folder in self.sandbox.read_by_file() {
+                    let folder = folder.display();
+                    eprintln!("linux_read_folder_left_out: {folder}: this needs Landlock");
+                }
+                if grants.read.len() + grants.write.len() > GRANTS_MAX {
+                    return Err(too_many_entries());
+                }
                 let bound = bound_roots(grants.read.iter().chain(&grants.write))
                     .map_err(SandboxError::Unavailable)?;
                 bwrap_command(bwrap, helper, &grants, &bound, cwd, self.sandbox.network())
@@ -854,8 +862,11 @@ impl Grants {
                 .filter(|root| *root != project)
                 .cloned(),
         );
-        if read.len() + write.len() + git_write.len() > GRANTS_MAX {
-            return Err(invalid("project folder has too many entries to grant"));
+        if read.len() + git_write.len() > GRANTS_MAX
+            || write.len() > WRITES_MAX
+            || grant_words::bytes(&write) > WRITES_BYTES_MAX
+        {
+            return Err(too_many_entries());
         }
         let covers =
             |path: &PathBuf, item: &PathBuf| path.starts_with(item) || item.starts_with(path);
@@ -1048,6 +1059,10 @@ fn set_aside(git: &Path) -> Result<Vec<PathBuf>, SandboxError> {
     Ok(paths)
 }
 
+fn too_many_entries() -> SandboxError {
+    invalid("project folder has too many entries to grant")
+}
+
 fn writable_children(
     dir: &Path,
     skip: &[&PathBuf],
@@ -1064,8 +1079,8 @@ fn writable_children(
         if kind.is_dir() || kind.is_file() {
             write.push(path);
         }
-        if write.len() > GRANTS_MAX {
-            return Err(invalid("project folder has too many entries to grant"));
+        if write.len() > WRITES_MAX {
+            return Err(too_many_entries());
         }
     }
     Ok(())
@@ -1203,17 +1218,31 @@ pub(crate) fn landlock_policy(grants: &Grants, sandbox: &ProjectSandbox) -> Land
     let keep_free = kept_free(sandbox);
     let git_write = grants.git_write.clone();
     assert!(
-        read.len() + write.len() + git_write.len() <= HELPER_PATHS_MAX,
+        read.len() + git_write.len() <= HELPER_PATHS_MAX && write.len() <= WRITES_MAX + 64,
         "the helper accepts every policy the engine writes"
     );
     assert!(
         !keep_free.is_empty(),
         "every agent is held to the ports Linux picks"
     );
+    let files = sandbox.read_by_file();
+    let secrets = sandbox.secret_paths();
+    assert!(files.iter().all(|folder| {
+        secrets
+            .iter()
+            .all(|secret| !folder.starts_with(secret) && !secret.starts_with(folder))
+    }));
+    let files_not = if files.is_empty() {
+        Vec::new()
+    } else {
+        sandbox.own_folders()
+    };
     LandlockPolicy {
         read,
         write,
         git_write,
+        files,
+        files_not,
         connect,
         limit_network,
         open_sockets,
@@ -1385,13 +1414,19 @@ fn private_tree(hidden: &[PathBuf]) -> Option<&[PathBuf]> {
 #[cfg(test)]
 mod change_rows;
 #[cfg(test)]
+mod deep_rows;
+#[cfg(test)]
 mod engine_rows;
+#[cfg(test)]
+mod file_rows;
 #[cfg(test)]
 mod guard_rows;
 #[cfg(test)]
 mod home_rows;
 #[cfg(test)]
 mod ipc_rows;
+#[cfg(test)]
+mod many_rows;
 #[cfg(test)]
 pub(in crate::linux) mod own_git_rows;
 #[cfg(test)]

@@ -62,13 +62,18 @@ fn a_place_is_known_by_the_very_file_its_rule_is_made_from() {
     std::os::unix::fs::symlink(&folder, &link).unwrap();
     let null = PathBuf::from("/dev/null");
     let paths = [folder.clone(), gone, file.clone(), null.clone()];
-    let (rules, nodes) = place_rules(&paths, write_rights()).unwrap();
+    let mut ruleset = created(&LandlockPolicy::default()).unwrap();
+    let nodes = add_places(&mut ruleset, &paths, write_rights()).unwrap();
     let expected = [folder.clone(), file, null].map(|path| {
         let stat = fs::metadata(path).unwrap();
         (stat.dev(), stat.ino())
     });
-    assert_eq!((rules.len(), nodes), (3, expected.to_vec()));
-    assert!(place_rules(&[folder, link], write_rights()).is_err());
+    assert_eq!(nodes, expected.to_vec());
+    let below = link.join("entry");
+    for through in [link, below] {
+        let paths = [folder.clone(), through];
+        assert!(add_places(&mut ruleset, &paths, write_rights()).is_err());
+    }
 }
 
 #[test]
@@ -611,6 +616,8 @@ fn a_private_tree_comes_with_a_nested_run_a_probe_or_the_filter_and_absolute_cov
 fn a_nested_policy_reads_back_from_its_own_arguments() {
     let policy = LandlockPolicy {
         read: vec![PathBuf::from("/usr")],
+        files: vec![PathBuf::from("/w/server")],
+        files_not: vec![PathBuf::from("/w/server/project")],
         nested: true,
         ..LandlockPolicy::default()
     };
@@ -628,6 +635,10 @@ fn a_nested_policy_reads_back_from_its_own_arguments() {
     let parse = |words: &[&str]| HelperRequest::parse(words.iter().map(OsString::from).collect());
     assert!(parse(&[NESTED, DIE_WITH, "4242", "--", "/bin/true"]).is_err());
     assert!(parse(&[PROBE, NESTED]).is_err());
+    assert!(parse(&[PROBE, READ_FILES, "/w/server"]).is_err());
+    assert!(parse(&[READ_FILES, "server", "--", "/bin/true"]).is_err());
+    let many = [READ_FILES, "/w/server"].repeat(TOOL_ROOTS_MAX + 1);
+    assert!(parse(&[&many[..], &["--", "/bin/true"]].concat()).is_err());
     assert!(parse(&[FILTER_SOCKETS, NESTED, "--", "/bin/true"]).is_err());
 }
 

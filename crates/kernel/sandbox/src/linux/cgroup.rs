@@ -1,4 +1,5 @@
 use crate::linux::launch::HELPER_NAME;
+use crate::linux::nest_life;
 use crate::profile::warden::FIRE_TIME;
 use crate::run_group::{
     MEMBERS, MOUNT, Start, is_run_group, name, own, populated, reopened, start_of,
@@ -251,8 +252,8 @@ pub(crate) fn makes_groups() -> bool {
 
 /// Starts a command, one through the helper alone in a control group of its own that ends with the
 /// run, and with this process if it goes first. Where this process may make no group an agent's
-/// launch ([`RUN_GROUP`]) does not start, and any other starts without one. Input: the command.
-/// Output: the child and what ends its run, or the error, on which nothing was started.
+/// launch ([`RUN_GROUP`]) does not start, and any other starts without one. One the helper nests in
+/// a process namespace ends through that ([`nest_life::contained`]). Input: the command. Output: the child and what ends its run, or the error, on which nothing was started.
 pub(crate) fn contained(
     command: &mut Command,
 ) -> io::Result<(Child, Option<Box<dyn Containment>>)> {
@@ -264,8 +265,10 @@ pub(super) fn contained_below(
     command: &mut Command,
     within: Option<&Path>,
 ) -> io::Result<(Child, Option<Box<dyn Containment>>)> {
-    let Start::Alone(helper) = start_of(command, HELPER_NAME) else {
-        return spawn_gate::spawn(command).map(|child| (child, None));
+    let helper = match start_of(command, HELPER_NAME) {
+        Start::Alone(helper) => helper,
+        Start::Nested => return nest_life::contained(command),
+        Start::Bare => return spawn_gate::spawn(command).map(|child| (child, None)),
     };
     let Some(group) = within.and_then(|within| Group::made(within).ok()) else {
         if command.get_envs().any(|(name, _)| name == RUN_GROUP) {
@@ -285,4 +288,4 @@ pub(super) fn contained_below(
 }
 
 #[cfg(test)]
-mod rows;
+pub(super) mod rows;

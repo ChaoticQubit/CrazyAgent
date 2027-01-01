@@ -1,5 +1,9 @@
 use crate::access::AccessHooks;
 use crate::paths::{Walked, canonical, harness_homes, owner_home, owner_secrets};
+#[cfg(unix)]
+use crate::profile::system_read_roots;
+#[cfg(unix)]
+use crate::tool_tree::{self, Unfit};
 use std::path::{Path, PathBuf};
 
 /// The most extra read-only folders one project may name.
@@ -66,6 +70,39 @@ fn checked_in(
     Ok(real)
 }
 
+/// How a sandboxed agent on Linux reads an extra folder: whole, where the sandbox reads all around
+/// it; file by file as it is at the agent's start, where it may be listed or, as it holds a place for
+/// credentials, only its files opened by name; or not at all, as it holds more entries than are gone
+/// through, folders too far down, or cannot be read.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinuxRead {
+    Whole,
+    Listed,
+    Unlisted,
+    TooMany,
+    TooDeep,
+    Unreadable,
+}
+
+/// How an agent of a project reads one extra folder on Linux, judged as its launch judges it
+/// ([`crate::profile::ProjectSandbox::allow_extra_reads`]), which goes through the whole folder.
+/// Inputs: the folder as [`checked`] gives it and the project's folder. Output: how it is read.
+#[cfg(unix)]
+pub fn linux_read(path: &Path, project: &Path) -> LinuxRead {
+    let mut whole = system_read_roots().iter().map(Path::new).chain([project]);
+    if whole.any(|root| path.starts_with(root)) {
+        return LinuxRead::Whole;
+    }
+    match tool_tree::fits(path, &[project.to_path_buf()]) {
+        Ok(true) => LinuxRead::Listed,
+        Ok(false) => LinuxRead::Unlisted,
+        Err(Unfit::Many(..)) => LinuxRead::TooMany,
+        Err(Unfit::Deep(_)) => LinuxRead::TooDeep,
+        Err(Unfit::Failed(_)) => LinuxRead::Unreadable,
+    }
+}
+
 /// Checks a project's whole list of extra read-only folders as [`checked`] does, at most
 /// [`EXTRA_PATHS_MAX`], dropping repeats. Inputs: the hooks, the typed paths and the
 /// engine's data folder. Output: the canonical folders in order, or the first refusal code.
@@ -87,4 +124,30 @@ pub fn checked_all(
     }
     assert!(paths.len() <= EXTRA_PATHS_MAX);
     Ok(paths)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn a_folder_on_linux_is_read_whole_listed_by_name_or_not_at_all() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = canonical(scratch.path()).unwrap();
+        let project = root.join("project");
+        let (plain, keys) = (root.join("plain"), root.join("keys"));
+        let deep = (0..65).fold(root.join("deep"), |at, _| at.join("d"));
+        for folder in [&project.join("docs"), &plain, &keys.join("lib/.ssh"), &deep] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let read = |path: &Path| linux_read(path, &project);
+        assert_eq!(read(Path::new("/usr/share")), LinuxRead::Whole);
+        assert_eq!(read(&project.join("docs")), LinuxRead::Whole);
+        assert_eq!(read(&plain), LinuxRead::Listed);
+        assert_eq!(read(&root), LinuxRead::TooDeep);
+        assert_eq!(read(&keys), LinuxRead::Unlisted);
+        assert_eq!(read(&root.join("deep")), LinuxRead::TooDeep);
+        assert_eq!(read(&root.join("gone")), LinuxRead::Unreadable);
+    }
 }

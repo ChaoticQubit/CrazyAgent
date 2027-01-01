@@ -39,6 +39,8 @@ mod led_tests;
 mod listing;
 #[cfg(all(test, target_os = "macos"))]
 mod reach_tests;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod read_folders;
 mod readme;
 mod shared;
 #[cfg(all(test, target_os = "macos"))]
@@ -804,6 +806,30 @@ impl project_policy::Provide for PolicyCaps<'_> {
             self.state,
             &project,
         )?))
+    }
+
+    fn read_folders(
+        &self,
+        _: &'static str,
+        project: String,
+    ) -> Result<Vec<project_policy::ReadFolder>, Refusal> {
+        let held = record(self.storage, &project)?;
+        let root = project_folder(self.storage, self.state, &project)?;
+        if held.read_paths.is_empty() || full(held.policy.as_deref()) {
+            return Ok(Vec::new());
+        }
+        #[cfg(target_os = "linux")]
+        return Ok(read_folders::told(
+            &held.read_paths,
+            &root,
+            self.state_root,
+            kernel_sandbox::linux::launch::host::grants_by_file(),
+        ));
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = root;
+            Ok(Vec::new())
+        }
     }
 
     fn placed_outside(&self, _: &'static str, project: String) -> Result<bool, Refusal> {

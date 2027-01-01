@@ -9,11 +9,11 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 
-mod terminal;
+pub(in crate::linux) mod terminal;
 
-const OWNER: Owner = Owner(1);
+pub(in crate::linux) const OWNER: Owner = Owner(1);
 
-const WAIT: Duration = Duration::from_secs(20);
+pub(in crate::linux) const WAIT: Duration = Duration::from_secs(20);
 
 /// How soon after the engine is killed what it left running must be gone.
 const KILLED_TIME: Duration = Duration::from_secs(5);
@@ -47,7 +47,7 @@ perl -mPOSIX -e '
 
 /// Starts a process that has left its run as the one of [`DETACH`] has and counts in the file
 /// `beat` for as long as it lives, which tells it is there from outside a process namespace too.
-const BEATING: &str = r#"
+pub(in crate::linux) const BEATING: &str = r#"
 perl -mPOSIX -e '
     exit 0 if fork();
     POSIX::setsid() > 0 or POSIX::_exit(1);
@@ -197,7 +197,7 @@ impl Case {
 }
 
 /// Everything a run printed, once it has ended.
-fn printed(runs: &Runs, run: RunId) -> String {
+pub(in crate::linux) fn printed(runs: &Runs, run: RunId) -> String {
     let mut text = Vec::new();
     let ended = poll_until(Instant::now() + WAIT, || {
         let read = runs.read(OWNER, run, text.len() as u64).unwrap();
@@ -440,9 +440,8 @@ fn an_agent_of_no_control_group_does_not_start() {
     assert_eq!(runs.kill(OWNER, run), Ok(End::Untold));
 }
 
-/// The stop of an agent installed as the host installs it ends a process that left its session. A
-/// control group's end is confirmed; under a process namespace, which ends with its first process,
-/// nothing confirms it, and the stop does not say that it was.
+/// The stop of an agent installed as the host installs it ends a process that left its session and
+/// confirms it, through a control group or through the process namespace it is nested in.
 #[test]
 fn the_stop_of_an_installed_agent_ends_what_it_detached() {
     delegated();
@@ -453,11 +452,7 @@ fn the_stop_of_an_installed_agent_ends_what_it_detached() {
     let mut command = site.wrapped(&installed, &copy, &script);
     let start = start_of(&command, HELPER_NAME);
     println!("the agent starts {start:?}");
-    let told = match start {
-        Start::Alone(_) => End::Whole,
-        Start::Nested => End::Untold,
-        Start::Bare => panic!("an agent starts through the helper"),
-    };
+    assert_ne!(start, Start::Bare, "an agent starts through the helper");
     let run = runs
         .start(OWNER, &mut command, installed.launcher(), true)
         .unwrap();
@@ -465,13 +460,9 @@ fn the_stop_of_an_installed_agent_ends_what_it_detached() {
     let changes =
         |from: Vec<u8>, within: Duration| poll_until(Instant::now() + within, || beat() != from);
     assert!(changes(Vec::new(), WAIT) && changes(beat(), WAIT));
-    let end = runs.kill(OWNER, run);
-    let gone = || !changes(beat(), Duration::from_millis(500));
-    match told {
-        End::Whole => assert!(gone(), "a confirmed stop left a process"),
-        _ => assert!(poll_until(Instant::now() + WAIT, gone)),
-    }
-    assert_eq!(end, Ok(told));
+    assert_eq!(runs.kill(OWNER, run), Ok(End::Whole));
+    let left = changes(beat(), Duration::from_millis(500));
+    assert!(!left, "a confirmed stop left a process");
 }
 
 #[test]
