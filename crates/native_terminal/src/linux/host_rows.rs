@@ -15,7 +15,7 @@ use tokio::sync::mpsc::{self, error::TryRecvError};
 use super::rows::{Look, ROOM, pictures, style};
 use super::signals::tests::{Hands, TOOL_WAIT, press};
 use super::surface::UNAVAILABLE;
-use super::surface_tests::{SCREENS, Stage, System, bare, pump_until, run_for};
+use super::surface_tests::{SCREENS, Stage, System, again, bare, named, pump_until, run_for};
 use crate::host::{
     self, Command, Ending, Fed, Feeder, NativeEvent, OUTPUT_BYTES_MAX, Open, Opened, WIRE_MAX, Wire,
 };
@@ -42,6 +42,9 @@ const SECRET: &str = "kept-from-the-page";
 
 /// The cells a row fills with a colour.
 const WIDE: usize = 10;
+
+/// Set in the copy of this program in which a row fails on purpose.
+const FAILS: &str = "NATIVE_TERMINAL_FAILS";
 
 /// How long a row waits before it says that nothing came.
 const QUIET: Duration = Duration::from_millis(500);
@@ -359,6 +362,29 @@ fn a_computer_that_can_draw_nothing_refuses_an_open_and_holds_nothing() {
         assert_eq!(asked.try_recv(), Err(TryRecvError::Disconnected));
     }
     eprintln!("{row}: {:?} refused in plain words", stage.system);
+}
+
+#[test]
+fn a_row_that_fails_with_a_view_open_ends_with_its_own_words() {
+    let row = "a_row_that_fails_with_a_view_open_ends_with_its_own_words";
+    if std::env::var_os(FAILS).is_some() {
+        let stage = Stage::set(row, &SCREENS).expect("a display");
+        let terminal = Terminal::open(&stage).expect("a terminal");
+        draws_with(&stage);
+        terminal.fills(FIRST);
+        terminal.shows(&stage, "filled", FIRST);
+        panic!("failed on purpose");
+    }
+    if !named().is_some_and(|system| SCREENS.contains(&system)) {
+        return;
+    }
+    let mut copy = again(&format!("linux::host_rows::{row}"));
+    let end = copy.env(FAILS, "1").output().expect("the copy's end");
+    let text = String::from_utf8_lossy(&end.stderr);
+    eprint!("{text}");
+    assert_eq!(end.status.code(), Some(101), "a failed row, not an abort");
+    assert_eq!(text.matches("panicked at").count(), 1, "its one panic");
+    assert!(text.contains("failed on purpose"));
 }
 
 #[test]
