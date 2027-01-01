@@ -6,6 +6,7 @@ use crate::places::same_entries;
 use std::fs::File;
 use std::io;
 use std::os::windows::io::AsRawHandle;
+use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, GetSecurityDescriptorControl,
     GetSecurityDescriptorDacl, InitializeSecurityDescriptor, SE_DACL_AUTO_INHERIT_REQ,
@@ -15,6 +16,8 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::System::SystemServices::SECURITY_DESCRIPTOR_REVISION;
 
 const LIST_BYTES_MAX: usize = 64 * 1024;
+/// The room a list is read into first, which most fit in.
+const FIRST_BYTES: usize = 1024;
 const KEPT_CONTROL: u16 = SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ;
 const READ: &str = "read its access list";
 const CHANGE: &str = "change its access list";
@@ -46,43 +49,44 @@ fn windows(step: &'static str) -> Fault {
     Fault::Windows { step, code }
 }
 
-/// Reads the object's access list and the bits that say how it inherits. Relies on the buffer
-/// holding the size Windows asked for, aligned for a descriptor, and on the list lying inside
-/// that live buffer until it is copied. Input: the object, opened to read its list. Output: both,
-/// or why they cannot be read.
+/// Reads the object's access list and the bits that say how it inherits. Another helper may change the
+/// list meanwhile: one that outgrew the room it is read into is read again into more. Relies on the
+/// buffer being aligned for a descriptor and as large as told, and on the list lying inside that live
+/// buffer until it is copied. Input: the object, opened to read its list. Output: both, or why they
+/// cannot be read.
 pub(super) fn read(held: &File) -> Result<Found, Fault> {
     let object = held.as_raw_handle();
-    let mut size = 0_u32;
-    // SAFETY: an empty buffer asks only for the size.
-    unsafe {
-        GetKernelObjectSecurity(
-            object,
-            DACL_SECURITY_INFORMATION,
-            std::ptr::null_mut(),
-            0,
-            &mut size,
-        )
-    };
-    let bytes = size as usize;
-    if bytes == 0 {
-        return Err(windows(READ));
+    let mut descriptor = vec![0_usize; FIRST_BYTES / size_of::<usize>()];
+    loop {
+        let room = u32::try_from(size_of_val(descriptor.as_slice())).expect("a list is short");
+        let (from, mut needed) = (descriptor.as_mut_ptr().cast(), 0);
+        // SAFETY: the buffer is writable for the size passed, and both outlive the call.
+        let read = unsafe {
+            GetKernelObjectSecurity(object, DACL_SECURITY_INFORMATION, from, room, &mut needed)
+        };
+        if read != 0 {
+            break;
+        }
+        let code = last_error();
+        if code != ERROR_INSUFFICIENT_BUFFER {
+            return Err(Fault::Windows { step: READ, code });
+        }
+        let more = (needed as usize).max(2 * size_of_val(descriptor.as_slice()));
+        if needed as usize > 2 * LIST_BYTES_MAX || more > 4 * LIST_BYTES_MAX {
+            return Err(Fault::Unreadable("it is too long"));
+        }
+        descriptor = vec![0_usize; more.div_ceil(size_of::<usize>())];
     }
-    if bytes > 2 * LIST_BYTES_MAX {
-        return Err(Fault::Unreadable("it is too long"));
-    }
-    let mut descriptor = vec![0_usize; bytes.div_ceil(size_of::<usize>())];
     let from = descriptor.as_mut_ptr().cast();
     let (mut present, mut defaulted) = (0, 0);
     let mut list: *mut ACL = std::ptr::null_mut();
     let (mut control, mut revision) = (0_u16, 0_u32);
-    // SAFETY: the buffer holds the size passed, Windows writes the descriptor whole before the
-    // next two calls read it, and every answer outlives its call.
-    let read = unsafe {
-        GetKernelObjectSecurity(object, DACL_SECURITY_INFORMATION, from, size, &mut size) != 0
-            && GetSecurityDescriptorDacl(from, &mut present, &mut list, &mut defaulted) != 0
+    // SAFETY: the buffer holds a whole descriptor Windows wrote, and every answer outlives its call.
+    let told = unsafe {
+        GetSecurityDescriptorDacl(from, &mut present, &mut list, &mut defaulted) != 0
             && GetSecurityDescriptorControl(from, &mut control, &mut revision) != 0
     };
-    if !read {
+    if !told {
         return Err(windows(READ));
     }
     let list = if present == 0 || list.is_null() {
@@ -193,6 +197,7 @@ mod tests {
     use std::fs::OpenOptions;
     use std::os::windows::fs::OpenOptionsExt;
     use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, READ_CONTROL, WRITE_DAC,
     };
@@ -227,5 +232,45 @@ mod tests {
         let list = read(&ours).ok().unwrap().list.unwrap();
         assert!(holds_allow(&list, &EVERYONE, FILE_READ_ATTRIBUTES));
         assert!(holds_allow(&list, &GUESTS, READ_CONTROL));
+    }
+
+    /// A list that grows and shrinks while it is read is read whole each time, as it was or as it is.
+    #[test]
+    fn a_list_others_change_while_it_is_read_is_always_read() {
+        const READS: usize = 200_000;
+        let top = tempfile::tempdir().unwrap();
+        let (ours, theirs) = (folder(top.path()), folder(top.path()));
+        let found = read(&ours).ok().unwrap();
+        let (control, mut long) = (found.control, found.list.unwrap());
+        let short = long.clone();
+        for right in 0..60 {
+            let sid = [&GUESTS[..12], &[right, 3, 0, 0]].concat();
+            long = with_allow(&long, &sid, READ_CONTROL).unwrap().unwrap();
+        }
+        assert!(long.len() > FIRST_BYTES);
+        let done = AtomicBool::new(false);
+        let (mut shorts, mut longs) = (0, 0);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    write(&theirs, &long, control).unwrap();
+                    write(&theirs, &short, control).unwrap();
+                }
+            });
+            let mut failed = Vec::new();
+            for _ in 0..READS {
+                match read(&ours).map(|found| found.list.unwrap()) {
+                    Ok(list) if same_entries(&list, &short) => shorts += 1,
+                    Ok(list) if same_entries(&list, &long) => longs += 1,
+                    Ok(_) => failed.push(Fault::ChangedMeanwhile),
+                    Err(fault) => failed.push(fault),
+                }
+            }
+            done.store(true, Ordering::Relaxed);
+            let of = failed.len();
+            assert!(failed.is_empty(), "{of} of {READS}, first {:?}", failed[0]);
+        });
+        println!("read {shorts} times as the short list and {longs} times as the long one");
+        assert!(shorts > 0 && longs > 0);
     }
 }
