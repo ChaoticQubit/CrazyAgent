@@ -88,12 +88,7 @@ fn staged(git: &Git<'_>, record: &Record) -> String {
 
 #[test]
 fn a_look_reads_no_file_again_that_did_not_change_since_the_last_one() {
-    for (split, inside, outside) in [
-        (false, false, false),
-        (true, false, false),
-        (false, true, false),
-        (false, false, true),
-    ] {
+    for (split, inside) in [(false, false), (true, false), (false, true)] {
         let (case, agent, copy, at) = many();
         if split {
             git(&copy, &["update-index", "--split-index"]);
@@ -104,10 +99,6 @@ fn a_look_reads_no_file_again_that_did_not_change_since_the_last_one() {
                 git(&copy.join(at), &["init", "-q"]);
             }
         }
-        if outside {
-            git(&copy, &["sparse-checkout", "set", "--no-cone", "/many/"]);
-            assert!(!copy.join(".gitattributes").exists());
-        }
         aged(&copy);
         let first = shown(&case, &agent);
         swapped(&copy, at);
@@ -115,7 +106,7 @@ fn a_look_reads_no_file_again_that_did_not_change_since_the_last_one() {
         assert_eq!(
             apart(&case, &first, &second),
             0,
-            "files read, {split} {inside} {outside}"
+            "files read, {split} {inside}"
         );
         written(&copy, &file(3), "third\n", SystemTime::now());
         let third = shown(&case, &agent);
@@ -126,6 +117,26 @@ fn a_look_reads_no_file_again_that_did_not_change_since_the_last_one() {
             1,
             "{split} {inside}"
         );
+    }
+}
+
+/// Staging takes such a mark from a file, or gives it one, so the next look cannot go on from there.
+#[test]
+fn no_look_is_kept_of_a_copy_with_files_git_is_told_not_to_look_at() {
+    for sparse in [false, true] {
+        let (case, agent, copy, at) = many();
+        if sparse {
+            git(&copy, &["sparse-checkout", "set", "--no-cone", "/many/"]);
+            assert!(!copy.join("same.txt").exists());
+        } else {
+            git(&copy, &["update-index", "--assume-unchanged", "same.txt"]);
+        }
+        aged(&copy);
+        let first = shown(&case, &agent);
+        assert_eq!(case.caps.reads.looks.held(), (0, 0), "{sparse}");
+        swapped(&copy, at);
+        let second = shown(&case, &agent);
+        assert_eq!(apart(&case, &first, &second), FILES, "{sparse}");
     }
 }
 
@@ -401,6 +412,162 @@ fn a_look_that_goes_on_shows_what_one_that_begins_anew_does() {
         .contains(&what);
         assert_eq!(tree == first, same, "{what}");
     }
+}
+
+/// What has git look at a file of a copy in another way than at the others, what somebody then does,
+/// and what they do after one more look.
+type Marked = (&'static str, fn(&Path, &Path), fn(&Path), fn(&Path));
+
+/// Puts a folder with a file in the place of a file.
+fn folder_for_file(copy: &Path) {
+    fs::remove_file(copy.join("same.txt")).expect("removed");
+    fs::create_dir(copy.join("same.txt")).expect("a folder");
+    fs::write(copy.join("same.txt/deep"), "deep\n").expect("a file");
+}
+
+fn folder_gone(copy: &Path) {
+    fs::remove_dir_all(copy.join("same.txt")).expect("removed");
+}
+
+fn second(copy: &Path) {
+    fs::write(copy.join("same.txt"), "second\n").expect("a file");
+}
+
+fn third(copy: &Path) {
+    fs::write(copy.join("same.txt"), "the third\n").expect("a file");
+}
+
+fn back(copy: &Path) {
+    fs::write(copy.join("same.txt"), "same\n").expect("a file");
+}
+
+fn gone(copy: &Path) {
+    fs::remove_file(copy.join("same.txt")).expect("removed");
+}
+
+fn monitored(copy: &Path, project: &Path) {
+    let program = project.with_file_name("monitor");
+    fs::write(&program, "#!/bin/sh\nprintf 'token\\0'\n").expect("a program");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("rights");
+    let set = format!("core.fsmonitor={}", program.display());
+    git(copy, &["-c", &set, "update-index", "--fsmonitor"]);
+    git(copy, &["-c", &set, "status", "--porcelain"]);
+    let listed = git(copy, &["-c", &set, "ls-files", "-f", "same.txt"]);
+    assert_eq!(listed, "h same.txt");
+}
+
+const MARKED: [Marked; 11] = [
+    (
+        "skip-worktree",
+        |copy, _| drop(git(copy, &["update-index", "--skip-worktree", "same.txt"])),
+        second,
+        gone,
+    ),
+    (
+        "skip-worktree, a folder",
+        |copy, _| drop(git(copy, &["update-index", "--skip-worktree", "same.txt"])),
+        folder_for_file,
+        folder_gone,
+    ),
+    (
+        "assume-unchanged",
+        |copy, _| {
+            drop(git(
+                copy,
+                &["update-index", "--assume-unchanged", "same.txt"],
+            ))
+        },
+        second,
+        gone,
+    ),
+    (
+        "assume-unchanged, a folder",
+        |copy, _| {
+            drop(git(
+                copy,
+                &["update-index", "--assume-unchanged", "same.txt"],
+            ))
+        },
+        folder_for_file,
+        folder_gone,
+    ),
+    (
+        "assume-unchanged by a setting",
+        |_, project| drop(git(project, &["config", "core.ignoreStat", "true"])),
+        second,
+        third,
+    ),
+    (
+        "intent-to-add",
+        |copy, _| {
+            fs::write(copy.join("later.txt"), "later\n").expect("a file");
+            git(copy, &["add", "-N", "later.txt"]);
+        },
+        |copy| fs::write(copy.join("later.txt"), "").expect("a file"),
+        |copy| fs::remove_file(copy.join("later.txt")).expect("removed"),
+    ),
+    ("fsmonitor-valid", monitored, second, gone),
+    ("fsmonitor-valid, taken back", monitored, second, back),
+    (
+        "a split index",
+        |copy, _| drop(git(copy, &["update-index", "--split-index"])),
+        second,
+        gone,
+    ),
+    (
+        "a split index with a mark",
+        |copy, _| {
+            git(copy, &["config", "splitIndex.maxPercentChange", "100"]);
+            git(copy, &["update-index", "--split-index"]);
+            git(copy, &["update-index", "--skip-worktree", "same.txt"]);
+        },
+        second,
+        gone,
+    ),
+    (
+        "a sparse index",
+        |copy, _| {
+            let set = ["sparse-checkout", "set", "--cone", "--sparse-index", "many"];
+            git(copy, &set);
+        },
+        |copy| {
+            fs::create_dir_all(copy.join("old")).expect("a folder");
+            fs::write(copy.join("old/o.txt"), "changed\n").expect("a file");
+        },
+        |copy| fs::remove_dir_all(copy.join("old")).expect("removed"),
+    ),
+];
+
+/// The next look and one that knows of no other give the same tree, in whatever way the copy's own
+/// index has git look at a file.
+#[test]
+fn a_look_that_goes_on_heeds_what_git_is_told_not_to_look_at() {
+    let mut unlike = Vec::new();
+    for (what, mark, first, then) in MARKED {
+        let case = Case::new();
+        fs::write(case.project.join("same.txt"), "same\n").expect("a file");
+        fs::create_dir(case.project.join("old")).expect("a folder");
+        fs::write(case.project.join("old/o.txt"), "old\n").expect("a file");
+        git(&case.project, &["add", "-A"]);
+        git(&case.project, &["commit", "-qm", "test: files"]);
+        let agent = finished(&case);
+        let copy = case.worktree(&agent);
+        let record = record(&case, &agent);
+        mark(&copy, &case.project);
+        shown(&case, &agent);
+        for (when, change) in [("first", first), ("then", then)] {
+            change(&copy);
+            let on = case.caps.git(&record.root);
+            let mut anew = case.caps.git(&record.root);
+            anew.looks = None;
+            let tree = staged(&on, &record);
+            let other = staged(&anew, &record);
+            if tree != other {
+                unlike.push((what, when, apart(&case, &tree, &other)));
+            }
+        }
+    }
+    assert_eq!(unlike, [], "looks that went on and showed something else");
 }
 
 #[test]

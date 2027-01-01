@@ -9,7 +9,7 @@ use landing::PATH_BYTES_MAX;
 use tempfile::TempDir;
 
 use super::super::{INDEX, Look, Part, SHARED, index_names, parts};
-use super::{NAMES_BYTES_MAX, Name, add_folders, held, without_times};
+use super::{NAMES_BYTES_MAX, Name, add_folders, held, is_marked, without_times};
 use crate::agents::tests::{Case, git};
 
 /// How many files a repository begins with, more than one word of a list of them.
@@ -282,4 +282,50 @@ fn the_folders_an_accept_asks_for_are_none_past_their_bound() {
     };
     assert_eq!(of(2), Some(2 * 1997));
     assert_eq!(of(70), None, "folders of 280 MB were copied");
+}
+
+/// Whether git itself lists a file as one it is told not to look at.
+fn marked(at: &Path) -> bool {
+    let listed = git(at, &["ls-files", "-v"]);
+    listed.lines().any(|line| !line.starts_with("H "))
+}
+
+#[test]
+fn an_index_of_any_form_tells_of_files_git_is_told_not_to_look_at() {
+    const MARKS: [[&str; 2]; 2] = [
+        ["--skip-worktree", "--no-skip-worktree"],
+        ["--assume-unchanged", "--no-assume-unchanged"],
+    ];
+    for (ids, id) in [("sha1", 20), ("sha256", 32)] {
+        for form in ["2", "4"] {
+            for split in [None, Some(false), Some(true)] {
+                for [mark, unmark] in MARKS {
+                    let label = format!("{ids} {form} {split:?} {mark}");
+                    let folder = repository(ids);
+                    let at = folder.path();
+                    let told = |has: bool, when: &str| {
+                        assert_eq!(marked(at), has, "{label} {when}");
+                        assert_eq!(is_marked(&files(at), id), Some(has), "{label} {when}");
+                    };
+                    fs::write(at.join("later"), "later\n").expect("a file");
+                    git(at, &["add", "-N", "later"]);
+                    git(at, &["config", "splitIndex.maxPercentChange", "100"]);
+                    git(at, &["update-index", "--index-version", form]);
+                    if split == Some(true) {
+                        git(at, &["update-index", "--split-index"]);
+                    }
+                    told(false, "before");
+                    git(at, &["update-index", mark, "folder3/file3"]);
+                    if split == Some(false) {
+                        git(at, &["update-index", "--split-index"]);
+                    }
+                    told(true, "marked");
+                    if split.is_none() {
+                        git(at, &["update-index", unmark, "folder3/file3"]);
+                        told(false, "no more");
+                    }
+                }
+            }
+        }
+    }
 }

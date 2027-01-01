@@ -167,6 +167,34 @@ fn gone(list: &[u8], count: usize) -> Option<Vec<bool>> {
     Some(gone)
 }
 
+/// Whether an entry of an index is one a caller looks for. Inputs: the files of the index, the bytes an
+/// object id takes and what tells it from the bytes of an entry and its name, which is empty for an
+/// entry that takes the place of a shared one. Output: that, also for a shared file no entry is left to,
+/// or none for an index that cannot be read.
+fn any(parts: &[Part], id: usize, is: impl Fn(&[u8], &[u8]) -> bool) -> Option<bool> {
+    let mut found = false;
+    for part in parts.iter().filter(|part| part.is_index()) {
+        walk(&part.bytes, id, |entry, _, path| {
+            found |= is(entry, path);
+            Some(())
+        })?;
+    }
+    Some(found)
+}
+
+/// Whether git is told of a file of an index not to look at it, as for one outside a sparse checkout or
+/// one that is taken to be unchanged. Inputs and output: as [`any`].
+pub(super) fn is_marked(parts: &[Part], id: usize) -> Option<bool> {
+    const UNCHANGED: u8 = 0x80;
+    const LONGER: u8 = 0x40;
+    const SKIPPED: u8 = 0x40;
+    let flags = STAT + id;
+    any(parts, id, |entry, _| {
+        entry[flags] & UNCHANGED != 0
+            || entry[flags] & LONGER != 0 && entry[flags + 2] & SKIPPED != 0
+    })
+}
+
 /// The most bytes the names decoded for one reading of a copy take together.
 pub(super) const NAMES_BYTES_MAX: usize = 512 << 20;
 

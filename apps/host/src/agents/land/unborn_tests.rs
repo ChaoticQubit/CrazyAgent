@@ -20,7 +20,7 @@ const ONE: &str = "The accepted changes for \"fix the thing\" have the files in 
                    repository there, nor any commits in it. The agent's copy was kept for it.";
 
 /// A case with a stopped agent whose copy has new files, the project one it ignores a folder of.
-fn stopped() -> (Case, Agent, PathBuf) {
+pub(super) fn stopped() -> (Case, Agent, PathBuf) {
     let mut case = Case::new();
     case.caps.git_limits.copy_within = BUSY;
     put(&case.project, ".gitignore", "made/\n");
@@ -49,7 +49,7 @@ fn born(at: &Path) {
 }
 
 /// The files the owner is shown as changed, those of the fake agent left out.
-fn names(case: &Case, agent: &Agent) -> Vec<String> {
+pub(super) fn names(case: &Case, agent: &Agent) -> Vec<String> {
     let list = case.caps.changes(PLUGIN, agent.id.clone(), 0);
     let files = list.expect("a list").files.into_iter();
     files
@@ -59,7 +59,7 @@ fn names(case: &Case, agent: &Agent) -> Vec<String> {
 }
 
 /// Starts the host again, which then knows of no look.
-fn restart(case: &mut Case) {
+pub(super) fn restart(case: &mut Case) {
     case.caps = case.restarted();
     case.caps.git_limits.copy_within = BUSY;
 }

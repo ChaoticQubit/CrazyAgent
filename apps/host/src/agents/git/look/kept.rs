@@ -217,8 +217,9 @@ impl Git<'_> {
     /// Stages an agent's copy, with a look that begins with the index the last one staged, so that
     /// git reads no file again that did not change since. It begins with the copy's own index where
     /// that is another one by now, where a file it holds and the last look had lost is back, where a
-    /// repository that had no commit may have one, and where git takes files in another way by now. A look that goes on is left as it is. Another git
-    /// meanwhile lists the files that a look which begins with the copy's own index would stage as new.
+    /// repository that had no commit may have one, and where git takes files in
+    /// another way by now. A look that goes on is left as it is. Another git meanwhile lists the files
+    /// that a look which begins with the copy's own index would stage as new.
     /// Inputs: the lease of the copy and what stages it. Output: what that gave, or the failure, with
     /// [`Git::locked`] set while another git holds the index, also where a file of the last look would
     /// not be staged as it was, since git ignores it now, has it under another name or takes its folder
@@ -332,7 +333,9 @@ impl Git<'_> {
 
 impl Look {
     /// This look as it is kept, none where the names its indexes hold cannot be told or they or their
-    /// folders take too much, or where it cannot be told whether git took all files in the same way. Inputs: the lease of the copy and the bytes an object id takes.
+    /// folders take too much, where git is told not to look at some file, a mark that staging takes from
+    /// it or gives it, or where it cannot be told whether git took all files in the same way. Inputs: the lease of
+    /// the copy and the bytes an object id takes.
     fn ended(&self, lease: &Lease, id: usize) -> Option<Kept> {
         let index = || self.parts.iter().filter(|part| part.is_index());
         let bytes: usize = index().map(|part| part.bytes.len()).sum();
@@ -365,6 +368,9 @@ impl Look {
                 ..kept
             });
         }
+        if names::is_marked(&self.own, id)? || names::is_marked(&self.parts, id)? {
+            return None;
+        }
         let mut left = names::NAMES_BYTES_MAX;
         let now = names::held(&self.parts, id, &mut left)?;
         let own = names::held(&self.own, id, &mut left)?;
@@ -372,7 +378,7 @@ impl Look {
         let copy = Below::open(&lease.path).ok()?;
         let attributes = Attributes::of(&copy, &folders).ok()?;
         let held = now.iter().map(|name| &name.path[..]);
-        if !attributes.were_all(&copy, held, self.began) {
+        if !attributes.were_all(held, self.began) {
             return None;
         }
         Some(Kept {
