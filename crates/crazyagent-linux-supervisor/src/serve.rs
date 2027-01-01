@@ -33,6 +33,13 @@ pub const STOPPED_EXIT: i32 = 125;
 /// `kernel_sandbox::lines::HELD_NOT_PUT_BACK_EXIT`.
 pub const NOT_PUT_BACK_EXIT: i32 = 122;
 const PATH_BYTES_MAX: usize = 4096;
+
+/// The most folders one of a trapped call is judged by lies below the root, which bounds the time
+/// and the memory one call takes of the supervisor. A path Linux takes names no more.
+const FOLDER_DEPTH_MAX: usize = PATH_BYTES_MAX / 2;
+
+/// How many folders up one path of [`seen_above`] leads, so it stays within [`PATH_BYTES_MAX`].
+const STEPS_MAX: usize = 1024;
 const LINK_HOPS_MAX: usize = 40;
 const SPOT_TRIES_MAX: usize = 4;
 const AT_FDCWD: i32 = -100;
@@ -265,12 +272,12 @@ fn node_at_path(path: &Path) -> io::Result<Option<Node>> {
 
 /// The nodes of a folder and of each folder above it up to the root, nearest first, each
 /// reached through `..` from a descriptor this process holds, so no name decides it.
-/// Input: the folder. Output: the chain, or `ELOOP` past [`rules::TREE_DEPTH_MAX`] folders.
+/// Input: the folder. Output: the chain, or `ELOOP` past [`FOLDER_DEPTH_MAX`] folders.
 fn chain_of(folder: BorrowedFd<'_>) -> Result<Vec<Node>, Errno> {
     let up = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
     let mut chain = vec![node_of(&rustix::fs::fstat(folder)?)];
     let mut at = rustix::fs::openat(folder, "..", up, Mode::empty())?;
-    while chain.len() <= rules::TREE_DEPTH_MAX {
+    while chain.len() <= FOLDER_DEPTH_MAX {
         let node = node_of(&rustix::fs::fstat(&at)?);
         if chain.last() == Some(&node) {
             return Ok(chain);
@@ -308,10 +315,19 @@ fn reaches(nodes: &HeldNodes, own: Node) -> bool {
 /// from a descriptor this process holds. Inputs: the folder, how many steps up the name lies and
 /// the name. Output: its node, none when it is not there, or the stat's error.
 fn seen_above(folder: BorrowedFd<'_>, up: usize, name: &OsStr) -> Result<Option<Node>, Errno> {
-    assert!(up <= rules::TREE_DEPTH_MAX);
-    let path = [b"../".repeat(up).as_slice(), name.as_bytes()].concat();
+    assert!(up <= FOLDER_DEPTH_MAX);
+    const { assert!(3 * STEPS_MAX + 256 < PATH_BYTES_MAX) };
+    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let mut near = None;
+    for _ in 0..up / STEPS_MAX {
+        let from = near.as_ref().map_or(folder, AsFd::as_fd);
+        let steps = "../".repeat(STEPS_MAX);
+        near = Some(rustix::fs::openat(from, steps, flags, Mode::empty())?);
+    }
+    let from = near.as_ref().map_or(folder, AsFd::as_fd);
+    let path = [b"../".repeat(up % STEPS_MAX).as_slice(), name.as_bytes()].concat();
     let path = OsStr::from_bytes(&path);
-    match rustix::fs::statat(folder, path, AtFlags::SYMLINK_NOFOLLOW) {
+    match rustix::fs::statat(from, path, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(stat) => Ok(Some(node_of(&stat))),
         Err(Errno::NOENT) => Ok(None),
         Err(errno) => Err(errno),
@@ -1428,6 +1444,8 @@ impl Job<'_> {
     }
 }
 
+#[cfg(test)]
+mod deep_rows;
 #[cfg(test)]
 mod tests {
     use super::*;

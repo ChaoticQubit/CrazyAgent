@@ -10,6 +10,7 @@ pub const AF_UNIX: u16 = 1;
 pub const AF_INET: u16 = 2;
 pub const AF_INET6: u16 = 10;
 pub const ADDRESS_BYTES_MAX: usize = 128;
+/// The most parents [`in_tree`] goes through from a process up to the supervisor.
 pub const TREE_DEPTH_MAX: usize = 256;
 
 /// Where a connect goes, as read from the bytes the agent handed the kernel: an IPv4 or
