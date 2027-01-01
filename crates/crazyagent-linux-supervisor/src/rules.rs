@@ -444,6 +444,7 @@ pub fn mode_under(mode: u32, umask: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::io;
 
     fn v4(ip: [u8; 4], port: u16) -> Vec<u8> {
@@ -537,6 +538,7 @@ mod tests {
 
     /// A guard that keeps whole what lies in no own git folder lets nothing there be linked, moved
     /// off, removed or changed, as it lets nothing be made; every other guard says nothing of it.
+    #[cfg(unix)]
     #[test]
     fn only_a_whole_git_guard_keeps_what_is_in_another_repository() {
         let (agents, whole) = (
