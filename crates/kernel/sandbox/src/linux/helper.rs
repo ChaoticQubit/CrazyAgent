@@ -773,10 +773,11 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
 }
 
 /// Moves the helper into the control group the engine made for its run ([`RUN_GROUP`]), before it
-/// starts any process. Output: done, also when it was given none, or why it cannot join it, as
-/// after the run's stop removed it.
+/// starts any process. Output: done, also when the variable is not set, or why it cannot join it, as
+/// after the run's stop removed it or for an empty variable, which names a run that may start only
+/// in a group and was given none.
 fn joined() -> std::io::Result<()> {
-    match std::env::var_os(RUN_GROUP).filter(|group| !group.is_empty()) {
+    match std::env::var_os(RUN_GROUP) {
         Some(group) => Group::opened(Path::new(&group))?.join(),
         None => Ok(()),
     }
