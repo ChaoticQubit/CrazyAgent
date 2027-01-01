@@ -167,6 +167,11 @@ pub(crate) fn kernel_recipe(recipe: &InstallRecipe) -> Result<Recipe, &'static s
             target: text(&recipe.target),
             sha256: text(&recipe.sha256),
         },
+        Installer::PowershellArchive => Recipe::PowershellArchive {
+            version: text(&recipe.version),
+            target: text(&recipe.target),
+            sha256: text(&recipe.sha256),
+        },
         Installer::UvTool => {
             let pin = installers::tool_pin(&name).ok_or(UNPINNED)?;
             Recipe::UvTool {
@@ -211,7 +216,7 @@ pub(crate) fn kernel_recipe(recipe: &InstallRecipe) -> Result<Recipe, &'static s
 /// flag list: npm's flags are fixed here. Input: the installer. Output: the two field sets.
 fn fields(installer: Installer) -> (u16, u16) {
     match installer {
-        Installer::UvRelease | Installer::NodeArchive => {
+        Installer::UvRelease | Installer::NodeArchive | Installer::PowershellArchive => {
             let download = VERSION | TARGET | SHA256;
             (download, download)
         }

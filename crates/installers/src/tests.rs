@@ -12,7 +12,7 @@ const UNIX_TARGETS: [&str; 4] = [
     "x86_64-unknown-linux-gnu",
 ];
 
-/// The Windows targets, where no installer is offered yet.
+/// The Windows targets, where uv, Node and PowerShell are offered.
 const WINDOWS_TARGETS: [&str; 2] = ["aarch64-pc-windows-msvc", "x86_64-pc-windows-msvc"];
 
 /// Both verbs a recipe is asked for.
@@ -26,33 +26,37 @@ fn hex64(text: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-/// Every recipe the table answers passes the kernel's validation, one for each installer,
-/// verb and macOS or Linux target.
+/// Every recipe the table answers passes the kernel's validation: every installer but
+/// PowerShell on macOS and Linux, and uv, Node and PowerShell on Windows, for either verb.
 #[test]
 fn every_pinned_recipe_passes_the_kernel_validation() {
-    let mut answered = 0;
+    let on_windows = [Installer::Uv, Installer::Node, Installer::PowerShell];
     for installer in INSTALLERS {
         for verb in VERBS {
             for target in TARGETS {
-                if let Ok(recipe) = recipe(installer, verb, target) {
-                    assert_eq!(validate(&recipe), Ok(()), "{installer:?} {verb:?} {target}");
-                    answered += 1;
-                }
+                let offered = if WINDOWS_TARGETS.contains(&target) {
+                    on_windows.contains(&installer)
+                } else {
+                    installer != Installer::PowerShell
+                };
+                let answer = recipe(installer, verb, target).map(|recipe| validate(&recipe));
+                let wanted = if offered {
+                    Ok(Ok(()))
+                } else {
+                    Err(UNAVAILABLE)
+                };
+                assert_eq!(answer, wanted, "{installer:?} {verb:?} {target}");
             }
         }
     }
-    assert_eq!(
-        answered,
-        INSTALLERS.len() * VERBS.len() * UNIX_TARGETS.len()
-    );
 }
 
-/// Each macOS and Linux target downloads uv and node with its own pinned hash, and every
-/// installer on Windows is refused as unavailable, never given a default.
+/// Each target downloads uv and node with its own pinned hash, and the two Windows ones
+/// PowerShell too.
 #[test]
-fn every_archive_target_has_a_pinned_hash_and_no_other_target_gets_a_default() {
+fn every_archive_target_has_a_pinned_hash() {
     assert_eq!(UNIX_TARGETS.len() + WINDOWS_TARGETS.len(), TARGETS.len());
-    for target in UNIX_TARGETS {
+    for target in TARGETS {
         for verb in VERBS {
             let Ok(InstallRecipe::UvRelease {
                 sha256, target: at, ..
@@ -72,16 +76,15 @@ fn every_archive_target_has_a_pinned_hash_and_no_other_target_gets_a_default() {
             assert_eq!(at, target);
         }
     }
-    for target in WINDOWS_TARGETS {
-        for installer in INSTALLERS {
-            for verb in VERBS {
-                assert_eq!(
-                    recipe(installer, verb, target).unwrap_err(),
-                    UNAVAILABLE,
-                    "{installer:?} {target}"
-                );
-            }
-        }
+    for (target, sha256) in POWERSHELL_SHA256 {
+        assert!(WINDOWS_TARGETS.contains(&target));
+        let wanted = InstallRecipe::PowershellArchive {
+            version: "7.6.11".to_owned(),
+            target: target.to_owned(),
+            sha256: sha256.to_owned(),
+        };
+        let pinned = recipe(Installer::PowerShell, Verb::Install, target);
+        assert_eq!(pinned, Ok(wanted));
     }
 }
 
@@ -169,6 +172,14 @@ fn the_pins_are_the_reviewed_versions() {
                 "x86_64-unknown-linux-gnu",
                 "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
             ),
+            (
+                "aarch64-pc-windows-msvc",
+                "09f47edf90726084a70f9426f6e3ca4f46e9bf7cbf23b1716ec64d60b055fae3",
+            ),
+            (
+                "x86_64-pc-windows-msvc",
+                "a38b8d1902b7cfbc76b423ba1bb456f623f42064cdc72628b6075b89afd1019a",
+            ),
         ]
     );
     assert_eq!(
@@ -189,6 +200,28 @@ fn the_pins_are_the_reviewed_versions() {
             (
                 "x86_64-unknown-linux-gnu",
                 "518674de2b621728a5e4486f5fb3b7d2900bb3cc4aa97969edaa463db99f9778"
+            ),
+            (
+                "aarch64-pc-windows-msvc",
+                "181ebe431b90787113a9e4fc80d38ce86d37888a353a0386de44d2872e48cb97",
+            ),
+            (
+                "x86_64-pc-windows-msvc",
+                "e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7",
+            ),
+        ]
+    );
+    assert_eq!(POWERSHELL_VERSION, "7.6.11");
+    assert_eq!(
+        POWERSHELL_SHA256,
+        [
+            (
+                "aarch64-pc-windows-msvc",
+                "ae726960c8259f5423cae95a2043c45550320077f4f24df5d75affc5f4d1e268",
+            ),
+            (
+                "x86_64-pc-windows-msvc",
+                "6be9b24d7675e053209e4c7a388f01524d95c8eb083523b45ee40523d91a463a",
             ),
         ]
     );
@@ -223,7 +256,7 @@ fn the_pins_are_the_reviewed_versions() {
     }
 }
 
-/// An id outside the four installers, and a target outside the kernel's list, are refused;
+/// An id outside the installers, and a target outside the kernel's list, are refused;
 /// each known id reads as its installer.
 #[test]
 fn an_unknown_installer_or_target_is_refused() {
@@ -243,6 +276,7 @@ fn an_unknown_installer_or_target_is_refused() {
         ("codex", Installer::Codex),
         ("uv", Installer::Uv),
         ("node", Installer::Node),
+        ("powershell", Installer::PowerShell),
     ] {
         assert_eq!(installer(id), Ok(known));
     }

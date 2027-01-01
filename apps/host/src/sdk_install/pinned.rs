@@ -341,7 +341,8 @@ fn package_of(cli: installers::Installer) -> &'static str {
         | installers::Installer::Node
         | installers::Installer::Graphify
         | installers::Installer::Headroom
-        | installers::Installer::ContextMode => {
+        | installers::Installer::ContextMode
+        | installers::Installer::PowerShell => {
             unreachable!("only the two CLIs reach an npm run")
         }
     }

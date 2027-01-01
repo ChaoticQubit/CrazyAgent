@@ -2702,6 +2702,7 @@ interface process-types {
     winget,
     system-package,
     self-update,
+    powershell-archive,
   }
 
   enum install-verb {
