@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use crate::later;
 use crate::rules::{folded, folded_parts};
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -9,27 +10,37 @@ use std::path::{Path, PathBuf};
 /// path in `entries`, and each path in `trees` with everything below it; and the `stores`,
 /// trees where no symlink is made and no symlink or folder is moved or linked in (S2b).
 /// Each path in `openings` is one name directly in a held tree that the tree leaves free, spelled
-/// exactly so, with everything below it. Paths are real and absolute, as the engine names them
-/// from the launch's guarded list.
+/// exactly so, with everything below it. Each path in `begun` holds every name in its folder that
+/// begins as its last name does, also one made later, with everything below it, but for a path
+/// in `freed`: a beginning in the same folder and one name below it, left free as an opening is.
+/// Each path in `fixed`, and in `fixed_in` with each entry directly in it, is made and written
+/// freely, but what is there is not moved, replaced or removed. Paths are real and absolute, as
+/// the engine names them from the launch's guarded list.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Held {
     pub entries: Vec<PathBuf>,
     pub trees: Vec<PathBuf>,
     pub stores: Vec<PathBuf>,
     pub openings: Vec<PathBuf>,
+    pub begun: Vec<PathBuf>,
+    pub freed: Vec<PathBuf>,
+    pub fixed: Vec<PathBuf>,
+    pub fixed_in: Vec<PathBuf>,
 }
 
 impl Held {
-    /// Tells whether nothing is held. Output: true with no entry, tree or store, whatever the
-    /// openings.
+    /// Tells whether nothing is held. Output: true with no entry, tree, store, beginning or fixed
+    /// place, whatever the openings.
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.trees.is_empty() && self.stores.is_empty()
+        let none = self.entries.is_empty() && self.trees.is_empty() && self.stores.is_empty();
+        none && later::shapes(self).next().is_none()
     }
 
     /// Tells whether a path is held, each name compared as the loosest folder compares it
     /// ([`folded`]). Input: the real, absolute path of an entry, its folder resolved.
-    /// Output: true for an entry, a path in a tree, and any path not in that form, and
-    /// for every path while a held path is itself not in that form.
+    /// Output: true for an entry, a path in a tree, a name that begins as a held one or a path
+    /// below it, and any path not in that form, and for every path while a held path is itself
+    /// not in that form.
     pub fn holds(&self, real: &Path) -> bool {
         let Some(path) = folded_parts(real) else {
             return true;
@@ -42,17 +53,25 @@ impl Held {
         let tree = |held: &PathBuf| {
             folded_parts(held).is_none_or(|parts| path.starts_with(&parts)) && !opened(held)
         };
-        self.entries.iter().any(entry) || self.trees.iter().any(tree)
+        let begun = || {
+            self.begun.iter().any(|held| folded_parts(held).is_none())
+                || later::begun(self, |folder| later::below(folder, real))
+        };
+        self.entries.iter().any(entry) || self.trees.iter().any(tree) || begun()
     }
 
     /// Tells whether moving a path away would carry a held entry with it. Input: the real,
-    /// absolute source path. Output: true when it is held or a folder above a held entry.
+    /// absolute source path. Output: true when it is held or a folder above a held entry or a
+    /// fixed place, which alone may still be one a move makes.
     pub fn pins(&self, real: &Path) -> bool {
         let Some(path) = folded_parts(real) else {
             return true;
         };
         let below = |held: &PathBuf| folded_parts(held).is_none_or(|held| held.starts_with(&path));
-        self.holds(real) || self.entries.iter().chain(&self.trees).any(below)
+        let above = |held: &PathBuf| below(held) && folded_parts(held).as_ref() != Some(&path);
+        self.holds(real)
+            || self.entries.iter().chain(&self.trees).any(below)
+            || later::shapes(self).any(above)
     }
 
     /// Tells whether an entry is what a held path names now, for an entry reached by another of its
@@ -94,8 +113,9 @@ pub type Node = (u64, u64);
 /// (DEC-185 S2a): the node of each held entry and tree that exists, the node of each held
 /// tree, the node of every folder above a held path, each held path's folder node with its
 /// last name, for a name that does not exist yet, those of the trees alone in `grown`, the node
-/// of each held store that exists (S2b), for each opening the node of its tree with its name, and
-/// the node of the root every folder is reached from.
+/// of each held store that exists (S2b), for each opening the node of its tree with its name, in
+/// `shaped` the folder of each held beginning and fixed place, and the node of the root every
+/// folder is reached from.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HeldNodes {
     pub nodes: Vec<Node>,
@@ -105,6 +125,7 @@ pub struct HeldNodes {
     pub grown: Vec<(Node, OsString)>,
     pub stores: Vec<Node>,
     pub openings: Vec<(Node, OsString)>,
+    pub shaped: Vec<(PathBuf, Node)>,
     pub root: Node,
 }
 
@@ -113,7 +134,8 @@ impl HeldNodes {
     /// follow a link, giving none for a path that does not exist. Output: the nodes, or an
     /// error when a path is not absolute, a stat fails otherwise, the folder of a held
     /// entry or tree does not exist or an opening does not lie directly in a held tree; a
-    /// store, and the tree of an opening, that does not exist has no node.
+    /// store, and the tree of an opening, that does not exist has no node. What is held by a
+    /// shape is refused as [`later::folders`] says.
     pub fn taken(
         held: &Held,
         stat: impl Fn(&Path) -> io::Result<Option<Node>>,
@@ -163,6 +185,14 @@ impl HeldNodes {
             }
             let node = stat(tree)?.map(|node| (node, name.to_os_string()));
             nodes.openings.extend(node);
+        }
+        nodes.shaped = later::folders(held, &stat)?;
+        for (folder, _) in &nodes.shaped {
+            for above in folder.ancestors() {
+                nodes
+                    .above
+                    .push(stat(above)?.ok_or(io::ErrorKind::NotFound)?);
+            }
         }
         nodes.above.sort_unstable();
         nodes.above.dedup();
@@ -239,6 +269,23 @@ impl HeldNodes {
             steps.any(|(at, pair)| pair[1] == *folder && is(at + 1, name, pair[0]))
         };
         self.names.iter().any(here) || self.grown.iter().any(above)
+    }
+
+    /// Tells whether a target is held by the shape of its name, whether or not anything had the
+    /// name at the start, by its path and by the folders it was reached through. Inputs: the held
+    /// places, the nodes of the target's folder and of each folder above it, nearest first, its
+    /// real path, and whether it is there and would be moved, replaced or removed. Output: true for
+    /// a name that begins as a held one or a target below it, and then for a fixed place too.
+    pub fn shaped(&self, held: &Held, chain: &[Node], real: &Path, leaves: bool) -> bool {
+        let known = |folder: &Path| {
+            let mut all = self.shaped.iter();
+            let (_, node) = all.find(|(at, _)| at == folder)?;
+            later::reached(*node, chain, real)
+        };
+        let named = |folder: &Path| later::below(folder, real);
+        let begun = || later::begun(held, named) || later::begun(held, known);
+        let fixed = || later::fixed(held, named) || later::fixed(held, known);
+        !self.shaped.is_empty() && (begun() || (leaves && fixed()))
     }
 
     /// Tells whether moving a target away would carry a held entry with it. Inputs: as

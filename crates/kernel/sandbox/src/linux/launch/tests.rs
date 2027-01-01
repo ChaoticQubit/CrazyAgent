@@ -872,6 +872,10 @@ fn guarded() -> LandlockPolicy {
                 trees: vec![PathBuf::from("/p/.git/worktrees/a/modules")],
                 stores: vec![PathBuf::from("/c/.git/objects")],
                 openings: vec![PathBuf::from("/p/.git/worktrees/a/modules/free")],
+                begun: vec![PathBuf::from("/p/.git/aside-")],
+                freed: vec![PathBuf::from("/p/.git/aside-kept-/kept")],
+                fixed: vec![PathBuf::from("/p/notes")],
+                fixed_in: vec![PathBuf::from("/p/worktrees")],
             }),
         },
         ..LandlockPolicy::default()
@@ -901,6 +905,14 @@ fn a_guarded_policy_reads_back_from_its_own_arguments() {
         "/c/.git/objects",
         GUARD_HELD_OPENING,
         "/p/.git/worktrees/a/modules/free",
+        GUARD_HELD_BEGUN,
+        "/p/.git/aside-",
+        GUARD_HELD_FREED,
+        "/p/.git/aside-kept-/kept",
+        GUARD_HELD_FIXED,
+        "/p/notes",
+        GUARD_HELD_FIXED_IN,
+        "/p/worktrees",
     ]
     .iter()
     .map(OsString::from)
@@ -975,6 +987,8 @@ fn each_guard_stands_alone_and_a_guard_that_does_not_fit_its_policy_is_refused()
         &[PROBE, GUARD_HELD, "/p/a"],
         &[GUARD_HELD_STORE, "c/s", "--", "/bin/true"],
         &[PROBE, GUARD_HELD_STORE, "/c/s"],
+        &[GUARD_HELD_BEGUN, "p/aside-", "--", "/bin/true"],
+        &["--guard-held-other", "/p/a", "--", "/bin/true"],
         &[GUARD_HELD_OPENING, "/p/t/free", "--", "/bin/true"],
         &[
             GUARD_HELD_TREE,

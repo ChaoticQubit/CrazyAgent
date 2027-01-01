@@ -251,12 +251,15 @@ fn free_itself(
     (!kept).then_some(()).ok_or(Errno::ACCESS)
 }
 
-/// Refuses a pinned file that lies in a held tree, or that a held name has come to be since the
-/// nodes were taken. Inputs: the nodes, the file's node and its spot. Output: Ok, or `EACCES`.
-fn free_around(nodes: &HeldNodes, node: Node, spot: &Spot) -> Result<(), Errno> {
+/// Refuses a pinned file that lies in a held tree, that a held name has come to be since the
+/// nodes were taken, or that is held by the shape of its name. Inputs: the held places, their
+/// nodes, the file's node and its spot. Output: Ok, or `EACCES`.
+fn free_around(held: &Held, nodes: &HeldNodes, node: Node, spot: &Spot) -> Result<(), Errno> {
     let entered = nodes.entered(&spot.chain, &spot.real);
     let now = |up: usize, name: &OsStr| seen_above(spot.folder.as_fd(), up, name);
-    let kept = nodes.holds(Some(node), &entered) || nodes.late(Some(node), &spot.chain, now);
+    let kept = nodes.holds(Some(node), &entered)
+        || nodes.late(Some(node), &spot.chain, now)
+        || nodes.shaped(held, &spot.chain, &spot.real, false);
     (!kept).then_some(()).ok_or(Errno::ACCESS)
 }
 
@@ -302,11 +305,13 @@ fn chain_for(nodes: &HeldNodes, folder: BorrowedFd<'_>) -> Result<Vec<Node>, Err
     up.then_some(chain).ok_or(Errno::ACCESS)
 }
 
-/// Tells whether a held tree or store, or the folder of a held name, sits on a node's device.
+/// Tells whether a held tree or store, or the folder of a held name or shape, sits on a node's device.
 /// Inputs: the nodes and the node.
 fn reaches(nodes: &HeldNodes, own: Node) -> bool {
     let folders = nodes.names.iter().map(|(folder, _)| folder);
-    let mut held = nodes.trees.iter().chain(&nodes.stores).chain(folders);
+    let shaped = nodes.shaped.iter().map(|(_, folder)| folder);
+    let held = nodes.trees.iter().chain(&nodes.stores);
+    let mut held = held.chain(folders).chain(shaped);
     held.any(|held| held.0 == own.0)
 }
 
@@ -903,7 +908,8 @@ impl Job<'_> {
     }
 
     /// Refuses a target the held guard keeps (DEC-185 S2a): by its path, by its folder and its
-    /// name there, whether or not anything has the name yet ([`HeldNodes::named`]), then by what
+    /// name there, whether or not anything has the name yet ([`HeldNodes::named`],
+    /// [`HeldNodes::shaped`]), then by what
     /// the kernel knows of it and of its folders, those a held name has come to be since the start
     /// included, so no spelling and no other view of a folder reaches a held entry. A file with
     /// another name that a held one is now ([`linked`]) is not written either, but that name may
@@ -937,7 +943,8 @@ impl Job<'_> {
             nodes.holds(target, &entered)
         };
         let now = |up: usize, name: &OsStr| seen_above(place.folder.as_fd(), up, name);
-        (!named && !known && !nodes.late(target, &chain, now))
+        let shaped = nodes.shaped(held, &chain, &entry, moves && target.is_some());
+        (!named && !known && !shaped && !nodes.late(target, &chain, now))
             .then_some(())
             .ok_or(Errno::ACCESS)
     }
@@ -964,7 +971,7 @@ impl Job<'_> {
         if spot.real != real {
             free_itself(held, nodes, &stat, &spot.real)?;
         }
-        free_around(nodes, node_of(&stat), &spot)
+        free_around(held, nodes, node_of(&stat), &spot)
     }
 
     /// Refuses a change of a pinned file the agent may not write: one that neither is a writable
@@ -988,7 +995,7 @@ impl Job<'_> {
         match (&self.server.config.held, &self.server.nodes) {
             (Some(held), Some(nodes)) if holdable(&stat) => {
                 free_itself(held, nodes, &stat, &spot.real)?;
-                free_around(nodes, node_of(&stat), &spot)
+                free_around(held, nodes, node_of(&stat), &spot)
             }
             _ => Ok(()),
         }

@@ -115,6 +115,10 @@ impl Guard {
                 (GUARD_HELD_TREE, &held.trees),
                 (GUARD_HELD_STORE, &held.stores),
                 (GUARD_HELD_OPENING, &held.openings),
+                (GUARD_HELD_BEGUN, &held.begun),
+                (GUARD_HELD_FREED, &held.freed),
+                (GUARD_HELD_FIXED, &held.fixed),
+                (GUARD_HELD_FIXED_IN, &held.fixed_in),
             ] {
                 for path in paths {
                     args.push(flag.into());
@@ -219,11 +223,11 @@ pub(super) fn guard_flag(
             guard.git = Some(GitOwn::default());
             return Ok(true);
         }
-        Some(GUARD_HELD) => Some(&mut guard.held.get_or_insert_with(Held::default).entries),
-        Some(GUARD_HELD_TREE) => Some(&mut guard.held.get_or_insert_with(Held::default).trees),
-        Some(GUARD_HELD_STORE) => Some(&mut guard.held.get_or_insert_with(Held::default).stores),
-        Some(GUARD_HELD_OPENING) => {
-            Some(&mut guard.held.get_or_insert_with(Held::default).openings)
+        Some(flag) if flag.starts_with(GUARD_HELD) => {
+            let Some(list) = held_list(flag) else {
+                return Ok(false);
+            };
+            Some(list(guard.held.get_or_insert_with(Held::default)))
         }
         Some(OWN_TREE) => guard.git.as_mut().map(|git| &mut git.trees),
         Some(OWN_KIDS) => guard.git.as_mut().map(|git| &mut git.kids),
@@ -233,6 +237,22 @@ pub(super) fn guard_flag(
     let place = place.ok_or_else(|| format!("an own git place needs {GUARD_GIT} before it"))?;
     place.push(absolute(rest.next())?);
     Ok(true)
+}
+
+/// The list of held places a flag adds to. Input: the flag. Output: the list, or none for a flag
+/// that names no held place.
+fn held_list(flag: &str) -> Option<fn(&mut Held) -> &mut Vec<PathBuf>> {
+    Some(match flag {
+        GUARD_HELD => |held| &mut held.entries,
+        GUARD_HELD_TREE => |held| &mut held.trees,
+        GUARD_HELD_STORE => |held| &mut held.stores,
+        GUARD_HELD_OPENING => |held| &mut held.openings,
+        GUARD_HELD_BEGUN => |held| &mut held.begun,
+        GUARD_HELD_FREED => |held| &mut held.freed,
+        GUARD_HELD_FIXED => |held| &mut held.fixed,
+        GUARD_HELD_FIXED_IN => |held| &mut held.fixed_in,
+        _ => return None,
+    })
 }
 
 /// Refuses a guard that does not fit its policy. A guarded port is one the agent may
@@ -265,7 +285,9 @@ pub(crate) fn guard_fits(policy: &LandlockPolicy) -> Result<(), String> {
         return Err("too many own git places".into());
     }
     let held = |held: &Held| {
-        held.entries.len() + held.trees.len() + held.stores.len() + held.openings.len()
+        let known = held.entries.len() + held.trees.len() + held.stores.len();
+        let shaped = held.begun.len() + held.freed.len() + held.fixed.len() + held.fixed_in.len();
+        known + held.openings.len() + shaped
     };
     if guard.held.as_ref().map_or(0, held) > HELD_MAX {
         return Err("too many held places".into());

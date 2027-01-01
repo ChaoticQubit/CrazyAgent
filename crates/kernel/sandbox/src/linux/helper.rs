@@ -109,6 +109,14 @@ pub(crate) const GUARD_HELD_TREE: &str = "--guard-held-tree";
 pub(crate) const GUARD_HELD_STORE: &str = "--guard-held-store";
 /// Names one entry directly in a held tree that the tree leaves free ([`Held`]).
 pub(crate) const GUARD_HELD_OPENING: &str = "--guard-held-opening";
+/// Holds every name in a folder that begins as the last name given ([`Held::begun`]).
+pub(crate) const GUARD_HELD_BEGUN: &str = "--guard-held-begun";
+/// Leaves one name free below the names that begin as one given ([`Held::freed`]).
+pub(crate) const GUARD_HELD_FREED: &str = "--guard-held-freed";
+/// Keeps what is at a place from being moved, replaced or removed ([`Held::fixed`]).
+pub(crate) const GUARD_HELD_FIXED: &str = "--guard-held-fixed";
+/// Keeps a folder and each entry directly in it so ([`Held::fixed_in`]).
+pub(crate) const GUARD_HELD_FIXED_IN: &str = "--guard-held-fixed-in";
 
 /// Keeps the helper outside a run to end the run's control group once the engine is gone.
 pub(crate) const WATCH_GROUP: &str = "--watch-group";
