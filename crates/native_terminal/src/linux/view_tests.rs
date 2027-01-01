@@ -10,9 +10,9 @@ use gtk::glib::translate::ToGlibPtr;
 use gtk::glib::{self, ControlFlow, Priority};
 use gtk::prelude::*;
 
-use super::super::clip::Clip;
+use super::super::clip::{Board, Clip};
 use super::super::rows::{Desk, Look, ROOM, looks, style};
-use super::super::signals::tests::{Hands, made, press};
+use super::super::signals::tests::{Hands, TOOL_WAIT, made, press, until_held};
 use super::super::surface_tests::{
     SCREENS, STEP_WAIT, Stage, System, bare, near, pixel, pump_until, rescale_x11, run_for, swaymsg,
 };
@@ -42,9 +42,11 @@ fn block(look: &Look, color: Rgb) -> Vec<String> {
     found.into_iter().flatten().collect()
 }
 
-/// Prints a screen whose first cells are a block of one of the theme's colours.
+/// Prints a screen whose first cells are a block of one of the theme's colours. It clears from the
+/// first cell on, as clearing the whole screen keeps a line of it above, which a taller view then
+/// shows again.
 fn fills(desk: &Desk, color: usize) {
-    desk.prints(format!("\x1b[H\x1b[2J\x1b[3{color}m██\x1b[0m").as_bytes());
+    desk.prints(format!("\x1b[H\x1b[J\x1b[3{color}m██\x1b[0m").as_bytes());
 }
 
 #[test]
@@ -195,6 +197,44 @@ fn a_view_on_screen_is_drawn_while_the_clock_of_its_page_stands_still() {
     unsafe { gdk::ffi::gdk_window_thaw_toplevel_updates_libgtk_only(over) };
     pump_until("tick of a clock that goes on", || ticks.get() > 0);
     counted.remove();
+}
+
+#[test]
+fn a_copy_takes_the_text_as_the_last_frame_showed_it() {
+    let row = "a_copy_takes_the_text_as_the_last_frame_showed_it";
+    let Some(stage) = Stage::set(row, &[System::X11, System::Sway]) else {
+        return;
+    };
+    let desk = open(&stage);
+    if stage.system == System::X11 {
+        Hands::new().focus(&stage.window);
+    }
+    desk.with(|state| state.view.as_ref().expect("a view").focus());
+    desk.prints(b"first words");
+    desk.drawn();
+    desk.with(|state| {
+        let word = Input::Press {
+            cell: (1, 0),
+            option: false,
+            clicks: 2,
+        };
+        assert_eq!(state.pane.apply(word), Action::Local);
+    });
+    desk.drawn();
+    press(stage.system, &["ctrl", "shift"], "c");
+    until_held(stage.system, Board::Clipboard, "first");
+    let copied = desk.with(|state| {
+        assert!(state.pane.on_output(b"\rother"));
+        state.pane.copy(false)
+    });
+    assert_eq!(
+        copied.as_deref(),
+        Ok("first"),
+        "no frame shows the new text"
+    );
+    desk.drawn();
+    press(stage.system, &["ctrl", "shift"], "c");
+    until_held(stage.system, Board::Clipboard, "other");
 }
 
 #[test]
@@ -465,8 +505,13 @@ fn a_new_size_reaches_the_program_once_and_is_drawn_at_once() {
             desk.place(css, false);
         }
         pump_until("frame of the new size", || desk.counts().0 > 0);
-        let took = desk.ask(|state| state.frames[0].0) - asked;
-        eprintln!("{row}: {step} drawn {took:?} after it was asked for");
+        let (handed, drew) = desk.ask(|state| state.frames[0]);
+        let took = handed - asked;
+        let laid = took.saturating_sub(drew);
+        eprintln!(
+            "{row}: {step} drawn {took:?} after it was asked for: {laid:?} to lay it out and \
+             {drew:?} to draw it, with no wait between"
+        );
         desk.drawn();
         let told = desk.ask(|state| state.sizes.clone());
         assert_eq!(told.len(), 1, "{step}: the program was told {told:?}");
@@ -549,13 +594,18 @@ fn a_lost_gpu_ends_its_view_in_plain_words_and_the_next_one_draws() {
     });
 }
 
-/// The most frames a screen takes in a time. Inputs: the stage and the time.
+/// The most frames a screen takes in a time. A sway with no screen of its own ends each frame
+/// after whole milliseconds, 16 at 60 Hz, and so takes some more than its rate says. Inputs: the
+/// stage and the time.
 fn most_frames(stage: &Stage, time: Duration) -> usize {
     let over = stage.window.window().expect("a window on screen");
     let monitor = over.display().monitor_at_window(&over);
     let rate = monitor.map_or(0, |monitor| monitor.refresh_rate());
-    let rate = f64::from(rate.max(60_000)) / 1_000.0;
-    (time.as_secs_f64() * rate).ceil() as usize + 2
+    let mut frame = 1_000_000.0 / f64::from(rate.max(60_000));
+    if stage.system == System::Sway {
+        frame = frame.floor();
+    }
+    (time.as_secs_f64() * 1_000.0 / frame).ceil() as usize + 2
 }
 
 #[test]
@@ -570,44 +620,49 @@ fn keys_come_through_a_flood_of_output_drawn_at_most_once_a_frame() {
         hands.focus(&stage.window);
     }
     desk.with(|state| state.view.as_ref().expect("a view").focus());
-    desk.rest();
-    let turns = Rc::new(Cell::new(0_u32));
-    let (count, flooded) = (Rc::clone(&turns), Rc::clone(&desk));
-    let line = b"a line of a program that says more than anyone reads\r\n".repeat(300);
-    let started = Instant::now();
-    let flood = glib::idle_add_local_full(Priority::DEFAULT, move || {
-        flooded.prints(&line);
-        count.set(count.get() + 1);
-        ControlFlow::Continue
-    });
-    let mut slowest = Duration::ZERO;
-    for sent in 1..=10 {
+    let wait = hands.as_ref().map_or(TOOL_WAIT, |_| Duration::ZERO);
+    let key = || {
+        desk.with(|state| state.typed = (Vec::new(), None));
         let asked = Instant::now();
         match &hands {
             Some(hands) => hands.tap(&[], hands.code("a")),
             None => press(stage.system, &[], "a"),
         }
-        pump_until("key behind a flood", || {
-            desk.ask(|state| state.typed.0.len() == sent)
-        });
-        slowest = slowest.max(asked.elapsed());
+        pump_until("key", || desk.ask(|state| state.typed.0 == b"a"));
+        let came = desk.ask(|state| state.typed.1).expect("a key that came");
         run_for(Duration::from_millis(100));
-    }
+        (came - asked).saturating_sub(wait)
+    };
+    let quiet = [key(), key(), key()];
+    desk.rest();
+    let turns = Rc::new(Cell::new(0_u32));
+    let (count, printed) = (Rc::clone(&turns), Rc::clone(&desk));
+    let line = b"a line of a program that says more than anyone reads\r\n".repeat(300);
+    let started = Instant::now();
+    let flood = glib::idle_add_local_full(Priority::DEFAULT, move || {
+        printed.prints(&line);
+        count.set(count.get() + 1);
+        ControlFlow::Continue
+    });
+    let flooded: Vec<Duration> = (0..10).map(|_| key()).collect();
     let lasted = started.elapsed();
     flood.remove();
     let (frames, _) = desk.counts();
+    let held = desk.ask(|state| state.frames.iter().map(|frame| frame.1).max());
+    let most = most_frames(&stage, lasted);
     eprintln!(
-        "{row}: {frames} frames for {} turns of output in {lasted:?}, slowest key {slowest:?}",
+        "{row}: {frames} frames, at most {most}, for {} turns of output in {lasted:?}, the \
+         slowest to draw {held:?}",
         turns.get()
     );
-    assert!(frames <= most_frames(&stage, lasted), "{frames} frames");
+    eprintln!("{row}: turns of output and a key: {quiet:?} before them, {flooded:?} among them");
+    assert!(frames <= most, "{frames} frames and not {most}");
     assert!(frames >= 5, "a flood is drawn while it goes on");
-    if hands.is_some() {
-        assert!(
-            slowest < Duration::from_millis(500),
-            "a key took {slowest:?}"
-        );
-    }
+    let slowest = flooded.iter().max().expect("some keys");
+    assert!(
+        *slowest < Duration::from_millis(500),
+        "a key took {slowest:?}"
+    );
     fills(&desk, 2);
     looks(&stage, &desk, ROOM, "after", |look| {
         block(look, Theme::default().ansi[2])

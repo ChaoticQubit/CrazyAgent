@@ -308,6 +308,9 @@ fn modifier(name: &str) -> &'static str {
 /// A key and the modifiers held with it, by their names.
 type Chord<'a> = (&'a [&'a str], &'a str);
 
+/// How long the tool under sway waits before it presses a key, as its keyboard is new then.
+pub(in crate::linux) const TOOL_WAIT: Duration = Duration::from_millis(300);
+
 /// Presses a key as the system's own test tool does. Inputs: the system, the modifiers and the
 /// key's name.
 pub(in crate::linux) fn press(system: System, mods: &[&str], key: &str) {
@@ -327,7 +330,7 @@ fn strokes(system: System, keys: &[Chord], stay: Duration) -> Option<Child> {
         return None;
     }
     let mut tool = Command::new("wtype");
-    tool.args(["-s", "300"]);
+    tool.args(["-s", &TOOL_WAIT.as_millis().to_string()]);
     for (mods, key) in keys {
         for name in *mods {
             tool.args(["-M", name]);
@@ -453,7 +456,7 @@ fn held(system: System, board: Board) -> Option<String> {
 
 /// Waits until another app pastes a text from a board. Inputs: the system, the board and the
 /// text with no line break at its end.
-fn until_held(system: System, board: Board, text: &str) {
+pub(in crate::linux) fn until_held(system: System, board: Board, text: &str) {
     let started = Instant::now();
     loop {
         let found = held(system, board);

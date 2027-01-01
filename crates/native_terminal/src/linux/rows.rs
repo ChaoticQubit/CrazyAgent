@@ -234,6 +234,11 @@ impl State {
                 self.typed.0.extend(bytes);
                 self.typed.1.get_or_insert_with(Instant::now);
             }
+            ViewEvent::Copy => {
+                let text = self.pane.copy(false).expect("a selection to copy");
+                assert!(self.clip.write(&text), "the clipboard took the text");
+                return;
+            }
             ViewEvent::Focus(_) => self.pane.dirty = true,
             ViewEvent::Marked => {
                 self.wakes += 1;
