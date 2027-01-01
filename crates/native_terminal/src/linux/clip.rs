@@ -20,6 +20,10 @@ pub trait Boards {
     /// Whether the system is handing over a button the owner just let go of. Output: the answer.
     fn letting_go(&self) -> bool;
 
+    /// Whether the desktop's own settings let the owner paste from a board. Input: the board.
+    /// Output: the answer.
+    fn pastes(&self, board: Board) -> bool;
+
     /// Asks for a board's text and never waits for it. Inputs: the board and what takes the
     /// answer, at once or later.
     fn ask(&self, board: Board, answer: Answer);
@@ -70,15 +74,15 @@ impl Clip {
     }
 
     /// Asks a board for its text while the owner's key or click that wants it is being handled,
-    /// and for nothing outside one. Inputs: the board and what takes the text, which is called
+    /// and for nothing outside one or when the desktop's settings are against it. Inputs: the board and what takes the text, which is called
     /// at most once, with none for a board that holds no text, or empty or oversized text.
     /// Output: whether the board was asked.
     pub fn read(&self, board: Board, take: impl FnOnce(Option<String>) + 'static) -> bool {
-        let pressing = self.boards.pressing();
-        if pressing {
+        let asks = self.boards.pressing() && self.boards.pastes(board);
+        if asks {
             self.ask(board, take);
         }
-        pressing
+        asks
     }
 
     /// Asks the clipboard for its text for the page's own Paste, which the owner clicks in the
@@ -141,10 +145,11 @@ pub mod desktop {
             now() == Some(EventType::ButtonRelease)
         }
 
+        fn pastes(&self, board: Board) -> bool {
+            board == Board::Clipboard || middle_click_pastes()
+        }
+
         fn ask(&self, board: Board, answer: Answer) {
-            if board == Board::Primary && !middle_click_pastes() {
-                return answer(None);
-            }
             gtk::Clipboard::get(&atom(board)).request_text(move |_, text| {
                 caught((), || answer(text));
             });
@@ -179,6 +184,10 @@ pub mod desktop {
 
         fn letting_go(&self) -> bool {
             now() == Some(EventType::ButtonRelease)
+        }
+
+        fn pastes(&self, _: Board) -> bool {
+            true
         }
 
         fn ask(&self, board: Board, answer: Answer) {
@@ -257,6 +266,7 @@ pub mod tests {
     pub struct Slow {
         pub pressing: Cell<bool>,
         pub letting_go: Cell<bool>,
+        pub refused: Cell<Option<Board>>,
         pub asked: RefCell<Vec<(Board, Answer)>>,
         pub held: RefCell<Option<(Board, String)>>,
     }
@@ -268,6 +278,10 @@ pub mod tests {
 
         fn letting_go(&self) -> bool {
             self.letting_go.get()
+        }
+
+        fn pastes(&self, board: Board) -> bool {
+            self.refused.get() != Some(board)
         }
 
         fn ask(&self, board: Board, answer: Answer) {
@@ -309,6 +323,8 @@ pub mod tests {
         }
         assert!(slow.asked.borrow().is_empty(), "no board was asked");
         slow.pressing.set(true);
+        slow.refused.set(Some(Board::Primary));
+        assert!(!clip.read(Board::Primary, into(&taken)), "a setting");
         assert!(clip.read(Board::Clipboard, into(&taken)));
         slow.pressing.set(false);
         assert_eq!(slow.asked.borrow().len(), 1);

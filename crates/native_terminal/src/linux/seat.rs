@@ -176,10 +176,13 @@ impl Seat {
     }
 
     /// A ticket for one question to a board, with a place at the end of the line. Output: the
-    /// ticket, or none for a view that takes no input, waits for `ASKS_MAX` answers already or
-    /// has as many pastes in its line.
+    /// ticket, or none for a view that takes no input, and for a paste that fails since the view
+    /// waits for `ASKS_MAX` answers already or has as many pastes in its line.
     pub fn ticket(&mut self) -> Option<Ticket> {
         let room = Rc::strong_count(&self.open) <= ASKS_MAX && self.line.pastes() < ASKS_MAX;
+        if self.open() && !room {
+            self.line.refuse();
+        }
         (self.open() && room).then(|| Ticket {
             place: self.line.ask(),
             _open: Rc::clone(&self.open),
@@ -200,15 +203,26 @@ impl Seat {
 
     /// Puts a board's text in the place of its question, unless that was given up or the view
     /// lost its keys or its place since. Inputs: the question's ticket, used up, and the text,
-    /// or none to leave the place empty.
+    /// or none for a paste that fails.
     pub fn answer(&mut self, ticket: Ticket, text: Option<String>) {
         let paste = text.map(|text| ViewEvent::Key(Input::Paste { text }));
         self.line.fill(ticket.place, paste);
     }
 
-    /// Gives up a question that got no answer. Input: its place.
+    /// Gives up a question that got no answer, whose paste fails. Input: its place.
     pub fn give_up(&mut self, place: u64) {
         self.line.fill(place, None);
+    }
+
+    /// Takes back a question no board was asked. Input: its place.
+    pub fn withdraw(&mut self, place: u64) {
+        self.line.withdraw(place);
+    }
+
+    /// Whether a paste failed, and what the owner did after it was dropped, since the last call.
+    /// Output: the answer.
+    pub fn failed(&mut self) -> bool {
+        self.line.failed()
     }
 
     /// Whether an event is for the program, which gets what the owner does in the order they
@@ -502,17 +516,29 @@ mod tests {
         seat.give(true);
         let mut open: Vec<_> = (0..ASKS_MAX).filter_map(|_| seat.ticket()).collect();
         assert_eq!(open.len(), ASKS_MAX);
+        assert!(!seat.failed());
         assert!(seat.ticket().is_none(), "one too many");
+        assert!(seat.failed(), "the owner is told");
         let last = open.pop().expect("a ticket");
         seat.answer(last, Some("answered".to_owned()));
         assert!(seat.ticket().is_none(), "its text waits in the line");
-        seat.give_up(open[0].place());
+        let last = open.pop().expect("a ticket");
+        seat.withdraw(last.place());
+        drop(last);
         open.extend(seat.ticket());
-        assert_eq!(open.len(), ASKS_MAX, "room for one again");
-        seat.give_up(open[1].place());
-        assert!(seat.ticket().is_none(), "the board may still answer");
-        drop(open.remove(1));
+        assert_eq!(open.len(), ASKS_MAX - 1, "room for one again");
+        seat.give_up(open[0].place());
+        assert!(seat.failed());
+        assert!(!open.iter().any(|ticket| seat.waits_for(ticket.place())));
+        open.extend(seat.ticket());
+        assert!(seat.ticket().is_none(), "the boards may still answer");
+        drop(open.pop());
         assert!(seat.ticket().is_some());
+        seat.show(false);
+        seat.failed();
+        assert!(seat.ticket().is_none() && !seat.failed(), "a hidden view");
+        seat.show(true);
+        seat.give(true);
         seat.window(false);
         seat.window(true);
         assert!(

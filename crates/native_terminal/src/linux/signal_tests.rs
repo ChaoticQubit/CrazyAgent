@@ -15,6 +15,7 @@ use super::super::clip::tests::Slow;
 use super::super::clip::{Board, Clip};
 use super::super::surface_tests::{SCREENS, Stage, System, pump_until, run, run_for};
 use super::{LEFT, MIDDLE, PASTE_WAIT, Signals};
+use crate::codec::COPY_BYTES_MAX;
 use crate::event::{MouseKind, ViewEvent};
 use crate::pane::{Action, Input, Pane};
 
@@ -663,12 +664,16 @@ fn what_is_typed_after_a_paste_comes_after_its_text() {
     let tool = strokes(system, &keys, stays);
     behind();
     let from = Instant::now();
-    seen.gets(b"\ra");
+    let waiting = || signals.inner.seat.borrow().waiting();
+    pump_until("end of the paste", || waiting() == 0);
     assert!(from.elapsed() < PASTE_WAIT, "the keyboard is free again");
     hung.signal("-CONT");
-    seen.gets_nothing("the answer came too late");
+    seen.gets_nothing("the answer came too late, and the rest went with the paste");
+    assert_eq!(signals.inner.bells.get(), 1, "the owner is told");
     tool.into_iter()
         .for_each(|tool| assert!(end(tool).success()));
+    press(system, &[], "a");
+    seen.gets(b"a");
     press(system, paste.0, paste.1);
     seen.gets(b"three");
 }
@@ -812,6 +817,7 @@ fn a_middle_click_is_the_programs_while_it_reads_the_mouse_and_else_pastes() {
     settings.set_gtk_enable_primary_paste(false);
     hands.click(2, first);
     seen.gets_nothing("the desktop's setting is off");
+    assert_eq!(signals.inner.bells.get(), 0, "no paste failed");
 }
 
 #[test]
@@ -924,9 +930,22 @@ fn an_answer_after_the_focus_moved_or_the_view_went_types_nothing() {
     ask();
     slow.answer(Some("kept"));
     seen.gets(b"kept\r");
-    ask();
-    slow.answer(None);
-    seen.gets(b"\r");
+    let bells = || signals.inner.bells.get();
+    assert_eq!(bells(), 0);
+    let over = "x".repeat(COPY_BYTES_MAX + 1);
+    for (told, text) in [None, Some(""), Some(over.as_str())]
+        .into_iter()
+        .enumerate()
+    {
+        ask();
+        slow.answer(text);
+        seen.gets_nothing("the key went with the paste that failed");
+        assert_eq!(bells(), told + 1, "the owner is told once");
+    }
+    slow.pressing.set(false);
+    signals.inner.paste(Board::Clipboard);
+    slow.pressing.set(true);
+    assert_eq!(bells(), 3, "no board was asked");
 
     seen.prints(b"\x1b[?1000h\x1b[?1006h");
     seen.says_who_reads_the_mouse(&signals);

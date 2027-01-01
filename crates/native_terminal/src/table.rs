@@ -10,7 +10,6 @@ use tokio::sync::mpsc;
 pub const VIEWS_MAX: usize = DESKTOP_VIEWS_MAX;
 
 /// The most view events held while the host is busy further up the main thread's stack.
-#[cfg(any(test, target_os = "macos", windows))]
 pub const OUTBOX_MAX: usize = 64;
 
 /// What a view last told its panel, so `mouse` and `behind` go out only on a change.

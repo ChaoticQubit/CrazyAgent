@@ -1,10 +1,15 @@
 use std::collections::VecDeque;
 
 use super::super::event::{MouseKind, ViewEvent};
+use super::super::host::WIRE_MAX;
 use super::super::pane::Input;
+use super::super::table::OUTBOX_MAX;
 
-/// The most keys, mouse reports and pastes that wait for a paste at a time.
-const WAITS_MAX: usize = 1024;
+/// The most keys, mouse reports and pastes that wait for a paste at a time. They go out at once
+/// when its text comes, so they fit both what the host holds while it is busy and a view's wire.
+const WAITS_MAX: usize = 48;
+
+const _: () = assert!(WAITS_MAX < OUTBOX_MAX && WAITS_MAX < WIRE_MAX);
 
 /// One thing in the line: an event for the program, or the place of a paste whose board has
 /// not answered yet.
@@ -15,12 +20,14 @@ enum Waiting {
 }
 
 /// What the owner does for the program, in the order they did it. A paste holds its place from
-/// the key or click that asked for it, and what came after it waits until its text is there or
-/// it is given up.
+/// the key or click that asked for it, and what came after it waits until its text is there.
+/// When it fails, what came after it is dropped, since the owner did that for a text the program
+/// never got.
 #[derive(Debug, Default)]
 pub struct Line {
     waiting: VecDeque<Waiting>,
     asked: u64,
+    failed: bool,
 }
 
 impl Line {
@@ -44,25 +51,42 @@ impl Line {
     /// Takes a place for a paste at the end of the line. Output: the place's number, which no
     /// other paste gets.
     pub fn ask(&mut self) -> u64 {
-        self.make_room();
         self.asked += 1;
-        self.waiting.push_back(Waiting::Asked(self.asked));
+        self.put(Waiting::Asked(self.asked));
         self.asked
     }
 
     /// Puts an event at the end of the line. Input: the event.
     pub fn add(&mut self, event: ViewEvent) {
-        self.make_room();
-        self.waiting.push_back(Waiting::Event(event));
+        self.put(Waiting::Event(event));
     }
 
-    /// Gives up every paste that waits for its board once the line is full, so that what came
-    /// after them goes out and no key is lost.
-    fn make_room(&mut self) {
-        if self.waiting.len() >= WAITS_MAX {
-            self.waiting
-                .retain(|waiting| matches!(waiting, Waiting::Event(_)));
+    /// Puts one thing at the end of the line. The first paste that waits for its board fails once
+    /// there is no room, and takes this along.
+    fn put(&mut self, last: Waiting) {
+        self.waiting.push_back(last);
+        let asked = |waiting: &Waiting| matches!(waiting, Waiting::Asked(_));
+        if self.waiting.len() > WAITS_MAX
+            && let Some(first) = self.waiting.iter().position(asked)
+        {
+            self.fail_from(first);
         }
+    }
+
+    fn fail_from(&mut self, at: usize) {
+        self.drop_from(at);
+        self.failed = true;
+    }
+
+    /// Notes a paste that failed before it had a place.
+    pub fn refuse(&mut self) {
+        self.failed = true;
+    }
+
+    /// Whether a paste failed since the last call, so that the owner is told once. Output: the
+    /// answer.
+    pub fn failed(&mut self) -> bool {
+        std::mem::take(&mut self.failed)
     }
 
     /// Whether a paste still waits for its board. Input: its place. Output: the answer.
@@ -70,16 +94,28 @@ impl Line {
         self.waiting.contains(&Waiting::Asked(place))
     }
 
-    /// Fills a paste's place, or empties it. A place given up or dropped before takes nothing.
-    /// Inputs: the place and what goes out there, or none.
-    pub fn fill(&mut self, place: u64, event: Option<ViewEvent>) {
+    fn at(&self, place: u64) -> Option<usize> {
         let asked = Waiting::Asked(place);
-        let Some(at) = self.waiting.iter().position(|waiting| *waiting == asked) else {
+        self.waiting.iter().position(|waiting| *waiting == asked)
+    }
+
+    /// Fills a paste's place, or fails the paste. A place that is gone takes nothing. Inputs: the
+    /// place and what goes out there, or none.
+    pub fn fill(&mut self, place: u64, event: Option<ViewEvent>) {
+        let Some(at) = self.at(place) else {
             return;
         };
         match event {
             Some(event) => self.waiting[at] = Waiting::Event(event),
-            None => drop(self.waiting.remove(at)),
+            None => self.fail_from(at),
+        }
+    }
+
+    /// Takes back the place of a paste no board was asked for; what came after it stays. Input:
+    /// the place.
+    pub fn withdraw(&mut self, place: u64) {
+        if let Some(at) = self.at(place) {
+            self.waiting.remove(at);
         }
     }
 
@@ -95,11 +131,18 @@ impl Line {
         }
     }
 
-    /// Drops what waits, but for the release of a button whose press went out already, so that
-    /// no program is left with a button held down.
+    /// Drops what waits, as `drop_from` does from the start.
     pub fn forget(&mut self) {
+        self.drop_from(0);
+        assert!(self.pastes() == 0, "no paste outlives its view's keyboard");
+    }
+
+    /// Drops what waits from a point of the line on, but for the release of a button whose press
+    /// came before it, so that no program is left with a button held down. Input: the point.
+    fn drop_from(&mut self, at: usize) {
         let mut pressed = false;
-        self.waiting.retain(|waiting| {
+        let mut behind = self.waiting.split_off(at);
+        behind.retain(|waiting| {
             let Waiting::Event(ViewEvent::Mouse { kind, .. } | ViewEvent::Middle { kind, .. }) =
                 waiting
             else {
@@ -112,7 +155,7 @@ impl Line {
             }
             false
         });
-        assert!(self.pastes() == 0, "no paste outlives its view's keyboard");
+        self.waiting.append(&mut behind);
     }
 }
 
@@ -167,23 +210,45 @@ mod tests {
     }
 
     #[test]
-    fn a_paste_given_up_lets_the_rest_out_and_its_late_text_does_nothing() {
+    fn a_paste_that_fails_takes_what_came_after_it_along_and_nothing_before_it() {
         let mut line = Line::default();
+        let first = line.ask();
+        line.add(key(b'a'));
         let hung = line.ask();
         line.add(key(b'\r'));
-        let next = line.ask();
-        assert!(line.waits_for(hung) && line.waits_for(next));
+        let behind = line.ask();
+        line.add(key(b'b'));
+        assert!(!line.failed());
         line.fill(hung, None);
-        assert!(!line.waits_for(hung));
-        assert_eq!(all(&mut line), [key(b'\r')]);
+        assert!(line.failed() && !line.failed(), "told once");
+        assert!(!line.waits_for(hung) && !line.waits_for(behind));
+        assert!(line.waits_for(first));
         line.fill(hung, Some(paste("late")));
-        assert_eq!(line.ready(), None, "the next paste waits on");
-        line.fill(next, Some(paste("two")));
-        assert_eq!(all(&mut line), [paste("two")]);
+        line.fill(behind, None);
+        assert!(!line.failed(), "a paste that is gone fails no more");
+        line.add(key(b'c'));
+        line.fill(first, Some(paste("one")));
+        assert_eq!(all(&mut line), [paste("one"), key(b'a'), key(b'c')]);
     }
 
     #[test]
-    fn a_full_line_gives_up_its_pastes_and_loses_no_key() {
+    fn a_failed_paste_leaves_no_button_held_down() {
+        use MouseKind::{Drag, Press, Release};
+        let mut line = Line::default();
+        let first = line.ask();
+        line.add(mouse(Press));
+        let hung = line.ask();
+        for kind in [Drag, Release, Press, Drag, Release] {
+            line.add(mouse(kind));
+        }
+        line.fill(hung, None);
+        line.fill(first, Some(paste("one")));
+        let out = [paste("one"), mouse(Press), mouse(Release)];
+        assert_eq!(all(&mut line), out);
+    }
+
+    #[test]
+    fn a_full_line_fails_its_paste_and_never_floods_the_host() {
         let mut line = Line::default();
         let hung = line.ask();
         for _ in 1..WAITS_MAX {
@@ -191,11 +256,29 @@ mod tests {
         }
         assert!(line.waits_for(hung), "as many as fit wait");
         assert_eq!(line.ready(), None);
-        line.add(key(b'b'));
-        assert!(!line.waits_for(hung));
-        let out = all(&mut line);
-        assert_eq!(out.len(), WAITS_MAX);
-        assert_eq!(out.last(), Some(&key(b'b')));
+        line.add(key(b'\r'));
+        assert!(!line.waits_for(hung) && line.failed());
+        assert_eq!(all(&mut line), [], "the key that did not fit is gone too");
+        let hung = line.ask();
+        for _ in 1..WAITS_MAX {
+            line.add(key(b'a'));
+        }
+        let over = line.ask();
+        assert!(!line.waits_for(hung) && !line.waits_for(over) && line.failed());
+        assert_eq!(all(&mut line), []);
+    }
+
+    #[test]
+    fn a_paste_no_board_was_asked_for_leaves_the_line_as_it_was() {
+        let mut line = Line::default();
+        let place = line.ask();
+        line.add(key(b'a'));
+        line.withdraw(place);
+        line.withdraw(place);
+        assert!(!line.failed());
+        assert_eq!(all(&mut line), [key(b'a')]);
+        line.refuse();
+        assert!(line.failed());
     }
 
     #[test]
@@ -212,6 +295,7 @@ mod tests {
             line.add(key(b'\r'));
             kinds.iter().for_each(|kind| line.add(mouse(*kind)));
             line.forget();
+            assert!(!line.failed(), "the owner went elsewhere");
             line.fill(place, Some(paste("late")));
             let out = all(&mut line);
             assert_eq!(out.len(), kept, "{kinds:?}");
