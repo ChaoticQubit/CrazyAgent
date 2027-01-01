@@ -178,6 +178,36 @@ fn the_wheel_in_mouse_mode_asks_for_wheel_reports() {
 }
 
 #[test]
+fn the_middle_button_reports_to_a_program_that_reads_the_mouse_and_else_does_nothing() {
+    let middle = |kind| Input::Middle { kind, cell: (1, 2) };
+    let report = |bytes: &[u8]| Action::Input {
+        bytes: bytes.to_vec(),
+        wheel: false,
+    };
+    let mut pane = attached(b"hello");
+    for kind in [MouseKind::Press, MouseKind::Drag, MouseKind::Release] {
+        assert_eq!(pane.apply(middle(kind)), Action::Nothing, "{kind:?}");
+    }
+    assert!(pane.on_output(b"\x1b[?1000h\x1b[?1006h"));
+    assert_eq!(
+        pane.apply(middle(MouseKind::Press)),
+        report(b"\x1b[<1;2;3M")
+    );
+    assert_eq!(pane.apply(middle(MouseKind::Drag)), Action::Nothing);
+    assert_eq!(
+        pane.apply(middle(MouseKind::Release)),
+        report(b"\x1b[<1;2;3m")
+    );
+    assert!(pane.on_output(b"\x1b[?1002h"));
+    assert_eq!(
+        pane.apply(middle(MouseKind::Drag)),
+        report(b"\x1b[<33;2;3M")
+    );
+    pane.set_typing(false);
+    assert_eq!(pane.apply(middle(MouseKind::Press)), Action::Nothing);
+}
+
+#[test]
 fn the_wheel_on_the_alternate_screen_sends_one_arrow_by_cursor_mode() {
     let mut pane = attached(b"\x1b[?1049h");
     let wheel = |lines| Input::Wheel {

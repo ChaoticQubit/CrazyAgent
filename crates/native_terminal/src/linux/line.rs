@@ -100,7 +100,9 @@ impl Line {
     pub fn forget(&mut self) {
         let mut pressed = false;
         self.waiting.retain(|waiting| {
-            let Waiting::Event(ViewEvent::Mouse { kind, .. }) = waiting else {
+            let Waiting::Event(ViewEvent::Mouse { kind, .. } | ViewEvent::Middle { kind, .. }) =
+                waiting
+            else {
                 return false;
             };
             match kind {

@@ -101,6 +101,10 @@ impl Seen {
                 lines: delta as i32,
                 cell: cell(point),
             },
+            ViewEvent::Middle { kind, point } => Input::Middle {
+                kind,
+                cell: cell(point),
+            },
             ViewEvent::Menu { point } => return self.menus.borrow_mut().push(point),
             ViewEvent::Focus(active) => return self.active.set(active),
             other => panic!("no view sends {other:?}"),
@@ -245,11 +249,19 @@ impl Hands {
         self.button(button, false);
     }
 
-    fn drag(&self, from: (i32, i32), to: (i32, i32)) {
+    fn drag(&self, button: u32, from: (i32, i32), to: (i32, i32)) {
         self.point(from);
-        self.button(1, true);
+        self.button(button, true);
         self.point(to);
-        self.button(1, false);
+        self.button(button, false);
+    }
+
+    fn key(&self, code: u32, down: bool) {
+        // SAFETY: the connection is open and the key is the server's own.
+        unsafe {
+            (self.test.XTestFakeKeyEvent)(self.raw(), code, i32::from(down), 0);
+            (self.xlib.XFlush)(self.raw());
+        }
     }
 
     /// Loads a keyboard layout and waits until GTK reads keys by it. Inputs: the layouts and
@@ -657,8 +669,8 @@ fn a_desktop_board_is_not_read_outside_the_owners_key() {
 }
 
 #[test]
-fn clicks_select_report_scroll_and_paste() {
-    let row = "clicks_select_report_scroll_and_paste";
+fn clicks_select_report_and_scroll() {
+    let row = "clicks_select_report_and_scroll";
     let Some(stage) = Stage::set(row, &[System::X11]) else {
         return;
     };
@@ -691,7 +703,7 @@ fn clicks_select_report_scroll_and_paste() {
     });
     settings.set_gtk_double_click_time(200);
     run_for(QUIET);
-    hands.drag((102, 110), (157, 110));
+    hands.drag(1, (102, 110), (157, 110));
     pump_until("dragged text", || {
         seen.selected().as_deref() == Some("second")
     });
@@ -700,7 +712,7 @@ fn clicks_select_report_scroll_and_paste() {
     seen.prints(b"\x1b[?1000h\x1b[?1002h\x1b[?1006h");
     seen.says_who_reads_the_mouse(&signals);
     run_for(QUIET);
-    hands.drag((102, 90), (122, 110));
+    hands.drag(1, (102, 90), (122, 110));
     seen.gets(b"\x1b[<0;1;1M\x1b[<32;3;2M\x1b[<0;3;2m");
     hands.point(first);
     hands.button(4, true);
@@ -709,26 +721,61 @@ fn clicks_select_report_scroll_and_paste() {
     hands.button(5, false);
     seen.gets(b"\x1b[<64;2;1M\x1b[<65;2;1M");
     let shift = hands.code("Shift_L");
-    // SAFETY: the connection is open and the key is the server's own.
-    unsafe { (hands.test.XTestFakeKeyEvent)(hands.raw(), shift, 1, 0) };
+    hands.key(shift, true);
     run_for(QUIET);
-    hands.drag((102, 90), (147, 90));
+    hands.drag(1, (102, 90), (147, 90));
     pump_until("text selected with Shift", || {
         seen.selected().as_deref() == Some("hello")
     });
-    // SAFETY: as above.
-    unsafe { (hands.test.XTestFakeKeyEvent)(hands.raw(), shift, 0, 0) };
+    hands.key(shift, false);
     seen.gets_nothing("Shift keeps the mouse from the program");
 
-    fill(stage.system, Board::Primary, "one\u{7}two");
-    hands.click(2, first);
-    seen.gets(b"onetwo");
     hands.click(3, first);
     pump_until("menu", || *seen.menus.borrow() == [(15.0, 10.0)]);
     assert_eq!(on_page.get(), 1, "the page heard only its own click");
     signals.show(false);
     hands.click(1, first);
     pump_until("click through a hidden view", || on_page.get() == 2);
+}
+
+#[test]
+fn a_middle_click_is_the_programs_while_it_reads_the_mouse_and_else_pastes() {
+    let row = "a_middle_click_is_the_programs_while_it_reads_the_mouse_and_else_pastes";
+    let Some(stage) = Stage::set(row, &[System::X11]) else {
+        return;
+    };
+    let clip = Rc::new(Clip::over(Desktop));
+    let (signals, seen) = open(&stage, &clip, BOX);
+    let hands = Hands::new();
+    hands.focus(&stage.window);
+    let (first, second) = ((115, 90), (125, 110));
+    fill(stage.system, Board::Clipboard, "the clipboard");
+    fill(stage.system, Board::Primary, "one\u{7}two");
+    hands.click(2, first);
+    seen.gets(b"onetwo");
+    assert!(seen.active.get(), "the click gives the view the keyboard");
+
+    seen.prints(b"\x1b[?1000h\x1b[?1002h\x1b[?1006h");
+    seen.says_who_reads_the_mouse(&signals);
+    hands.click(2, first);
+    seen.gets(b"\x1b[<1;2;1M\x1b[<1;2;1m");
+    hands.drag(2, first, second);
+    seen.gets(b"\x1b[<1;2;1M\x1b[<33;3;2M\x1b[<1;3;2m");
+    let shift = hands.code("Shift_L");
+    hands.key(shift, true);
+    run_for(QUIET);
+    hands.click(2, first);
+    seen.gets(b"onetwo");
+    hands.key(shift, false);
+
+    seen.prints(b"\x1b[?1000l\x1b[?1002l");
+    seen.says_who_reads_the_mouse(&signals);
+    hands.click(2, first);
+    seen.gets(b"onetwo");
+    let settings = gtk::Settings::default().expect("settings");
+    settings.set_gtk_enable_primary_paste(false);
+    hands.click(2, first);
+    seen.gets_nothing("the desktop's setting is off");
 }
 
 #[test]

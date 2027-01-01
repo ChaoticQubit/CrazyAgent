@@ -1,6 +1,8 @@
 mod bound;
 
 use super::codec;
+#[cfg(any(test, target_os = "linux"))]
+use super::event::MouseKind;
 use super::screen::GridSize;
 use crate::host::Ending;
 use alacritty_terminal::event::{Event, EventListener};
@@ -141,6 +143,11 @@ pub enum Input {
     Release {
         cell: (usize, usize),
         option: bool,
+    },
+    #[cfg(any(test, target_os = "linux"))]
+    Middle {
+        kind: MouseKind,
+        cell: (usize, usize),
     },
     Paste {
         text: String,
@@ -453,7 +460,8 @@ impl Pane {
     /// Applies one input, as the xterm panel does: keys and text ask for bytes; the wheel asks
     /// for reports when the pane reads the mouse, for one arrow on the alternate screen, else
     /// scrolls locally, and reaches the agent even with keys off; presses and drags ask for
-    /// reports only with keys on, else select locally; a paste asks for the owner's text
+    /// reports only with keys on, else select locally; the middle button asks for reports as they
+    /// do, else for nothing; a paste asks for the owner's text
     /// unchanged. Input: the input. Output: what the host must do.
     pub fn apply(&mut self, input: Input) -> Action {
         if !self.ready() {
@@ -474,6 +482,8 @@ impl Pane {
             } => self.button(true, cell, option, clicks),
             Input::Release { cell, option } => self.button(false, cell, option, 1),
             Input::Drag { cell, option } => self.drag(cell, option),
+            #[cfg(any(test, target_os = "linux"))]
+            Input::Middle { kind, cell } => self.middle(kind, cell),
             Input::Paste { text } => self.paste(text),
         };
         if owner && !self.typing && matches!(action, Action::Input { .. } | Action::Paste { .. }) {
@@ -673,6 +683,25 @@ impl Pane {
         }
         assert_eq!(self.button_down, press);
         Action::Local
+    }
+
+    /// The middle button over a program that reads the mouse, which gets its moves only when it
+    /// asked for those. Inputs: the kind and the cell. Output: the report, or nothing.
+    #[cfg(any(test, target_os = "linux"))]
+    fn middle(&self, kind: MouseKind, cell: (usize, usize)) -> Action {
+        let moves = TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION;
+        let told = self.term.as_ref().is_some_and(|term| {
+            let moved = kind == MouseKind::Drag;
+            self.reads_mouse(false) && (!moved || term.mode().intersects(moves))
+        });
+        let Some(cell) = self.clamp(cell).filter(|_| told) else {
+            return Action::Nothing;
+        };
+        let code = if kind == MouseKind::Drag { 33 } else { 1 };
+        Action::Input {
+            bytes: codec::sgr_button(code, cell.0, cell.1, kind != MouseKind::Release),
+            wheel: false,
+        }
     }
 
     fn drag(&mut self, cell: (usize, usize), option: bool) -> Action {

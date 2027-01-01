@@ -20,8 +20,8 @@ pub fn sgr_wheel(up: bool, column: usize, line: usize) -> Vec<u8> {
     report
 }
 
-/// One SGR mouse button report, 1-based. Inputs: the button code (0 left, 32 added for a
-/// drag), the 0-based column and line, and whether it is a press (else a release). Output:
+/// One SGR mouse button report, 1-based. Inputs: the button code (0 left, 1 middle, 32
+/// added for a drag), the 0-based column and line, and whether it is a press (else a release). Output:
 /// the report bytes.
 pub fn sgr_button(code: u8, column: usize, line: usize, press: bool) -> Vec<u8> {
     assert!(code < 128);

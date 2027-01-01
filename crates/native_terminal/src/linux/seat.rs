@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use super::super::event::ViewEvent;
+use super::super::event::{MouseKind, ViewEvent};
 use super::super::mouse::{Limits, Mouse, Notch};
 use super::super::pane::Input;
 use super::line::Line;
@@ -57,7 +57,8 @@ impl Ticket {
 
 /// What one view may take of its window's input: its box on the page and whether it shows,
 /// whether it has the keyboard and its window too, the press it holds, whether its program reads
-/// the mouse and the left press it holds, the questions it waits for and the line behind them.
+/// the mouse and the left press it holds, where the middle button it holds for the program was
+/// last, the questions it waits for and the line behind them.
 #[derive(Debug)]
 pub struct Seat {
     rect: Option<Rect>,
@@ -68,6 +69,7 @@ pub struct Seat {
     mouse: Mouse,
     reads: bool,
     reported: bool,
+    middle: Option<(f64, f64)>,
     line: Line,
     open: Rc<()>,
 }
@@ -85,6 +87,7 @@ impl Seat {
             mouse: Mouse::default(),
             reads: false,
             reported: false,
+            middle: None,
             line: Line::default(),
             open: Rc::new(()),
         }
@@ -153,7 +156,11 @@ impl Seat {
     /// was on.
     pub fn lost(&mut self) -> Option<ViewEvent> {
         self.pressing = None;
-        self.mouse.lost()
+        let middle = self.middle.take().map(|point| ViewEvent::Middle {
+            kind: MouseKind::Release,
+            point,
+        });
+        self.mouse.lost().or(middle)
     }
 
     /// Notes whether the program reads the mouse. Input: whether a click with no Shift held
@@ -199,11 +206,11 @@ impl Seat {
     }
 
     /// Whether an event is for the program, which gets what the owner does in the order they
-    /// did it: keys, the wheel, and a left drag that began while it read the mouse. Input: the
-    /// event. Output: the answer.
+    /// did it: keys, the wheel, the middle button, and a left drag that began while it read the
+    /// mouse. Input: the event. Output: the answer.
     pub fn in_line(&self, event: &ViewEvent) -> bool {
         match event {
-            ViewEvent::Key(_) | ViewEvent::Wheel { .. } => true,
+            ViewEvent::Key(_) | ViewEvent::Wheel { .. } | ViewEvent::Middle { .. } => true,
             ViewEvent::Mouse { .. } => self.reported,
             _ => false,
         }
@@ -230,7 +237,8 @@ impl Seat {
     }
 
     /// A button going down. One in the view's box is the view's until it goes up, wherever the
-    /// pointer goes, unless the page holds another. Inputs: the button, where, whether another
+    /// pointer goes, unless the page holds another. The middle one is the program's while that
+    /// reads the mouse and no Shift is held, and else pastes. Inputs: the button, where, whether another
     /// button is down and the double-click limits. Output: the route.
     pub fn press(&mut self, button: u32, at: At, others: bool, limits: Limits) -> Route {
         if self.pressing.is_some() {
@@ -249,6 +257,13 @@ impl Seat {
                 let px = (at.point.0.round() as i32, at.point.1.round() as i32);
                 let press = self.mouse.press(at.time_ms, px, point, at.shift, limits);
                 Route::Press(press)
+            }
+            MIDDLE if self.reads && !at.shift => {
+                self.middle = Some(point);
+                Route::Press(ViewEvent::Middle {
+                    kind: MouseKind::Press,
+                    point,
+                })
             }
             MIDDLE => Route::Paste,
             RIGHT => Route::Tell(ViewEvent::Menu { point }),
@@ -270,7 +285,18 @@ impl Seat {
         let Some((rect, _)) = self.area().zip(self.pressing) else {
             return Route::Page;
         };
-        let moved = self.mouse.moved(own(rect, at.point), at.shift);
+        let point = own(rect, at.point);
+        if let Some(last) = self.middle.as_mut() {
+            if *last == point {
+                return Route::Held;
+            }
+            *last = point;
+            return Route::Tell(ViewEvent::Middle {
+                kind: MouseKind::Drag,
+                point,
+            });
+        }
+        let moved = self.mouse.moved(point, at.shift);
         moved.map_or(Route::Held, Route::Tell)
     }
 
@@ -283,7 +309,14 @@ impl Seat {
             return Route::Held;
         }
         self.pressing = None;
-        let released = self.mouse.release(own(rect, at.point), at.shift);
+        let point = own(rect, at.point);
+        if self.middle.take().is_some() {
+            return Route::Tell(ViewEvent::Middle {
+                kind: MouseKind::Release,
+                point,
+            });
+        }
+        let released = self.mouse.release(point, at.shift);
         released.map_or(Route::Held, Route::Tell)
     }
 
@@ -311,7 +344,6 @@ fn own(rect: Rect, point: (f64, f64)) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::MouseKind;
 
     const BOX: Rect = Rect {
         x: 100,
@@ -586,6 +618,37 @@ mod tests {
         };
         assert!(seat.in_line(&wheel) && seat.in_line(&key()));
         assert!(!seat.in_line(&ViewEvent::Focus(true)));
+    }
+
+    #[test]
+    fn the_middle_button_is_the_programs_while_it_reads_the_mouse_without_shift() {
+        let mut seat = seat();
+        let (inside, outside) = (at(110.0, 100.0), at(20.0, 400.0));
+        let middle = |kind, point| ViewEvent::Middle { kind, point };
+        let press = || Route::Press(middle(MouseKind::Press, (10.0, 20.0)));
+        seat.reads(true);
+        assert_eq!(seat.press(MIDDLE, inside, false, LIMITS), press());
+        assert_eq!(seat.moved(inside), Route::Held, "the same point again");
+        let drag = middle(MouseKind::Drag, (-80.0, 320.0));
+        assert!(seat.in_line(&drag));
+        assert_eq!(seat.moved(outside), Route::Tell(drag));
+        seat.reads(false);
+        let release = || middle(MouseKind::Release, (-80.0, 320.0));
+        assert_eq!(seat.release(MIDDLE, outside), Route::Tell(release()));
+        assert_eq!(seat.press(MIDDLE, inside, false, LIMITS), Route::Paste);
+        seat.reads(true);
+        assert_eq!(seat.moved(outside), Route::Held);
+        assert_eq!(seat.release(MIDDLE, inside), Route::Held, "no stray report");
+        let shifted = At {
+            shift: true,
+            ..inside
+        };
+        assert_eq!(seat.press(MIDDLE, shifted, false, LIMITS), Route::Paste);
+        assert_eq!(seat.release(MIDDLE, shifted), Route::Held);
+        assert_eq!(seat.press(MIDDLE, inside, false, LIMITS), press());
+        assert!(matches!(seat.moved(outside), Route::Tell(_)));
+        assert_eq!(seat.lost(), Some(release()));
+        assert_eq!(seat.lost(), None);
     }
 
     #[test]

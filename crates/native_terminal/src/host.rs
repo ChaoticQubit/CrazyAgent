@@ -862,6 +862,11 @@ impl Native {
                 option,
                 clicks,
             } => mouse(shared, entry, kind, point, option, clicks),
+            #[cfg(any(test, target_os = "linux"))]
+            ViewEvent::Middle { kind, point } => {
+                let cell = cell_of(shared, entry, point);
+                entry.pane.apply(Input::Middle { kind, cell })
+            }
             ViewEvent::Menu { point } => {
                 let (x, y) = (entry.rect[0] + point.0, entry.rect[1] + point.1);
                 let _ = entry.platform.events.send(NativeEvent::Menu { x, y });
