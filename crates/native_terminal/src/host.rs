@@ -71,7 +71,7 @@ const PARKED_MAX: usize = 64;
 const LATER_TRIES: u8 = 8;
 
 /// The cursor blink half period, as the xterm panel blinks.
-const BLINK: Duration = Duration::from_millis(600);
+pub(crate) const BLINK: Duration = Duration::from_millis(600);
 
 /// The code a host's `paint` gives for a frame it did not draw and that leaves the view
 /// dirty for the next pass: no surface yet, or a draw the GPU skipped without a fault.

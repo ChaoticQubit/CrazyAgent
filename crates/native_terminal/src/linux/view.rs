@@ -1,15 +1,17 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use gtk::glib::{self, ControlFlow, SourceId, WeakRef};
+use gtk::gdk::WindowState;
+use gtk::glib::{self, ControlFlow, Propagation, SourceId, WeakRef};
 use gtk::prelude::*;
 
 use super::caught;
 use super::clip::Clip;
-use super::frame::{Pace, Wait};
-use super::signals::Signals;
+use super::frame::{Blink, Pace, Wait};
+use super::signals::{Signal, Signals};
 use super::surface::{Child, SKIPPED, UNAVAILABLE, on_screen};
 use crate::event::ViewEvent;
+use crate::host::BLINK;
 use crate::mouse::cursor_point;
 use crate::pane::Pane;
 use crate::render::{GPU_FAULT, Shared};
@@ -25,12 +27,14 @@ enum Armed {
 }
 
 /// Has the host look at a view again once what the view waits for came: a tick of the page's
-/// frame clock or a timer, one at a time and none at rest. Both run no earlier than GDK's own
-/// events, so no key waits behind a frame.
+/// frame clock or a timer, one at a time and none at rest. A cursor that blinks has a timer of its
+/// own. All of them run no earlier than GDK's own events, so no key waits behind a frame.
 struct Clock {
     page: WeakRef<gtk::Widget>,
     pace: RefCell<Pace>,
     armed: RefCell<Option<(Wait, Armed)>>,
+    blink: RefCell<Blink>,
+    beat: RefCell<Option<SourceId>>,
     over: Cell<bool>,
     tell: Box<dyn Fn(ViewEvent)>,
 }
@@ -89,10 +93,70 @@ impl Clock {
         }
     }
 
+    /// Changes whether the cursor blinks, and starts or ends its timer with it. Input: the change.
+    fn blink(self: &Rc<Self>, change: impl FnOnce(&mut Blink)) {
+        change(&mut self.blink.borrow_mut());
+        let runs = self.blink.borrow().runs() && !self.over.get();
+        if !runs {
+            return self.hush();
+        }
+        if self.beat.borrow().is_some() {
+            return;
+        }
+        let clock = Rc::downgrade(self);
+        let beat = glib::timeout_add_local(BLINK, move || {
+            let Some(clock) = clock.upgrade() else {
+                return ControlFlow::Break;
+            };
+            clock.blink.borrow_mut().beat();
+            caught((), || (clock.tell)(ViewEvent::Marked));
+            ControlFlow::Continue
+        });
+        *self.beat.borrow_mut() = Some(beat);
+    }
+
+    fn hush(&self) {
+        let beat = self.beat.borrow_mut().take();
+        if let Some(beat) = beat {
+            beat.remove();
+        }
+    }
+
     /// Ends the clock: nothing is armed from here on.
     fn end(&self) {
         self.over.set(true);
         self.disarm();
+        self.hush();
+    }
+}
+
+/// What a view draws into and when: it shows while its host shows it and its window is not
+/// minimised.
+struct Canvas {
+    child: Child,
+    clock: Rc<Clock>,
+    asked: Cell<bool>,
+    minimised: Cell<bool>,
+}
+
+impl Canvas {
+    /// Brings the child and the clock to whether the view is to be seen. Output: whether it is.
+    fn show(&self) -> bool {
+        let shown = self.asked.get() && !self.minimised.get();
+        self.child.show(shown);
+        self.clock.blink(|blink| blink.show(shown));
+        if !shown {
+            self.clock.pace(Pace::rest);
+        }
+        shown
+    }
+
+    /// Notes what the window manager did to the window; a view that comes back owes a frame.
+    /// Input: whether it is minimised.
+    fn minimise(&self, minimised: bool) {
+        if self.minimised.replace(minimised) != minimised && self.show() {
+            self.clock.pace(Pace::owed);
+        }
     }
 }
 
@@ -103,12 +167,11 @@ impl Clock {
 /// Every call belongs on GTK's thread, from a source whose priority is no higher than GDK's own.
 /// It may go before or after its window and its page.
 pub struct View {
+    _held: [Signal; 2],
     signals: Signals,
-    child: Child,
-    clock: Rc<Clock>,
+    canvas: Rc<Canvas>,
     toplevel: WeakRef<gtk::Window>,
-    shown: Cell<bool>,
-    wanted: Cell<bool>,
+    wanted: Rc<Cell<bool>>,
 }
 
 impl View {
@@ -129,6 +192,8 @@ impl View {
             page: page.downgrade(),
             pace: RefCell::default(),
             armed: RefCell::default(),
+            blink: RefCell::default(),
+            beat: RefCell::default(),
             over: Cell::new(false),
             tell: Box::new(tell),
         });
@@ -140,14 +205,38 @@ impl View {
         })?;
         child.fit(renderer(child.key())?)?;
         let told = Rc::clone(&clock);
-        let signals = Signals::new(toplevel, page, clip, move |event| (told.tell)(event))?;
-        Ok(View {
-            signals,
+        let signals = Signals::new(toplevel, page, clip, move |event| {
+            if let ViewEvent::Focus(keyed) = &event {
+                told.blink(|blink| blink.key(*keyed));
+            }
+            (told.tell)(event);
+        })?;
+        let state = toplevel.window().map(|over| over.state());
+        let canvas = Rc::new(Canvas {
             child,
             clock,
+            asked: Cell::new(false),
+            minimised: Cell::new(state.is_some_and(minimised)),
+        });
+        let changed = Rc::downgrade(&canvas);
+        let state = toplevel.connect_window_state_event(move |_, event| {
+            if let Some(canvas) = changed.upgrade() {
+                caught((), || canvas.minimise(minimised(event.new_window_state())));
+            }
+            Propagation::Proceed
+        });
+        let wanted = Rc::new(Cell::new(false));
+        let unwanted = Rc::clone(&wanted);
+        let pressed = page.connect_button_press_event(move |_, _| {
+            unwanted.set(false);
+            Propagation::Proceed
+        });
+        Ok(View {
+            _held: [Signal::new(toplevel, state), Signal::new(page, pressed)],
+            signals,
+            canvas,
             toplevel: toplevel.downgrade(),
-            shown: Cell::new(false),
-            wanted: Cell::new(false),
+            wanted,
         })
     }
 
@@ -156,15 +245,12 @@ impl View {
     /// room or has nothing to show. Output: ok, or `native_terminal_rect_invalid`, which hides it.
     pub fn place(&self, css: Option<[f64; 4]>) -> Result<(), &'static str> {
         let placed = css.map_or(Ok(()), |css| {
-            self.child.place(css)?;
+            self.canvas.child.place(css)?;
             self.signals.place(css)
         });
         let shown = css.is_some() && placed.is_ok();
-        self.shown.set(shown);
-        self.child.show(shown);
-        if !shown {
-            self.clock.pace(Pace::rest);
-        }
+        self.canvas.asked.set(shown);
+        self.canvas.show();
         self.signals.show(shown);
         if shown && self.wanted.take() {
             self.signals.focus(true);
@@ -174,13 +260,13 @@ impl View {
 
     /// Whether its host shows the view. Its window may still be off screen. Output: the answer.
     pub fn shown(&self) -> bool {
-        self.shown.get()
+        self.canvas.asked.get()
     }
 
     /// The key of the renderer the view draws with now: its window's scale. Output: the key in
     /// percent, 100 to 400.
     pub fn key(&self) -> u32 {
-        self.child.key()
+        self.canvas.child.key()
     }
 
     /// Makes what the view draws into, or brings it to the view's size and scale. Input: the
@@ -188,7 +274,7 @@ impl View {
     /// fit, or a code that ends the view: `native_terminal_surface_unavailable` or
     /// `native_terminal_gpu`.
     pub fn fit(&self, shared: &mut Shared) -> Result<(), &'static str> {
-        match self.child.fit(shared) {
+        match self.canvas.child.fit(shared) {
             Err(UNAVAILABLE) if !self.on_screen() => Ok(()),
             fitted => fitted,
         }
@@ -204,13 +290,13 @@ impl View {
     /// its last frame tells its host when to ask again, and one that is not on screen does so when
     /// it is back. Output: the answer; true as well for a view `paint` has to refuse.
     pub fn ready(&self) -> bool {
-        self.child.changed();
-        if self.child.ready() || self.child.refused() {
+        self.canvas.child.changed();
+        if self.canvas.child.ready() || self.canvas.child.refused() {
             return true;
         }
-        if self.child.shown() {
-            let left = self.child.left();
-            self.clock.pace(|pace| pace.held(left));
+        if self.canvas.child.shown() {
+            let left = self.canvas.child.left();
+            self.canvas.clock.pace(|pace| pace.held(left));
         }
         false
     }
@@ -219,26 +305,37 @@ impl View {
     /// `native_terminal_frame_skipped` for a frame that is still owed, or `native_terminal_gpu`
     /// for a view that can draw no more and must end.
     pub fn paint(&self, shared: &mut Shared, frame: &Frame) -> Result<(), &'static str> {
-        if self.child.refused() {
+        if self.canvas.child.refused() {
             return Err(GPU_FAULT);
         }
-        match self.child.draw(shared, frame) {
+        match self.canvas.child.draw(shared, frame) {
             Ok(()) => {
-                self.clock.pace(Pace::rest);
-                let cell = frame
-                    .cursor
-                    .as_ref()
-                    .map(|cursor| (cursor.row, cursor.column));
-                self.signals
-                    .cursor(cursor_point(cell, Some(shared.cell_points())));
+                self.canvas.clock.pace(Pace::rest);
+                if self.lit() {
+                    let cursor = frame.cursor.as_ref();
+                    let cell = cursor.map(|cursor| (cursor.row, cursor.column));
+                    let point = cursor_point(cell, Some(shared.cell_points()));
+                    self.signals.cursor(point);
+                }
                 Ok(())
             }
             Err(SKIPPED) => {
-                self.clock.pace(Pace::missed);
+                self.canvas.clock.pace(Pace::missed);
                 Err(SKIPPED)
             }
             Err(_) => Err(GPU_FAULT),
         }
+    }
+
+    /// Notes whether the style has the cursor blink. Input: the answer.
+    pub fn blink(&self, blinks: bool) {
+        self.canvas.clock.blink(|blink| blink.style(blinks));
+    }
+
+    /// Whether the cursor shows in a frame made now. It blinks only on screen and with the
+    /// keyboard. Output: the answer.
+    pub fn lit(&self) -> bool {
+        self.canvas.clock.blink.borrow().lit()
     }
 
     /// Notes who reads the mouse, which output may change. Input: the view's pane.
@@ -246,9 +343,10 @@ impl View {
         self.signals.mouse(pane.reads_mouse(false));
     }
 
-    /// Gives the view its window's keyboard. A hidden view has it once it shows.
+    /// Gives the view its window's keyboard. A hidden view has it once it shows, unless the page
+    /// was pressed since.
     pub fn focus(&self) {
-        if self.shown.get() {
+        if self.canvas.asked.get() {
             self.signals.focus(true);
         } else {
             self.wanted.set(true);
@@ -270,8 +368,14 @@ impl View {
 impl Drop for View {
     /// Ends the clock first, so that nothing below arms it again.
     fn drop(&mut self) {
-        self.clock.end();
+        self.canvas.clock.end();
     }
+}
+
+/// Whether a window is minimised. Wayland tells no window so; there the compositor takes no frame
+/// of one. Input: its state. Output: the answer.
+fn minimised(state: WindowState) -> bool {
+    state.contains(WindowState::ICONIFIED)
 }
 
 #[cfg(test)]

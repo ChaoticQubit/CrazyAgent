@@ -171,14 +171,14 @@ fn open(stage: &Stage, clip: &Rc<Clip>, css: [f64; 4]) -> (Signals, Rc<Seen>) {
 }
 
 /// The keyboard and mouse of an X server, driven by its own test extension.
-struct Hands {
-    xlib: xlib::Xlib,
+pub struct Hands {
+    pub xlib: xlib::Xlib,
     test: xtest::Xf86vmode,
     display: gdkx11::X11Display,
 }
 
 impl Hands {
-    fn new() -> Hands {
+    pub fn new() -> Hands {
         let display = gdk::Display::default().expect("a display");
         Hands {
             xlib: xlib::Xlib::open().expect("libX11"),
@@ -187,13 +187,13 @@ impl Hands {
         }
     }
 
-    fn raw(&self) -> *mut xlib::Display {
+    pub fn raw(&self) -> *mut xlib::Display {
         // SAFETY: `display` is a live X11 display object, which keeps its connection open.
         unsafe { gdkx11::ffi::gdk_x11_display_get_xdisplay(self.display.to_glib_none().0) }.cast()
     }
 
     /// Gives a window the keyboard, as a window manager does. Input: the window.
-    fn focus(&self, window: &gtk::Window) {
+    pub fn focus(&self, window: &gtk::Window) {
         let over = window.window().expect("a window on screen");
         let over = over.downcast::<gdkx11::X11Window>().expect("an X11 window");
         // SAFETY: the connection is open and the window is on screen.
@@ -204,7 +204,7 @@ impl Hands {
         pump_until("keyboard in the window", || window.has_toplevel_focus());
     }
 
-    fn code(&self, name: &str) -> u32 {
+    pub fn code(&self, name: &str) -> u32 {
         let name = std::ffi::CString::new(name).expect("a key's name");
         // SAFETY: the name ends with its nul and the connection is open.
         let code = unsafe {
@@ -216,7 +216,7 @@ impl Hands {
     }
 
     /// Presses a key and lets go of it with modifiers held. Inputs: their names and its number.
-    fn tap(&self, mods: &[&str], code: u32) {
+    pub fn tap(&self, mods: &[&str], code: u32) {
         let held: Vec<u32> = mods.iter().map(|name| self.code(modifier(name))).collect();
         // SAFETY: the connection is open and every key is one the server named.
         unsafe {
@@ -297,7 +297,7 @@ type Chord<'a> = (&'a [&'a str], &'a str);
 
 /// Presses a key as the system's own test tool does. Inputs: the system, the modifiers and the
 /// key's name.
-fn press(system: System, mods: &[&str], key: &str) {
+pub(in crate::linux) fn press(system: System, mods: &[&str], key: &str) {
     let tool = strokes(system, &[(mods, key)], Duration::from_millis(700));
     tool.into_iter()
         .for_each(|tool| assert!(end(tool).success()));
@@ -462,7 +462,12 @@ fn board_name(board: Board) -> &'static str {
 
 /// An event of a button or of a key that GTK never handed over itself. Inputs: the widget it is
 /// for, its type, its point and its button or key.
-fn made(on: &gtk::Widget, kind: EventType, at: (f64, f64), code: u32) -> gdk::Event {
+pub(in crate::linux) fn made(
+    on: &gtk::Widget,
+    kind: EventType,
+    at: (f64, f64),
+    code: u32,
+) -> gdk::Event {
     let event = gdk::Event::new(kind);
     let window = on.window().expect("a window of its own");
     let raw: *mut gdk::ffi::GdkEvent = event.to_glib_none().0;

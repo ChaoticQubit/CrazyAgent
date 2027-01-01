@@ -154,7 +154,7 @@ pub(super) struct Stage {
     wakes: Rc<Cell<u32>>,
     draws: Vec<Duration>,
     drawn: bool,
-    output: &'static str,
+    pub(super) output: &'static str,
 }
 
 impl Stage {
@@ -561,7 +561,7 @@ fn a_window_closed_before_its_child_leaves_it_with_nothing_to_draw() {
 }
 
 /// Starts a page's change of scale on X11, which has one scale for its whole display.
-fn rescale_x11(scale: i32) {
+pub(super) fn rescale_x11(scale: i32) {
     let display = gdk::Display::default().expect("a display");
     let display = display
         .downcast::<gdkx11::X11Display>()

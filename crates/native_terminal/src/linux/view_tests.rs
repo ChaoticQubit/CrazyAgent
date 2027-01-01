@@ -1,14 +1,21 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::vte::ansi::Rgb;
+use gtk::gdk;
+use gtk::glib::{self, ControlFlow, Priority};
 use gtk::prelude::*;
 
 use super::super::clip::Clip;
 use super::super::rows::{Desk, Look, ROOM, looks, style};
-use super::super::surface_tests::{SCREENS, Stage, System, bare, pump_until, run_for, swaymsg};
-use super::{Clock, Pace, UNAVAILABLE, View};
+use super::super::signals::tests::{Hands, made, press};
+use super::super::surface_tests::{
+    SCREENS, STEP_WAIT, Stage, System, bare, near, pixel, pump_until, rescale_x11, run_for, swaymsg,
+};
+use super::{Clock, GPU_FAULT, Pace, UNAVAILABLE, View};
 use crate::pane::{Action, Input};
 use crate::render::Shared;
 use crate::style::{Theme, blend};
@@ -114,7 +121,7 @@ fn a_frame_the_system_holds_back_costs_one_tick_at_a_time() {
     }
     let armed = desk.ask(|state| {
         let view = state.view.as_ref().expect("a view");
-        view.clock.armed.borrow().is_some()
+        view.canvas.clock.armed.borrow().is_some()
     });
     assert!(armed, "the view asks again by itself");
     run_for(Duration::from_secs(2));
@@ -193,6 +200,11 @@ fn a_view_asked_for_the_keyboard_before_it_shows_has_it_then() {
     view(View::blur);
     desk.place(ROOM, false);
     assert!(on_page(), "the page asked for it back meanwhile");
+    desk.place(ROOM, true);
+    view(View::focus);
+    page.event(&made(page, gdk::EventType::ButtonPress, (5.0, 5.0), 1));
+    desk.place(ROOM, false);
+    assert!(on_page(), "the owner went on to the page meanwhile");
 }
 
 /// Ends a view's page or its window before the view.
@@ -219,8 +231,8 @@ fn a_view_goes_in_any_order_of_window_page_and_view() {
         let desk = open(&stage);
         let clock: Rc<Clock> = desk.ask(|state| {
             let view = state.view.as_ref().expect("a view");
-            view.clock.pace(Pace::owed);
-            Rc::clone(&view.clock)
+            view.canvas.clock.pace(Pace::owed);
+            Rc::clone(&view.canvas.clock)
         });
         assert!(clock.armed.borrow().is_some(), "it goes with a tick armed");
         for end in first {
@@ -262,7 +274,7 @@ fn a_host_may_drop_a_view_from_what_the_view_tells_it() {
     let page = stage.page.upcast_ref();
     let clip = Rc::new(Clip::new());
     let view = View::open(&stage.window, page, clip, tell, |_| Ok(&mut shared)).expect("a view");
-    view.clock.pace(Pace::owed);
+    view.canvas.clock.pace(Pace::owed);
     *held.borrow_mut() = Some(view);
     pump_until("view dropped by its host", || held.borrow().is_none());
     run_for(Duration::from_millis(100));
@@ -278,4 +290,356 @@ fn a_computer_that_can_draw_nothing_is_told_so_as_a_view_opens() {
     let stage = Stage::set(row, &SCREENS).expect("a display");
     let refused = Desk::open(&stage, style(false), ROOM).err();
     assert_eq!(refused, Some(UNAVAILABLE));
+}
+
+#[test]
+fn at_rest_only_the_cursor_of_a_view_with_the_keyboard_is_drawn() {
+    let row = "at_rest_only_the_cursor_of_a_view_with_the_keyboard_is_drawn";
+    let Some(stage) = Stage::set(row, &SCREENS) else {
+        return;
+    };
+    let desk = Desk::open(&stage, style(true), ROOM).expect("a view");
+    fills(&desk, 1);
+    let rests = |what: &str, time: Duration| {
+        desk.rest();
+        run_for(time);
+        let (frames, wakes) = desk.counts();
+        eprintln!("{row}: {frames} frames and {wakes} wakes in {time:?} at rest, {what}");
+        (frames, wakes)
+    };
+    let long = Duration::from_secs(5);
+    assert_eq!(rests("the page has the keyboard", long), (0, 0));
+    if stage.system != System::X11 {
+        return;
+    }
+    Hands::new().focus(&stage.window);
+    let view = |ask: fn(&View)| desk.with(|state| ask(state.view.as_ref().expect("a view")));
+    view(View::focus);
+    desk.drawn();
+    desk.with(|state| (state.frames.clear(), state.wakes = 0));
+    run_for(long);
+    let (frames, wakes) = desk.counts();
+    eprintln!("{row}: {frames} frames and {wakes} wakes in {long:?} with a cursor that blinks");
+    assert!((6..=9).contains(&frames) && (6..=9).contains(&wakes));
+    let lit = || desk.ask(|state| state.view.as_ref().is_some_and(View::lit));
+    pump_until("dark half of the blink", || !lit());
+    view(View::blur);
+    assert!(lit(), "a view without the keyboard shows its cursor");
+    let after = rests("the page has it again", Duration::from_secs(2));
+    assert_eq!(after, (0, 0));
+}
+
+/// Takes a window off an X11 screen or puts it back there, as a window manager does to minimise
+/// it. Inputs: the window and whether it goes.
+fn minimise(window: &gtk::Window, gone: bool) {
+    let hands = Hands::new();
+    let over = window.window().expect("a window on screen");
+    let over = over.downcast::<gdkx11::X11Window>().expect("an X11 window");
+    let change = if gone {
+        hands.xlib.XUnmapWindow
+    } else {
+        hands.xlib.XMapWindow
+    };
+    // SAFETY: the connection is open and the window is GTK's own, which lives on.
+    unsafe {
+        change(hands.raw(), over.xid());
+        (hands.xlib.XFlush)(hands.raw());
+    }
+}
+
+#[test]
+fn a_minimised_window_draws_nothing_and_is_drawn_once_it_is_back() {
+    let row = "a_minimised_window_draws_nothing_and_is_drawn_once_it_is_back";
+    let Some(stage) = Stage::set(row, &[System::X11]) else {
+        return;
+    };
+    let desk = Desk::open(&stage, style(true), ROOM).expect("a view");
+    let minimised = || {
+        desk.ask(|state| {
+            let view = state.view.as_ref().expect("a view");
+            view.canvas.minimised.get()
+        })
+    };
+    Hands::new().focus(&stage.window);
+    desk.with(|state| state.view.as_ref().expect("a view").focus());
+    desk.drawn();
+    minimise(&stage.window, true);
+    pump_until("news of a minimised window", minimised);
+    desk.with(|state| (state.frames.clear(), state.wakes = 0));
+    for _ in 0..20 {
+        fills(&desk, 2);
+    }
+    run_for(Duration::from_millis(1_500));
+    assert_eq!(desk.counts(), (0, 0), "output and blink with nobody to see");
+    desk.place(ROOM, false);
+    run_for(QUIET);
+    assert_eq!(desk.counts(), (0, 0), "its page lays it out meanwhile");
+    minimise(&stage.window, false);
+    pump_until("news of a window that is back", || !minimised());
+    looks(&stage, &desk, ROOM, "back", |look| {
+        block(look, Theme::default().ansi[2])
+    });
+}
+
+#[test]
+fn a_new_size_reaches_the_program_once_and_is_drawn_at_once() {
+    let row = "a_new_size_reaches_the_program_once_and_is_drawn_at_once";
+    let Some(stage) = Stage::set(row, &SCREENS) else {
+        return;
+    };
+    let desk = Desk::open(&stage, style(false), [0.0; 4]).expect("a view with no room yet");
+    assert!(desk.ask(|state| state.sizes.is_empty()), "no size yet");
+    desk.place(ROOM, false);
+    let first = desk.ask(|state| state.sizes.clone());
+    assert_eq!(first.len(), 1);
+    fills(&desk, 1);
+    let larger = [40.0, 30.0, 560.0, 340.0];
+    let paper = Theme::default().background;
+    for (step, css) in [("larger", larger), ("smaller", ROOM)] {
+        desk.rest();
+        desk.with(|state| state.sizes.clear());
+        let asked = Instant::now();
+        for _ in 0..5 {
+            desk.place(css, false);
+        }
+        pump_until("frame of the new size", || desk.counts().0 > 0);
+        let took = desk.ask(|state| state.frames[0].0) - asked;
+        eprintln!("{row}: {step} drawn {took:?} after it was asked for");
+        desk.drawn();
+        let told = desk.ask(|state| state.sizes.clone());
+        assert_eq!(told.len(), 1, "{step}: the program was told {told:?}");
+        looks(&stage, &desk, css, step, |look| {
+            let last = (usize::from(told[0].0) - 1, usize::from(told[0].1) - 1);
+            let mut wrong = block(look, Theme::default().ansi[1]);
+            wrong.extend(look.wrong("its last cell", last, MIDDLE, paper));
+            wrong
+        });
+        desk.place([css[0], css[1], 0.0, 0.0], false);
+        desk.place([0.0; 4], true);
+        run_for(Duration::from_millis(100));
+        desk.place(css, false);
+        let told = desk.ask(|state| state.sizes.len());
+        assert_eq!(
+            told, 1,
+            "{step}: no room is no size, and the old one is not new"
+        );
+    }
+    let none = desk.ask(|state| {
+        let view = state.view.as_ref().expect("a view");
+        view.place(Some([0.0, 0.0, f64::NAN, 9.0]))
+    });
+    assert_eq!(none, Err("native_terminal_rect_invalid"));
+    assert!(!desk.ask(|state| state.view.as_ref().is_some_and(View::shown)));
+}
+
+#[test]
+fn a_new_scale_or_monitor_has_the_text_drawn_again() {
+    let row = "a_new_scale_or_monitor_has_the_text_drawn_again";
+    let Some(mut stage) = Stage::set(row, &[System::X11, System::Sway]) else {
+        return;
+    };
+    let desk = open(&stage);
+    fills(&desk, 1);
+    let drawn = |stage: &Stage, key: u32, step: &str| {
+        pump_until(step, || {
+            desk.ask(|state| {
+                let view = state.view.as_ref().expect("a view");
+                view.key() == key && state.shared.contains_key(&key) && !state.pane.dirty
+            })
+        });
+        looks(stage, &desk, ROOM, step, |look| {
+            block(look, Theme::default().ansi[1])
+        });
+    };
+    if stage.system == System::X11 {
+        for (scale, step) in [(2, "twice"), (1, "once")] {
+            rescale_x11(scale);
+            drawn(&stage, scale.unsigned_abs() * 100, step);
+        }
+        return;
+    }
+    swaymsg(&["output", "HEADLESS-1", "scale", "2"]);
+    drawn(&stage, 200, "twice");
+    swaymsg(&["create_output"]);
+    let other = ["output", "HEADLESS-2", "resolution", "1280x800", "scale"];
+    swaymsg(&[other.as_slice(), &["1"]].concat());
+    swaymsg(&["move", "container", "to", "output", "HEADLESS-2"]);
+    stage.output = "HEADLESS-2";
+    drawn(&stage, 100, "other-screen");
+}
+
+#[test]
+fn a_lost_gpu_ends_its_view_in_plain_words_and_the_next_one_draws() {
+    let row = "a_lost_gpu_ends_its_view_in_plain_words_and_the_next_one_draws";
+    let Some(stage) = Stage::set(row, &SCREENS) else {
+        return;
+    };
+    let desk = open(&stage);
+    desk.ask(|state| state.shared.values().for_each(Shared::trial_lose));
+    fills(&desk, 1);
+    pump_until("end of the view", || {
+        desk.ask(|state| state.ended == Some(GPU_FAULT))
+    });
+    desk.view(&stage).expect("a view on a new device");
+    fills(&desk, 2);
+    looks(&stage, &desk, ROOM, "next", |look| {
+        block(look, Theme::default().ansi[2])
+    });
+}
+
+/// The most frames a screen takes in a time. Inputs: the stage and the time.
+fn most_frames(stage: &Stage, time: Duration) -> usize {
+    let over = stage.window.window().expect("a window on screen");
+    let monitor = over.display().monitor_at_window(&over);
+    let rate = monitor.map_or(0, |monitor| monitor.refresh_rate());
+    let rate = f64::from(rate.max(60_000)) / 1_000.0;
+    (time.as_secs_f64() * rate).ceil() as usize + 2
+}
+
+#[test]
+fn keys_come_through_a_flood_of_output_drawn_at_most_once_a_frame() {
+    let row = "keys_come_through_a_flood_of_output_drawn_at_most_once_a_frame";
+    let Some(stage) = Stage::set(row, &[System::X11, System::Sway]) else {
+        return;
+    };
+    let desk = open(&stage);
+    let hands = (stage.system == System::X11).then(Hands::new);
+    if let Some(hands) = &hands {
+        hands.focus(&stage.window);
+    }
+    desk.with(|state| state.view.as_ref().expect("a view").focus());
+    desk.rest();
+    let turns = Rc::new(Cell::new(0_u32));
+    let (count, flooded) = (Rc::clone(&turns), Rc::clone(&desk));
+    let line = b"a line of a program that says more than anyone reads\r\n".repeat(300);
+    let started = Instant::now();
+    let flood = glib::idle_add_local_full(Priority::DEFAULT, move || {
+        flooded.prints(&line);
+        count.set(count.get() + 1);
+        ControlFlow::Continue
+    });
+    let mut slowest = Duration::ZERO;
+    for sent in 1..=10 {
+        let asked = Instant::now();
+        match &hands {
+            Some(hands) => hands.tap(&[], hands.code("a")),
+            None => press(stage.system, &[], "a"),
+        }
+        pump_until("key behind a flood", || {
+            desk.ask(|state| state.typed.0.len() == sent)
+        });
+        slowest = slowest.max(asked.elapsed());
+        run_for(Duration::from_millis(100));
+    }
+    let lasted = started.elapsed();
+    flood.remove();
+    let (frames, _) = desk.counts();
+    eprintln!(
+        "{row}: {frames} frames for {} turns of output in {lasted:?}, slowest key {slowest:?}",
+        turns.get()
+    );
+    assert!(frames <= most_frames(&stage, lasted), "{frames} frames");
+    assert!(frames >= 5, "a flood is drawn while it goes on");
+    if hands.is_some() {
+        assert!(
+            slowest < Duration::from_millis(500),
+            "a key took {slowest:?}"
+        );
+    }
+    fills(&desk, 2);
+    looks(&stage, &desk, ROOM, "after", |look| {
+        block(look, Theme::default().ansi[2])
+    });
+}
+
+/// Runs GTK's loop with no rest of its own until a condition holds, so that a row may time it.
+/// Inputs: what is awaited and the condition. Output: the moment it held.
+fn spin_until(what: &str, mut done: impl FnMut() -> bool) -> Instant {
+    let started = Instant::now();
+    while !done() {
+        assert!(started.elapsed() < STEP_WAIT, "no {what}");
+        gtk::main_iteration_do(false);
+    }
+    Instant::now()
+}
+
+/// Whether the system took the newest frame: X11's screen shows its colour, and a Wayland
+/// compositor said so. Inputs: the stage, the desk and the colour of its first cell.
+fn taken(stage: &Stage, desk: &Desk, color: Rgb) -> bool {
+    if stage.system == System::X11 {
+        let root = gdk::Screen::default().and_then(|screen| screen.root_window());
+        let root = root.expect("a root window");
+        let (wide, high) = desk.cell();
+        let at = (ROOM[0] + wide / 2.0, ROOM[1] + high / 2.0);
+        let point = root
+            .pixbuf(at.0 as i32, at.1 as i32, 1, 1)
+            .expect("a point");
+        return near(color, pixel(&point, 1.0, (0, 0)));
+    }
+    desk.ask(|state| {
+        let child = &state.view.as_ref().expect("a view").canvas.child;
+        child.changed();
+        child.ready()
+    })
+}
+
+/// Times outputs of a view at rest, from the program's bytes to the frame handed to the system
+/// and to the system showing or taking it. Inputs: the stage, the desk and the words the times are
+/// printed with. Output: the middle one of the latter.
+fn time(stage: &Stage, desk: &Desk, load: &str) -> Duration {
+    let mut handed = Vec::new();
+    let mut seen = Vec::new();
+    for turn in 0..40 {
+        let color = 1 + turn % 2;
+        desk.rest();
+        let asked = Instant::now();
+        fills(desk, color);
+        let drawn = || desk.ask(|state| state.frames.len()) > 0;
+        spin_until("frame", drawn);
+        handed.push(desk.ask(|state| state.frames[0].0) - asked);
+        let color = Theme::default().ansi[color];
+        seen.push(spin_until("picture", || taken(stage, desk, color)) - asked);
+    }
+    let end = if stage.system == System::X11 {
+        "on the screen"
+    } else {
+        "taken by the compositor"
+    };
+    for (what, times) in [("handed over", &mut handed), (end, &mut seen)] {
+        times.sort_unstable();
+        eprintln!(
+            "{}: {:?}, {load}: output {what} after {:?}, 95 of 100 within {:?}, longest {:?}",
+            stage.row, stage.system, times[20], times[37], times[39]
+        );
+    }
+    seen[20]
+}
+
+#[test]
+fn output_is_a_picture_soon_on_a_quiet_and_on_a_busy_computer() {
+    let row = "output_is_a_picture_soon_on_a_quiet_and_on_a_busy_computer";
+    let Some(stage) = Stage::set(row, &SCREENS) else {
+        return;
+    };
+    let desk = open(&stage);
+    let quiet = time(&stage, &desk, "quiet");
+    let over = Arc::new(AtomicBool::new(false));
+    let cores = std::thread::available_parallelism().map_or(2, usize::from);
+    let busy: Vec<_> = (0..cores)
+        .map(|_| {
+            let over = Arc::clone(&over);
+            std::thread::spawn(move || {
+                while !over.load(Ordering::Relaxed) {
+                    std::hint::spin_loop();
+                }
+            })
+        })
+        .collect();
+    let loaded = time(&stage, &desk, &format!("all {cores} processors busy"));
+    over.store(true, Ordering::Relaxed);
+    for thread in busy {
+        thread.join().expect("a thread that only spins");
+    }
+    assert!(quiet < Duration::from_millis(100), "{quiet:?} when quiet");
+    assert!(loaded < Duration::from_secs(1), "{loaded:?} when busy");
 }

@@ -124,6 +124,9 @@ impl Desk {
                 move |event| Desk::hear(&desk, event),
                 |key| renderer(shared, key, style),
             )?;
+            view.blink(state.style.blink);
+            let adapter = shared[&view.key()].adapter().expect("an adapter");
+            eprintln!("{}: {:?} draws with {adapter}", stage.row, stage.system);
             state.ended = None;
             state.scale = view.key();
             state.view = Some(view);
@@ -290,7 +293,7 @@ impl State {
         }
         let shared = self.shared.get_mut(&self.scale).expect("a renderer");
         let term = self.pane.term().expect("an attached pane");
-        let frame = screen::frame(term, &self.style.theme, true, None);
+        let frame = screen::frame(term, &self.style.theme, view.lit(), None);
         let asked = Instant::now();
         let painted = view.paint(shared, &frame);
         let took = asked.elapsed();

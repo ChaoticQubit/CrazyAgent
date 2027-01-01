@@ -612,4 +612,4 @@ fn connect(toplevel: &gtk::Window, page: &gtk::Widget, inner: &Rc<Inner>) -> Vec
 
 #[cfg(test)]
 #[path = "signal_tests.rs"]
-mod tests;
+pub mod tests;

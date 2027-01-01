@@ -95,6 +95,57 @@ fn whole(time: Duration) -> Duration {
     Duration::from_millis(u64::try_from(millis).unwrap_or(u64::MAX))
 }
 
+/// Whether the cursor of a view blinks, and which half of the blink it is in. It blinks while the
+/// style asks for that and the view is on screen with the keyboard, and is lit at any other time.
+#[derive(Debug, Default)]
+pub struct Blink {
+    styled: bool,
+    shown: bool,
+    keyed: bool,
+    dark: bool,
+}
+
+impl Blink {
+    /// Notes whether the style has the cursor blink. Input: the answer.
+    pub fn style(&mut self, blinks: bool) {
+        self.styled = blinks;
+        self.stop();
+    }
+
+    /// Notes whether the view is on screen. Input: the answer.
+    pub fn show(&mut self, shown: bool) {
+        self.shown = shown;
+        self.stop();
+    }
+
+    /// Notes whether keys go to the view. Input: the answer.
+    pub fn key(&mut self, keyed: bool) {
+        self.keyed = keyed;
+        self.stop();
+    }
+
+    /// Whether the cursor blinks now. Output: the answer.
+    pub fn runs(&self) -> bool {
+        self.styled && self.shown && self.keyed
+    }
+
+    /// Lights a cursor that does not blink.
+    fn stop(&mut self) {
+        self.dark &= self.runs();
+    }
+
+    /// Goes on to the other half of the blink.
+    pub fn beat(&mut self) {
+        self.dark = !self.dark;
+        self.stop();
+    }
+
+    /// Whether the cursor shows now. Output: the answer.
+    pub fn lit(&self) -> bool {
+        !self.dark
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,5 +229,30 @@ mod tests {
         pace.rest();
         pace.missed();
         assert_eq!(pace.misses, 1, "a frame drawn starts the count again");
+    }
+
+    #[test]
+    fn a_cursor_blinks_only_on_screen_with_the_keyboard_and_else_stays_lit() {
+        let mut blink = Blink::default();
+        assert!(!blink.runs() && blink.lit());
+        let ways: [fn(&mut Blink, bool); 3] = [Blink::style, Blink::show, Blink::key];
+        for (set, way) in ways.iter().enumerate() {
+            assert!(!blink.runs(), "{set} of 3 are not enough");
+            way(&mut blink, true);
+        }
+        assert!(blink.runs() && blink.lit());
+        for way in ways {
+            blink.beat();
+            assert!(blink.runs() && !blink.lit());
+            way(&mut blink, true);
+            assert!(!blink.lit(), "the same news again changes nothing");
+            way(&mut blink, false);
+            assert!(!blink.runs() && blink.lit(), "it stops lit");
+            way(&mut blink, true);
+            assert!(blink.runs() && blink.lit(), "and starts lit");
+        }
+        blink.beat();
+        blink.beat();
+        assert!(blink.lit());
     }
 }

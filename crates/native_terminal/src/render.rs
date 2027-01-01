@@ -1015,8 +1015,8 @@ impl Shared {
     }
 
     /// Test builds only: destroys the device, as a GPU reset would, and waits until wgpu
-    /// reports it lost; the render thread's next GPU call then meets the loss.
-    #[cfg(all(windows, test))]
+    /// reports it lost; the next GPU call then meets the loss.
+    #[cfg(all(test, any(windows, target_os = "linux")))]
     pub fn trial_lose(&self) {
         let set = self.device.as_ref().expect("a device to lose");
         set.device.destroy();
