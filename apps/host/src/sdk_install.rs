@@ -6,7 +6,6 @@ use sdk::Refusal;
 use sdk::process::{self, InstallRecipe, InstallResult, InstallVerb, Installer, SystemManager};
 use std::ffi::OsString;
 
-#[cfg(unix)]
 const _: () = assert!(kernel_processes::run::OUTPUT_BYTES_MAX == exposure::OUTPUT_MAX);
 
 /// An install call that reached no executor: the engine has none registered for plugins.
@@ -167,6 +166,11 @@ pub(crate) fn kernel_recipe(recipe: &InstallRecipe) -> Result<Recipe, &'static s
             target: text(&recipe.target),
             sha256: text(&recipe.sha256),
         },
+        Installer::PowershellArchive => Recipe::PowershellArchive {
+            version: text(&recipe.version),
+            target: text(&recipe.target),
+            sha256: text(&recipe.sha256),
+        },
         Installer::UvTool => {
             let pin = installers::tool_pin(&name).ok_or(UNPINNED)?;
             Recipe::UvTool {
@@ -211,7 +215,7 @@ pub(crate) fn kernel_recipe(recipe: &InstallRecipe) -> Result<Recipe, &'static s
 /// flag list: npm's flags are fixed here. Input: the installer. Output: the two field sets.
 fn fields(installer: Installer) -> (u16, u16) {
     match installer {
-        Installer::UvRelease | Installer::NodeArchive => {
+        Installer::UvRelease | Installer::NodeArchive | Installer::PowershellArchive => {
             let download = VERSION | TARGET | SHA256;
             (download, download)
         }
@@ -274,7 +278,6 @@ pub(crate) fn bounded(ran: Ran, engine: &[OsString]) -> InstallResult {
     }
 }
 
-#[cfg(unix)]
 mod archive;
 #[cfg(unix)]
 mod context_mode;
@@ -286,6 +289,13 @@ pub mod programs;
 mod running;
 #[cfg(unix)]
 pub(crate) mod uv_tool;
+#[cfg(any(windows, all(test, not(target_os = "linux"))))]
+mod windows;
+
+#[cfg(unix)]
+use native::HOST_TARGET;
+#[cfg(windows)]
+use windows::HOST_TARGET;
 
 #[cfg(any(unix, windows_agents))]
 pub(crate) use running::lock_within;

@@ -451,3 +451,30 @@ fn a_process_left_by_a_clean_setup_command_is_ended_with_it_on_windows() {
         "the process {pid} outlived its clean command"
     );
 }
+
+/// On Windows, a program run for its output sees the given environment and none of this
+/// process's own, answers what it printed and how it ended, and one past its bound is ended.
+#[cfg(windows)]
+#[test]
+fn a_program_run_for_its_output_on_windows_sees_only_what_it_is_given() {
+    let system = crazyagent_win_sandbox::system_folder().unwrap();
+    let windows = system.parent().unwrap().as_os_str().to_owned();
+    let env = [("SystemRoot", windows), ("GIVEN", "one".into())];
+    let ran = |program: &str, args: &[&str], limit| {
+        let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+        let program = system.join(program);
+        run_tails(&program, &args, &env, &system, limit, OUTPUT_BYTES_MAX)
+    };
+    let set = ran("cmd.exe", &["/d", "/c", "set"], Duration::from_secs(30)).unwrap();
+    let printed = String::from_utf8_lossy(&set.stdout).into_owned();
+    assert!(set.success && set.stderr.is_empty());
+    assert!(printed.contains("GIVEN=one"), "{printed}");
+    assert!(!printed.contains("USERPROFILE"), "{printed}");
+    let failed = ran("cmd.exe", &["/d", "/c", "exit 3"], Duration::from_secs(30)).unwrap();
+    assert!(!failed.success);
+    let started = Instant::now();
+    let pinging = ["-n", "60", "127.0.0.1"];
+    let stopped = ran("PING.EXE", &pinging, Duration::from_millis(200));
+    assert_eq!(stopped, Err(InstallError("setup_timeout")));
+    assert!(started.elapsed() < Duration::from_secs(10));
+}

@@ -138,6 +138,17 @@ impl Below {
         Ok(self.folder(path)?.map(Self))
     }
 
+    /// Whether this folder and another held one are one folder of the disk, whatever names they
+    /// were reached by. Input: the other.
+    ///
+    /// # Errors
+    ///
+    /// The disk's own.
+    pub fn same_folder(&self, other: &Self) -> io::Result<bool> {
+        let (one, two) = (rustix::fs::fstat(&self.0)?, rustix::fs::fstat(&other.0)?);
+        Ok((one.st_dev, one.st_ino) == (two.st_dev, two.st_ino))
+    }
+
     /// What stands at a path, a link as itself.
     ///
     /// # Errors

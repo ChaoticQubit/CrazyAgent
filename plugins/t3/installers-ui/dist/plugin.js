@@ -806,9 +806,10 @@ const { last, queued } = __m3;
 const { remove, run, status } = __m7;
 const { actionable, button, clean, el, heading, row, stack, text } = __m0;
 const { job, jobLines, refusalWords } = __m5;
-const NAMES                              = new Map([["uv", "uv"], ["node", "Node.js"], ["graphify", "graphify"], ["headroom", "headroom"], ["context-mode", "context-mode"], ["git", "git"]]);
+const NAMES                              = new Map([["uv", "uv"], ["node", "Node.js"], ["graphify", "graphify"], ["headroom", "headroom"], ["context-mode", "context-mode"], ["git", "git"], ["powershell", "PowerShell 7"]]);
 const STATUS_ONLY = "git";
-const REMOVABLE                      = new Set(["graphify", "headroom", "context-mode"]);
+const POWERSHELL = "powershell";
+const REMOVABLE                      = new Set(["graphify", "headroom", "context-mode", "powershell"]);
 
 const toolName = (id        )         => NAMES.get(id) ?? clean(id);
 
@@ -820,6 +821,14 @@ const CAUSES                              = new Map([
   ["install_node_missing", " because Node.js isn't installed"],
   ["install_tarball_mismatch", " because the download isn't the release CrazyAgent checked"],
   ["install_program_mismatch", " because the download isn't the release CrazyAgent checked"],
+]);
+
+const POWERSHELL_CAUSES                              = new Map([
+  ["install_download_failed", " because the download didn't finish"],
+  ["install_checksum_mismatch", " because the download isn't the release CrazyAgent checked"],
+  ["install_unpack_failed", " because the download couldn't be unpacked"],
+  ["install_version_mismatch", " because it didn't start"],
+  ["install_store_unavailable", " because CrazyAgent couldn't change its folder"],
 ]);
 
 const asked = new Map                ();
@@ -884,7 +893,8 @@ function follow(id        , found     , present         )      {
 }
 
 function failedWords(name        , code               )         {
-  return `Couldn't install ${name}${CAUSES.get(code ?? "") ?? ""}.`;
+  const causes = name === toolName(POWERSHELL) ? POWERSHELL_CAUSES : CAUSES;
+  return `Couldn't install ${name}${causes.get(code ?? "") ?? ""}.`;
 }
 
 function stallLines(names                   , onward        )         {
@@ -913,6 +923,13 @@ function removal(id        , found     )         {
   ];
 }
 
+function powershellLines(one      )         {
+  const lines = ["Agents use it to run commands."];
+  if (one.path === null) lines.push("The download is about 110 MB.");
+  else if (!one.installable) lines.push("It was already on this computer, so CrazyAgent uses that one.");
+  return lines.map((line) => text(line, "muted"));
+}
+
 async function card(host      , one      , waiting                          , each         )                 {
   const present = one.path !== null;
   const found = one.id === STATUS_ONLY ? null : follow(one.id, await job(host, one.id, waiting ?? []), present);
@@ -924,13 +941,14 @@ async function card(host      , one      , waiting                          , ea
     row(heading(toolName(one.id)), el({
       kind: "status_chip", text: present ? "Installed" : "Not installed", tone: present ? "success" : "muted",
     })),
+    ...(one.id === POWERSHELL ? powershellLines(one) : []),
     ...(present
       ? [el({ kind: "kv", rows: [
         { key: "Version", value: one.version === null ? "Unknown" : clean(one.version), tone: "normal" },
         { key: "Found at", value: clean(one.path ?? ""), tone: "normal" },
       ] })]
       : []),
-    ...(present && each && found !== null && REMOVABLE.has(one.id) ? removal(one.id, found) : []),
+    ...(present && each && found !== null && REMOVABLE.has(one.id) && (one.installable || one.id !== POWERSHELL) ? removal(one.id, found) : []),
     ...(!present && one.other !== null
       ? [
         text(`Yours was found at ${clean(one.other)}. CrazyAgent doesn't use it.`, "muted"),

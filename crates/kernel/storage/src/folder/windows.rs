@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use crazyagent_win_sandbox::file_id;
 use crazyagent_win_sandbox::name::{refused, same_in_any_case};
 use crazyagent_win_sandbox::private::{self, Kind, Listed, Mode, Stat};
 
@@ -125,7 +126,7 @@ fn absent(error: &io::Error) -> bool {
 
 /// The parts of a path, or the error for one that holds a name Windows would respell, take for
 /// a device or a stream, or not hold.
-fn parts(path: &[u8]) -> io::Result<Vec<&OsStr>> {
+pub(super) fn parts(path: &[u8]) -> io::Result<Vec<&OsStr>> {
     let mut parts = Vec::new();
     for part in path
         .split(|byte| *byte == b'/')
@@ -221,6 +222,16 @@ impl Below {
     /// changes anything fails with [`ErrorKind::Unsupported`].
     pub fn tells_apart(&self) -> bool {
         self.suits
+    }
+
+    /// Whether this folder and another held one are one folder of the disk, whatever names they
+    /// were reached by. Input: the other.
+    ///
+    /// # Errors
+    ///
+    /// The disk's own.
+    pub fn same_folder(&self, other: &Self) -> io::Result<bool> {
+        Ok(file_id(&self.folder)? == file_id(&other.folder)?)
     }
 
     /// Refuses a disk files cannot be changed on.

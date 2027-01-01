@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
@@ -11,7 +10,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use super::super::records::Record;
 use super::swap::{next_index, same_files};
 use crate::own_lock::{Same, detached, tells_apart, unnamed};
-use kernel_storage::folder::{Below, Mark, folders_of};
+use kernel_storage::folder::{Below, Mark, folders_of, told};
+use kernel_storage::private_files;
 
 const FOLDER: &str = "landings";
 const UNWRITTEN: &str = "agents_record_write_failed";
@@ -83,7 +83,7 @@ impl Lock {
     /// no other name and holds the whole next index. Inputs: the project's git folder and the
     /// change's name. Output: the answer, or the error of a file that cannot be looked at.
     pub(crate) fn is_whole(self, git: &Below, name: &str) -> io::Result<bool> {
-        let alone = |lock: File| Ok::<_, io::Error>(lock.metadata()?.nlink() == 1);
+        let alone = |lock: File| Ok::<_, io::Error>(told(&lock)?.names == 1);
         let alone = git.file(INDEX_LOCK)?.map(alone).transpose()?;
         Ok(alone == Some(true) && self.stands(git, name)? && holds_next(git, &next_index(name))?)
     }
@@ -189,11 +189,7 @@ impl Noted {
     /// or the refusal.
     pub(crate) fn new(state_root: &Path, list: List) -> Result<Self, &'static str> {
         let folder = state_root.join(FOLDER);
-        let made = fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&folder);
-        made.map_err(|_| UNWRITTEN)?;
+        private_files::make_folder(&folder).map_err(|_| UNWRITTEN)?;
         let noted = Self {
             file: folder.join(format!("{}.json", list.name)),
             list,
@@ -208,17 +204,9 @@ impl Noted {
         let written = || -> io::Result<()> {
             let bytes = serde_json::to_vec(&self.list)?;
             let next = self.file.with_extension("next");
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&next)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            fs::rename(&next, &self.file)?;
+            private_files::replace(&self.file, &next, |file| file.write_all(&bytes))?;
             let folder = self.file.parent().ok_or(io::ErrorKind::NotFound)?;
-            File::open(folder)?.sync_all()
+            private_files::sync_folder(folder)
         };
         written().map_err(|error| {
             eprintln!("{UNWRITTEN} {}", error.kind());

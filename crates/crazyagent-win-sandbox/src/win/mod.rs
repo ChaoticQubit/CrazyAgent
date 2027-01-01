@@ -1,5 +1,6 @@
 mod acl;
 pub(crate) mod below;
+mod boot;
 pub(crate) mod bounded;
 mod container;
 mod exit_wait;
@@ -24,6 +25,7 @@ mod turn;
 mod watch;
 mod ways;
 
+pub use boot::{boot_id, since_boot};
 pub use exit_wait::wait_for_exit;
 pub use file_id::file_id;
 pub use images::runs_under;
@@ -35,7 +37,7 @@ pub use owner::{
 };
 pub use pipe_name::makes_a_pipe;
 pub use places::{Place, PlaceError, closed_to_agents, fixed_drives};
-pub use system::system_folder;
+pub use system::{file_version, program_files, system_folder};
 pub use tree::ProcessTree;
 pub use turn::access_lock;
 pub use ways::Blocked;

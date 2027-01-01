@@ -252,3 +252,58 @@ test("one missing tool can be installed without the others", async () => {
   assert.deepEqual(plugin.calls.filter(([name]) => name === "setup.run").map(([, input]) => input.id), ["graphify"]);
   assert.ok(!actions(await draw()).includes("tool:graphify"));
 });
+
+const PURPOSE = "Agents use it to run commands.";
+const SIZE = "The download is about 110 MB.";
+
+test("PowerShell 7 says what it is for and its size before it is downloaded", async () => {
+  const { state, draw, plugin } = await open(undefined, { "setup.status": ok([tool("powershell")]) });
+  const before = texts(await draw());
+  for (const line of ["PowerShell 7", "Not installed", PURPOSE, SIZE]) assert.ok(before.includes(line), line);
+  await plugin.act("tool:all");
+  assert.deepEqual(plugin.calls.filter(([name]) => name === "setup.run").map(([, input]) => input.id), ["powershell"]);
+  state.queue = [];
+  for (const [code, why] of [
+    ["install_download_failed", "the download didn't finish"],
+    ["install_checksum_mismatch", "the download isn't the release CrazyAgent checked"],
+    ["install_unpack_failed", "the download couldn't be unpacked"],
+    ["install_version_mismatch", "it didn't start"],
+    ["install_store_unavailable", "CrazyAgent couldn't change its folder"],
+  ]) {
+    state.ends.powershell = ended("powershell", 5, { ok: false, code, output: "" });
+    const seen = texts(await draw());
+    for (const line of [`Couldn't install PowerShell 7 because ${why}.`, "Try again", SIZE]) assert.ok(seen.includes(line), seen.join("\n"));
+  }
+});
+
+test("PowerShell 7 is removed only when the app installed it", async () => {
+  const at = "C:\\Program Files\\PowerShell\\7\\pwsh.exe";
+  const theirs = await open(undefined, { "setup.status": ok([tool("powershell", at, false)]) });
+  const page = await theirs.draw();
+  const seen = texts(page);
+  for (const line of ["Installed", PURPOSE, "It was already on this computer, so CrazyAgent uses that one."]) assert.ok(seen.includes(line), seen.join("\n"));
+  assert.ok(!seen.includes(SIZE));
+  assert.ok(!actions(page).some((id) => /^tool:|powershell/u.test(id)));
+  const ours = await open(undefined, {
+    "setup.status": ok([tool("powershell", "C:\\s\\powershell\\pwsh.exe")]),
+    "setup.remove": ok(null),
+  });
+  const own = await ours.draw();
+  assert.ok(actions(own).includes("remove:powershell"));
+  assert.ok(!texts(own).some((line) => line.includes("already on this computer")));
+  await ours.plugin.act("remove:powershell");
+  assert.deepEqual(ours.plugin.calls.filter(([name]) => name === "setup.remove").map(([, input]) => input.id), ["powershell"]);
+});
+
+test("without PowerShell 7 in the list nothing about it is shown or asked for", async () => {
+  const ids = ["uv", "node", "graphify", "headroom", "context-mode"];
+  const listed = [...ids.map((id) => tool(id)), tool("git", "/usr/bin/git", false)];
+  const { state, draw, plugin } = await open(undefined, { "setup.status": ok(listed) });
+  await plugin.act("tool:all");
+  assert.deepEqual(plugin.calls.filter(([name]) => name === "setup.run").map(([, input]) => input.id), ids);
+  state.queue = [];
+  state.ends.uv = ended("uv", 5, { ok: false, code: "install_download_failed", output: "" });
+  const seen = texts(await draw());
+  assert.ok(seen.includes("Couldn't install uv."), seen.join("\n"));
+  assert.ok(!seen.some((line) => /powershell|110 MB|run commands/iu.test(line)), seen.join("\n"));
+});

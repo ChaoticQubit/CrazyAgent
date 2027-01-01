@@ -1,9 +1,8 @@
-use std::ffi::OsString;
 use std::fs::File;
 use std::io;
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -14,13 +13,11 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_GENERIC_WRITE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW,
 };
-use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::LibraryLoader::{
     LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
 };
-use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath};
 
-const PATH_UNITS_MAX: usize = 32768;
+pub use crazyagent_win_sandbox::program_files;
 
 /// Text as UTF-16 with its closing zero. Input: the text. Output: the units.
 pub fn wide(text: &str) -> Vec<u16> {
@@ -46,31 +43,6 @@ pub fn only_system_libraries() -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
-}
-
-/// The folder for programs as Windows itself names it, never read from a variable the user can
-/// set. Output: the folder, or the error.
-pub fn program_files() -> io::Result<PathBuf> {
-    let mut found: *mut u16 = std::ptr::null_mut();
-    // SAFETY: the identifier is a constant, no token is passed, and the answer outlives the call.
-    let result = unsafe {
-        SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0, std::ptr::null_mut(), &mut found)
-    };
-    let folder = if result < 0 || found.is_null() {
-        Err(io::Error::from_raw_os_error(result))
-    } else {
-        // SAFETY: Windows wrote a zero-terminated path there, which lives until it is freed.
-        let units = unsafe {
-            let length = (0..PATH_UNITS_MAX)
-                .find(|at| *found.add(*at) == 0)
-                .expect("the path ends");
-            std::slice::from_raw_parts(found, length)
-        };
-        Ok(PathBuf::from(OsString::from_wide(units)))
-    };
-    // SAFETY: the block, or none, was given to this caller to free, and nothing uses it now.
-    unsafe { CoTaskMemFree(found.cast_const().cast()) };
-    folder
 }
 
 /// Owner and access list for something this program makes, in Windows' own text form.

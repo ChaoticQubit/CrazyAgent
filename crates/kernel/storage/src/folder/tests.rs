@@ -170,3 +170,61 @@ fn a_touched_folder_reads_as_one_whose_content_changed_last() {
     );
     assert_eq!(below.names(b"a").expect("its names"), []);
 }
+
+#[test]
+fn a_folder_is_the_same_only_as_itself() {
+    let folder = tempfile::tempdir().expect("a folder");
+    std::fs::create_dir_all(folder.path().join("a")).expect("made");
+    std::fs::create_dir_all(folder.path().join("b")).expect("made");
+    let below = Below::open(folder.path()).expect("open");
+    let held = |name: &[u8]| below.below(name).expect("open").expect("a folder");
+    assert!(held(b"a").same_folder(&held(b"a")).expect("told"));
+    assert!(!held(b"a").same_folder(&held(b"b")).expect("told"));
+    #[cfg(windows)]
+    assert!(held(b"a").same_folder(&held(b"A")).expect("told"));
+}
+
+#[test]
+fn a_path_into_a_moved_folder_names_the_new_place_and_another_stays() {
+    let outer = tempfile::tempdir().expect("a folder");
+    let (from, to) = (outer.path().join("from"), outer.path().join("to"));
+    let written = |path: &std::path::Path| path.to_str().expect("text").replace('\\', "/");
+    let line = format!("{}/.git/worktrees/a", written(&from));
+    let next = moved(line.as_bytes(), &from, &to).expect("held");
+    let expected = format!("{}/.git/worktrees/a", written(&to));
+    assert_eq!(next, Some(expected.into_bytes()));
+    let other = format!("{}/x", written(outer.path()));
+    assert_eq!(moved(other.as_bytes(), &from, &to).expect("held"), None);
+    holds(b".claude-plugin/plugin.json").expect("plain names");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_name_that_is_not_text_moves_as_it_is() {
+    let (from, to) = (std::path::Path::new("/from"), std::path::Path::new("/to"));
+    let next = moved(b"/from/a\xff", from, to).expect("held");
+    assert_eq!(next, Some(b"/to/a\xff".to_vec()));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_name_windows_cannot_hold_is_refused_by_name() {
+    let (from, to) = (
+        std::path::Path::new(r"C:\from"),
+        std::path::Path::new(r"C:\to"),
+    );
+    for name in ["a:b", "a.", "a ", "CON", "a?b"] {
+        let refused = holds(format!("in/{name}").as_bytes()).expect_err(name);
+        assert_eq!(refused.kind(), ErrorKind::InvalidInput);
+        assert!(refused.to_string().contains(name), "{refused}");
+        let line = format!("C:/from/{name}");
+        let refused = moved(line.as_bytes(), from, to).expect_err(name);
+        assert_eq!(refused.kind(), ErrorKind::InvalidInput);
+    }
+    let refused = moved(b"C:/from/a\xff", from, to).expect_err("not text");
+    assert_eq!(refused.kind(), ErrorKind::InvalidInput);
+    for (from, to) in [(r"\\?\C:\from", r"C:\to"), (r"C:\from", r"\\?\C:\to")] {
+        let refused = moved(b"C:/from/a", from.as_ref(), to.as_ref()).expect_err(from);
+        assert_eq!(refused.kind(), ErrorKind::InvalidInput);
+    }
+}
