@@ -557,6 +557,10 @@ fn a_look_that_goes_on_heeds_what_git_is_told_not_to_look_at() {
         let record = record(&case, &agent);
         mark(&copy, &case.project);
         shown(&case, &agent);
+        let goes_on = ["intent-to-add", "fsmonitor-valid", "a split index"];
+        let goes_on = goes_on.contains(&what.split(',').next().expect("a name"));
+        let held = case.caps.reads.looks.held().1;
+        assert_eq!(held, usize::from(goes_on), "{what}");
         for (when, change) in [("first", first), ("then", then)] {
             change(&copy);
             let on = case.caps.git(&record.root);
