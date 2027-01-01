@@ -1,5 +1,5 @@
 use super::super::{read_sddl, system, without, write_raw};
-use super::probe::{LISTED, acting, list_bytes, tagged, tells_case};
+use super::probe::{LISTED, PASSES, acting, list_bytes, tagged, tells_case};
 use super::*;
 use crazyagent_win_sandbox::dacl::{DENY_TYPES, entries, without_any};
 use crazyagent_win_sandbox::places::CAPABILITY;
@@ -248,16 +248,16 @@ fn an_agent_killed_while_it_writes_lists_is_off_all_of_them() {
     let owner = owner();
     let lists =
         ["FA", "0x1f01bf"].map(|rights| format!("D:P(A;;FA;;;{agent})(A;;{rights};;;{owner})"));
-    for round in 0..3 {
+    for round in 0..PASSES {
         let folder = case.project.join(format!("round-{round}"));
         fs::create_dir(&folder).unwrap();
         let what = format!("lists|{}|{}|{}", plain(&folder), lists[0], lists[1]);
         let mut command = acting(&case, &[what]);
         let mut helper = command.creation_flags(CREATE_SUSPENDED).spawn().unwrap();
         let tree = ProcessTree::hold(&helper).unwrap();
-        let mut said = BufReader::new(helper.stdout.take().unwrap()).lines();
-        assert!(said.any(|line| line.unwrap().contains("ACT waiting")));
-        std::thread::sleep(Duration::from_millis(20 * round));
+        let said = BufReader::new(helper.stdout.take().unwrap()).lines();
+        let mut passes = said.filter(|line| line.as_ref().unwrap().contains("ACT again"));
+        assert!(passes.nth(round).is_some(), "the agent writes lists");
         helper.kill().unwrap();
         let began = Instant::now();
         while !tree.ended().unwrap() {

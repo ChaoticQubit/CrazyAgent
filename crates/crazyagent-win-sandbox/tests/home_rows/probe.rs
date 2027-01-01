@@ -82,8 +82,12 @@ fn act(parts: &[&str]) -> io::Result<()> {
 /// How many files [`lists`] makes and goes on with.
 pub(super) const LISTED: usize = 200;
 
-/// Makes files in a folder that have the first list, says so, and then gives each of them one list
-/// after the other until the process is killed or may no longer. Inputs: the folder and the lists.
+/// How many times [`lists`] says that it gave every file a list.
+pub(super) const PASSES: usize = 3;
+
+/// Makes files in a folder that have the first list and then gives each of them one list after the
+/// other until the process is killed or may no longer, and says so after each of the first
+/// [`PASSES`] times. Inputs: the folder and the lists.
 fn lists(folder: &Path, lists: [&str; 2]) -> io::Result<()> {
     let files: Vec<PathBuf> = (0..LISTED)
         .map(|file| folder.join(file.to_string()))
@@ -91,10 +95,12 @@ fn lists(folder: &Path, lists: [&str; 2]) -> io::Result<()> {
     for file in &files {
         with_list(file.to_str().unwrap(), lists[0], false)?;
     }
-    println!("ACT waiting");
-    for list in lists.iter().rev().cycle() {
+    for (pass, list) in lists.iter().rev().cycle().enumerate() {
         for file in &files {
             super::super::write_raw(file, list);
+        }
+        if pass < PASSES {
+            println!("ACT again");
         }
     }
     Ok(())
