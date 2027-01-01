@@ -141,6 +141,11 @@ impl Seat {
         self.open = Rc::new(());
     }
 
+    /// Whether a paste is in the line, with its text or without. Output: the answer.
+    pub fn pastes(&self) -> bool {
+        self.line.pastes() > 0
+    }
+
     /// Gives the view the keyboard, which a hidden one does not take, or takes it. Input: which.
     /// Output: as `change`.
     pub fn give(&mut self, keyboard: bool) -> Option<bool> {
@@ -241,9 +246,15 @@ impl Seat {
         }
     }
 
-    /// Puts an event for the program at the end of the line. Input: the event.
-    pub fn wait(&mut self, event: ViewEvent) {
-        self.line.add(event);
+    /// Puts an event for the program at the end of the line. Input: the event. Output: as
+    /// `Line::add`.
+    pub fn wait(&mut self, event: ViewEvent) -> bool {
+        self.line.add(event)
+    }
+
+    /// The view's box while keys go to it. Output: the box, or none.
+    pub fn keyed(&self) -> Option<Rect> {
+        self.area().filter(|_| self.active())
     }
 
     /// Takes the next event the program may have. Output: it, or none when the line is empty or
@@ -436,8 +447,10 @@ mod tests {
         assert_eq!(seat.show(true), None);
         assert_eq!(seat.give(true), None);
         assert!(seat.keyboard() && !seat.active());
+        assert_eq!(seat.keyed(), None, "another window has the keys");
         assert_eq!(seat.window(true), Some(true));
         assert_eq!(seat.window(true), None, "no change is told twice");
+        assert_eq!(seat.keyed(), Some(BOX));
         assert_eq!(seat.window(false), Some(false));
         assert!(
             seat.keyboard(),
@@ -467,7 +480,9 @@ mod tests {
         assert_eq!(seat.give(true), Some(true));
         let ticket = seat.ticket().expect("a place in the line");
         seat.wait(ViewEvent::Key(Input::Text(b"rm\r".to_vec())));
+        assert!(seat.pastes(), "a paste would go with the view");
         seat.forget();
+        assert!(!seat.pastes(), "none is left to ring for");
         assert!(!lands(&mut seat, ticket), "the text comes too late");
         assert!(seat.ready().is_none(), "nothing is left to type");
         assert!(!seat.failed(), "an end is no failed paste");

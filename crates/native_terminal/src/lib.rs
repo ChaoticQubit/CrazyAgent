@@ -8,7 +8,7 @@ mod clip;
 mod codec;
 mod event;
 pub mod host;
-#[cfg(any(test, target_os = "macos", windows))]
+#[cfg(any(test, target_os = "linux", target_os = "macos", windows))]
 mod ime;
 #[cfg(any(test, target_os = "linux", target_os = "macos", windows))]
 mod keymap;

@@ -1,7 +1,11 @@
 mod clip;
 mod frame;
+mod handed;
 #[cfg(all(test, target_os = "linux"))]
 mod host_rows;
+mod ime;
+#[cfg(all(test, target_os = "linux"))]
+mod ime_rows;
 mod keys;
 mod line;
 mod place;

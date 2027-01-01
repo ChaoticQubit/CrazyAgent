@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
+use std::ffi::{c_int, c_uint};
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gtk::gdk::{self, EventKey, EventType, ModifierType, ScrollDirection};
 use gtk::glib::object::ObjectType;
@@ -10,12 +11,15 @@ use gtk::prelude::*;
 
 use super::caught;
 use super::clip::{Board, Clip};
+use super::handed::{Handed, Key};
+use super::ime::Composer;
 use super::keys::{self, Command, Mods, Stroke};
-use super::place::rect;
+use super::place::{Rect, rect};
 use super::seat::{At, LEFT, MIDDLE, RIGHT, Route, Seat, Ticket};
 use super::surface::UNAVAILABLE;
 use crate::event::ViewEvent;
 use crate::mouse::Limits;
+use crate::screen::Frame;
 
 /// The most layouts one X or Wayland keymap holds.
 const LAYOUTS: i32 = 4;
@@ -27,6 +31,9 @@ const DEPTH_MAX: usize = 16;
 /// the most text a paste takes still makes it, and a clipboard whose app hangs holds the keyboard
 /// for no longer than a pause; GTK itself gives up after 30 seconds on X11 and never on Wayland.
 const PASTE_WAIT: Duration = Duration::from_secs(2);
+
+/// The bit of a key's state that IBus and Fcitx set on a key they took and put back in GTK's line.
+const PUT_BACK: u32 = 1 << 25;
 
 /// A handler on a GTK object, disconnected when dropped unless the object let go of it first.
 pub struct Signal {
@@ -154,19 +161,95 @@ fn on_page(page: &gtk::Widget, event: &gdk::Event) -> Option<(f64, f64)> {
 thread_local! {
     /// Every view that takes input, so that one window's keyboard is one view's.
     static VIEWS: RefCell<Vec<Weak<Inner>>> = const { RefCell::new(Vec::new()) };
+
+    /// The keys the input methods of all views have.
+    static HANDED: RefCell<Handed> = RefCell::default();
+
+    /// GTK's number for `first_look`, or 0 before a view first had keys.
+    static LOOK: Cell<c_uint> = const { Cell::new(0) };
+}
+
+/// Has GTK show every key to `first_look` ahead of the input methods loaded so far. IBus and Fcitx
+/// take a key by a snooper of their own, before any widget has it, and GTK asks the latest first.
+fn look_first() {
+    let old = LOOK.take();
+    // SAFETY: it runs on GTK's thread, `old` is this function's own and was not removed since, and
+    // `first_look` lives as long as the program and reads no data of its own.
+    let look = unsafe {
+        if old != 0 {
+            gtk::ffi::gtk_key_snooper_remove(old);
+        }
+        gtk::ffi::gtk_key_snooper_install(Some(first_look), std::ptr::null_mut())
+    };
+    LOOK.set(look);
+}
+
+/// GTK's call with a key no widget and no input method has seen. Inputs: the widget with GTK's
+/// grab, the key event and no data. Output: whether the key ends here, for everyone.
+unsafe extern "C" fn first_look(
+    _grab: *mut gtk::ffi::GtkWidget,
+    event: *mut gdk::ffi::GdkEventKey,
+    _data: glib::ffi::gpointer,
+) -> c_int {
+    // SAFETY: GTK hands over the key event it is about to deliver, which outlives the call.
+    let event = unsafe { &*event };
+    c_int::from(!caught(true, || goes_on(event)))
+}
+
+/// Notes a new key that a view's input method is about to have, which the view hears from a new
+/// press on, and stops one a method puts back after the turn it was typed in. Input: the event.
+/// Output: whether the key goes on.
+fn goes_on(event: &gdk::ffi::GdkEventKey) -> bool {
+    let (key, now) = (key(event), Instant::now());
+    if put_back(event) {
+        return HANDED.with_borrow_mut(|handed| handed.back(key, now));
+    }
+    HANDED.with_borrow_mut(|handed| handed.take(key, now));
+    if key.down {
+        hear_again();
+    }
+    true
+}
+
+/// Has the view that keys go to hear its input method, if one does.
+fn hear_again() {
+    let keyed = VIEWS.with(|views| {
+        let views = views.borrow();
+        let mut views = views.iter().filter_map(Weak::upgrade);
+        views.find(|view| view.seat.borrow().active())
+    });
+    if let Some(view) = keyed.filter(|view| !view.composer.borrow().hears()) {
+        view.composer.borrow_mut().hear();
+    }
+}
+
+fn key(event: &gdk::ffi::GdkEventKey) -> Key {
+    Key {
+        time_ms: event.time,
+        code: event.hardware_keycode,
+        down: event.type_ == gdk::ffi::GDK_KEY_PRESS,
+    }
+}
+
+fn put_back(event: &gdk::ffi::GdkEventKey) -> bool {
+    event.state & PUT_BACK != 0
 }
 
 /// What takes a board's text for the program, or none when there is no text to paste.
 type Typing = Box<dyn FnOnce(Option<String>)>;
 
-/// What a view's handlers share. No borrow of it is held while the host, GTK's focus or a board
-/// is called, as each may call back.
+/// What a view's handlers share. No borrow of it is held while the host, GTK's focus, the input
+/// method or a board is called, as each may call back.
 struct Inner {
     toplevel: WeakRef<gtk::Window>,
     page: WeakRef<gtk::Widget>,
     seat: RefCell<Seat>,
     back: RefCell<Option<WeakRef<gtk::Widget>>>,
     cursor: Cell<(f64, f64)>,
+    method: gtk::IMMulticontext,
+    composer: RefCell<Composer>,
+    turn: Cell<u64>,
+    spoke: Cell<bool>,
     clip: Rc<Clip>,
     tell: Box<dyn Fn(ViewEvent)>,
     closed: Cell<bool>,
@@ -241,14 +324,133 @@ impl Inner {
             let changed = change(&mut seat);
             (had, changed, seat.keyboard())
         };
+        if changed == Some(false) {
+            self.leave_method();
+        }
         self.send_ready();
         if let Some(active) = changed {
             self.send(ViewEvent::Focus(active));
+        }
+        if changed == Some(true) {
+            self.enter_method();
         }
         if had && !has {
             let widget = self.back.borrow_mut().take();
             if back {
                 self.hand_back(widget);
+            }
+        }
+    }
+
+    /// Has the desktop's input method read the view's keys, and hears it from here on.
+    fn enter_method(&self) {
+        if !self.seat.borrow().active() {
+            return;
+        }
+        let over = self.page.upgrade().and_then(|page| page.window());
+        self.turn.set(HANDED.with_borrow_mut(Handed::begin));
+        self.composer.borrow_mut().hear();
+        self.method.set_client_window(over.as_ref());
+        self.place_method();
+        self.method.focus_in();
+        look_first();
+    }
+
+    /// Ends what the input method composes, with nothing sent, and its reading of the view's keys.
+    /// A method may commit what it composed as it is told so, which is not heard.
+    fn leave_method(&self) {
+        HANDED.with_borrow_mut(|handed| handed.end(self.turn.get()));
+        let told = self.composer.borrow_mut().end();
+        self.method.reset();
+        self.method.focus_out();
+        self.method.set_client_window(None);
+        told.into_iter().for_each(|event| self.send(event));
+    }
+
+    /// Ends what the input method composes, with nothing sent, in a view that keeps its keys. A
+    /// method may commit what it had in answer, also later, so one that had marked text or a key
+    /// is heard again only from the next press of a key on. One that had neither stays heard, as
+    /// it may type with no key, such as an on-screen keyboard does.
+    fn drop_marked(&self) {
+        if !self.composer.borrow().hears() {
+            return;
+        }
+        let told = self.composer.borrow_mut().end();
+        let keys = HANDED.with_borrow_mut(|handed| handed.holds(Instant::now()));
+        self.method.reset();
+        if told.is_none() && !keys && self.seat.borrow().active() {
+            self.composer.borrow_mut().hear();
+        }
+        told.into_iter().for_each(|event| self.send(event));
+    }
+
+    /// Tells the input method where the cursor is on the page, when that changed.
+    fn place_method(&self) {
+        let area = self.seat.borrow().keyed();
+        let place = area.and_then(|area| self.composer.borrow_mut().place(area));
+        if let Some(Rect { x, y, w, h }) = place {
+            let place = gdk::Rectangle::new(x, y, w, h);
+            self.method.set_cursor_location(&place);
+        }
+    }
+
+    /// Moves the input method's window with the marked text.
+    fn follow_marked(&self) {
+        let composing = self.composer.borrow().marked().is_some();
+        if composing {
+            self.place_method();
+        }
+    }
+
+    /// Hands a key to the input method. Input: the event. Output: whether the method took it. One
+    /// that answers later takes every key and puts those it leaves back in GTK's line, marked. What
+    /// it commits at once is the key's own text, and heard even while the method is not.
+    fn method_takes(&self, event: &EventKey) -> bool {
+        let unheard = !self.composer.borrow().hears();
+        if unheard {
+            self.composer.borrow_mut().hear();
+        }
+        self.place_method();
+        self.spoke.set(false);
+        let taken = self.method.filter_keypress(event);
+        if !taken || self.spoke.get() {
+            self.done(event);
+        }
+        if unheard {
+            let told = self.composer.borrow_mut().end();
+            told.into_iter().for_each(|event| self.send(event));
+        }
+        taken
+    }
+
+    /// Notes that the input method left a key or is done with it. Input: the event.
+    fn done(&self, event: &EventKey) {
+        let event = event.as_ref();
+        if !put_back(event) {
+            HANDED.with_borrow_mut(|handed| handed.done(key(event)));
+        }
+    }
+
+    /// Shows what the input method composes now.
+    fn composed(&self) {
+        if !self.composer.borrow().hears() {
+            return;
+        }
+        let (text, _, caret) = self.method.preedit_string();
+        let told = self.composer.borrow_mut().mark(&text, caret);
+        told.into_iter().for_each(|event| self.send(event));
+    }
+
+    /// Types what the input method committed, in line with the keys around it. A text too long to
+    /// wait for a paste goes with that paste, whole. Input: the text.
+    fn committed(&self, text: &str) {
+        self.spoke.set(true);
+        let typed = self.composer.borrow().commit(text);
+        for event in typed {
+            let room = self.seat.borrow_mut().wait(event);
+            self.send_ready();
+            if !room || !self.composer.borrow().hears() {
+                break;
             }
         }
     }
@@ -311,16 +513,25 @@ impl Inner {
         });
     }
 
-    /// A key going down, ahead of the page. An input method belongs between the commands and the
-    /// key map, which reads what such a method leaves. Input: the event. Output: whether GTK goes
+    /// A key going down, ahead of the page. The input method has it before anything else, so that
+    /// what it leaves, and answers later, keeps its place among the keys; only the desktop's own
+    /// chords pass it by. Input: the event. Output: whether GTK goes
     /// on with the key, as it does while the keyboard is the page's.
     fn key_down(self: &Rc<Self>, event: &EventKey) -> Propagation {
         if !self.seat.borrow().active() {
             return Propagation::Proceed;
         }
         let stroke = stroke(event);
-        match keys::command(stroke) {
-            Some(Command::Desktop) => return Propagation::Proceed,
+        let command = keys::command(stroke);
+        let desktops = command == Some(Command::Desktop);
+        if !desktops && (self.method_takes(event) || !self.seat.borrow().active()) {
+            return Propagation::Stop;
+        }
+        match command {
+            Some(Command::Desktop) => {
+                self.done(event);
+                return Propagation::Proceed;
+            }
             Some(Command::Copy) => self.send(ViewEvent::Copy),
             Some(Command::Paste) => self.paste(Board::Clipboard),
             Some(Command::Menu) => self.send(ViewEvent::Menu {
@@ -332,6 +543,16 @@ impl Inner {
                 }
             }
         }
+        Propagation::Stop
+    }
+
+    /// A key going up, ahead of the page. Only the input method reads it. Input: the event.
+    /// Output: as `key_down`.
+    fn key_up(&self, event: &EventKey) -> Propagation {
+        if !self.seat.borrow().active() {
+            return Propagation::Proceed;
+        }
+        self.method_takes(event);
         Propagation::Stop
     }
 
@@ -380,8 +601,9 @@ impl Inner {
         })
     }
 
-    /// A pointer event of the page, ahead of the page. Input: the event. Output: whether GTK goes
-    /// on with it, as it does with any that is not the view's.
+    /// A pointer event of the page, ahead of the page and of the input method, which may commit
+    /// what it composes at a left press beside the view too. Input: the event. Output: whether GTK
+    /// goes on with it, as it does with any that is not the view's.
     fn pointer(self: &Rc<Self>, event: &gdk::Event) -> Propagation {
         let kind = event.event_type();
         if kind == EventType::GrabBroken {
@@ -422,7 +644,12 @@ impl Inner {
             }
         };
         match route {
-            Route::Page => return Propagation::Proceed,
+            Route::Page => {
+                if kind == EventType::ButtonPress && button == LEFT {
+                    self.drop_marked();
+                }
+                return Propagation::Proceed;
+            }
             Route::Held => {}
             Route::Tell(event) => self.pass(event),
             Route::Select(release) => {
@@ -431,10 +658,12 @@ impl Inner {
             }
             Route::Press(event) => {
                 self.take_keyboard();
+                self.drop_marked();
                 self.pass(event);
             }
             Route::Paste => {
                 self.take_keyboard();
+                self.drop_marked();
                 self.paste(Board::Primary);
             }
         }
@@ -478,6 +707,10 @@ impl Signals {
             seat: RefCell::new(Seat::new(toplevel.has_toplevel_focus())),
             back: RefCell::new(None),
             cursor: Cell::new((0.0, 0.0)),
+            method: gtk::IMMulticontext::new(),
+            composer: RefCell::default(),
+            turn: Cell::new(0),
+            spoke: Cell::new(false),
             clip,
             tell: Box::new(tell),
             closed: Cell::new(false),
@@ -485,6 +718,7 @@ impl Signals {
             bells: Cell::new(0),
         });
         VIEWS.with(|views| views.borrow_mut().push(Rc::downgrade(&inner)));
+        inner.method.set_input_purpose(gtk::InputPurpose::Terminal);
         let held = connect(toplevel, page, &inner);
         Ok(Signals { held, inner })
     }
@@ -494,6 +728,7 @@ impl Signals {
     pub fn place(&self, css: [f64; 4]) -> Result<(), &'static str> {
         let rect = rect(css)?;
         self.inner.change(true, |seat| seat.place(Some(rect)));
+        self.inner.follow_marked();
         Ok(())
     }
 
@@ -506,6 +741,15 @@ impl Signals {
                 .for_each(|release| self.inner.pass(release));
         }
         self.inner.change(true, |seat| seat.show(shown));
+    }
+
+    /// Hides a view that another takes the place of: a drag ends, and the owner hears the bell for
+    /// a paste that goes with it.
+    pub fn retire(&self) {
+        if self.inner.seat.borrow().pastes() {
+            self.inner.ring();
+        }
+        self.show(false);
     }
 
     /// Gives the view its window's keyboard, as a press in it does, or the page. A hidden view
@@ -523,12 +767,29 @@ impl Signals {
         self.inner.seat.borrow().keyboard()
     }
 
-    /// Drops what waits for a paste and that paste, as the program they are for has ended.
+    /// Drops what waits for a paste, that paste and what is composed, as the program they are for
+    /// has ended.
     pub fn forget(&self) {
         self.inner.change(true, |seat| {
             seat.forget();
             None
         });
+        self.inner.drop_marked();
+    }
+
+    /// What the input method composes, which a frame shows at the cursor. Output: the marked text,
+    /// or none while nothing is composed.
+    pub fn marked(&self) -> Option<String> {
+        self.inner.composer.borrow().marked().map(str::to_owned)
+    }
+
+    /// Notes where a frame drew the cursor or the marked text, which the input method's window
+    /// follows. Inputs: the frame and the size of a cell in logical pixels. Output: the cell
+    /// either begins in, by its row and column, or none for a frame with neither.
+    pub fn drawn(&self, frame: &Frame, cell: (f64, f64)) -> Option<(usize, usize)> {
+        let first = self.inner.composer.borrow_mut().drawn(frame, cell);
+        self.inner.follow_marked();
+        first
     }
 
     /// Notes where the menu key opens the menu. Input: a point of the view, under its cursor.
@@ -562,12 +823,13 @@ impl Drop for Signals {
     }
 }
 
-/// Connects a view to its window's keys and focus and to its page's pointer events, and to the
-/// end of both. Inputs: the window, the page and what the handlers share. Output: the handlers.
+/// Connects a view to its window's keys and focus, to its input method, to its page's pointer
+/// events, and to the end of both. Inputs: the window, the page and what the handlers share. Output: the handlers.
 fn connect(toplevel: &gtk::Window, page: &gtk::Widget, inner: &Rc<Inner>) -> Vec<Signal> {
     let view = || Rc::downgrade(inner);
     let (pressed, released, focused, blurred) = (view(), view(), view(), view());
     let (moved, pointed, unmapped) = (view(), view(), view());
+    let (committed, composed) = (view(), view());
     let (window_gone, page_gone) = (view(), view());
     vec![
         Signal::new(
@@ -578,13 +840,20 @@ fn connect(toplevel: &gtk::Window, page: &gtk::Widget, inner: &Rc<Inner>) -> Vec
         ),
         Signal::new(
             toplevel,
-            toplevel.connect_key_release_event(move |_, _| {
-                let active = with(&released, false, |view| view.seat.borrow().active());
-                if active {
-                    Propagation::Stop
-                } else {
-                    Propagation::Proceed
-                }
+            toplevel.connect_key_release_event(move |_, event| {
+                with(&released, Propagation::Proceed, |view| view.key_up(event))
+            }),
+        ),
+        Signal::new(
+            &inner.method,
+            inner.method.connect_commit(move |_, text| {
+                with(&committed, (), |view| view.committed(text));
+            }),
+        ),
+        Signal::new(
+            &inner.method,
+            inner.method.connect_preedit_changed(move |_| {
+                with(&composed, (), |view| view.composed());
             }),
         ),
         Signal::new(

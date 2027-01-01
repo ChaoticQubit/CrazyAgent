@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::ffi::{c_int, c_uint};
 use std::fs::File;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::rc::Rc;
@@ -6,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use gtk::gdk::{self, EventType};
 use gtk::glib::Propagation;
-use gtk::glib::translate::ToGlibPtr;
+use gtk::glib::translate::{ToGlibPtr, from_glib_none};
 use gtk::prelude::*;
 use x11_dl::{xlib, xtest};
 
@@ -14,7 +15,7 @@ use super::super::clip::desktop::Desktop;
 use super::super::clip::tests::Slow;
 use super::super::clip::{Board, Boards, Clip};
 use super::super::surface_tests::{SCREENS, Stage, System, pump_until, run, run_for};
-use super::{LEFT, MIDDLE, PASTE_WAIT, Signals};
+use super::{LEFT, MIDDLE, PASTE_WAIT, PUT_BACK, Signals, put_back};
 use crate::codec::COPY_BYTES_MAX;
 use crate::event::{MouseKind, ViewEvent};
 use crate::pane::{Action, Input, Pane};
@@ -118,7 +119,7 @@ impl Seen {
             },
             ViewEvent::Menu { point } => return self.menus.borrow_mut().push(point),
             ViewEvent::Focus(active) => return self.active.set(active),
-            other => panic!("no view sends {other:?}"),
+            ViewEvent::Marked => return,
         };
         let mut pane = self.pane.borrow_mut();
         let action = pane.apply(input);
@@ -262,7 +263,7 @@ impl Hands {
         }
     }
 
-    fn click(&self, button: u32, at: (i32, i32)) {
+    pub(in crate::linux) fn click(&self, button: u32, at: (i32, i32)) {
         self.point(at);
         self.button(button, true);
         self.button(button, false);
@@ -306,7 +307,7 @@ fn modifier(name: &str) -> &'static str {
 }
 
 /// A key and the modifiers held with it, by their names.
-type Chord<'a> = (&'a [&'a str], &'a str);
+pub(in crate::linux) type Chord<'a> = (&'a [&'a str], &'a str);
 
 /// How long the tool under sway waits before it presses a key, as its keyboard is new then.
 pub(in crate::linux) const TOOL_WAIT: Duration = Duration::from_millis(300);
@@ -319,9 +320,11 @@ pub(in crate::linux) fn press(system: System, mods: &[&str], key: &str) {
         .for_each(|tool| assert!(end(tool).success()));
 }
 
-/// Presses keys in one go. Inputs: the system, the keys and how long the tool under sway stays
-/// after the last, as the only keyboard goes with it. Output: that tool, or none on X11.
-fn strokes(system: System, keys: &[Chord], stay: Duration) -> Option<Child> {
+/// Presses keys in one go. The tool under sway reads a key's name as a small letter's, so a
+/// capital goes to it as text, of which it takes one in a call. Inputs: the system, the keys and
+/// how long that tool stays after the last, as the only keyboard goes with it. Output: that tool,
+/// or none on X11.
+pub(in crate::linux) fn strokes(system: System, keys: &[Chord], stay: Duration) -> Option<Child> {
     if system == System::X11 {
         let hands = Hands::new();
         for (mods, key) in keys {
@@ -335,7 +338,11 @@ fn strokes(system: System, keys: &[Chord], stay: Duration) -> Option<Child> {
         for name in *mods {
             tool.args(["-M", name]);
         }
-        tool.args(["-k", key]);
+        if matches!(key.as_bytes(), [b'A'..=b'Z']) {
+            tool.arg(key);
+        } else {
+            tool.args(["-k", key]);
+        }
         for name in *mods {
             tool.args(["-m", name]);
         }
@@ -345,7 +352,7 @@ fn strokes(system: System, keys: &[Chord], stay: Duration) -> Option<Child> {
 }
 
 /// Waits for a tool to end while GTK goes on. Input: the tool. Output: how it ended.
-fn end(mut tool: Child) -> ExitStatus {
+pub(in crate::linux) fn end(mut tool: Child) -> ExitStatus {
     let mut status = None;
     pump_until("end of a tool", || {
         status = tool.try_wait().expect("a tool's end");
@@ -398,6 +405,66 @@ impl Drop for Owner {
         let _ = self.app.kill();
         let _ = self.app.wait();
     }
+}
+
+/// What stands in for an input method that answers late. As IBus and Fcitx do, it takes each key
+/// before any widget has it, and puts a marked copy back, here once the row says so. It ends with
+/// the row.
+struct Late {
+    look: c_uint,
+    kept: Rc<RefCell<Vec<gdk::Event>>>,
+}
+
+impl Late {
+    fn new() -> Late {
+        let kept = Rc::new(RefCell::default());
+        let data = Rc::as_ptr(&kept).cast_mut().cast();
+        // SAFETY: it runs on GTK's thread, and `data` lives until `drop` has GTK forget it.
+        let look = unsafe { gtk::ffi::gtk_key_snooper_install(Some(keep), data) };
+        Late { look, kept }
+    }
+
+    /// Waits until the method has a number of key events, and the rest of the last chord.
+    fn has(&self, events: usize) {
+        pump_until("keys with the method", || {
+            self.kept.borrow().len() >= events
+        });
+        run_for(QUIET);
+    }
+
+    fn puts_back(&self) {
+        for event in self.kept.take() {
+            let raw: *mut gdk::ffi::GdkEvent = event.to_glib_none().0;
+            // SAFETY: the event is a copy of a key event, which nobody else holds.
+            unsafe { (*raw).key.state |= PUT_BACK };
+            event.put();
+        }
+    }
+}
+
+impl Drop for Late {
+    fn drop(&mut self) {
+        // SAFETY: it runs on GTK's thread, and `look` was not removed before.
+        unsafe { gtk::ffi::gtk_key_snooper_remove(self.look) };
+    }
+}
+
+/// GTK's call with a key for `Late`. Inputs: the widget with GTK's grab, the event and where the
+/// copies go. Output: whether the method took it, as it does any but those put back.
+unsafe extern "C" fn keep(
+    _grab: *mut gtk::ffi::GtkWidget,
+    event: *mut gdk::ffi::GdkEventKey,
+    data: gtk::glib::ffi::gpointer,
+) -> c_int {
+    // SAFETY: GTK hands over a live key event, and `data` is the list a `Late` that lives holds.
+    let (key, kept) = unsafe { (&*event, &*data.cast::<RefCell<Vec<gdk::Event>>>()) };
+    if put_back(key) {
+        return 0;
+    }
+    // SAFETY: a key event is an event, and it is copied here.
+    kept.borrow_mut()
+        .push(unsafe { from_glib_none(event.cast::<gdk::ffi::GdkEvent>()) });
+    1
 }
 
 /// Gives the view its window's keyboard, and the window the system's.
@@ -1008,10 +1075,177 @@ fn an_answer_after_the_focus_moved_or_the_view_went_types_nothing() {
     signals.show(true);
     slow.answer(Some("late"));
     seen.gets_nothing("the view was hidden meanwhile");
+    let told = bells();
+    signals.retire();
+    signals.show(true);
+    assert_eq!(bells(), told, "no paste went with the view");
+    ask();
+    signals.retire();
+    assert_eq!(bells(), told + 1, "the owner is told of the paste");
+    signals.show(true);
+    slow.answer(Some("late"));
+    seen.gets_nothing("another view took its place");
     ask();
     drop(signals);
     slow.answer(Some("late"));
     seen.gets_nothing("the view is gone");
+}
+
+#[test]
+fn a_key_a_method_puts_back_late_is_typed_in_its_own_turn_or_nowhere() {
+    let row = "a_key_a_method_puts_back_late_is_typed_in_its_own_turn_or_nowhere";
+    let Some(stage) = Stage::set(row, &KEYED) else {
+        return;
+    };
+    let clip = Rc::new(Clip::new());
+    assert!(clip.write("pasted"));
+    let on_page = Rc::new(Cell::new(0));
+    let count = Rc::clone(&on_page);
+    stage.page.set_can_focus(true);
+    stage.page.grab_focus();
+    stage.page.connect_key_press_event(move |_, _| {
+        count.set(count.get() + 1);
+        Propagation::Proceed
+    });
+    let (first, one) = open(&stage, &clip, BOX);
+    let (second, two) = open(&stage, &clip, [600.0, 80.0, 100.0, 100.0]);
+    let late = Late::new();
+    let keys: [Chord; 3] = [(&[], "a"), (&["ctrl", "shift"], "v"), (&[], "Return")];
+    let typed_as = |keys: &[Chord], moved: &mut dyn FnMut(), then: &dyn Fn()| {
+        let tool = strokes(stage.system, keys, Duration::from_secs(5));
+        late.has(2 * keys.len());
+        assert!(one.sent.borrow().is_empty() && two.sent.borrow().is_empty());
+        moved();
+        late.puts_back();
+        then();
+        tool.into_iter()
+            .for_each(|tool| assert!(end(tool).success()));
+    };
+    let nowhere = |why: &str| {
+        one.gets_nothing(why);
+        assert!(two.sent.take().is_empty(), "{why}");
+        assert_eq!(on_page.get(), 0, "{why}");
+    };
+
+    sit(&stage, &first);
+    typed_as(&keys, &mut || (), &|| one.gets(b"apasted\r"));
+    typed_as(&keys, &mut || second.focus(true), &|| {
+        nowhere("another terminal has the keyboard");
+    });
+    typed_as(&keys, &mut || stage.page.grab_focus(), &|| {
+        nowhere("the page has the keyboard");
+    });
+    first.focus(true);
+    let away = &mut || {
+        first.focus(false);
+        first.focus(true);
+    };
+    typed_as(&keys, away, &|| nowhere("the page had it meanwhile"));
+    let mut first = Some(first);
+    typed_as(&keys, &mut || drop(first.take()), &|| {
+        nowhere("the view is gone");
+    });
+    typed_as(&[(&[], "a")], &mut || (), &|| {
+        run_for(QUIET);
+        assert_eq!(on_page.get(), 1, "the page's own key");
+    });
+    second.focus(true);
+    typed_as(&[(&[], "b")], &mut || (), &|| two.gets(b"b"));
+    drop(late);
+    press(stage.system, &[], "c");
+    two.gets(b"c");
+}
+
+/// Begins a character by its number with GTK's own input method, and waits until it is marked.
+/// Inputs: the hands and the view.
+fn composes(hands: &Hands, signals: &Signals) {
+    hands.tap(&["ctrl", "shift"], hands.code("U"));
+    hands.tap(&[], hands.code("2"));
+    hands.tap(&[], hands.code("0"));
+    pump_until("marked text", || signals.marked().as_deref() == Some("u20"));
+}
+
+#[test]
+fn what_a_method_commits_in_answer_to_a_press_in_the_view_is_not_typed() {
+    let row = "what_a_method_commits_in_answer_to_a_press_in_the_view_is_not_typed";
+    let Some(stage) = Stage::set(row, &[System::X11]) else {
+        return;
+    };
+    let clip = Rc::new(Clip::new());
+    let (signals, seen) = open(&stage, &clip, BOX);
+    sit(&stage, &signals);
+    let hands = Hands::new();
+    let (a, inside) = (hands.code("a"), (115, 90));
+    let method = signals.inner.method.clone();
+    let says = |text: &str| method.emit_by_name::<()>("commit", &[&text]);
+
+    hands.click(1, inside);
+    run_for(QUIET);
+    says("é");
+    seen.gets("é".as_bytes());
+
+    composes(&hands, &signals);
+    hands.click(1, inside);
+    pump_until("end of the marked text", || signals.marked().is_none());
+    says("u20");
+    seen.gets_nothing("the press ended what was composed");
+    hands.tap(&[], a);
+    seen.gets(b"a");
+    says("é");
+    seen.gets("é".as_bytes());
+
+    signals.focus(false);
+    let late = Late::new();
+    signals.focus(true);
+    hands.tap(&[], a);
+    late.has(2);
+    hands.click(1, inside);
+    run_for(QUIET);
+    says("late");
+    seen.gets_nothing("the method had a key as the view was pressed");
+    late.puts_back();
+    seen.gets(b"a");
+    says("late");
+    seen.gets_nothing("the key put back is no new one");
+    drop(late);
+    hands.tap(&[], a);
+    seen.gets(b"a");
+    says("é");
+    seen.gets("é".as_bytes());
+}
+
+#[test]
+fn what_a_method_commits_at_a_press_on_the_page_is_not_typed() {
+    let row = "what_a_method_commits_at_a_press_on_the_page_is_not_typed";
+    let Some(stage) = Stage::set(row, &[System::X11]) else {
+        return;
+    };
+    let clip = Rc::new(Clip::new());
+    let (signals, seen) = open(&stage, &clip, BOX);
+    sit(&stage, &signals);
+    let hands = Hands::new();
+    let presses = Rc::new(Cell::new(0));
+    let (count, method) = (Rc::clone(&presses), signals.inner.method.clone());
+    stage.page.set_can_focus(true);
+    stage.page.connect_button_press_event(move |page, _| {
+        method.emit_by_name::<()>("commit", &[&"u20"]);
+        count.set(count.get() + 1);
+        if count.get() == 2 {
+            page.grab_focus();
+        }
+        Propagation::Proceed
+    });
+    for (press, keyed) in [(1, true), (2, false)] {
+        composes(&hands, &signals);
+        hands.click(1, (50, 50));
+        pump_until("press on the page", || presses.get() == press);
+        assert_eq!(signals.marked(), None);
+        seen.gets_nothing("the press ended what was composed");
+        assert_eq!(signals.keyboard(), keyed);
+        signals.focus(true);
+        hands.tap(&[], hands.code("a"));
+        seen.gets(b"a");
+    }
 }
 
 #[test]
