@@ -1,8 +1,12 @@
+use crate::linux::cgroup::{self, rows::OWNER, rows::terminal};
 use crate::linux::launch::own_git_rows::Site;
 use crate::linux::launch::*;
+use crate::poll_support::poll_until;
 use crate::settings::LinuxSupervisor;
+use kernel_processes::exec::{End, Runs};
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// More entries than a process may hold open and than bubblewrap takes arguments for, one by one.
 const MANY: usize = 5_000;
@@ -129,5 +133,77 @@ fn a_project_past_the_bound_is_refused_with_the_reason() {
             fs::remove_file(made(number)).unwrap();
         }
         Grants::of(&site.agent()).unwrap();
+    }
+}
+
+/// How long an agent is given to start with every name its launch can take.
+const START_TIME: Duration = Duration::from_secs(90);
+
+/// Names at the top of a project that take all but a little of what a launch takes are handed
+/// through the nest to an agent on a terminal, whose start time is printed for a quiet computer and
+/// for one whose processors are all busy.
+#[test]
+fn a_nested_agent_on_a_terminal_starts_with_as_many_names_as_a_launch_takes() {
+    const NAME: usize = 249;
+    const COUNT: usize = 4_180;
+    let site = Site::new();
+    let named = |number: usize| site.project.join(format!("{number:n>NAME$}"));
+    for number in 0..COUNT {
+        fs::File::create(named(number)).unwrap();
+    }
+    let bytes = crate::grant_words::bytes(&Grants::of(&site.agent()).unwrap().write);
+    assert!(
+        (COUNT * (NAME + 1)..=WRITES_BYTES_MAX).contains(&bytes),
+        "{bytes} bytes of names"
+    );
+    let launch = site.supervised(site.agent());
+    let nested = matches!(launch.backend(), LinuxBackend::Nested { .. });
+    assert!(nested, "no nest here: {:?}", launch.backend());
+    let last = named(COUNT - 1);
+    let script = format!(
+        "echo x > '{}' && echo started; sleep 300",
+        last.file_name().unwrap().to_str().unwrap()
+    );
+    let start = |how: &str| {
+        let runs = Runs::contained(cgroup::contained);
+        let mut harness = terminal::bash(true, &script);
+        let mut command = launch.wrap(harness.current_dir(&site.project)).unwrap();
+        let asked = Instant::now();
+        let run = terminal::on_terminal(&runs, &mut command);
+        let mut screen = String::new();
+        let started = poll_until(Instant::now() + START_TIME, || {
+            let read = runs.read(OWNER, run, 0).unwrap();
+            screen = String::from_utf8_lossy(&read.data).into_owned();
+            screen.contains("started") || read.ended
+        });
+        let took = asked.elapsed();
+        println!("{bytes} bytes of names, {how}: started after {took:?}");
+        assert!(started && screen.contains("started"), "{how}: {screen}");
+        assert_eq!(runs.kill(OWNER, run), Ok(End::Whole), "{how}");
+        assert_eq!(fs::read(&last).unwrap(), b"x\n", "{how}");
+        fs::write(&last, "").unwrap();
+    };
+    start("quiet");
+    let over = AtomicBool::new(false);
+    let processors = std::thread::available_parallelism().unwrap().get();
+    std::thread::scope(|scope| {
+        let _ends = Over(&over);
+        for _ in 0..processors {
+            scope.spawn(|| {
+                while !over.load(Ordering::Relaxed) {
+                    std::hint::spin_loop();
+                }
+            });
+        }
+        start(&format!("all {processors} processors busy"));
+    });
+}
+
+/// Ends what runs until its flag is set once it drops, as when a row fails.
+pub(super) struct Over<'a>(pub(super) &'a AtomicBool);
+
+impl Drop for Over<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
     }
 }
