@@ -15,7 +15,7 @@ use super::super::clip::desktop::Desktop;
 use super::super::clip::tests::Slow;
 use super::super::clip::{Board, Boards, Clip};
 use super::super::surface_tests::{SCREENS, Stage, System, pump_until, run, run_for};
-use super::{LEFT, MIDDLE, PASTE_WAIT, PUT_BACK, Signals, put_back};
+use super::{HANDED, LEFT, MIDDLE, PASTE_WAIT, PUT_BACK, REST, Signals, put_back};
 use crate::codec::COPY_BYTES_MAX;
 use crate::event::{MouseKind, ViewEvent};
 use crate::pane::{Action, Input, Pane};
@@ -465,6 +465,19 @@ unsafe extern "C" fn keep(
     kept.borrow_mut()
         .push(unsafe { from_glib_none(event.cast::<gdk::ffi::GdkEvent>()) });
     1
+}
+
+/// GTK's call with a key for a method that answers at once and leaves every key, which marks the
+/// event itself as IBus does then. Inputs: the widget with GTK's grab, the event and no data.
+/// Output: whether the method took it, as it never does.
+unsafe extern "C" fn leave(
+    _grab: *mut gtk::ffi::GtkWidget,
+    event: *mut gdk::ffi::GdkEventKey,
+    _data: gtk::glib::ffi::gpointer,
+) -> c_int {
+    // SAFETY: GTK hands over a live key event, which nobody else reads during the call.
+    unsafe { (*event).state |= PUT_BACK };
+    0
 }
 
 /// Gives the view its window's keyboard, and the window the system's.
@@ -1145,6 +1158,10 @@ fn a_key_a_method_puts_back_late_is_typed_in_its_own_turn_or_nowhere() {
     typed_as(&keys, &mut || drop(first.take()), &|| {
         nowhere("the view is gone");
     });
+    typed_as(&keys, &mut || second.focus(true), &|| {
+        nowhere("the page had the keyboard as they were typed");
+    });
+    second.focus(false);
     typed_as(&[(&[], "a")], &mut || (), &|| {
         run_for(QUIET);
         assert_eq!(on_page.get(), 1, "the page's own key");
@@ -1154,6 +1171,26 @@ fn a_key_a_method_puts_back_late_is_typed_in_its_own_turn_or_nowhere() {
     drop(late);
     press(stage.system, &[], "c");
     two.gets(b"c");
+}
+
+#[test]
+fn a_key_a_method_leaves_at_once_is_not_taken_for_one_it_still_has() {
+    let row = "a_key_a_method_leaves_at_once_is_not_taken_for_one_it_still_has";
+    let Some(stage) = Stage::set(row, &[System::X11]) else {
+        return;
+    };
+    let clip = Rc::new(Clip::new());
+    let (signals, seen) = open(&stage, &clip, BOX);
+    // SAFETY: it runs on GTK's thread, and `leave` lives as long as the program and has no data.
+    let look = unsafe { gtk::ffi::gtk_key_snooper_install(Some(leave), std::ptr::null_mut()) };
+    sit(&stage, &signals);
+    press(stage.system, &[], "a");
+    seen.gets(b"a");
+    run_for(QUIET);
+    let holds = HANDED.with_borrow_mut(|handed| handed.holds(Instant::now()));
+    assert!(!holds, "the method is done with the key");
+    // SAFETY: it runs on GTK's thread, and `look` was not removed before.
+    unsafe { gtk::ffi::gtk_key_snooper_remove(look) };
 }
 
 /// Begins a character by its number with GTK's own input method, and waits until it is marked.
@@ -1184,11 +1221,23 @@ fn what_a_method_commits_in_answer_to_a_press_in_the_view_is_not_typed() {
     says("é");
     seen.gets("é".as_bytes());
 
+    signals.inner.composer.borrow_mut().mark("か", 1);
+    hands.click(1, inside);
+    pump_until("end of the marked text", || signals.marked().is_none());
+    says("か");
+    seen.gets_nothing("the press ended what was composed with no key");
+    run_for(REST);
+    says("é");
+    seen.gets("é".as_bytes());
+
     composes(&hands, &signals);
     hands.click(1, inside);
     pump_until("end of the marked text", || signals.marked().is_none());
     says("u20");
     seen.gets_nothing("the press ended what was composed");
+    run_for(REST);
+    says("u20");
+    seen.gets_nothing("the method may still answer a key");
     hands.tap(&[], a);
     seen.gets(b"a");
     says("é");

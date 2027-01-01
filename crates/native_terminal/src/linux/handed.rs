@@ -26,12 +26,24 @@ struct Held {
 }
 
 /// The keys input methods have and the turn of the keyboard each was typed in. A turn is one
-/// view's, from the moment keys go to it until they no longer do, and one runs at a time.
+/// view's, from the moment keys go to it until they no longer do, and one runs at a time. Of the
+/// keys typed outside a turn only the time of the latest is kept. `before` is the latest key's
+/// time as the turn that runs began, and `first` that of its own first key.
 #[derive(Debug, Default)]
 pub struct Handed {
     turns: u64,
     runs: Option<u64>,
     keys: VecDeque<Held>,
+    latest: Option<u32>,
+    before: Option<u32>,
+    first: Option<u32>,
+    returned: Option<Key>,
+}
+
+/// Whether a server's time is earlier than another, as its clock goes on from 0 after the largest.
+/// Inputs: the two, less than 24 days apart. Output: the answer.
+fn earlier(time_ms: u32, than: u32) -> bool {
+    time_ms.wrapping_sub(than).cast_signed() < 0
 }
 
 impl Handed {
@@ -39,6 +51,8 @@ impl Handed {
     pub fn begin(&mut self) -> u64 {
         self.turns += 1;
         self.runs = Some(self.turns);
+        self.before = self.latest;
+        self.first = None;
         self.turns
     }
 
@@ -49,13 +63,19 @@ impl Handed {
         }
     }
 
-    /// Notes a key on its way to the method of the view whose turn runs, if one does. Inputs: the
-    /// key and the time now.
+    /// Notes a new key on its way to an input method. One typed while no turn runs is not kept,
+    /// and is from then on what a key like it that comes back is taken for. Inputs: the key and
+    /// the time now.
     pub fn take(&mut self, key: Key, now: Instant) {
         self.age(now);
+        self.returned = self.returned.filter(|returned| *returned != key);
+        let time = (key.time_ms != 0).then_some(key.time_ms);
+        self.latest = time.or(self.latest);
         let Some(turn) = self.runs else {
+            self.keys.retain(|held| held.key != key);
             return;
         };
+        self.first = self.first.or(time);
         if self.keys.len() == KEYS_MAX {
             self.keys.pop_front();
         }
@@ -67,21 +87,36 @@ impl Handed {
         assert!(self.keys.len() <= KEYS_MAX, "the list is bounded");
     }
 
-    /// Forgets a key its method left at once or is done with, the latest of those alike. Input:
-    /// the key.
+    /// Forgets a new key its method left at once or is done with, the latest of those alike. One
+    /// that was put back is forgotten already. Input: the key.
     pub fn done(&mut self, key: Key) {
+        if self.returned == Some(key) {
+            return;
+        }
         if let Some(at) = self.keys.iter().rposition(|held| held.key == key) {
             self.keys.remove(at);
         }
     }
 
-    /// Takes a key a method puts back, the earliest of those alike. Inputs: the key and the time
-    /// now. Output: whether it goes on, as all do but one typed in a turn that is over.
+    /// Takes a key a method puts back, the earliest of those alike, or one it made itself. Inputs:
+    /// the key and the time now. Output: whether it goes on. A key that is kept does in its own
+    /// turn. Any other does while no turn runs, and in a turn when it is not from before it.
     pub fn back(&mut self, key: Key, now: Instant) -> bool {
         self.age(now);
+        self.returned = Some(key);
         let at = self.keys.iter().position(|held| held.key == key);
-        let held = at.and_then(|at| self.keys.remove(at));
-        held.is_none_or(|held| self.runs == Some(held.turn))
+        match at.and_then(|at| self.keys.remove(at)) {
+            Some(held) => self.runs == Some(held.turn),
+            None => self.runs.is_none() || self.since_it_began(key.time_ms),
+        }
+    }
+
+    /// Whether a key was typed in the turn that runs, by its time alone. Input: the server's time,
+    /// where 0 is none and says nothing. Output: the answer, no when it cannot be told.
+    fn since_it_began(&self, time_ms: u32) -> bool {
+        let after = self.before.is_none_or(|before| earlier(before, time_ms));
+        let own = self.first.is_some_and(|first| !earlier(time_ms, first));
+        time_ms != 0 && after && own
     }
 
     /// Whether the method still has a key of the turn that runs. Input: the time now. Output: the
@@ -133,7 +168,7 @@ mod tests {
     }
 
     #[test]
-    fn a_key_no_method_took_in_a_turn_always_goes_on() {
+    fn a_key_no_method_took_in_a_turn_goes_on_while_the_page_has_the_keys() {
         let (mut handed, now) = (Handed::default(), Instant::now());
         handed.take(key(5, 1), now);
         let turn = handed.begin();
@@ -194,15 +229,106 @@ mod tests {
         assert!(!handed.holds(later));
         handed.end(turn);
         assert!(handed.back(key(1, 1), later), "too old to be known");
+        handed.begin();
+        handed.take(key(70_000, 1), later);
+        assert!(!handed.back(key(1, 1), later), "a terminal has the keys");
 
         handed.begin();
-        for at in 0..=KEYS_MAX as u32 {
-            handed.take(key(at, 1), now);
+        let times = 80_000..=80_000 + KEYS_MAX as u32;
+        for time_ms in times.clone() {
+            handed.take(key(time_ms, 1), now);
         }
         assert_eq!(handed.keys.len(), KEYS_MAX);
+        assert!(handed.back(key(*times.start(), 1), now), "its turn runs");
         handed.begin();
-        assert!(handed.back(key(0, 1), now), "the oldest went");
-        assert!(!handed.back(key(1, 1), now));
-        assert!(!handed.back(key(KEYS_MAX as u32, 1), now));
+        assert!(!handed.back(key(*times.start(), 1), now), "the oldest");
+        assert!(!handed.back(key(*times.start() + 1, 1), now));
+        assert!(!handed.back(key(*times.end(), 1), now));
+    }
+
+    #[test]
+    fn a_key_typed_in_the_page_goes_to_no_terminal_that_took_the_keys_since() {
+        let (mut handed, now) = (Handed::default(), Instant::now());
+        for time_ms in [100, 110] {
+            handed.take(key(time_ms, 1), now);
+        }
+        assert!(handed.keys.is_empty(), "no key of the page is kept");
+        assert!(handed.back(key(100, 1), now), "the page still has the keys");
+        let turn = handed.begin();
+        assert!(!handed.back(key(110, 1), now), "nothing was typed since");
+        handed.take(key(200, 1), now);
+        for late in [key(110, 1), key(110, 9), key(199, 1)] {
+            assert!(!handed.back(late, now), "{late:?}");
+        }
+        assert!(handed.back(key(200, 9), now), "sent on under another code");
+        assert!(handed.back(key(200, 1), now));
+        handed.end(turn);
+        assert!(handed.back(key(110, 1), now), "the page has the keys again");
+    }
+
+    #[test]
+    fn the_first_turn_of_all_stops_what_was_typed_before_it() {
+        let (mut handed, now) = (Handed::default(), Instant::now());
+        handed.begin();
+        assert!(!handed.back(key(100, 1), now));
+        handed.take(key(200, 1), now);
+        assert!(!handed.back(key(100, 1), now));
+        assert!(handed.back(key(200, 9), now));
+    }
+
+    #[test]
+    fn the_servers_time_goes_on_from_0_after_its_largest() {
+        let (mut handed, now) = (Handed::default(), Instant::now());
+        let before = u32::MAX - 20;
+        handed.take(key(before, 1), now);
+        handed.begin();
+        handed.take(key(u32::MAX - 10, 2), now);
+        handed.take(key(5, 2), now);
+        assert!(!handed.back(key(before, 1), now));
+        assert!(handed.back(key(u32::MAX - 10, 9), now));
+        assert!(handed.back(key(5, 9), now));
+        handed.begin();
+        handed.take(key(30, 2), now);
+        assert!(!handed.back(key(before, 1), now));
+        assert!(!handed.back(key(5, 9), now));
+        assert!(handed.back(key(30, 9), now));
+    }
+
+    #[test]
+    fn a_key_with_no_time_goes_on_only_when_it_is_known_or_the_page_has_the_keys() {
+        let (mut handed, now) = (Handed::default(), Instant::now());
+        handed.take(key(100, 1), now);
+        let turn = handed.begin();
+        handed.take(key(0, 2), now);
+        assert!(!handed.back(key(100, 1), now), "no time tells them apart");
+        assert!(!handed.back(key(0, 9), now), "nobody knows its turn");
+        assert!(handed.back(key(0, 2), now), "typed in this turn");
+        handed.take(key(200, 2), now);
+        assert!(handed.back(key(200, 9), now));
+        for _ in 0..2 {
+            handed.take(key(0, 3), now);
+        }
+        handed.take(key(0, 4), now);
+        handed.end(turn);
+        handed.take(key(0, 3), now);
+        assert!(handed.back(key(0, 3), now), "the page's own key");
+        assert!(!handed.back(key(0, 4), now), "the terminal's");
+    }
+
+    #[test]
+    fn a_key_put_back_forgets_no_other_like_it_and_a_new_one_marked_later_is_forgotten() {
+        let (mut handed, now) = (Handed::default(), Instant::now());
+        handed.begin();
+        for _ in 0..2 {
+            handed.take(key(0, 1), now);
+        }
+        assert!(handed.back(key(0, 1), now));
+        handed.done(key(0, 1));
+        assert!(handed.holds(now), "the other is still with the method");
+        handed.take(key(0, 1), now);
+        handed.done(key(0, 1));
+        assert!(handed.holds(now));
+        assert!(handed.back(key(0, 1), now));
+        assert!(!handed.holds(now));
     }
 }

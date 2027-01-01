@@ -5,6 +5,7 @@ use gtk::gdk;
 use gtk::prelude::*;
 use x11_dl::xlib;
 
+use super::ime::REST;
 use super::rows::{Desk, Look, ROOM, looks, style};
 use super::signals::tests::{Chord, Hands, end, strokes};
 use super::surface_tests::{Stage, System, near, pump_until, run, run_for};
@@ -350,6 +351,84 @@ fn keys_a_hung_ibus_had_as_the_view_let_go_type_nothing() {
     gets_nothing(&desk, "the page had the keyboard meanwhile");
     strikes(&stage, &[(&[], "2")]);
     gets(&desk, "2");
+
+    syllable(&stage, &desk);
+    let hung = Hung::new();
+    let scale = stage.window.scale_factor();
+    Hands::new().click(1, (300 * scale, 200 * scale));
+    pump_until("end of the syllable", || marked(&desk).is_none());
+    run_for(2 * REST);
+    drop(hung);
+    gets_nothing(&desk, "the press ended the syllable");
+    strikes(&stage, &[(&[], "3")]);
+    gets(&desk, "3");
+}
+
+/// Puts a field of GTK's own on the page's window, under the page. Input: the stage. Output: the
+/// field, with the keyboard.
+fn field(stage: &Stage) -> gtk::Entry {
+    let column = stage.window.child().expect("a column");
+    let column = column.downcast::<gtk::Box>().expect("a box");
+    let field = gtk::Entry::new();
+    column.pack_end(&field, false, false, 0);
+    field.show();
+    field.grab_focus();
+    run_for(QUIET);
+    field
+}
+
+#[test]
+fn keys_a_hung_ibus_had_from_the_page_type_nothing_in_a_terminal() {
+    let row = "keys_a_hung_ibus_had_from_the_page_type_nothing_in_a_terminal";
+    let Some(stage) = Stage::set(row, &[System::X11]) else {
+        return;
+    };
+    engine(KOREAN);
+    let desk = Desk::open(&stage, style(false), ROOM).expect("a view");
+    desk.drawn();
+    Hands::new().focus(&stage.window);
+    let field = field(&stage);
+    let typed = |text: &str| {
+        pump_until(&format!("{text:?} in the field"), || field.text() == text);
+        run_for(QUIET);
+        assert_eq!(field.text(), text, "each key once");
+        gets_nothing(&desk, "the field has the keyboard");
+        field.set_text("");
+    };
+    let blurs = || {
+        desk.with(|state| state.view.as_ref().expect("a view").blur());
+        assert!(field.has_focus(), "the field has the keyboard again");
+        run_for(QUIET);
+    };
+    let held = |key| {
+        let hung = Hung::new();
+        strikes(&stage, &[(&[], key), (&[], "Return")]);
+        run_for(QUIET);
+        assert_eq!(field.text(), "", "IBus has the keys");
+        hung
+    };
+    drop(held("1"));
+    typed("1");
+
+    let hung = held("2");
+    sits(&stage, &desk);
+    drop(hung);
+    gets_nothing(&desk, "typed in the field, before a key in the terminal");
+    strikes(&stage, &[(&[], "3"), (&[], "Return")]);
+    gets(&desk, "3\r");
+
+    blurs();
+    let hung = held("4");
+    sits(&stage, &desk);
+    strikes(&stage, &[(&[], "5")]);
+    drop(hung);
+    gets(&desk, "5");
+    gets_nothing(&desk, "typed in the field, and a key in the terminal since");
+    assert_eq!(field.text(), "", "nor in the field it was typed in");
+
+    blurs();
+    drop(held("6"));
+    typed("6");
 }
 
 /// The windows on screen that no window manager places, such as an input method's. Output: the
@@ -390,7 +469,8 @@ fn popups() -> Vec<(i32, i32)> {
     found
 }
 
-/// An open window of IBus takes its new place with the next key that changes what it shows.
+/// An open window of IBus takes its new place with the next key that changes what it shows. It opens
+/// under the end of the marked text, which is at most as long as the letters typed.
 #[test]
 fn an_engines_window_opens_under_the_marked_text_and_moves_with_it() {
     let row = "an_engines_window_opens_under_the_marked_text_and_moves_with_it";
@@ -409,7 +489,7 @@ fn an_engines_window_opens_under_the_marked_text_and_moves_with_it() {
     let under = |css: [f64; 4], line: f64| {
         let y = (css[1] + (line + 1.0) * high) * scale;
         let first = (css[0] + 3.0 * wide) * scale;
-        let last = first + 2.0 * wide * scale;
+        let last = first + 4.0 * wide * scale;
         move |(x, top): &(i32, i32)| {
             let (x, top) = (f64::from(*x), f64::from(*top));
             (first - 3.0..=last + 3.0).contains(&x) && (top - y).abs() <= 3.0

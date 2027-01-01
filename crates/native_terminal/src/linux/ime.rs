@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use super::super::event::ViewEvent;
 use super::super::ime::{Ime, char_cell, text_inputs};
 use super::super::screen::Frame;
@@ -6,11 +8,16 @@ use super::place::Rect;
 /// The widest and tallest cell, in logical pixels, a place is reckoned with.
 const CELL_MAX: f64 = 1_000.0;
 
+/// How long an ended method that shows no marked text is left alone before it is heard again. What
+/// it commits in answer to the end comes with the end of its marked text or just after.
+pub const REST: Duration = Duration::from_secs(1);
+
 /// What one view's input method composes, and where on the page. It hears the method only between
 /// `hear` and `end`, so that what a method says as it is told to stop types nothing.
 #[derive(Debug, Default)]
 pub struct Composer {
     hears: bool,
+    clear: Option<Instant>,
     ime: Ime,
     caret: Option<Rect>,
     told: Option<Rect>,
@@ -20,7 +27,25 @@ impl Composer {
     /// Hears the input method from here on, which was told no place yet.
     pub fn hear(&mut self) {
         self.hears = true;
+        self.clear = None;
         self.told = None;
+    }
+
+    /// Notes that a method that is not heard shows no marked text of its own. Input: the time now.
+    /// Output: whether `REST` begins with it, as it does once after each `end`.
+    pub fn cleared(&mut self, now: Instant) -> bool {
+        let begins = !self.hears && self.clear.is_none();
+        if begins {
+            self.clear = Some(now);
+        }
+        begins
+    }
+
+    /// Whether `REST` is over for a method that is not heard. Input: the time now. Output: the
+    /// answer.
+    pub fn rested(&self, now: Instant) -> bool {
+        let since = |clear| now.saturating_duration_since(clear);
+        !self.hears && self.clear.is_some_and(|clear| since(clear) >= REST)
     }
 
     /// Whether the input method is heard. Output: the answer.
@@ -37,6 +62,7 @@ impl Composer {
     /// the host is told, nothing when no text was marked.
     pub fn end(&mut self) -> Option<ViewEvent> {
         self.hears = false;
+        self.clear = None;
         self.ime.cancel().then_some(ViewEvent::Marked)
     }
 
@@ -210,6 +236,29 @@ mod tests {
         composer.hear();
         assert!(composer.hears());
         assert_eq!(composer.commit("a"), [typed("a")], "the keys are back");
+    }
+
+    #[test]
+    fn an_ended_method_is_due_a_while_after_its_own_marked_text_is_gone() {
+        let now = Instant::now();
+        let (soon, due) = (now + REST - Duration::from_millis(1), now + REST);
+        let mut composer = composer();
+        assert!(!composer.cleared(now), "a method that is heard");
+        assert!(!composer.rested(due));
+        composer.mark("か", 1);
+        composer.end();
+        assert!(!composer.rested(due), "the method still shows its text");
+        assert!(composer.cleared(now));
+        assert!(!composer.cleared(soon), "the wait goes on from the first");
+        assert!(!composer.rested(soon));
+        assert!(composer.rested(due));
+        composer.end();
+        assert!(!composer.rested(due), "another end waits anew");
+        assert!(composer.cleared(soon));
+        assert!(!composer.rested(due));
+        assert!(composer.rested(soon + REST));
+        composer.hear();
+        assert!(!composer.rested(soon + REST), "it is heard already");
     }
 
     #[test]
