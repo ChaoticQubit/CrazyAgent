@@ -91,7 +91,7 @@ pub(super) fn install(setup: &Path, recipe: &Recipe, from: &Source) -> Result<Ra
 /// Fills a new folder and puts it in the place of a tool's folder whole. The caller holds the
 /// setup lock. An install that ends at any moment leaves the old tool or the new one, and the
 /// next one clears what it left. Inputs: the private setup folder, the leaf of the tool's folder,
-/// the values to keep out of what is told, and what fills and checks the folder it is given.
+/// the values to keep out of what is told beside the new folder's path, and what fills and checks the folder it is given.
 /// Output: what ran; a failed run keeps the old tool.
 ///
 /// # Errors
@@ -101,12 +101,13 @@ pub(super) fn install(setup: &Path, recipe: &Recipe, from: &Source) -> Result<Ra
 pub(super) fn filled(
     setup: &Path,
     name: &str,
-    hidden: Vec<OsString>,
+    mut hidden: Vec<OsString>,
     fill: impl FnOnce(&Path) -> Result<Failed, &'static str>,
 ) -> Result<Ran, &'static str> {
     settled(setup, name).map_err(|error| stayed(&error))?;
     let new = format!("{STAGING}/{OUT}");
     let out = setup.join(STAGING).join(OUT);
+    hidden.push(out.clone().into_os_string());
     let placed = unused(setup, name)
         .and_then(|()| fs::create_dir(&out).map_err(|_| STORE))
         .and_then(|()| fill(&out))

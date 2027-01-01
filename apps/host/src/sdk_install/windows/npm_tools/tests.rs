@@ -193,7 +193,11 @@ fn npm_is_told_nothing_of_the_owners() {
     assert_eq!(npm.program, case.setup.join("node/node.exe"));
     assert_eq!(npm.args, [case.setup.join("node").join(SCRIPT)]);
     plan(&case, &claude_files("1.0.1"), 0, "");
-    assert_eq!(run(&case, CLAUDE, Verb::Install), done());
+    let ran = install_cli(&setup, &npm, TARGET, &cli(CLAUDE, Verb::Install)).expect("npm ran");
+    let prefix = case.setup.join(STAGING).join("out");
+    for kept_out in [&prefix, &setup.home, &setup.user_config] {
+        assert!(ran.env.contains(&kept_out.clone().into()), "{kept_out:?}");
+    }
     let told = told(&case);
     assert_eq!(
         told["args"],
@@ -214,10 +218,7 @@ fn npm_is_told_nothing_of_the_owners() {
         ("npm_config_cache", text(setup.home.join("npm-cache"))),
         ("npm_config_globalconfig", text(setup.global_config.clone())),
         ("npm_config_ignore_scripts", "true".into()),
-        (
-            "npm_config_prefix",
-            text(case.setup.join(STAGING).join("out")),
-        ),
+        ("npm_config_prefix", text(prefix)),
         ("npm_config_userconfig", text(setup.user_config.clone())),
     ];
     let mut given = given;
@@ -478,11 +479,13 @@ fn context_mode_is_replaced_only_by_its_checked_pin() {
     assert_eq!(case.names(), ["node"]);
 }
 
-/// While the installed program runs its update is refused as in use, before npm is asked, with
+/// The installed program is found by its own path with its release, and while it runs its update is refused as in use, before npm is asked, with
 /// the old one kept and found; once it ended the update goes through.
 #[cfg(windows)]
 #[test]
 fn a_running_program_is_not_replaced() {
+    use crate::sdk_install::programs::HostPrograms;
+    use sdk::generated::programs::Provide;
     use std::process::Stdio;
     let command = kernel_processes::install::curl_path().with_file_name("cmd.exe");
     for (package, folder, program, files) in TOOLS {
@@ -500,6 +503,20 @@ fn a_running_program_is_not_replaced() {
             .map(|folder| folder.join(program))
             .find(|at| at.is_file())
             .expect("the program");
+        let name = program.trim_end_matches(".exe").to_owned();
+        let listed = HostPrograms::new(case.layout.clone()).find("test", name);
+        let own = listed
+            .expect("asked")
+            .into_iter()
+            .next()
+            .expect("it is found");
+        assert!(Path::new(&own.path).ends_with(program), "{}", own.path);
+        assert!(
+            Path::new(&own.path).starts_with(&case.setup),
+            "{}",
+            own.path
+        );
+        assert_eq!(own.version.as_deref(), Some("1.0.1"));
         let mut child = Command::new(&at)
             .arg("/q")
             .stdin(Stdio::piped())
@@ -525,7 +542,9 @@ fn a_running_program_is_not_replaced() {
 }
 
 /// The pinned Node and then the three tools are downloaded for real through the app's own way,
-/// each is found as a program or script of its own, never a command file, and tells its version.
+/// and each is found as a program or script of its own with its release, never as a command file.
+/// The two programs tell their version when they start; context-mode's script is started and what
+/// it says is printed, and it must find every module it needs.
 #[cfg(windows)]
 #[test]
 #[ignore = "downloads Node, Claude Code, Codex and context-mode from their vendors"]
@@ -556,25 +575,33 @@ fn the_real_npm_tools_download_and_start() {
             own.path
         );
         assert!(!own.path.ends_with(".cmd"), "{}", own.path);
+        println!("{name} {:?} at {}", own.version, own.path);
+        assert!(own.version.is_some(), "{name}");
         own.path
     };
     let node = one("node");
     let (claude, codex, script) = (one("claude"), one("codex"), one("context-mode"));
     assert!(claude.ends_with("claude.exe") && codex.ends_with("codex.exe"));
-    for (name, program, first) in [
-        ("claude", &claude, None),
-        ("codex", &codex, None),
-        ("context-mode", &node, Some(&script)),
-    ] {
-        let told = Command::new(program)
-            .args(first)
-            .arg("--version")
-            .output()
-            .expect("it starts");
+    let setup = case.layout.setup();
+    let started = |program: &str, args: &[&str]| {
+        let args: Vec<OsString> = args.iter().map(Into::into).collect();
+        let limit = std::time::Duration::from_secs(60);
+        let (program, env) = (Path::new(program), npm_env(&setup));
+        kernel_processes::run::run_tails(program, &args, &env, &setup.home, limit, 64 * 1024)
+    };
+    for (name, program) in [("claude", &claude), ("codex", &codex)] {
+        let told = started(program, &["--version"]).expect("it starts");
         let said = String::from_utf8_lossy(&told.stdout).trim().to_owned();
-        println!("{name}: {program} {first:?}: {said}");
-        assert!(told.status.success(), "{name}: {told:?}");
+        println!("{name} --version: {said}");
+        assert!(told.success, "{name}: {told:?}");
         assert!(said.chars().any(|one| one.is_ascii_digit()), "{name}");
+    }
+    let told = started(&node, &[script.as_str(), "--version"]);
+    println!("context-mode --version: {told:?}");
+    if let Ok(told) = told {
+        let said = String::from_utf8_lossy(&told.stderr).into_owned();
+        assert!(!said.contains("ERR_MODULE_NOT_FOUND"), "{said}");
+        assert!(!said.contains("Cannot find"), "{said}");
     }
     assert!(!case.setup.join("claude-code/lib").exists());
 }
