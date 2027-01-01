@@ -1,9 +1,9 @@
 use std::path::Path;
-#[cfg(unix)]
+#[cfg(any(unix, windows_agents))]
 use std::path::PathBuf;
-#[cfg(unix)]
+#[cfg(any(unix, windows_agents))]
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(unix)]
+#[cfg(any(unix, windows_agents))]
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kernel_sandbox::policy::{AgentPolicy, HomeCaches, ToolCacheScope};
@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use super::LaunchPaths;
 use crate::layout::Checkout;
-#[cfg(unix)]
+#[cfg(any(unix, windows_agents))]
 use crate::layout::HostLayout;
 
 /// Reads a saved policy, taking a cache choice this app does not know as the stricter
@@ -54,7 +54,7 @@ impl LaunchPaths {
     /// Names the agent the launch starts: its sandbox is an agent's and may have a tool cache.
     /// Inputs: the agent's id, the number of its account and the plugins' servers it is given,
     /// one that its sandbox cannot read included.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows_agents))]
     pub(crate) fn caching<'a>(
         mut self,
         agent: &str,
@@ -108,7 +108,7 @@ impl LaunchPaths {
 /// Whether a sandboxed launch reads a folder: one that resolves to a place under a system folder,
 /// a folder its sandbox was given or the project. Inputs: the sandbox, the project's folder and
 /// the agent's, and the folder.
-#[cfg(unix)]
+#[cfg(any(unix, windows_agents))]
 pub(crate) fn opens(sandbox: &ProjectSandbox, project: [&Path; 2], folder: &Path) -> bool {
     let Ok(real) = kernel_sandbox::paths::canonical(folder) else {
         return false;
@@ -118,11 +118,11 @@ pub(crate) fn opens(sandbox: &ProjectSandbox, project: [&Path; 2], folder: &Path
 
 /// The starts preparing a tool cache: each one's flag to give up, under the agent it starts
 /// again, if any.
-#[cfg(unix)]
+#[cfg(any(unix, windows_agents))]
 #[derive(Default)]
 pub(crate) struct Warming(Mutex<Vec<(Option<String>, Arc<AtomicBool>)>>);
 
-#[cfg(unix)]
+#[cfg(any(unix, windows_agents))]
 impl Warming {
     fn places(&self) -> MutexGuard<'_, Vec<(Option<String>, Arc<AtomicBool>)>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
@@ -151,13 +151,13 @@ impl Warming {
 }
 
 /// One start's place among the starts preparing a tool cache.
-#[cfg(unix)]
+#[cfg(any(unix, windows_agents))]
 pub(crate) struct Waiting<'a> {
     all: &'a Warming,
     given_up: Arc<AtomicBool>,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows_agents))]
 impl Waiting<'_> {
     /// Whether the agent was stopped, or the host began to close, since this start entered.
     pub(crate) fn given_up(&self) -> bool {
@@ -175,7 +175,7 @@ impl Waiting<'_> {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows_agents))]
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
         let mut places = self.all.places();
@@ -186,7 +186,7 @@ impl Drop for Waiting<'_> {
 /// Removes an agent's own caches, those of its read-only and of its read-write runs, once its
 /// copy is gone. It returns once they are out of reach and deletes them on a thread of their
 /// own. Inputs: the layout, the project's folder and the agent, which must not be running.
-#[cfg(unix)]
+#[cfg(any(unix, windows_agents))]
 pub(crate) fn discard_agent(layout: &HostLayout, project: &Path, agent: &str) {
     #[cfg(target_os = "macos")]
     macos::discard_agent(layout, project, agent);
@@ -197,7 +197,7 @@ pub(crate) fn discard_agent(layout: &HostLayout, project: &Path, agent: &str) {
 /// Removes the caches of every project but those kept, and finishes any removal cut short,
 /// deleting on a thread of their own. Inputs: the layout and the folders of the projects to
 /// keep, or none when they are not known, which removes no project's caches.
-#[cfg(unix)]
+#[cfg(any(unix, windows_agents))]
 pub(crate) fn discard_unlisted(layout: &HostLayout, kept: Option<&[PathBuf]>) {
     #[cfg(target_os = "macos")]
     macos::discard_unlisted(layout, kept);

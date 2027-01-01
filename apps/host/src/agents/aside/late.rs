@@ -3,9 +3,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use kernel_storage::folder::Below;
-use rustix::fs::{Access, AtFlags, FileType, Stat, accessat, statat};
-use rustix::io::Errno;
+use kernel_storage::folder::{About, Below, Kind};
 use serde::{Deserialize, Serialize};
 
 use super::super::now_ms;
@@ -36,18 +34,13 @@ struct Entry<'a> {
     /// Its path below the top.
     path: &'a [u8],
     is_folder: bool,
-    found: &'a Stat,
+    found: &'a About,
 }
 
 impl Entry<'_> {
     /// When it was last written, and when that or anything else of it changed.
-    #[allow(clippy::unnecessary_cast)]
     fn times(&self) -> [(i64, i64); 2] {
-        let of = self.found;
-        [
-            (of.st_mtime as i64, of.st_mtime_nsec as i64),
-            (of.st_ctime as i64, of.st_ctime_nsec as i64),
-        ]
+        [self.found.written, self.found.changed]
     }
 
     /// The later of its times, in milliseconds since the epoch.
@@ -64,13 +57,6 @@ impl Entry<'_> {
         let [written, changed] = self.times();
         written != changed
     }
-}
-
-/// Whether what is in a folder that cannot be opened to be read could be changed all the same: one can
-/// go into it, as by the name of a file. Inputs: the folder it is in and its path there.
-fn is_enterable(folder: &Below, path: &[u8]) -> bool {
-    let may = accessat(folder, path, Access::EXEC_OK, AtFlags::EACCESS);
-    !matches!(may, Err(Errno::ACCESS | Errno::PERM | Errno::NOENT))
 }
 
 /// The most folders a look holds open, one in the other. What lies below them is opened again from
@@ -95,7 +81,7 @@ impl Look<'_> {
     fn through(&mut self, folder: &Below, path: &[u8]) -> Option<Vec<Vec<u8>>> {
         let names = match folder.names_up_to(b"", self.left.saturating_add(1)) {
             Err(error) if denied(&error) => {
-                return self.passes(folder, b".").then(Vec::new);
+                return self.passes(folder, b"").then(Vec::new);
             }
             Ok(names) if names.len() <= self.left => names,
             _ => return None,
@@ -106,11 +92,13 @@ impl Look<'_> {
             if (self.over)() {
                 return None;
             }
-            let found = match statat(folder, &name[..], AtFlags::SYMLINK_NOFOLLOW) {
-                Err(Errno::ACCESS | Errno::PERM | Errno::NOENT) => continue,
-                found => found.ok()?,
+            let found = match folder.look(&name) {
+                Ok(Some(found)) => found,
+                Ok(None) => continue,
+                Err(error) if denied(&error) && self.passes(folder, b"") => continue,
+                Err(_) => return None,
             };
-            let is_folder = FileType::from_raw_mode(found.st_mode) == FileType::Directory;
+            let is_folder = found.kind == Kind::Folder;
             let path = joined(path, &name);
             if (self.left_out)(&path, is_folder) {
                 continue;
@@ -130,9 +118,11 @@ impl Look<'_> {
         Some(folders)
     }
 
-    /// Whether a folder that cannot be read is passed over. Inputs: as [`is_enterable`] takes them.
+    /// Whether a folder that cannot be read, or nothing of which can be looked at, is passed over:
+    /// what is in it could be changed all the same where one can go into it, as by the name of a
+    /// file. Inputs: as [`Below::is_enterable`] takes them.
     fn passes(&self, folder: &Below, path: &[u8]) -> bool {
-        self.enterable || !is_enterable(folder, path)
+        self.enterable || !folder.is_enterable(path)
     }
 
     /// Looks at everything in a folder. Output: whether all of it was looked at and taken.
@@ -273,7 +263,7 @@ fn summed(
                 return may;
             }
             let of = entry.found;
-            let file = (!entry.is_folder).then(|| (of.st_ino, of.st_size, entry.times()));
+            let file = (!entry.is_folder).then(|| (of.number, of.size, entry.times()));
             sum = sum.wrapping_add(by.hash_one((entry.path, file)));
             true
         },
