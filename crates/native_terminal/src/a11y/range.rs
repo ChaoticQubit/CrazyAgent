@@ -3,6 +3,7 @@ use super::{Geometry, Text};
 /// A text unit a UI Automation range moves or expands by: one cell's characters, one line
 /// with its newline, or the whole text. UIA's other units map onto these (Format and Word
 /// onto Line, Paragraph and Page onto Document).
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unit {
     Character,
@@ -10,6 +11,7 @@ pub enum Unit {
     Document,
 }
 
+#[cfg(any(windows, test))]
 impl Text {
     /// An endpoint held over a text change: clamped to the text and moved back to the start
     /// of the character it falls in. Input: a UTF-16 index. Output: a character boundary.
@@ -68,7 +70,9 @@ impl Text {
         assert!(at <= self.units);
         (at, signed)
     }
+}
 
+impl Text {
     /// The cells of a range line by line, for its bounding rectangles: each line holding at
     /// least one of its characters, the newline left out. Inputs: the start and end. Output:
     /// row, first and past-the-last column per line; none for an empty range.
@@ -97,7 +101,10 @@ impl Text {
         assert!(lines.len() <= self.starts.len());
         lines
     }
+}
 
+#[cfg(any(windows, test))]
+impl Text {
     /// The selection as start and end, or an empty range at the cursor when nothing is
     /// selected. Output: the two endpoints.
     pub fn marked(&self) -> (usize, usize) {

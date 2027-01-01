@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+mod a11y;
 mod clip;
 mod frame;
 #[cfg(all(test, target_os = "linux"))]
@@ -23,6 +25,8 @@ mod wayland;
 #[cfg(target_os = "linux")]
 mod x11;
 
+#[cfg(target_os = "linux")]
+pub use a11y::Reader;
 #[cfg(target_os = "linux")]
 pub use clip::Clip;
 #[cfg(target_os = "linux")]

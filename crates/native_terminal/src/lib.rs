@@ -1,7 +1,7 @@
 //! Terminals drawn natively over a web view. The caller feeds each view its program's output
 //! and takes back what the owner typed; no terminal byte passes through the page.
 
-#[cfg(any(test, target_os = "macos", windows))]
+#[cfg(any(test, target_os = "linux", target_os = "macos", windows))]
 mod a11y;
 #[cfg(target_os = "macos")]
 mod clip;

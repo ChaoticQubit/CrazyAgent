@@ -241,6 +241,13 @@ impl Pane {
         self.term.as_ref()
     }
 
+    /// The terminal while its cells are those of the last frame, for what reads that frame later.
+    /// Output: it, or none once they changed and before the first frame.
+    #[cfg(any(test, target_os = "linux"))]
+    pub fn as_drawn(&self) -> Option<&Term<Replies>> {
+        self.term().filter(|_| matches!(self.drawn, Drawn::Now))
+    }
+
     /// Takes the attach: makes the terminal at the pane's size; the screen and modes follow
     /// as output. A second attach starts over. Inputs: the columns and rows. Output: whether
     /// the size was inside the bounds.

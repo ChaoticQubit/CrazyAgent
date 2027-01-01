@@ -1,12 +1,15 @@
-use super::ime::{slice_units, units};
+#[cfg(any(test, target_os = "macos", windows))]
+use super::ime::slice_units;
 pub use super::screen::Geometry;
 use crate::pane::{Replies, ZERO_WIDTH_MAX};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::term::Term;
 use alacritty_terminal::term::cell::{Cell, Flags};
 
-#[cfg(any(windows, test))]
+#[cfg(any(target_os = "linux", windows, test))]
 pub mod range;
+#[cfg(any(target_os = "linux", test))]
+pub mod spoken;
 
 /// The start of the FNV-1a fold the text key uses.
 const HASH_START: u64 = 0xcbf2_9ce4_8422_2325;
@@ -212,7 +215,7 @@ pub fn build(grid: &Grid) -> Text {
             } else {
                 offsets.push(local);
                 text.string.push_str(&glyph.text);
-                local += units(&glyph.text);
+                local += glyph.text.encode_utf16().count();
             }
         }
         offsets.push(local);
@@ -224,7 +227,7 @@ pub fn build(grid: &Grid) -> Text {
         }
         text.offsets.push(offsets);
     }
-    assert_eq!(units(&text.string), text.units);
+    assert_eq!(text.string.encode_utf16().count(), text.units);
     assert!(text.units <= lines * (grid.columns * (2 + 2 * ZERO_WIDTH_MAX) + 1));
     text.cursor = grid
         .cursor
@@ -293,6 +296,7 @@ impl Text {
 
     /// The text of a range, clamped and widened to whole characters. Input: the UTF-16
     /// location and length. Output: the text and the range it covers, or none.
+    #[cfg(any(test, target_os = "macos", windows))]
     pub fn string_for_range(&self, range: (usize, usize)) -> Option<(String, (usize, usize))> {
         slice_units(&self.string, range)
     }

@@ -609,3 +609,24 @@ fn an_unfinished_character_is_shown_as_unknown_when_output_is_lost_or_the_progra
     assert!(pane.on_attached(20, 4) && pane.on_output(b"\xbed"));
     assert_eq!(rows(&pane).trim_end(), "\u{fffd}d");
 }
+
+#[test]
+fn a_screen_is_as_drawn_until_output_or_a_scroll_changes_it() {
+    let mut pane = Pane::new(true);
+    assert!(pane.as_drawn().is_none(), "nothing is attached");
+    assert!(pane.on_attached(20, 4));
+    assert!(pane.as_drawn().is_none(), "no frame was drawn");
+    pane.drew();
+    assert!(pane.as_drawn().is_some());
+    assert!(pane.on_output(b"1\r\n2\r\n3\r\n4\r\n5"));
+    assert!(pane.as_drawn().is_none(), "output no frame showed");
+    pane.drew();
+    pane.select_all();
+    assert!(pane.as_drawn().is_some(), "a selection changes no text");
+    let wheel = Input::Wheel {
+        lines: 1,
+        cell: (0, 0),
+    };
+    assert_eq!(pane.apply(wheel), Action::Local);
+    assert!(pane.as_drawn().is_none(), "a scroll no frame showed");
+}
