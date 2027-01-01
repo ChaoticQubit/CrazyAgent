@@ -32,14 +32,6 @@ const DEPTH_MAX: usize = 16;
 /// for no longer than a pause; GTK itself gives up after 30 seconds on X11 and never on Wayland.
 const PASTE_WAIT: Duration = Duration::from_secs(2);
 
-/// Prints a step of a key with the clock `WAYLAND_DEBUG` prints. Input: the step.
-#[cfg(test)]
-pub(super) fn trace(step: &str) {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    let now = now.map_or(0, |now| now.as_micros()) as u32;
-    eprintln!("[{}.{:03}] TRACE {step}", now / 1_000, now % 1_000);
-}
-
 /// The bit of a key's state that IBus and Fcitx set on a key they took and put back in GTK's line.
 const PUT_BACK: u32 = 1 << 25;
 
@@ -201,14 +193,7 @@ unsafe extern "C" fn first_look(
 ) -> c_int {
     // SAFETY: GTK hands over the key event it is about to deliver, which outlives the call.
     let event = unsafe { &*event };
-    let goes = caught(true, || goes_on(event));
-    #[cfg(test)]
-    trace(&format!(
-        "snooper {:?} state {:#x} goes {goes}",
-        key(event),
-        event.state
-    ));
-    c_int::from(!goes)
+    c_int::from(!caught(true, || goes_on(event)))
 }
 
 /// Notes a new key that a view's input method is about to have, which the view hears from a new
@@ -291,8 +276,6 @@ fn with<T>(view: &Weak<Inner>, otherwise: T, work: impl FnOnce(&Rc<Inner>) -> T)
 impl Inner {
     fn send(&self, event: ViewEvent) {
         if !self.closed.get() {
-            #[cfg(test)]
-            trace(&format!("told {event:?}"));
             (self.tell)(event);
         }
     }
@@ -465,12 +448,6 @@ impl Inner {
         self.place_method();
         self.spoke.set(false);
         let taken = self.method.filter_keypress(event);
-        #[cfg(test)]
-        trace(&format!(
-            "method {:?} taken {taken} spoke {}",
-            key(event.as_ref()),
-            self.spoke.get()
-        ));
         if !taken || self.spoke.get() {
             self.done(event);
         }
@@ -576,13 +553,6 @@ impl Inner {
     /// chords pass it by. Input: the event. Output: whether GTK goes
     /// on with the key, as it does while the keyboard is the page's.
     fn key_down(self: &Rc<Self>, event: &EventKey) -> Propagation {
-        #[cfg(test)]
-        trace(&format!(
-            "key_down {:?} active {} hears {}",
-            key(event.as_ref()),
-            self.seat.borrow().active(),
-            self.composer.borrow().hears()
-        ));
         if !self.seat.borrow().active() {
             return Propagation::Proceed;
         }
@@ -924,8 +894,6 @@ fn connect(toplevel: &gtk::Window, page: &gtk::Widget, inner: &Rc<Inner>) -> Vec
         Signal::new(
             toplevel,
             toplevel.connect_focus_in_event(move |_, _| {
-                #[cfg(test)]
-                trace("focus in");
                 with(&focused, (), |view| {
                     view.change(true, |seat| seat.window(true));
                 });
@@ -935,8 +903,6 @@ fn connect(toplevel: &gtk::Window, page: &gtk::Widget, inner: &Rc<Inner>) -> Vec
         Signal::new(
             toplevel,
             toplevel.connect_focus_out_event(move |_, _| {
-                #[cfg(test)]
-                trace("focus out");
                 with(&blurred, (), |view| {
                     view.change(true, |seat| seat.window(false));
                 });
