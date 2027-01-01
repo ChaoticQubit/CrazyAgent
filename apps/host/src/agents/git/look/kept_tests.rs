@@ -386,6 +386,7 @@ fn a_look_that_goes_on_shows_what_one_that_begins_anew_does() {
         (0..5).for_each(|number| written(&copy, &file(number), "first\n", at));
         fs::remove_file(copy.join("gone.log")).expect("removed");
         let first = shown(&case, &agent);
+        assert_eq!(case.caps.reads.looks.held().1, 1, "{what}");
         change(&copy, &case.project);
         let record = record(&case, &agent);
         let on = case.caps.git(&record.root);
