@@ -10,8 +10,12 @@ use std::path::{Path, PathBuf};
 use sdk::launch::{FolderId, Hook, Skill, hook_fault, takes_matcher};
 use serde_json::{Map, Value, json};
 
-use super::{Unapplied, codex_hooks, in_home, private};
+#[cfg(unix)]
+use super::private;
+use super::{Unapplied, codex_hooks, in_home};
 use crate::agents::briefed::{WORD_BYTES_MAX, toml_text};
+#[cfg(windows)]
+use crate::layout::write_hooks;
 use crate::layout::{HostLayout, NoHookFolder};
 use crate::sdk_folders::{self, Tree};
 
@@ -265,11 +269,16 @@ impl Packs {
         }
         if let Some(files) = self.hook_files.as_ref() {
             read.remove("disableAllHooks");
-            let folder = files.join("hooks");
             let hooks = json!({ "hooks": self.claude_hooks }).to_string();
-            fs::create_dir_all(&folder)
-                .and_then(|()| private(&folder.join("hooks.json"), &hooks))
-                .map_err(|_| Unapplied::Unwritten)?;
+            #[cfg(unix)]
+            let written = {
+                let folder = files.join("hooks");
+                fs::create_dir_all(&folder)
+                    .and_then(|()| private(&folder.join("hooks.json"), &hooks))
+            };
+            #[cfg(windows)]
+            let written = write_hooks(files, &hooks);
+            written.map_err(|_| Unapplied::Unwritten)?;
             plugins.push(files.clone());
         }
         *settings = Value::Object(read).to_string();
