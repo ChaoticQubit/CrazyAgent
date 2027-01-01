@@ -1,4 +1,5 @@
 use std::sync::OnceLock;
+#[cfg(unix)]
 use std::time::Duration;
 
 use kernel_sandbox::policy::AgentAccess;
