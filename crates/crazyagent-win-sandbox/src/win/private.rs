@@ -1141,6 +1141,47 @@ pub fn unlock(file: &File) -> io::Result<()> {
     Ok(())
 }
 
+/// Takes the lock on one byte of an open file at once, or fails at once when another handle's lock is
+/// in its way. The byte need not be in the file. Inputs: the file, the byte's place and whether
+/// nobody else may hold it. Output: Ok, or the Windows error.
+pub(super) fn lock_at(file: &File, place: u64, alone: bool) -> io::Result<()> {
+    let exclusive = if alone { LOCKFILE_EXCLUSIVE_LOCK } else { 0 };
+    let mut overlapped = at(place);
+    // SAFETY: the handle stays open for the call and the block, which outlives it, names the place.
+    let taken = unsafe {
+        LockFileEx(
+            file.as_raw_handle(),
+            exclusive | LOCKFILE_FAIL_IMMEDIATELY,
+            0,
+            1,
+            0,
+            &mut overlapped,
+        )
+    };
+    if taken == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Releases what [`lock_at`] took through this handle. Inputs: the file and the byte's place.
+pub(super) fn unlock_at(file: &File, place: u64) -> io::Result<()> {
+    let mut overlapped = at(place);
+    // SAFETY: as in [`lock_at`].
+    if unsafe { UnlockFileEx(file.as_raw_handle(), 0, 1, 0, &mut overlapped) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The block that names a place in a file opened for synchronous use.
+fn at(place: u64) -> OVERLAPPED {
+    let mut block = OVERLAPPED::default();
+    block.Anonymous.Anonymous.Offset = place as u32;
+    block.Anonymous.Anonymous.OffsetHigh = (place >> 32) as u32;
+    block
+}
+
 /// Says whether no handle holds an exclusive lock on the file, the twin of the shared probe
 /// `engine_lock_released` takes: a shared lock taken at once and released at once, so the
 /// probe never keeps a lock of its own. Input: the file. Output: the answer, or the error.
@@ -1162,7 +1203,7 @@ pub fn same(one: &File, other: &File) -> io::Result<bool> {
 /// Reads an open object's volume serial number and 128-bit file id. Relies on the handle
 /// staying open for the call and on the buffer being one whole `FILE_ID_INFO`. Input: the
 /// handle. Output: both, or the Windows error.
-fn id(object: &File) -> io::Result<(u64, [u8; 16])> {
+pub(super) fn id(object: &File) -> io::Result<(u64, [u8; 16])> {
     let mut information = FILE_ID_INFO::default();
     let read = unsafe {
         GetFileInformationByHandleEx(

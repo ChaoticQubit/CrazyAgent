@@ -5,6 +5,7 @@ pub(crate) mod bounded;
 mod container;
 mod exit_wait;
 mod file_id;
+mod given;
 mod images;
 mod job;
 mod launch;
@@ -23,6 +24,7 @@ mod record;
 mod system;
 mod tree;
 pub(crate) mod turn;
+mod walk;
 mod watch;
 mod ways;
 

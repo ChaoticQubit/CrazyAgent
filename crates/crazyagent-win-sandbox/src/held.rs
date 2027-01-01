@@ -1,5 +1,6 @@
 //! The order one helper takes its locks in, and the place of a file's own lock.
 use std::cell::Cell;
+use std::rc::Rc;
 
 /// What a helper holds of the locks all helpers of a user share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,35 +14,41 @@ pub enum Holds {
 
 /// What one helper holds now. It takes the turn or one file's lock only when it holds neither, so no
 /// two helpers ever wait for each other.
-#[derive(Debug)]
-pub struct Held(Cell<Holds>);
+#[derive(Debug, Clone)]
+pub struct Held(Rc<Cell<Holds>>);
 
 impl Default for Held {
     fn default() -> Self {
-        Self(Cell::new(Holds::Nothing))
+        Self(Rc::new(Cell::new(Holds::Nothing)))
     }
 }
 
 impl Held {
-    /// Notes that the turn or a file is about to be taken. Input: which.
+    /// Notes that the turn or a file is about to be taken. Input: which. Output: the note, which
+    /// ends when it is dropped.
     ///
     /// # Panics
     ///
     /// When the helper holds one of them already.
-    pub fn takes(&self, what: Holds) {
+    pub fn takes(&self, what: Holds) -> Taken {
         assert_ne!(what, Holds::Nothing);
-        let held = self.0.replace(what);
-        assert_eq!(held, Holds::Nothing, "a helper holds the turn or one file");
+        assert_eq!(
+            self.0.get(),
+            Holds::Nothing,
+            "a helper holds the turn or one file"
+        );
+        self.0.set(what);
+        Taken(self.clone())
     }
+}
 
-    /// Notes that what [`Self::takes`] noted is held no more. Input: which.
-    ///
-    /// # Panics
-    ///
-    /// When the helper held something else.
-    pub fn gives(&self, what: Holds) {
-        let held = self.0.replace(Holds::Nothing);
-        assert_eq!(held, what, "a helper gives back what it took");
+/// The note that a helper holds the turn or a file, for as long as it is kept.
+#[derive(Debug)]
+pub struct Taken(Held);
+
+impl Drop for Taken {
+    fn drop(&mut self) {
+        self.0.0.set(Holds::Nothing);
     }
 }
 
@@ -63,7 +70,7 @@ pub fn place_of(volume: u64, id: [u8; 16]) -> u64 {
         (mixed ^ u64::from(byte)).wrapping_mul(PRIME)
     });
     let place = FIRST_FILE + mixed % FILES;
-    assert!(place > DOOR && place > GATE);
+    assert!(place > GATE && GATE > DOOR);
     place
 }
 
@@ -75,8 +82,7 @@ mod tests {
     fn the_turn_and_a_file_come_one_after_the_other() {
         let held = Held::default();
         for what in [Holds::Turn, Holds::File, Holds::File, Holds::Turn] {
-            held.takes(what);
-            held.gives(what);
+            drop(held.takes(what));
         }
     }
 
@@ -84,7 +90,7 @@ mod tests {
     #[should_panic(expected = "a helper holds the turn or one file")]
     fn the_turn_is_never_taken_with_a_file_held() {
         let held = Held::default();
-        held.takes(Holds::File);
+        let _file = held.takes(Holds::File);
         held.takes(Holds::Turn);
     }
 
@@ -92,14 +98,8 @@ mod tests {
     #[should_panic(expected = "a helper holds the turn or one file")]
     fn a_file_is_never_taken_with_the_turn_held() {
         let held = Held::default();
-        held.takes(Holds::Turn);
+        let _turn = held.takes(Holds::Turn);
         held.takes(Holds::File);
-    }
-
-    #[test]
-    #[should_panic(expected = "a helper gives back what it took")]
-    fn nothing_is_given_back_that_was_not_taken() {
-        Held::default().gives(Holds::File);
     }
 
     #[test]

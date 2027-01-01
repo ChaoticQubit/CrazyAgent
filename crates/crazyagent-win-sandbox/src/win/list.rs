@@ -1,7 +1,10 @@
+use super::bounded::bounded;
+use super::private::code;
 use super::{Words, last_error};
 use crate::edit::edited;
 use crate::places::same_entries;
 use std::fs::File;
+use std::io;
 use std::os::windows::io::AsRawHandle;
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, GetSecurityDescriptorControl,
@@ -29,6 +32,13 @@ pub(super) enum Fault {
 pub(super) struct Found {
     pub(super) list: Option<Vec<u8>>,
     control: u16,
+}
+
+impl Found {
+    /// Whether the list takes nothing from the folder above.
+    pub(super) fn cut(&self) -> bool {
+        self.control & SE_DACL_PROTECTED != 0
+    }
 }
 
 fn windows(step: &'static str) -> Fault {
@@ -115,19 +125,28 @@ pub(super) fn change(
     changed.ok_or(Fault::ChangedMeanwhile)
 }
 
-/// Gives an object that has no list one, and reads it back. Inputs: the object, opened to read and
-/// change its list, and the list. Output: nothing, or why it is not known to have it.
+/// Gives an object that has no list one, and reads it back. One it got from another program by the
+/// last look before the write stays. Inputs: the object, opened to read and change its list, and the
+/// list. Output: nothing, or why it is not known to have it.
 pub(super) fn give(held: &File, list: &[u8]) -> Result<(), Fault> {
-    write(held, list, read(held)?.control)?;
-    let given = read(held)?.list;
+    let given = edited(
+        || read(held),
+        |found: &Found| Ok(found.list.is_none().then_some(list)),
+        |before, wanted: &&[u8]| {
+            write(held, wanted, before.control)?;
+            let after = read(held)?.list;
+            Ok(after.is_some_and(|after| same_entries(&after, wanted)))
+        },
+    )?;
     given
-        .is_some_and(|given| same_entries(&given, list))
-        .then_some(())
+        .filter(|given| *given)
+        .map(drop)
         .ok_or(Fault::ChangedMeanwhile)
 }
 
 /// Writes a list to the opened object alone; this call, unlike those that take a path, passes
-/// nothing on to what is below. Relies on the descriptor and the aligned list outliving the calls
+/// nothing on to what is below, and a program that keeps a lock on the object ends it in time
+/// ([`bounded`]). Relies on the descriptor and the aligned list outliving the calls
 /// and on the object being open with the right to change its list. Inputs: the object, the list
 /// and the inheritance bits it had. Output: nothing, or why it was not written.
 fn write(held: &File, list: &[u8], control: u16) -> Result<(), Fault> {
@@ -143,17 +162,27 @@ fn write(held: &File, list: &[u8], control: u16) -> Result<(), Fault> {
     let bits = (control & SE_DACL_PROTECTED) | inherited | asked;
     // SAFETY: the descriptor and the aligned list outlive the calls, and the object is live and
     // open with the right to change its list.
-    let written = unsafe {
+    let built = unsafe {
         InitializeSecurityDescriptor(to, SECURITY_DESCRIPTOR_REVISION) != 0
             && SetSecurityDescriptorDacl(to, 1, list.words.as_ptr().cast(), 0) != 0
             && SetSecurityDescriptorControl(to, KEPT_CONTROL, bits) != 0
-            && SetKernelObjectSecurity(held.as_raw_handle(), DACL_SECURITY_INFORMATION, to) != 0
     };
-    if written {
-        Ok(())
-    } else {
-        Err(windows(CHANGE))
+    if !built {
+        return Err(windows(CHANGE));
     }
+    let written = bounded(|| {
+        // SAFETY: as above, and the descriptor is whole.
+        let set =
+            unsafe { SetKernelObjectSecurity(held.as_raw_handle(), DACL_SECURITY_INFORMATION, to) };
+        if set == 0 {
+            return Err(code(last_error()));
+        }
+        Ok(())
+    });
+    written.map_err(|error: io::Error| Fault::Windows {
+        step: CHANGE,
+        code: error.raw_os_error().map_or(0, i32::cast_unsigned),
+    })
 }
 
 #[cfg(test)]
