@@ -3,7 +3,7 @@ use super::below::{Listed, Listing};
 use super::bounded::waited;
 use super::failing;
 use super::list::Fault;
-use super::private::{Call, info, nt_create, nt_open_if_there, segment};
+use super::private::{Call, info, nt_create, nt_open_list, segment};
 use crate::back::{Ahead, Root};
 use crate::limit::{Limit, WAITS_MAX};
 use std::ffi::{OsStr, OsString};
@@ -12,7 +12,7 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_NO_RECALL, FILE_SYNCHRONOUS_IO_NONALERT,
+    FILE_DIRECTORY_FILE, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT,
 };
 use windows_sys::Win32::Foundation::{ERROR_DIRECTORY, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
 use windows_sys::Win32::Storage::FileSystem::{
@@ -360,21 +360,15 @@ pub(super) fn going(held: &File) -> bool {
 }
 
 /// Opens one entry of a held folder as itself to read its list, and to change it where this account
-/// may. Inputs: the folder and the name. Output: the handle and whether the list may be changed
+/// may, also while another program keeps a lock on it ([`nt_open_list`]). Inputs: the folder and the name. Output: the handle and whether the list may be changed
 /// through it, none for an entry that is gone, or why it cannot be looked at.
 pub(super) fn opened(above: &File, name: &OsStr) -> Result<Option<(File, bool)>, Stopped> {
     let units = segment(name)?;
-    let ask = |access| Call {
-        access,
-        share: SHARE_ALL,
-        disposition: FILE_OPEN,
-        options: FILE_OPEN_NO_RECALL,
-    };
-    match nt_open_if_there(above, &units, &ask(LOOKS | WRITE_DAC)) {
+    match nt_open_list(above, &units, LOOKS | WRITE_DAC) {
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
         opened => return Ok(opened?.map(|held| (held, true))),
     }
-    match nt_open_if_there(above, &units, &ask(LOOKS)) {
+    match nt_open_list(above, &units, LOOKS) {
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             Err(Stopped::Unread(error))
         }

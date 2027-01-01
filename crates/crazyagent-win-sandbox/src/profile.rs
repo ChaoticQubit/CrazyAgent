@@ -162,6 +162,12 @@ pub fn check_container(name: &str) -> Result<(), &'static str> {
 }
 
 impl BoundaryProfile {
+    /// Every folder the profile grants, the ones to write in first.
+    pub fn roots(&self) -> Vec<&str> {
+        let roots = self.write_roots.iter().chain(&self.read_roots);
+        roots.map(String::as_str).collect()
+    }
+
     /// Checks every bound and value: a valid container name, no repeated capability, 0 to 32
     /// read roots, each opened folder spelled as one of them, 1 to 16 writable roots, at most 64
     /// protected paths, every path and the grants folder a plain drive path, and 1 to 4096 active

@@ -134,15 +134,6 @@ fn access(sddl: &str) -> String {
     )
 }
 
-/// The SDDL line Windows gives a list of explicit copies once it applies inheritance to it:
-/// the AI flag on the list and the inherited flag on every entry. Input: a D: line with no
-/// list flags. Output: the line.
-fn inherited(sddl: &str) -> String {
-    let aces = sddl.strip_prefix("D:").expect(sddl);
-    assert!(aces.starts_with('('), "{sddl}");
-    format!("D:AI{}", rewrite_flags(aces, |flags| format!("{flags}ID")))
-}
-
 /// The entries of an SDDL line, each with its flags field rewritten. Inputs: the entries,
 /// from the first `(` on, and the rewrite. Output: the entries.
 fn rewrite_flags(aces: &str, rewrite: impl Fn(&str) -> String) -> String {
@@ -1496,7 +1487,7 @@ fn releasing_keeps_an_access_list_the_owner_changed_and_drops_only_the_agents_en
 }
 
 #[test]
-fn releasing_under_a_parent_without_auto_inheritance_keeps_the_access_with_inherited_entries() {
+fn releasing_under_a_parent_without_auto_inheritance_keeps_the_access() {
     let case = case_in("crazyagent.test.explicit", false);
     let context = case.project.join("context");
     let written = [
@@ -1556,21 +1547,5 @@ fn releasing_under_a_parent_without_auto_inheritance_keeps_the_access_with_inher
         after.iter().map(|line| access(line)).collect::<Vec<_>>(),
         before.iter().map(|line| access(line)).collect::<Vec<_>>(),
         "each path grants the access it did before\n{report}"
-    );
-    let expected: Vec<String> = before
-        .iter()
-        .enumerate()
-        .map(|(at, line)| {
-            if at < written.len() {
-                inherited(line)
-            } else {
-                line.clone()
-            }
-        })
-        .collect();
-    assert_eq!(
-        after, expected,
-        "a path the grant wrote holds its entries as inherited ones under the AI flag, as Windows \
-         leaves it at the next change above it; a path it never wrote stays exact\n{report}"
     );
 }

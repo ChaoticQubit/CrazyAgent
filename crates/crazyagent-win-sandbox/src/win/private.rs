@@ -1,5 +1,7 @@
 use super::acl::{ACL_BYTES_MAX, Local};
 use super::bounded::{ANSWER_WAIT, BETWEEN, waits};
+use super::file_id::id;
+pub use super::file_id::same;
 use super::owner::{sid_bytes, user_sid as token_user};
 use super::{Words, final_name, last_error};
 use crate::dacl::{inherited_label, label, trusted_owner};
@@ -45,12 +47,12 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
     FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_ID_INFO,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO,
     FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA,
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_STREAM_INFO,
     FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FileAttributeTagInfo, FileBasicInfo,
-    FileDispositionInfoEx, FileFullDirectoryInfo, FileFullDirectoryRestartInfo, FileIdInfo,
-    FileStandardInfo, FileStreamInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    FileDispositionInfoEx, FileFullDirectoryInfo, FileFullDirectoryRestartInfo, FileStandardInfo,
+    FileStreamInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
     LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, OPEN_EXISTING, READ_CONTROL,
     SYNCHRONIZE, SetFileInformationByHandle, UnlockFileEx, WRITE_DAC, WRITE_OWNER,
 };
@@ -705,14 +707,34 @@ pub(super) fn nt_open_if_there(
     units: &[u16],
     call: &Call,
 ) -> io::Result<Option<File>> {
+    assert_eq!(call.disposition, FILE_OPEN);
+    there(nt_asked(folder, units, call, None))
+}
+
+/// Opens as [`nt_open_if_there`] does something to read or change its access list alone. What another
+/// program keeps a lock on is opened, too: such a lock is on the content, which the handle does not reach.
+/// Inputs: the folder, the checked name and the access, to the list and the attributes only.
+pub(super) fn nt_open_list(folder: &File, units: &[u16], access: u32) -> io::Result<Option<File>> {
+    const LIST_ONLY: u32 = READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES;
+    assert!(access & !LIST_ONLY == 0, "no content is reached");
+    let call = Call {
+        access,
+        share: FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        disposition: FILE_OPEN,
+        options: FILE_OPEN_NO_RECALL,
+    };
+    there(nt_tried(folder, units, &call, None, true))
+}
+
+/// Tells something that is gone or on its way out from an error.
+fn there(asked: Result<File, NTSTATUS>) -> io::Result<Option<File>> {
     const GONE: [NTSTATUS; 4] = [
         STATUS_OBJECT_NAME_NOT_FOUND,
         STATUS_OBJECT_PATH_NOT_FOUND,
         STATUS_DELETE_PENDING,
         STATUS_FILE_DELETED,
     ];
-    assert_eq!(call.disposition, FILE_OPEN);
-    match nt_asked(folder, units, call, None) {
+    match asked {
         Ok(opened) => Ok(Some(opened)),
         Err(status) if GONE.contains(&status) => Ok(None),
         Err(status) => Err(told(status)),
@@ -731,6 +753,18 @@ pub(super) fn nt_asked(
     units: &[u16],
     call: &Call,
     planned: Option<&Planned>,
+) -> Result<File, NTSTATUS> {
+    nt_tried(folder, units, call, planned, false)
+}
+
+/// The work of [`nt_asked`] and [`nt_open_list`]. Inputs: those of [`nt_asked`] and whether a handle to
+/// what another program keeps a lock on may be used. Output: as [`nt_asked`].
+fn nt_tried(
+    folder: &File,
+    units: &[u16],
+    call: &Call,
+    planned: Option<&Planned>,
+    locked: bool,
 ) -> Result<File, NTSTATUS> {
     let length = u16::try_from(size_of_val(units)).expect("a checked name fits");
     let name = UNICODE_STRING {
@@ -752,7 +786,7 @@ pub(super) fn nt_asked(
     loop {
         // SAFETY: the name, the root folder and the descriptor in the attributes outlive the loop.
         let (opened, answered) = unsafe { nt_create_once(&attributes, call) }?;
-        if answered {
+        if answered || locked {
             return Ok(opened);
         }
         drop(opened);
@@ -1192,35 +1226,6 @@ pub fn free(file: &File) -> io::Result<bool> {
         Err(error) if error.raw_os_error() == Some(ERROR_LOCK_VIOLATION as i32) => Ok(false),
         Err(error) => Err(error),
     }
-}
-
-/// Says whether two open handles name the same file, by volume serial number and 128-bit
-/// file id, the twin of comparing `dev` and `ino` on Unix. Inputs: both handles. Output:
-/// the answer, or the Windows error.
-pub fn same(one: &File, other: &File) -> io::Result<bool> {
-    Ok(id(one)? == id(other)?)
-}
-
-/// Reads an open object's volume serial number and 128-bit file id. Relies on the handle
-/// staying open for the call and on the buffer being one whole `FILE_ID_INFO`. Input: the
-/// handle. Output: both, or the Windows error.
-pub(super) fn id(object: &File) -> io::Result<(u64, [u8; 16])> {
-    let mut information = FILE_ID_INFO::default();
-    let read = unsafe {
-        GetFileInformationByHandleEx(
-            object.as_raw_handle(),
-            FileIdInfo,
-            (&raw mut information).cast(),
-            size_of::<FILE_ID_INFO>() as u32,
-        )
-    };
-    if read == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok((
-        information.VolumeSerialNumber,
-        information.FileId.Identifier,
-    ))
 }
 
 /// Locks the whole file with `flags`. Relies on the handle staying open for the call and on

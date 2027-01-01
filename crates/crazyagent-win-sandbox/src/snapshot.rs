@@ -79,8 +79,8 @@ impl Gone<'_> {
     }
 }
 
-/// The entries of a list as Windows keeps them once it is set by a path: of several that are the same
-/// only the first. Input: the list. Output: them in their order, or why it is malformed.
+/// The entries of a list that count: of several that are the same only the first, since the others change
+/// nothing and a list may come back without them. Input: the list. Output: them in their order, or why it is malformed.
 fn written(list: &[u8]) -> Result<Vec<Vec<u8>>, &'static str> {
     let mut kept: Vec<Vec<u8>> = Vec::new();
     for span in spans(list)? {
@@ -799,9 +799,9 @@ mod tests {
         (saved, now)
     }
 
-    /// Windows keeps one of two entries that are the same once both are narrowed.
+    /// A list that holds one of two entries that are the same once both are narrowed is no change.
     #[test]
-    fn a_list_windows_wrote_shorter_is_still_the_one_that_was_set() {
+    fn a_list_without_a_repeated_entry_is_still_the_one_that_was_set() {
         let (saved, set) = guarded_beside_two_entries();
         let mut entries: Vec<Vec<u8>> = Vec::new();
         for span in spans(&set).unwrap() {

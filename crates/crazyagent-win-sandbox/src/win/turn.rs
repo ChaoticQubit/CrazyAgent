@@ -1,4 +1,5 @@
 use super::bounded::waits;
+use super::file_id::id;
 use super::{BoundaryError, owner, private, windows};
 use crate::held::{DOOR, GATE, Held, Holds, Taken, place_of};
 use crate::private::Store;
@@ -176,7 +177,7 @@ impl Files {
         if self.over.get() {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        let (volume, id) = private::id(file)?;
+        let (volume, id) = id(file)?;
         let wait = Wait::lasting(self.longest);
         let door = self.place(&wait, DOOR, false)?;
         let _gate = self.place(&wait, GATE, false)?;

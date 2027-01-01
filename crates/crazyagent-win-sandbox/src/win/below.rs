@@ -418,10 +418,15 @@ pub fn delete_read_only(object: &File) -> io::Result<()> {
     })
 }
 
+/// How often a file follows its folder's list while that one changes.
+const FOLLOWS_MAX: usize = 16;
+
 /// Gives the file `name` in a held folder the list a new file there gets, and takes its integrity
 /// label off, so what an agent's box could do with it ends. In between it has the private list,
 /// is opened with nobody else able to write, move or remove it, and is written to the disk. Both are
-/// read back. A stop part way leaves a file its owner can use, and the same call finishes it.
+/// read back, and so is the folder's list, which the file follows once more when it changed: a helper
+/// that takes an agent off the folder meanwhile comes to the file after the folder, so either it or this
+/// call sees the other's change. A stop part way leaves a file its owner can use, and the same call finishes it.
 /// A program that already holds a right to change the file's list keeps it. Inputs: the folder,
 /// opened to read its list, one plain name and the file's volume and id. Output: Ok, or the
 /// error: a sharing violation while another program could change the file, `PermissionDenied`
@@ -440,7 +445,6 @@ pub fn list_again(folder: &File, name: &OsStr, id: (u64, [u8; 16])) -> io::Resul
         None,
     )?;
     let attributes = only_file(&rights, id)?;
-    let wanted = passed_on(&descriptor(folder)?, false)?;
     set_list(&rights, &list(&user_sid()?, false), SE_DACL_PROTECTED)?;
     let flushed = if attributes & FILE_ATTRIBUTE_READONLY == 0 {
         FILE_APPEND_DATA
@@ -470,8 +474,22 @@ pub fn list_again(folder: &File, name: &OsStr, id: (u64, [u8; 16])) -> io::Resul
     if flushed != 0 {
         alone.sync_all()?;
     }
+    for _ in 0..FOLLOWS_MAX {
+        let from = security(folder)?.list;
+        follow(folder, &rights, &alone)?;
+        if security(folder)?.list == from {
+            return Ok(());
+        }
+    }
+    Err(refused("a folder's access list kept changing"))
+}
+
+/// Gives a file the list its folder passes on right now. Inputs: the folder, the file as it was opened to
+/// change its list and as it is held alone. Output: Ok once both are read back, or the error.
+fn follow(folder: &File, rights: &File, alone: &File) -> io::Result<()> {
+    let wanted = passed_on(&descriptor(folder)?, false)?;
     set_list(
-        &rights,
+        rights,
         &wanted,
         SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ,
     )?;
@@ -479,7 +497,7 @@ pub fn list_again(folder: &File, name: &OsStr, id: (u64, [u8; 16])) -> io::Resul
         list: Some(held),
         label: left,
         ..
-    } = security(&alone)?
+    } = security(alone)?
     else {
         return Err(refused("a file has no access list after it took one"));
     };
