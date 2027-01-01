@@ -6,6 +6,8 @@ pub mod back;
 pub mod cuts;
 pub mod dacl;
 pub mod edit;
+#[cfg(test)]
+mod every_order;
 pub mod frames;
 pub mod front;
 pub mod grants;
