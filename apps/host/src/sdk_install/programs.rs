@@ -108,7 +108,7 @@ fn own_folders(layout: &HostLayout, program: &str) -> Option<Vec<PathBuf>> {
     }
     #[cfg(windows)]
     {
-        use super::windows::{powershell_folders, standing};
+        use super::windows::{powershell_folders, standing, tool_folder};
         let setup = layout.setup().setup;
         Some(match program {
             "uv" => vec![standing(&setup, layout::UV_FOLDER)],
@@ -119,7 +119,7 @@ fn own_folders(layout: &HostLayout, program: &str) -> Option<Vec<PathBuf>> {
                     crazyagent_win_sandbox::file_version(program).ok()
                 })
             }
-            _ => Vec::new(),
+            _ => tool_folder(&setup, program).into_iter().collect(),
         })
     }
 }

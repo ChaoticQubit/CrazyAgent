@@ -7,6 +7,8 @@ fn the_wait_for_the_lock_outlasts_every_holder() {
         super::NPM_LIMIT,
         #[cfg(unix)]
         super::super::uv_tool::LONGEST,
+        #[cfg(windows)]
+        super::super::windows::TOOL_LONGEST,
     ];
     for holder in holders {
         assert!(
@@ -733,8 +735,8 @@ mod windows {
         HostLayout::from_env(&env).expect("the fixture layout")
     }
 
-    /// The Python tools are not installed on Windows, and neither is a package or a download that
-    /// is not the pin's. Nothing is made for any of them.
+    /// A package, a Python tool or a download that is not the pin's is not installed on Windows, and
+    /// nothing but a tool of a pin is removed. Nothing is made for any of them.
     #[test]
     fn what_has_no_pin_on_windows_is_refused() {
         let dir = tempfile::tempdir().expect("a temp folder");
@@ -759,10 +761,19 @@ mod windows {
             sha256: "0".repeat(64),
         };
         assert_eq!(pinned(&other).map(|_| ()), Err("installer_unpinned"));
-        assert_eq!(
-            removed("graphifyy").map(|_| ()),
-            Err("installer_unavailable")
-        );
+        for pin in &installers::TOOL_PINS {
+            let older = Recipe::UvTool {
+                package: pin.package.to_owned(),
+                version: "0.0.1".to_owned(),
+                python: pin.python.to_owned(),
+                lock: pin.lock.to_owned(),
+            };
+            assert_eq!(pinned(&older).map(|_| ()), Err("installer_unpinned"));
+        }
+        for package in ["left-pad", "@openai/codex", "graphify"] {
+            let asked = removed(package).map(|_| ());
+            assert_eq!(asked, Err("installer_unavailable"), "{package}");
+        }
         assert!(!layout.setup().setup.exists());
     }
 
@@ -781,6 +792,23 @@ mod windows {
             let recipe = installers::recipe(installer, Verb::Install, HOST_TARGET);
             let asked = pinned(&recipe.expect("a recipe")).map(|_| ());
             assert_eq!(asked, Err("install_node_missing"), "{installer:?}");
+        }
+    }
+
+    /// The Python tools need the app's own uv first, whichever this computer has, and removing one
+    /// that is not there is done.
+    #[test]
+    fn the_python_tools_ask_for_the_apps_own_uv_on_windows() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let layout = layout(dir.path());
+        let _scope = LayoutScope::enter(&layout);
+        layout.prepare().expect("the host folders");
+        for pin in &installers::TOOL_PINS {
+            let tool = installers::installer(pin.id).expect("a tool");
+            let recipe = installers::recipe(tool, Verb::Install, HOST_TARGET).expect("a recipe");
+            let asked = pinned(&recipe).map(|_| ());
+            assert_eq!(asked, Err("install_uv_missing"), "{}", pin.id);
+            assert_eq!(removed(pin.package).map(|ran| ran.code), Ok(0));
         }
     }
 

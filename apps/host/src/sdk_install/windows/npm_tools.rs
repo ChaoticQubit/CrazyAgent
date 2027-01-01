@@ -1,10 +1,10 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use kernel_processes::install::{self as kernel_install, Step, Verb, system_env};
+use kernel_processes::install::{self as kernel_install, Step, Verb};
 use kernel_storage::folder::Below;
 
-use super::{VERSION_FILE, filled, standing};
+use super::{VERSION_FILE, filled, home_env, standing};
 use crate::layout::{NODE_FOLDER, SetupFolders};
 use crate::sdk_install::archive::{STORE, contained};
 use crate::sdk_install::manifests::{
@@ -69,15 +69,11 @@ pub(in crate::sdk_install) fn npm(setup: &Path) -> Result<Step, &'static str> {
     })
 }
 
-/// The whole environment of an npm run: the system's folders, the install home in the place of
-/// every folder of the owner, a cache in it, and [`npm_config`]. No command files are made for
+/// The whole environment of an npm run: [`home_env`], a cache in the install home, and
+/// [`npm_config`]. No command files are made for
 /// what is installed. Input: the setup folders. Output: the pairs.
 pub(in crate::sdk_install) fn npm_env(setup: &SetupFolders) -> Vec<(&'static str, OsString)> {
-    let home = setup.home.as_os_str();
-    let mut env = system_env();
-    env.extend(
-        ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"].map(|name| (name, home.into())),
-    );
+    let mut env = home_env(setup);
     env.extend(npm_config(setup));
     env.push(("npm_config_cache", setup.home.join(CACHE).into()));
     env.push(("npm_config_bin_links", "false".into()));

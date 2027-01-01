@@ -26,19 +26,15 @@ fn hex64(text: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-/// Every recipe the table answers passes the kernel's validation: every installer but
-/// PowerShell on macOS and Linux, and all but the Python tools on Windows, for either verb.
+/// Every recipe the table answers passes the kernel's validation: every installer on Windows, and
+/// all but PowerShell on macOS and Linux, for either verb.
 #[test]
 fn every_pinned_recipe_passes_the_kernel_validation() {
-    let python = [Installer::Graphify, Installer::Headroom];
     for installer in INSTALLERS {
         for verb in VERBS {
             for target in TARGETS {
-                let offered = if WINDOWS_TARGETS.contains(&target) {
-                    !python.contains(&installer)
-                } else {
-                    installer != Installer::PowerShell
-                };
+                let offered =
+                    WINDOWS_TARGETS.contains(&target) || installer != Installer::PowerShell;
                 let answer = recipe(installer, verb, target).map(|recipe| validate(&recipe));
                 let wanted = if offered {
                     Ok(Ok(()))

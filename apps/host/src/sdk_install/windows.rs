@@ -9,11 +9,14 @@ use kernel_storage::folder::{Below, Stood, Stopped};
 
 use super::archive::{OUT, PWSH, STORE, Source, UNPACK_FAILED, unpacked};
 use super::{Ran, Recipe};
-use crate::layout::{NODE_FOLDER, UV_FOLDER};
+use crate::layout::{NODE_FOLDER, SetupFolders, UV_FOLDER};
 
 mod npm_tools;
+mod uv_tools;
 #[cfg(windows)]
 pub(super) use npm_tools::{cli_folders, install_cli, npm, npm_env};
+#[cfg(windows)]
+pub(super) use uv_tools::{TOOL_LONGEST, UV_LIMIT, install_tool, remove_tool, tool_folder};
 
 /// The code of a change that was not made because a program of the tool runs.
 pub(super) const IN_USE: &str = "install_in_use";
@@ -53,8 +56,19 @@ const MOVES: usize = 5;
 const USE_WAIT: Duration = Duration::from_secs(5);
 const USE_STEP: Duration = Duration::from_millis(100);
 
-/// What an npm run that failed ended with and said, none for one that did well.
+/// What a run that failed ended with and said, none for one that did well.
 type Failed = Option<(u32, Vec<u8>)>;
+
+/// The environment of every run that installs a tool: the system's folders, and the install home in
+/// the place of every folder of the owner. Input: the setup folders. Output: the pairs.
+fn home_env(setup: &SetupFolders) -> Vec<(&'static str, OsString)> {
+    let home = setup.home.as_os_str();
+    let mut env = system_env();
+    env.extend(
+        ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"].map(|name| (name, home.into())),
+    );
+    env
+}
 
 /// Downloads and checks one pinned archive, then puts it in the place of the one before as a
 /// whole folder with its version written in it. The caller holds the setup lock. An install
@@ -162,7 +176,7 @@ fn runs(folder: &Path) -> bool {
 
 fn is_program(path: &Path) -> bool {
     path.extension().and_then(OsStr::to_str).is_some_and(|end| {
-        ["exe", "dll", "node"]
+        ["exe", "dll", "node", "pyd"]
             .iter()
             .any(|one| end.eq_ignore_ascii_case(one))
     })
