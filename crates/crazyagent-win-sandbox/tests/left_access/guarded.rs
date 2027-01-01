@@ -2,8 +2,8 @@ use super::super::home_rows::to_junction;
 use super::super::{Case, case, case_in, entries, icacls, install, output, plain, ran, read_sddl};
 use super::super::{system, write_raw};
 use super::sid_of;
-use super::started::{ENDS, as_windows, beside, say, starting, succeeds};
-use crazyagent_win_sandbox::profile::{Guard, Guarded};
+use super::started::{ENDS, as_windows, beside, many, say, starting, succeeds};
+use crazyagent_win_sandbox::profile::{BoundaryProfile, Guard, Guarded};
 use crazyagent_win_sandbox::request::REFUSED_EXIT;
 use crazyagent_win_sandbox::wait::Wait;
 use crazyagent_win_sandbox::{private, release};
@@ -147,12 +147,25 @@ fn in_time(mut helper: Command) -> Result<Duration, Option<String>> {
 
 fn guards(case: &Case, guarded: &[(&Path, Guard)]) {
     let mut profile = case.base.clone();
+    profile.guarded = named(guarded);
+    install(case, &profile);
+}
+
+fn named(guarded: &[(&Path, Guard)]) -> Vec<Guarded> {
     let guarded = guarded.iter().map(|(path, guard)| Guarded {
         path: plain(path),
         guard: *guard,
     });
-    profile.guarded = guarded.collect();
-    install(case, &profile);
+    guarded.collect()
+}
+
+/// Another agent that writes in the project of a case as [`beside`] gives it, and guards some paths there.
+fn mate(case: &Case, container: &str, guarded: &[(&Path, Guard)]) -> PathBuf {
+    let path = beside(case, container, &[], &case.project);
+    let mut profile = BoundaryProfile::load(&path).unwrap();
+    profile.guarded = named(guarded);
+    fs::write(&path, profile.encode().unwrap()).unwrap();
+    path
 }
 
 fn lists(paths: &[PathBuf]) -> Vec<String> {
@@ -337,12 +350,23 @@ fn a_guard_behind_a_junction_changes_nothing_where_that_leads() {
         fs::remove_dir(&way).unwrap();
     }
     fs::create_dir_all(&kept).unwrap();
-    let file = kept.join("new.txt");
+    let [file, free] = [kept.join("new.txt"), case.project.join("new.txt")];
     let wrote = output(
         starting(&case.profile, &case.project, None),
-        &["/C", "echo", "x", ">", &plain(&file)],
+        &[
+            "/C",
+            "echo",
+            "x",
+            ">",
+            &plain(&file),
+            "&",
+            "echo",
+            "x",
+            ">",
+            &plain(&free),
+        ],
     );
-    assert!(!file.exists(), "{}", ran(&wrote));
+    assert!(!file.exists() && free.exists(), "{}", ran(&wrote));
     release(&case.profile, CONTAINER).unwrap();
 }
 
@@ -435,6 +459,37 @@ fn a_folder_whose_guard_ended_in_a_stopped_start_is_the_agents_again() {
     as_windows(&case.project, &paths);
     release(&case.profile, CONTAINER).unwrap();
     assert_eq!(lists(&paths), first);
+}
+
+/// An agent starts while another one has a folder hidden from everybody: whichever comes first, no file in
+/// there lets the first one in afterwards, and each has its list back at the end.
+#[test]
+fn a_start_beside_one_that_hides_a_folder_leaves_no_file_open() {
+    const HIDES: &str = "crazyagent.test.guarded.hides";
+    const BESIDE: &str = "crazyagent.test.guarded.beside";
+    const ROUNDS: usize = 4;
+    let case = case(HIDES);
+    let context = case.project.join("context");
+    let files = many(&context, 1_000);
+    let before = lists(&files);
+    guards(&case, &[(&context, Guard::Hidden)]);
+    let other = mate(&case, BESIDE, &[]);
+    let sid = sid_of(BESIDE);
+    for round in 0..ROUNDS {
+        std::thread::scope(|scope| {
+            for profile in [&case.profile, &other] {
+                scope.spawn(|| succeeds(starting(profile, &case.project, None)));
+            }
+        });
+        let open: Vec<String> = lists(&files)
+            .into_iter()
+            .filter(|list| list.contains(&sid))
+            .collect();
+        assert!(open.is_empty(), "round {round}: {} {open:?}", open.len());
+        release(&case.profile, HIDES).unwrap();
+        release(&other, BESIDE).unwrap();
+        assert!(lists(&files) == before, "round {round}");
+    }
 }
 
 /// The same below a folder whose lists never said what they inherited: each comes back byte for byte.

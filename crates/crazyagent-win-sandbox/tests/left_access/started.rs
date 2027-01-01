@@ -90,7 +90,7 @@ pub(super) fn beside(case: &Case, container: &str, reads: &[&Path], writes: &Pat
 }
 
 /// Makes files in folders of a hundred. Inputs: the folder they come in and how many. Output: them.
-fn many(top: &Path, files: usize) -> Vec<PathBuf> {
+pub(super) fn many(top: &Path, files: usize) -> Vec<PathBuf> {
     const IN_ONE: usize = 100;
     let folders: Vec<PathBuf> = (0..files / IN_ONE)
         .map(|folder| top.join(format!("folder-{folder}")))

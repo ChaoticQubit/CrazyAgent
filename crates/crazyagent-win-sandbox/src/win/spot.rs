@@ -5,6 +5,7 @@ use super::private::{self, info, nt_open_list, segment};
 use super::walk::{self, Stopped};
 use super::{BoundaryError, Words, access_list, left};
 use crate::back::leads_elsewhere;
+use crate::edit::following;
 use crate::handed::uncut;
 use crate::name::same_in_any_case;
 use crate::plan::{same, within};
@@ -217,18 +218,14 @@ impl Spot {
         let reads = |error: io::Error| failed(READS, path, &error);
         let above = again(&self.above, READ_CONTROL).map_err(reads)?;
         let listed = || list::read(&above).map_err(|fault| blamed(READS, path, fault));
-        for _ in 0..TRIES {
-            let from = listed()?;
+        let held = following(listed, || {
             let passes = descriptor(&above).map_err(reads)?;
             let object = descriptor(&self.held).map_err(reads)?;
             let passed = passed_on_to(&passes, &object, self.folder).map_err(reads)?;
             let (list, marked) = uncut(own, &passed).map_err(BoundaryError::Refused)?;
-            let held = list::set(&self.held, &list, false, marked);
-            if !matches!(held, Ok(true)) || listed()? == from {
-                return Ok(held);
-            }
-        }
-        Ok(Ok(false))
+            Ok(list::set(&self.held, &list, false, marked))
+        });
+        Ok(held?.unwrap_or(Ok(false)))
     }
 }
 

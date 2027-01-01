@@ -1,12 +1,13 @@
 use super::acl::Local;
 use super::below::{descriptor, passed_on, passed_on_to};
-use super::list::{self, Fault};
+use super::list::{self, Fault, Found};
 use super::private::info;
 use super::spot::Spot;
 use super::turn::Files;
 use super::walk::{Left, Seen, Stopped, Visited, going, opened, to_list, walked};
 use super::{BoundaryError, Words};
 use crate::back::{Root, Within, goes_in, walks};
+use crate::edit::following;
 use crate::handed::{beyond, for_creators, handed, renewed};
 use crate::limit::Limit;
 use crate::plan::same;
@@ -165,11 +166,16 @@ impl Giving<'_> {
         let around = &self.below[seen.within];
         let done = if seen.top {
             Ok(true)
-        } else if around.iter().any(|one| one.whole) {
-            let strict = around.iter().any(|one| one.strict);
-            self.followed(seen.above, &held, changeable, seen.may_hold, strict)
         } else {
-            self.given(seen.above, &held, changeable, seen.may_hold)
+            let whole = around.iter().any(|one| one.whole);
+            let strict = around.iter().any(|one| one.strict);
+            self.given(
+                seen.above,
+                &held,
+                changeable,
+                seen.may_hold,
+                (whole, strict),
+            )
         };
         let (takes, mut stopped) = match done {
             Ok(takes) => (takes, None),
@@ -191,113 +197,77 @@ impl Giving<'_> {
     }
 
     /// Hands on to one open file or folder. A look without any lock comes first, since most have all
-    /// they get already at a start that goes over them again. Inputs: the folder it is in, itself,
-    /// whether its list may be changed through the handle and whether it is a folder. Output: whether
-    /// it takes anything from above, or why it may lack something.
+    /// they get already at a start that goes over them again. The folder it is in is read again after the
+    /// write, and the file follows once more when that one changed ([`following`]): a helper that takes an
+    /// agent off the folder meanwhile comes to the file after the folder, so either it or this one sees the
+    /// other's change. Inputs: the folder it is in, itself, whether its list may be changed through the handle,
+    /// whether it is a folder, whether all follows that the folder it is in passes on or the container's
+    /// entries alone, and whether it may not let the agent do more than that. Output: whether it takes anything
+    /// from above, or why it may lack something or let the agent do more.
     fn given(
         &mut self,
         above: &File,
         held: &File,
         changeable: bool,
         folder: bool,
+        (whole, strict): (bool, bool),
     ) -> Result<bool, Stopped> {
-        let found = list::read(held)?;
-        if found.cut() {
-            return Ok(false);
-        }
-        let Some(list) = found.list else {
-            return Ok(true);
-        };
         let sid = self.sid.clone();
-        let passed = self.passed(above, folder)?;
-        let lacks = handed(&list, passed, &sid).map_err(Fault::Unreadable)?;
-        if lacks.is_none() {
-            return Ok(true);
+        let bounded = |found: &Found, passed: &[u8]| {
+            let Some(list) = found.list.as_deref().filter(|_| strict) else {
+                return if strict { Err(Stopped::Open) } else { Ok(()) };
+            };
+            let told = found.cut() || found.marked();
+            let more = beyond(list, passed, &sid, told).map_err(Fault::Unreadable)?;
+            if more { Err(Stopped::Open) } else { Ok(()) }
+        };
+        let follows = |found: &Found, passed: &[u8]| match &found.list {
+            Some(list) if !found.cut() && whole => renewed(list, passed, found.marked()),
+            Some(list) if !found.cut() => handed(list, passed, &sid),
+            _ => Ok(None),
+        };
+        let found = list::read(held)?;
+        if found.cut() || (!strict && found.list.is_none()) {
+            return Ok(!found.cut());
+        }
+        let passed = self.passed_to(above, held, folder, whole)?;
+        let wanted = follows(&found, &passed).map_err(Fault::Unreadable)?;
+        if wanted.is_none() || (strict && !changeable) {
+            return bounded(&found, &passed).map(|()| !found.cut());
         }
         if !changeable {
             return Err(Stopped::Fixed);
         }
         let files = self.files;
-        let given = files.alone(held, || {
-            if list::read(held)?.cut() {
-                return Ok(false);
-            }
-            let passed = self.passed(above, folder)?;
-            list::change(held, |list| handed(list, passed, &sid))?;
-            Ok(true)
+        let written = files.alone(held, || {
+            following(
+                || list::read(above).map_err(Stopped::from),
+                || {
+                    let passed = self.passed_to(above, held, folder, whole)?;
+                    list::change_as_found(held, |found| follows(found, &passed))?;
+                    Ok(passed)
+                },
+            )
         });
-        given.map_err(busy)?
+        let passed = written
+            .map_err(busy)??
+            .ok_or(Stopped::List(Fault::ChangedMeanwhile))?;
+        let found = list::read(held)?;
+        bounded(&found, &passed).map(|()| !found.cut())
     }
 
-    /// Gives one open file or folder all that the folder it is in passes on. That is read again after the
-    /// write, and the file follows once more when it changed: a helper that takes an agent off the folder
-    /// meanwhile comes to the file after the folder, so either it or this one sees the other's change.
-    /// Inputs: those of [`Self::given`], and whether the file may not let the agent do more than the folder
-    /// does. Output: whether it takes anything from above, or why it may not be as the folder says.
-    fn followed(
+    /// What a held folder passes on to one open file or folder in it, for everybody or, when that is not
+    /// asked for, at least for packages. Output: the list, or the error.
+    fn passed_to(
         &mut self,
         above: &File,
         held: &File,
-        changeable: bool,
         folder: bool,
-        strict: bool,
-    ) -> Result<bool, Stopped> {
-        let found = list::read(held)?;
-        if found.cut() {
-            return Ok(false);
+        whole: bool,
+    ) -> Result<Vec<u8>, Stopped> {
+        if !whole {
+            return self.passed(above, folder).map(<[u8]>::to_vec);
         }
-        let passed = self.passed_to(above, held, folder)?;
-        let marked = found.marked();
-        let Some(list) = found.list else {
-            return if strict { Err(Stopped::Open) } else { Ok(true) };
-        };
-        let sid = self.sid.clone();
-        let open = |list: &[u8], passed: &[u8]| {
-            let more = strict && beyond(list, passed, &sid, marked).map_err(Fault::Unreadable)?;
-            if more { Err(Stopped::Open) } else { Ok(()) }
-        };
-        if renewed(&list, &passed, marked)
-            .map_err(Fault::Unreadable)?
-            .is_none()
-        {
-            return open(&list, &passed).map(|()| true);
-        }
-        if !changeable {
-            open(&list, &passed)?;
-            return if strict {
-                Ok(true)
-            } else {
-                Err(Stopped::Fixed)
-            };
-        }
-        let files = self.files;
-        let (takes, passed) = files
-            .alone(held, || {
-                for _ in 0..LISTS_READ_MAX {
-                    if list::read(held)?.cut() {
-                        return Ok((false, Vec::new()));
-                    }
-                    let from = list::read(above)?;
-                    let passed = self.passed_to(above, held, folder)?;
-                    list::change_as_found(held, |found| match &found.list {
-                        Some(list) if !found.cut() => renewed(list, &passed, found.marked()),
-                        _ => Ok(None),
-                    })?;
-                    if list::read(above)? == from {
-                        return Ok((true, passed));
-                    }
-                }
-                Err(Stopped::List(Fault::ChangedMeanwhile))
-            })
-            .map_err(busy)??;
-        if takes && let Some(list) = list::read(held)?.list {
-            open(&list, &passed)?;
-        }
-        Ok(takes)
-    }
-
-    /// What a held folder passes on to one open file or folder in it. Output: the list, or the error.
-    fn passed_to(&mut self, above: &File, held: &File, folder: bool) -> Result<Vec<u8>, Stopped> {
         let list = list::read(above)?.list;
         let by_owner = list.as_deref().map(for_creators).transpose();
         if !by_owner.map_err(Fault::Unreadable)?.unwrap_or(false) {

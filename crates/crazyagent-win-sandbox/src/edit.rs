@@ -46,6 +46,30 @@ pub fn placed<E>(
     Ok(false)
 }
 
+/// How often something is made to follow what others keep changing.
+const FOLLOWS_MAX: u32 = 16;
+
+/// Makes one thing follow another one that others change too: looks at that one, writes what follows from it
+/// and looks again, until the look after the write is the one before it, sixteen times at most. So of two that
+/// change the two things in this order, each either sees the other's change or has its own seen. Inputs: the
+/// look and the write. Output: what the last write gave, none when the other one kept changing, or the first
+/// error.
+pub fn following<S: PartialEq, T, E>(
+    mut look: impl FnMut() -> Result<S, E>,
+    mut write: impl FnMut() -> Result<T, E>,
+) -> Result<Option<T>, E> {
+    let mut before = look()?;
+    for _ in 0..FOLLOWS_MAX {
+        let written = write()?;
+        let after = look()?;
+        if after == before {
+            return Ok(Some(written));
+        }
+        before = after;
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,5 +159,44 @@ mod tests {
         assert_eq!(raced(&[Some("theirs")]), (false, Some("theirs"), 1));
         assert_eq!(raced(&[None]), (true, Some(OURS), 2));
         assert_eq!(raced(&[None; 3]), (false, None, 3));
+    }
+
+    /// One start hands the folder's list on to a file while another one takes an entry off the folder and off
+    /// the file, at any moment of it: the file never keeps the entry.
+    #[test]
+    fn a_file_that_follows_its_folder_keeps_nothing_the_folder_lost_meanwhile() {
+        for moment in 0..6 {
+            let (folder, file) = (Cell::new(1), Cell::new(0));
+            let steps = Cell::new(0);
+            let others = || {
+                if steps.get() == moment {
+                    folder.set(0);
+                    file.set(0);
+                }
+                steps.set(steps.get() + 1);
+            };
+            let done = following(
+                || {
+                    others();
+                    Ok::<_, ()>(folder.get())
+                },
+                || {
+                    others();
+                    let passed = folder.get();
+                    others();
+                    file.set(passed);
+                    Ok(())
+                },
+            );
+            let kept = if moment < steps.get() { 0 } else { 1 };
+            assert_eq!((done, file.get()), (Ok(Some(())), kept), "{moment}");
+        }
+        let looks = Cell::new(0);
+        let changing = || {
+            looks.set(looks.get() + 1);
+            Ok::<_, ()>(looks.get())
+        };
+        assert_eq!(following(changing, || Ok(())), Ok(None));
+        assert_eq!(looks.get(), FOLLOWS_MAX + 1);
     }
 }
