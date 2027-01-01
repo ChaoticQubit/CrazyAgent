@@ -136,6 +136,36 @@ mod profile_rows {
     }
 
     #[test]
+    fn a_folder_opened_in_a_retained_root_is_granted_for_reading_and_another_root_stays_hidden() {
+        let folders = folders();
+        let kept = tempfile::tempdir().unwrap();
+        let [opened_in, shut] = ["opened-in", "shut"].map(|name| {
+            let root = canonical(kept.path()).unwrap().join(name);
+            fs::create_dir_all(root.join("run")).unwrap();
+            root
+        });
+        let folder = opened_in.join("run");
+        let sandbox = policy(&folders, SandboxNetwork::Open)
+            .guard_retained(&opened_in)
+            .unwrap()
+            .guard_retained(&shut)
+            .unwrap()
+            .allow_read_in_retained(&folder)
+            .unwrap();
+        let profile = boundary_profile(&sandbox, &folders.grants).unwrap();
+        let text = |path: &Path| path.to_str().unwrap().to_owned();
+        assert!(profile.read_roots.contains(&text(&folder)));
+        let hidden = |path: &Path| {
+            profile.guarded.contains(&Guarded {
+                path: text(path),
+                guard: Guard::Hidden,
+            })
+        };
+        assert!(!hidden(&opened_in));
+        assert!(hidden(&shut));
+    }
+
+    #[test]
     fn the_profile_keeps_the_policy_and_each_agent_gets_its_own_container() {
         let folders = folders();
         let sandbox = policy(&folders, SandboxNetwork::Open);

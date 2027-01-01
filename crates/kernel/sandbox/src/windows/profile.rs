@@ -287,6 +287,9 @@ pub fn container_name(sandbox: &ProjectSandbox) -> String {
 /// context the engine reads ([`crate::access::AccessHooks::state_folder`]) and a missing root
 /// `context` would keep the project root from taking new entries; none for a job folder
 /// ([`ProjectSandbox::as_job_folder`]); plain drive secret paths hidden, and the grants folder.
+/// A retained root with a folder opened in it ([`ProjectSandbox::allow_read_in_retained`]) is not
+/// listed as hidden: the container is granted that folder alone, which the plan refuses inside a
+/// hidden path.
 /// The helper's plan check runs here too, so a policy it would refuse, such as a grants folder
 /// in a writable root, is refused at install. Inputs: the policy and the grants folder.
 /// Output: the profile, or the refusal.
@@ -327,12 +330,24 @@ pub fn boundary_profile(
             })
         })
         .collect::<Result<Vec<_>, SandboxError>>()?;
-    guarded.extend(sandbox.secret_paths().iter().filter_map(|path| {
-        drive_path(path).ok().map(|path| Guarded {
-            path,
-            guard: Guard::Hidden,
-        })
-    }));
+    let opens = |secret: &Path| {
+        sandbox
+            .opened()
+            .iter()
+            .any(|folder| folder.starts_with(secret))
+    };
+    let hidden = sandbox.secret_paths();
+    guarded.extend(
+        hidden
+            .iter()
+            .filter(|path| !opens(path))
+            .filter_map(|path| {
+                drive_path(path).ok().map(|path| Guarded {
+                    path,
+                    guard: Guard::Hidden,
+                })
+            }),
+    );
     let profile = BoundaryProfile {
         container: container_name(sandbox),
         capabilities,

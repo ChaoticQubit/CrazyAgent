@@ -1091,7 +1091,7 @@ impl ProjectSandbox {
     }
 
     /// The folders opened inside retained roots. Output: the folders.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn opened(&self) -> &[PathBuf] {
         &self.opened
     }
