@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io::{Read as _, Seek as _, SeekFrom};
+use std::io::{self, Read as _, Seek as _, SeekFrom};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use kernel_storage::folder::{self, Below, Kind};
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 
 /// The folder of an agent's home that Claude Code keeps its transcripts in.
@@ -19,6 +20,10 @@ const FILES_MAX: usize = 256;
 const WINDOW_BYTES: usize = 2 << 20;
 /// The most bytes followed of one transcript.
 const FILE_BYTES_MAX: u64 = 512 << 20;
+/// The longest one look waits for other programs in all, and how long an open takes that has waited
+/// for one.
+const WAIT_MAX: Duration = Duration::from_secs(2);
+const WAITED: Duration = Duration::from_millis(50);
 
 /// How far one transcript has been read.
 #[derive(Default)]
@@ -38,10 +43,46 @@ struct Found {
     size: u64,
 }
 
-/// The new whole lines of one look, and whether the byte budget cut it short.
+/// The new whole lines of one look, whether the byte budget cut it short, and how many files and
+/// folders it left unread since another program keeps them to itself.
 pub(super) struct Look {
     pub lines: Vec<u8>,
     pub more: bool,
+    pub unread: usize,
+}
+
+/// What one look may still wait for other programs, and how many files and folders it left unread for
+/// them. Nothing is waited for on macOS and Linux.
+pub(super) struct Patience {
+    left: Duration,
+    pub(super) unread: usize,
+}
+
+impl Patience {
+    pub(super) fn new() -> Self {
+        Self {
+            left: WAIT_MAX,
+            unread: 0,
+        }
+    }
+
+    /// Opens a file or folder unless no more may be waited. Input: what opens it, which tries once.
+    /// Output: it, or none where it is not there, cannot be opened or is left unread.
+    pub(super) fn opened<T>(&mut self, open: impl FnOnce() -> io::Result<Option<T>>) -> Option<T> {
+        if self.left.is_zero() {
+            self.unread += 1;
+            return None;
+        }
+        let began = Instant::now();
+        let opened = open();
+        let took = began.elapsed();
+        let held = opened.as_ref().err().is_some_and(folder::is_held);
+        if cfg!(windows) && (held || took >= WAITED) {
+            self.left = self.left.saturating_sub(took);
+        }
+        self.unread += usize::from(held);
+        opened.ok().flatten()
+    }
 }
 
 /// Follows the transcripts under an agent's home. The agent writes them, so no link of any
@@ -51,14 +92,20 @@ pub(super) struct Transcripts {
     cursors: BTreeMap<Vec<Vec<u8>>, Cursor>,
 }
 
-fn list(folder: &Below, path: &mut Vec<Vec<u8>>, examined: &mut usize, found: &mut Vec<Found>) {
+fn list(
+    folder: &Below,
+    path: &mut Vec<Vec<u8>>,
+    examined: &mut usize,
+    found: &mut Vec<Found>,
+    patience: &mut Patience,
+) {
     let left = ENTRIES_MAX.saturating_sub(*examined);
     for (name, _) in folder.entries_up_to(left).unwrap_or_default() {
         if *examined >= ENTRIES_MAX {
             return;
         }
         *examined += 1;
-        look_at(folder, name, path, examined, found);
+        look_at(folder, name, path, examined, found, patience);
     }
 }
 
@@ -69,17 +116,18 @@ fn look_at(
     path: &mut Vec<Vec<u8>>,
     examined: &mut usize,
     found: &mut Vec<Found>,
+    patience: &mut Patience,
 ) {
     let Ok(Some(about)) = folder.look(&name) else {
         return;
     };
     let is_transcript = about.is_own_file() && name.ends_with(b".jsonl");
     let below = (about.kind == Kind::Folder && path.len() + 1 < DEPTH_MAX)
-        .then(|| folder.inside(&name).ok().flatten())
+        .then(|| patience.opened(|| folder.inside(&name)))
         .flatten();
     path.push(name);
     if let Some(below) = below {
-        list(&below, path, examined, found);
+        list(&below, path, examined, found, patience);
     } else if is_transcript {
         found.push(Found {
             identity: (about.disk, about.number),
@@ -93,7 +141,7 @@ fn look_at(
 
 impl Cursor {
     /// Takes the whole lines after what was read, a window at a time, until the budget is
-    /// used. Output: whether the budget cut it short.
+    /// used. Output: whether the budget cut it short, or why no more could be read.
     fn take(
         &mut self,
         mut file: &File,
@@ -101,19 +149,17 @@ impl Cursor {
         budget: &mut usize,
         keep: fn(&[u8]) -> bool,
         lines: &mut Vec<u8>,
-    ) -> bool {
+    ) -> io::Result<bool> {
         let size = size.min(FILE_BYTES_MAX);
         while self.offset < size {
             if *budget == 0 {
-                return true;
+                return Ok(true);
             }
             let window = usize::try_from(size - self.offset)
                 .map_or(WINDOW_BYTES, |left| left.min(WINDOW_BYTES));
             let mut bytes = vec![0; window];
-            let at = file.seek(SeekFrom::Start(self.offset));
-            if at.and_then(|_| file.read_exact(&mut bytes)).is_err() {
-                return false;
-            }
+            file.seek(SeekFrom::Start(self.offset))?;
+            file.read_exact(&mut bytes)?;
             *budget = budget.saturating_sub(window);
             let taken = if self.skipping {
                 match bytes.iter().position(|byte| *byte == b'\n') {
@@ -139,7 +185,7 @@ impl Cursor {
             self.offset += taken as u64;
         }
         self.settled = size;
-        false
+        Ok(false)
     }
 }
 
@@ -152,17 +198,22 @@ impl Transcripts {
     }
 
     /// Reads what the transcripts gained. A transcript that did not change is only looked
-    /// at, never opened. Inputs: the most bytes to read, about, and which lines to keep.
+    /// at, never opened. One that another program keeps to itself is left for a later look and counted.
+    /// Inputs: the most bytes to read, about, and which lines to keep.
     pub(super) fn look(&mut self, mut budget: usize, keep: fn(&[u8]) -> bool) -> Look {
         let mut look = Look {
             lines: Vec::new(),
             more: false,
+            unread: 0,
         };
-        let Ok(Some(top)) = Below::open(&self.home).and_then(|home| home.inside(TOP)) else {
+        let mut patience = Patience::new();
+        let top = patience.opened(|| Below::open(&self.home)?.inside(TOP));
+        let Some(top) = top else {
+            look.unread = patience.unread;
             return look;
         };
         let mut found = Vec::new();
-        list(&top, &mut Vec::new(), &mut 0, &mut found);
+        list(&top, &mut Vec::new(), &mut 0, &mut found, &mut patience);
         found.sort_by_key(|file| std::cmp::Reverse(file.changed));
         found.truncate(FILES_MAX);
         let listed: BTreeSet<&[Vec<u8>]> = found.iter().map(|file| file.path.as_slice()).collect();
@@ -179,25 +230,29 @@ impl Transcripts {
             if cursor.settled == file.size.min(FILE_BYTES_MAX) {
                 continue;
             }
-            let Some(opened) = open(&top, &file.path) else {
+            let Some(opened) = open(&top, &file.path, &mut patience) else {
                 continue;
             };
-            look.more |= cursor.take(&opened, file.size, &mut budget, keep, &mut look.lines);
+            match cursor.take(&opened, file.size, &mut budget, keep, &mut look.lines) {
+                Ok(cut) => look.more |= cut,
+                Err(error) => patience.unread += usize::from(folder::is_held(&error)),
+            }
         }
+        look.unread = patience.unread;
         look
     }
 }
 
 /// Opens a listed file one folder at a time, so no part of its path can be a link.
-fn open(top: &Below, path: &[Vec<u8>]) -> Option<File> {
+fn open(top: &Below, path: &[Vec<u8>], patience: &mut Patience) -> Option<File> {
     let (name, folders) = path.split_last()?;
     let mut folder = None;
     for part in folders {
         let at = folder.as_ref().unwrap_or(top);
-        folder = Some(at.inside(part).ok()??);
+        folder = Some(patience.opened(|| at.inside(part))?);
     }
     let at = folder.as_ref().unwrap_or(top);
-    let file = at.plain(name).ok()??;
+    let file = patience.opened(|| at.plain_now(name))?;
     let about = folder::about(&file).ok()?;
     about.is_own_file().then_some(file)
 }
