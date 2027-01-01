@@ -91,17 +91,47 @@ const ALL: [&str; 3] = [
     "an agent with no supervisor",
 ];
 
+/// Whether a file carries the no-dump flag, read by the test itself, outside every launch. Input:
+/// the file. Output: the answer, or the error of a file system that keeps no flags.
+fn no_dump(file: &Path) -> rustix::io::Result<bool> {
+    let open = std::fs::File::open(file).unwrap();
+    Ok(rustix::fs::ioctl_getflags(open)?.contains(rustix::fs::IFlags::NODUMP))
+}
+
 /// The flags of a file are read in every launch and set in none, through a descriptor open for
-/// reading, of a name the launch may write as of one it may not.
+/// reading, of a name the launch may write as of one it may not. The flag is judged on the file, and
+/// the same act sets it where nothing is held. On a file system that keeps no flags the row fails,
+/// since nothing is proved there.
 #[test]
 fn no_launch_sets_the_flags_of_a_file() {
-    let error = "Inappropriate ioctl";
     let mut found = Vec::new();
-    for file in ["$P/.git/config", "$W/made"] {
-        let act = format!(
-            "lsattr \"{file}\" >/dev/null || {{ echo unread; exit 0; }}; chattr +d \"{file}\""
-        );
-        found.extend(surprises("echo x > \"$W/made\"", &act, error, &ALL));
+    for name in ALL {
+        for (file, in_work) in [("$P/.git/config", false), ("$W/made", true)] {
+            let site = Site::new();
+            let all = launches(&site);
+            let (_, launch, work) = all.iter().find(|(own, ..)| *own == name).unwrap();
+            let made = unheld(&site, &asking(work, "echo x > \"$W/made\""));
+            assert!(made.0, "{}", made.2);
+            let on_disk = match in_work {
+                true => work.join("made"),
+                false => site.project.join(".git/config"),
+            };
+            let set = asking(work, &format!("chattr +d \"{file}\""));
+            let (worked, _, said) = unheld(&site, &set);
+            assert!(
+                worked && no_dump(&on_disk) == Ok(true),
+                "this file system takes no flag on {file}, so the row proves nothing: {said}"
+            );
+            let (cleared, _, said) = unheld(&site, &asking(work, &format!("chattr -d \"{file}\"")));
+            assert!(cleared && no_dump(&on_disk) == Ok(false), "{file}: {said}");
+            let read = asking(work, &format!("lsattr \"{file}\" >/dev/null"));
+            let (read, _, said) = site.run(launch, work, &read);
+            assert!(read, "{name}: {file} unread: {said}");
+            let (worked, printed, said) = site.run(launch, work, &set);
+            if worked || no_dump(&on_disk) != Ok(false) {
+                found.push(format!("SET in {name}: {file}: {printed}{said}"));
+            }
+        }
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
 }

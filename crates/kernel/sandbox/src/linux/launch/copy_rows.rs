@@ -1,4 +1,5 @@
 use crate::copy_acts::Ground;
+use crate::error::SandboxError;
 use crate::linux::launch::*;
 use crate::net::SandboxNetwork;
 use crate::profile::ProjectSandbox;
@@ -6,8 +7,14 @@ use crate::settings::LinuxSupervisor;
 use crate::test_hooks::STAND_IN;
 
 /// Tries the shared table in both launches of an agent in a copy: as this computer starts it and under
-/// the Landlock helper alone. Inputs: the script that makes the copy and how a policy is confined to it.
-fn holds(made: &str, confined: impl Fn(ProjectSandbox, &Path) -> ProjectSandbox) {
+/// the Landlock helper alone. A policy the product refuses is assembled on the backend this computer
+/// picks for the same agent unconfined. Inputs: the script that makes the copy, how a policy is
+/// confined to it and the reason the product refuses that policy, if it does.
+fn holds(
+    made: &str,
+    confined: impl Fn(ProjectSandbox, &Path) -> ProjectSandbox,
+    refusal: Option<&str>,
+) {
     let scratch = tempfile::tempdir().unwrap();
     let base = scratch.path().canonicalize().unwrap();
     let ground = Ground::new(&base, ".stand-in-state/worktrees/own", made);
@@ -17,14 +24,30 @@ fn holds(made: &str, confined: impl Fn(ProjectSandbox, &Path) -> ProjectSandbox)
     for alone in [false, true] {
         let network = SandboxNetwork::Only(Vec::new());
         let [project, home, tmp] = [&ground.project, &ground.home, &ground.tmp];
-        let sandbox = ProjectSandbox::new(&STAND_IN, project, home, tmp, network).unwrap();
-        let sandbox = confined(sandbox, &ground.copy);
-        let sandbox = sandbox.allow_read(&ground.outside).unwrap();
-        let launch = match alone {
+        let unconfined = || {
+            let network = network.clone();
+            ProjectSandbox::new(&STAND_IN, project, home, tmp, network).unwrap()
+        };
+        let readable = |sandbox: ProjectSandbox| sandbox.allow_read(&ground.outside).unwrap();
+        let detect = |sandbox| match alone {
             true => LinuxSandbox::detect_among(sandbox, &helper, &[]),
             false => LinuxSandbox::detect(sandbox, &helper),
         };
-        let launch = launch.unwrap().supervise(LinuxSupervisor::On, Some(&data));
+        let sandbox = readable(confined(unconfined(), &ground.copy));
+        let launch = match refusal {
+            None => detect(sandbox).unwrap(),
+            Some(refusal) => {
+                let backend = detect(readable(unconfined())).unwrap().backend().clone();
+                let refused = detect(readable(confined(unconfined(), &ground.copy)));
+                assert!(
+                    matches!(&refused, Err(SandboxError::Unavailable(reason)) if reason == refusal),
+                    "{:?}",
+                    refused.err()
+                );
+                LinuxSandbox::assembled(sandbox, backend, None, None)
+            }
+        };
+        let launch = launch.supervise(LinuxSupervisor::On, Some(&data));
         assert!(launch.supervision().is_some(), "no call supervisor here");
         let surprises = ground.surprises(&|words| {
             let mut harness = Command::new("/bin/bash");
@@ -47,17 +70,18 @@ fn holds(made: &str, confined: impl Fn(ProjectSandbox, &Path) -> ProjectSandbox)
 #[test]
 fn an_agent_in_a_linked_worktree_changes_no_git_folder_of_another_repository() {
     let made = "git worktree add -q -b own \"$W\"";
-    holds(made, |sandbox, copy| {
-        sandbox.confine_to_worktree(copy).unwrap()
-    });
+    let confined =
+        |sandbox: ProjectSandbox, copy: &Path| sandbox.confine_to_worktree(copy).unwrap();
+    holds(made, confined, None);
 }
 
+/// The product refuses an agent in a clone of its own on Linux, and the launch assembled past that
+/// refusal changes no git folder of another repository that lies in the clone.
 #[test]
 fn an_agent_in_a_clone_of_its_own_changes_no_git_folder_of_another_repository() {
     let made = "git clone -q . \"$W\"";
-    holds(made, |sandbox, copy| {
-        sandbox.confine_to_clone(copy).unwrap()
-    });
+    let confined = |sandbox: ProjectSandbox, copy: &Path| sandbox.confine_to_clone(copy).unwrap();
+    holds(made, confined, Some(CLONE_UNAVAILABLE));
 }
 
 /// The guard of every `.git` that is not the launch's own goes to a launch that stands in a copy or in
