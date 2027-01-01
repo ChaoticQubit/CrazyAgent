@@ -420,6 +420,26 @@ fn the_systems_curl_and_tar_fetch_list_and_unpack_a_zip() {
     assert_eq!(held("Modules/a b/c.psd1"), b"two");
 }
 
+/// A listing whose program ended well while its output is still open, so that more names could
+/// follow, is refused; the same names with the output closed are not.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_listing_that_did_not_reach_its_end_is_refused() {
+    let listing = |line: &str| {
+        let step = Step {
+            program: "/usr/bin/perl".into(),
+            args: vec!["-MPOSIX".into(), "-e".into(), line.into()],
+            env: Vec::new(),
+        };
+        let limit = std::time::Duration::from_secs(60);
+        steps::check_names(&step, &system_env(), Path::new("/"), limit)
+    };
+    let said = "$| = 1; print qq(good.txt\\n);";
+    assert_eq!(listing(said), Ok(()));
+    let held = format!("{said} if (fork == 0) {{ POSIX::setsid(); sleep 6; }}");
+    assert_eq!(listing(&held), Err(TEMPLATE_MISMATCH));
+}
+
 /// An archive with one name that leads out of its folder, or that Windows would change or
 /// cannot hold, is refused from the system tar's own listing, before anything is unpacked. So
 /// are an empty archive and a file that is none.

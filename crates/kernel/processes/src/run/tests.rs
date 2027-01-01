@@ -478,3 +478,20 @@ fn a_program_run_for_its_output_on_windows_sees_only_what_it_is_given() {
     assert_eq!(stopped, Err(InstallError("setup_timeout")));
     assert!(started.elapsed() < Duration::from_secs(10));
 }
+
+/// What a pipe gave is told apart from all it will give: with its writing end still open the
+/// bytes so far come back as not ended, and once it is closed as ended.
+#[test]
+fn a_tail_tells_whether_its_pipe_reached_the_end() {
+    use std::io::Write;
+    let (reading, mut writing) = std::io::pipe().expect("a pipe");
+    writing.write_all(b"good.txt\n").expect("written");
+    let open = Tail::start(Some(reading), OUTPUT_BYTES_MAX);
+    assert_eq!(open.taken(), (b"good.txt\n".to_vec(), false));
+    let (reading, mut closed) = std::io::pipe().expect("a pipe");
+    closed.write_all(b"good.txt\n").expect("written");
+    drop(closed);
+    let ended = Tail::start(Some(reading), OUTPUT_BYTES_MAX);
+    assert_eq!(ended.taken(), (b"good.txt\n".to_vec(), true));
+    drop(writing);
+}
