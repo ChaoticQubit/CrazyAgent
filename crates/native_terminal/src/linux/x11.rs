@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::ptr::{NonNull, null_mut};
 use std::rc::Rc;
@@ -27,7 +28,7 @@ struct Lost {
 }
 
 /// Tells a window's owner that pixels of it were lost, as when another window uncovers it or
-/// more of it shows. Inputs: the X event, GDK's own, which is not read, and the `Lost` the
+/// more of it shows. A window that went off screen since lost nothing. Inputs: the X event, GDK's own, which is not read, and the `Lost` the
 /// filter was added with. Output: GDK goes on with the event.
 unsafe extern "C" fn watch(
     event: *mut gdk::ffi::GdkXEvent,
@@ -60,7 +61,7 @@ pub struct Window {
     screen: i32,
     id: xlib::Window,
     lost: NonNull<Lost>,
-    mapped: bool,
+    mapped: Rc<Cell<bool>>,
     frame: Duration,
     presented: Option<Instant>,
 }
@@ -93,7 +94,13 @@ impl Window {
             (xlib.XSelectInput)(display.as_ptr(), id, xlib::ExposureMask);
             (screen, id)
         };
-        let tell = Rc::new(tell);
+        let mapped = Rc::new(Cell::new(false));
+        let shows = Rc::clone(&mapped);
+        let tell = Rc::new(move || {
+            if shows.get() {
+                tell();
+            }
+        });
         let lost = NonNull::from(Box::leak(Box::new(Lost { id, tell })));
         // SAFETY: a filter for no window in particular sees every event; `lost` is freed only
         // after the filter is removed.
@@ -107,7 +114,7 @@ impl Window {
             screen,
             id,
             lost,
-            mapped: false,
+            mapped,
             frame: Duration::ZERO,
             presented: None,
         };
@@ -148,9 +155,9 @@ impl Window {
         if let Some(part) = placed.part {
             self.shape(SHAPE_BOUNDING, Some(shown(placed.rect, part, scale)));
         }
-        if self.mapped != placed.part.is_some() {
-            self.mapped = placed.part.is_some();
-            let change = if self.mapped {
+        let shows = placed.part.is_some();
+        if self.mapped.replace(shows) != shows {
+            let change = if shows {
                 self.xlib.XMapRaised
             } else {
                 self.xlib.XUnmapWindow
