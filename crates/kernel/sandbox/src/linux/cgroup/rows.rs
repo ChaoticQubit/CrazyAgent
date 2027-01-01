@@ -438,8 +438,9 @@ fn an_agent_of_no_control_group_does_not_start() {
     assert_eq!(runs.kill(OWNER, run), Ok(End::Untold));
 }
 
-/// The stop of an agent installed as the host installs it ends a process that left its session,
-/// under the process namespace or the control group this machine gives it.
+/// The stop of an agent installed as the host installs it ends a process that left its session. A
+/// control group's end is confirmed; under a process namespace, which ends with its first process,
+/// nothing confirms it, and the stop does not say that it was.
 #[test]
 fn the_stop_of_an_installed_agent_ends_what_it_detached() {
     delegated();
@@ -448,6 +449,13 @@ fn the_stop_of_an_installed_agent_ends_what_it_detached() {
     let runs = Runs::contained(contained);
     let script = format!("{BEATING}\nwhile :; do sleep 60; done");
     let mut command = site.wrapped(&installed, &copy, &script);
+    let start = start_of(&command, HELPER_NAME);
+    println!("the agent starts {start:?}");
+    let told = match start {
+        Start::Alone(_) => End::Whole,
+        Start::Nested => End::Untold,
+        Start::Bare => panic!("an agent starts through the helper"),
+    };
     let run = runs
         .start(OWNER, &mut command, installed.launcher(), true)
         .unwrap();
@@ -455,8 +463,13 @@ fn the_stop_of_an_installed_agent_ends_what_it_detached() {
     let changes =
         |from: Vec<u8>, within: Duration| poll_until(Instant::now() + within, || beat() != from);
     assert!(changes(Vec::new(), WAIT) && changes(beat(), WAIT));
-    assert_eq!(runs.kill(OWNER, run), Ok(End::Whole));
-    assert!(!changes(beat(), Duration::from_millis(500)));
+    let end = runs.kill(OWNER, run);
+    let gone = || !changes(beat(), Duration::from_millis(500));
+    match told {
+        End::Whole => assert!(gone(), "a confirmed stop left a process"),
+        _ => assert!(poll_until(Instant::now() + WAIT, gone)),
+    }
+    assert_eq!(end, Ok(told));
 }
 
 #[test]
