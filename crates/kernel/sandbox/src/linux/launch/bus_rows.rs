@@ -268,7 +268,8 @@ fn a_launch_in_namespaces_of_its_own_sees_no_socket_of_the_desktop() {
         format!(
             r#"[ -S '{0}' ] && echo there || echo absent
             perl -MSocket -e '
-            my $done = socket(my $own, AF_UNIX, SOCK_STREAM, 0) && connect($own, pack_sockaddr_un("{0}"));
+            my $own;
+            my $done = socket($own, AF_UNIX, SOCK_STREAM, 0) && connect($own, pack_sockaddr_un("{0}"));
             print $done ? "reached" : $!{{EACCES}} ? "refused" : "$!", "\n";'
             "#,
             path.display()
@@ -308,11 +309,22 @@ impl Session {
     /// Starts one that listens at a path and at a name. Inputs: the folder for its sockets and the
     /// name.
     fn started(folder: &Path, name: &str) -> Self {
-        let at = format!("unix:path={}/bus;unix:abstract={name}", folder.display());
+        let rules = folder.join("bus.conf");
+        let (path, services) = (folder.display(), "<standard_session_servicedirs/>");
+        let listens =
+            format!("<listen>unix:path={path}/bus</listen><listen>unix:abstract={name}</listen>");
+        let all = r#"<allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/>"#;
+        let text = format!(
+            r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig><type>session</type>{listens}{services}
+<policy context="default">{all}</policy></busconfig>"#
+        );
+        fs::write(&rules, text).unwrap();
         let mut command = Command::new("dbus-daemon");
         command
-            .args(["--session", "--nofork", "--nopidfile", "--print-address"])
-            .arg(format!("--address={at}"))
+            .arg(format!("--config-file={}", rules.display()))
+            .args(["--nofork", "--nopidfile", "--print-address"])
             .env("XDG_RUNTIME_DIR", folder)
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .env_remove("DISPLAY")
