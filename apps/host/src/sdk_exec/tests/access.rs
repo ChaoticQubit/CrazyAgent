@@ -446,7 +446,13 @@ fn access_that_stays_is_told_once_and_tried_again_at_the_next_start() {
     assert!(is_listed(&file, &sid), "the file takes the run's entry");
     let mut asks = fs::OpenOptions::new();
     let asks = asks.access_mode(LIST_FOLDER).share_mode(0);
-    let holds = asks.custom_flags(FOLDER_TOO).open(&folder).expect("held");
+    let asks = asks.custom_flags(FOLDER_TOO);
+    let mut holds = None;
+    let alone = poll_until(Instant::now() + WAIT, || {
+        holds = asks.open(&folder).ok();
+        holds.is_some()
+    });
+    assert!(alone, "nobody else holds the folder any more");
     held_once(&mut case.caps.held().runs, id.0, live);
 
     assert_eq!(case.stop(A, Run::from_kernel(id.0)), Ok(()));
