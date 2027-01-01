@@ -32,6 +32,20 @@ pub fn make_home(home: &Path) -> io::Result<()> {
     DirBuilder::new().mode(0o700).create(home)
 }
 
+/// Makes a folder below an agent's home and each one on the way that is missing, all private. One
+/// that is there stays as it is. Inputs: the home and the folder's path.
+///
+/// # Errors
+///
+/// The disk's own.
+///
+/// # Panics
+///
+/// For a path that is not below the home by plain names alone.
+pub fn make_folder_in_home(home: &Path, folder: &Path) -> io::Result<()> {
+    make_folder(&home.join(below_home(home, folder)))
+}
+
 /// Opens a file to write at its end, made private when there is none. Input: its path.
 ///
 /// # Errors
@@ -80,11 +94,30 @@ pub fn fresh(file: &Path, bytes: &[u8]) -> io::Result<()> {
         Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    writing()
-        .create_new(true)
-        .write(true)
-        .open(file)?
-        .write_all(bytes)
+    new_file(file)?.write_all(bytes)
+}
+
+/// Makes a new empty private file, open to write. Input: its path, whose folder is there.
+///
+/// # Errors
+///
+/// [`ErrorKind::AlreadyExists`] for a taken path, a link included, or the disk's own.
+pub fn new_file(file: &Path) -> io::Result<File> {
+    writing().create_new(true).write(true).open(file)
+}
+
+/// Makes a new empty file below an agent's home as [`new_file`] does. Inputs: the home and the
+/// file's path.
+///
+/// # Errors
+///
+/// As [`new_file`].
+///
+/// # Panics
+///
+/// For a path that is not below the home by plain names alone.
+pub fn new_file_in_home(home: &Path, file: &Path) -> io::Result<File> {
+    new_file(&home.join(below_home(home, file)))
 }
 
 /// Writes a new private file below an agent's home as [`fresh`] does. Inputs: the home, the file's
