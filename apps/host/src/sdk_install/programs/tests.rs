@@ -91,6 +91,25 @@ fn every_usable_file_of_the_name_is_found_in_folder_order() {
     assert_eq!(found[0].version.as_deref(), Some("in-a"));
 }
 
+/// Each folder's files get their version from that folder's own reader, and one that reads none
+/// leaves the version unknown with the file still listed.
+#[test]
+fn a_version_is_read_as_the_folder_of_the_file_says() {
+    let case = Case::new();
+    for folder in ["own", "bare", "other"] {
+        case.program(folder, "claude");
+    }
+    let Programs { places, seed, .. } = case.over(&[]);
+    let noted: VersionOf = |_, _| Some("1.0.1".to_owned());
+    let folders = [("own", noted), ("bare", |_, _| None), ("other", stated)];
+    let folders = folders.map(|(name, version)| (case.base.join(name), version));
+    let found = Programs::over_each(places, seed, folders.into())
+        .find("harnesses", "claude".to_owned())
+        .expect("a search");
+    let versions: Vec<Option<&str>> = found.iter().map(|one| one.version.as_deref()).collect();
+    assert_eq!(versions, [Some("1.0.1"), None, Some("in-other")]);
+}
+
 #[test]
 fn a_file_the_host_would_not_start_is_not_found() {
     let case = Case::new();

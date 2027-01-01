@@ -137,7 +137,7 @@ pub(in crate::sdk_install) fn cli_folders(setup: &Path, target: &str) -> Vec<Pat
         .into_iter()
         .filter_map(|(folder, program)| {
             let program = standing(setup, folder).join(program?);
-            program.parent().map(Path::to_path_buf)
+            Some(program.parent()?.components().collect())
         })
         .collect()
 }

@@ -46,12 +46,26 @@ type VersionOf = fn(&Path, FindingSeed) -> Option<String>;
 pub struct Programs {
     places: Places,
     seed: FindingSeed,
-    folders: Vec<PathBuf>,
+    folders: Vec<(PathBuf, VersionOf)>,
+}
+
+/// One file of a program name: its path, how the host would start it and how its version is
+/// read.
+struct Found {
+    path: String,
+    resolved: finding::Resolved,
     version: VersionOf,
 }
 
 fn probed(program: &Path, seed: FindingSeed) -> Option<String> {
     finding::probe::version(program, || seed)
+}
+
+/// The version an install wrote beside a program in one of the app's own folders, never what the
+/// program says of itself.
+#[cfg(windows)]
+fn noted(program: &Path, _: FindingSeed) -> Option<String> {
+    super::windows::written_version(program)
 }
 
 /// The version of a program in one of [`own_folders`]; on Windows it is read from what the
@@ -134,14 +148,24 @@ impl Programs {
     pub(crate) fn over_app_folders(layout: &HostLayout, places: Places) -> Self {
         let seed = layout::host_finding_seed(layout);
         #[cfg(unix)]
-        let mut folders = {
+        let (own, version) = {
             let setup = layout.setup();
-            vec![setup.prefix.join("bin"), setup.node.join("bin"), setup.uv]
+            let own = vec![setup.prefix.join("bin"), setup.node.join("bin"), setup.uv];
+            (own, probed as VersionOf)
         };
         #[cfg(windows)]
-        let mut folders = super::windows::cli_folders(&layout.setup().setup, HOST_TARGET);
-        folders.extend(places.folders().iter().cloned());
-        Self::over(places, seed, folders, probed)
+        let (own, version) = {
+            let setup = layout.setup().setup;
+            let own = super::windows::cli_folders(&setup, HOST_TARGET);
+            (own, noted as VersionOf)
+        };
+        let others = places.folders().iter().cloned();
+        let folders = own
+            .into_iter()
+            .map(|folder| (folder, version))
+            .chain(others.map(|folder| (folder, probed as VersionOf)))
+            .collect();
+        Self::over_each(places, seed, folders)
     }
 
     /// The search for the owner's own copy of a tool in [`OWN_ONLY`]: the folders of the
@@ -170,24 +194,34 @@ impl Programs {
         folders: Vec<PathBuf>,
         version: VersionOf,
     ) -> Self {
+        let folders = folders.into_iter().map(|folder| (folder, version));
+        Self::over_each(places, seed, folders.collect())
+    }
+
+    /// As [`Self::over`], with a version reader for the files of each folder.
+    fn over_each(places: Places, seed: FindingSeed, folders: Vec<(PathBuf, VersionOf)>) -> Self {
         Self {
             places,
             seed,
             folders,
-            version,
         }
     }
 
     /// The files of a program name the folders hold, in folder order, each with how the
     /// host would start it. Input: the name. Output: at most [`FOUND_MAX`], each path once.
     pub(crate) fn resolved(&self, program: &str) -> Vec<(String, finding::Resolved)> {
+        let found = self.found(program).into_iter();
+        found.map(|one| (one.path, one.resolved)).collect()
+    }
+
+    fn found(&self, program: &str) -> Vec<Found> {
         let file = if program == POWERSHELL {
             "pwsh"
         } else {
             program
         };
-        let mut found: Vec<(String, finding::Resolved)> = Vec::new();
-        for folder in &self.folders {
+        let mut found: Vec<Found> = Vec::new();
+        for (folder, version) in &self.folders {
             if found.len() == FOUND_MAX {
                 break;
             }
@@ -201,11 +235,14 @@ impl Programs {
             else {
                 continue;
             };
-            if found.iter().any(|(one, _)| one == path) {
+            if found.iter().any(|one| one.path == path) {
                 continue;
             }
-            let path = path.to_owned();
-            found.push((path, resolved));
+            found.push(Found {
+                path: path.to_owned(),
+                resolved,
+                version: *version,
+            });
         }
         assert!(found.len() <= FOUND_MAX);
         found
@@ -215,19 +252,19 @@ impl Programs {
     /// could replace it. Input: the name. Output: the answer.
     #[cfg(unix)]
     pub(crate) fn replaceable(&self, program: &str) -> bool {
-        self.folders.iter().any(|folder| {
+        self.folders.iter().any(|(folder, _)| {
             resolve_in(folder, program, &self.places, cfg!(windows))
                 .is_err_and(|missing| crate::start_checks::replaceable(&missing))
         })
     }
 
     fn search(&self, program: &str) -> Vec<Program> {
-        self.resolved(program)
+        self.found(program)
             .into_iter()
-            .map(|(path, resolved)| Program {
-                path,
-                version: (self.version)(&resolved.program, self.seed.clone())
+            .map(|one| Program {
+                version: (one.version)(&one.resolved.program, self.seed.clone())
                     .filter(|version| version.len() <= VERSION_BYTES_MAX),
+                path: one.path,
             })
             .collect()
     }

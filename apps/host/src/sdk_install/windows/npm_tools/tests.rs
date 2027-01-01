@@ -543,8 +543,9 @@ fn a_running_program_is_not_replaced() {
 
 /// The pinned Node and then the three tools are downloaded for real through the app's own way,
 /// and each is found as a program or script of its own with its release, never as a command file.
-/// The two programs tell their version when they start; context-mode's script is started and what
-/// it says is printed, and it must find every module it needs.
+/// Node and the two programs tell that release when they start, and context-mode's script finds
+/// every module it needs. Every tool is tried and printed whatever became of the ones before, and
+/// all that went wrong is told at the end.
 #[cfg(windows)]
 #[test]
 #[ignore = "downloads Node, Claude Code, Codex and context-mode from their vendors"]
@@ -553,55 +554,94 @@ fn the_real_npm_tools_download_and_start() {
     use installers::Installer;
     use sdk::generated::programs::Provide;
     let case = Case::new();
-    let target = crate::sdk_install::HOST_TARGET;
-    let host = HostPrograms::new(case.layout.clone());
-    for installer in [
-        Installer::Node,
-        Installer::ClaudeCode,
-        Installer::Codex,
-        Installer::ContextMode,
-    ] {
-        let recipe = installers::recipe(installer, Verb::Install, target).expect("a recipe");
-        let ran = crate::sdk_install::pinned::pinned(&recipe).expect("it installs");
-        let said = String::from_utf8_lossy(&ran.output).into_owned();
-        assert_eq!(ran.code, 0, "{installer:?}: {said}");
-    }
-    let one = |name: &str| {
-        let found = host.find("test", name.into()).expect("asked");
-        let own = found.into_iter().next().expect(name);
-        assert!(
-            Path::new(&own.path).starts_with(&case.setup),
-            "{}",
-            own.path
-        );
-        assert!(!own.path.ends_with(".cmd"), "{}", own.path);
-        println!("{name} {:?} at {}", own.version, own.path);
-        assert!(own.version.is_some(), "{name}");
-        own.path
-    };
-    let node = one("node");
-    let (claude, codex, script) = (one("claude"), one("codex"), one("context-mode"));
-    assert!(claude.ends_with("claude.exe") && codex.ends_with("codex.exe"));
     let setup = case.layout.setup();
-    let started = |program: &str, args: &[&str]| {
-        let args: Vec<OsString> = args.iter().map(Into::into).collect();
-        let limit = std::time::Duration::from_secs(60);
-        let (program, env) = (Path::new(program), npm_env(&setup));
-        kernel_processes::run::run_tails(program, &args, &env, &setup.home, limit, 64 * 1024)
+    let host = HostPrograms::new(case.layout.clone());
+    let own = |name: &str| {
+        let found = host.find("test", name.into()).unwrap_or_default();
+        found
+            .into_iter()
+            .find(|one| Path::new(&one.path).starts_with(&case.setup))
     };
-    for (name, program) in [("claude", &claude), ("codex", &codex)] {
-        let told = started(program, &["--version"]).expect("it starts");
+    let mut wrong: Vec<String> = Vec::new();
+    for (installer, name, file) in [
+        (Installer::Node, "node", "node.exe"),
+        (Installer::ClaudeCode, "claude", "claude.exe"),
+        (Installer::Codex, "codex", "codex.exe"),
+        (Installer::ContextMode, "context-mode", ".mjs"),
+    ] {
+        let target = crate::sdk_install::HOST_TARGET;
+        let recipe = installers::recipe(installer, Verb::Install, target).expect("a recipe");
+        match crate::sdk_install::pinned::pinned(&recipe) {
+            Ok(ran) if ran.code == 0 => {}
+            Ok(ran) => {
+                let said = String::from_utf8_lossy(&ran.output).into_owned();
+                wrong.push(format!(
+                    "{name}: its install ended with {}: {said}",
+                    ran.code
+                ));
+            }
+            Err(code) => wrong.push(format!("{name}: its install was refused: {code}")),
+        }
+        let Some(found) = own(name) else {
+            println!("{name}: not found");
+            wrong.push(format!("{name}: not found in the app's own folders"));
+            continue;
+        };
+        let size = fs::metadata(&found.path).map(|about| about.len());
+        let script = name == "context-mode";
+        let program = if script {
+            case.setup.join("node").join(NODE)
+        } else {
+            PathBuf::from(&found.path)
+        };
+        let script_path = script.then(|| found.path.clone());
+        let args: Vec<OsString> = script_path
+            .into_iter()
+            .chain(["--version".to_owned()])
+            .map(OsString::from)
+            .collect();
+        let limit = std::time::Duration::from_secs(60);
+        let env = npm_env(&setup);
+        let told =
+            kernel_processes::run::run_tails(&program, &args, &env, &setup.home, limit, 64 * 1024);
+        println!("{name}: {}", found.path);
+        println!("{name}: {size:?} bytes, the app shows {:?}", found.version);
+        if !found.path.ends_with(file) {
+            wrong.push(format!("{name}: {} is no {file}", found.path));
+        }
+        if found.version.is_none() {
+            wrong.push(format!("{name}: the app shows no version"));
+        }
+        let told = match told {
+            Ok(told) => told,
+            Err(error) => {
+                println!("{name}: does not start: {error:?}");
+                wrong.push(format!("{name}: does not start: {error:?}"));
+                continue;
+            }
+        };
         let said = String::from_utf8_lossy(&told.stdout).trim().to_owned();
-        println!("{name} --version: {said}");
-        assert!(told.success, "{name}: {told:?}");
-        assert!(said.chars().any(|one| one.is_ascii_digit()), "{name}");
+        let error = String::from_utf8_lossy(&told.stderr).trim().to_owned();
+        println!(
+            "{name}: answers {said:?} and {error:?}, well: {}",
+            told.success
+        );
+        if script {
+            let lacks = ["ERR_MODULE_NOT_FOUND", "Cannot find"];
+            if lacks.iter().any(|lack| error.contains(lack)) {
+                wrong.push(format!("{name}: lacks a module: {error}"));
+            }
+            continue;
+        }
+        let shown = found.version.unwrap_or_default();
+        if !told.success || shown.is_empty() || !said.contains(&shown) {
+            wrong.push(format!(
+                "{name}: shown as {shown:?}, answers {said:?} {error:?}"
+            ));
+        }
     }
-    let told = started(&node, &[script.as_str(), "--version"]);
-    println!("context-mode --version: {told:?}");
-    if let Ok(told) = told {
-        let said = String::from_utf8_lossy(&told.stderr).into_owned();
-        assert!(!said.contains("ERR_MODULE_NOT_FOUND"), "{said}");
-        assert!(!said.contains("Cannot find"), "{said}");
+    if case.setup.join("claude-code/lib").exists() {
+        wrong.push("claude: npm laid a folder of another system".to_owned());
     }
-    assert!(!case.setup.join("claude-code/lib").exists());
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
