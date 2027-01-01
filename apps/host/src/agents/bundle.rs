@@ -679,6 +679,7 @@ fn in_home(home: &Path, file: &Path, text: impl AsRef<[u8]>) -> io::Result<()> {
 }
 
 /// Writes a new file that only the owner's account reads, in place of any there.
+#[cfg(any(unix, test))]
 fn private(file: &Path, text: impl AsRef<[u8]>) -> io::Result<()> {
     private_files::fresh(file, text.as_ref())
 }

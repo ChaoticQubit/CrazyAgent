@@ -1,23 +1,37 @@
 use super::*;
 use crate::sdk_exec::release::release;
-use crate::sdk_exec::{Live, RunId};
+use crate::sdk_exec::{Leaves, Live, RunId, held_once, run_key};
 use crazyagent_win_sandbox::{container_sid, dacl, private};
+use kernel_sandbox::net::SandboxNetwork;
+use kernel_sandbox::profile::ProjectSandbox;
+use kernel_sandbox::profile::installed::InstalledSandbox;
+use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
 use kernel_sandbox::windows::{GRANTS_FOLDER, container_for};
 use std::os::windows::fs::OpenOptionsExt as _;
+use std::sync::atomic::Ordering;
 
 /// A program of Windows that ends when its input does.
 const STAYS: &str = "sort.exe";
 const READ_LIST: u32 = 0x0002_0000 | 0x0080;
 const FOLDER_TOO: u32 = 0x0200_0000;
 
-/// Whether the container of a run is on the list of its worktree.
-fn has(case: &Case, live: &Live) -> bool {
+/// The SID of the container of a run.
+fn container(live: &Live) -> Vec<u8> {
     let sandbox = live.installed.sandbox();
     let container = container_for(sandbox.project_root(), sandbox.agent_home());
-    let sid = container_sid(&container).expect("a container");
+    container_sid(&container).expect("a container")
+}
+
+/// Whether the container of a run is on the list of its worktree.
+fn has(case: &Case, live: &Live) -> bool {
+    is_listed(&case.worktree, &container(live))
+}
+
+/// Whether a container is on the list of a folder. Inputs: the folder and the container's SID.
+fn is_listed(folder: &Path, sid: &[u8]) -> bool {
     let mut asks = fs::OpenOptions::new();
-    let folder = asks.access_mode(READ_LIST).custom_flags(FOLDER_TOO);
-    let folder = folder.open(&case.worktree).expect("the worktree opens");
+    let opens = asks.access_mode(READ_LIST).custom_flags(FOLDER_TOO);
+    let folder = opens.open(folder).expect("the folder opens");
     let list = private::facts(&folder).expect("read").list;
     let list = list.expect("a list");
     let entries = dacl::entries(&list).expect("whole");
@@ -34,14 +48,43 @@ fn records(case: &Case) -> usize {
         .count()
 }
 
-/// Starts a program that stays, and takes the run out of the provider, which then never ends it.
-fn started(case: &Case) -> (RunId, Live) {
-    case.bind(A);
-    let run = case.start(A, pipe(STAYS, &[], &case.worktree));
-    run.expect("the run starts");
-    let mut held = case.caps.held();
-    let (id, live) = held.runs.drain().next().expect("the run is held");
-    (RunId(id), live)
+/// Installs the box of a run with the host's own hooks as the kernel does, confined to the
+/// worktree and with no network, without the agent's tool folders.
+fn installed(case: &Case, leaves: &Leaves) -> InstalledSandbox {
+    let (home, tmp) = (&leaves.home, leaves.folder.join("tmp"));
+    let none = SandboxNetwork::Only(Vec::new());
+    let sandbox = ProjectSandbox::new(&HOST_HOOKS, &case.project, home, &tmp, none)
+        .and_then(|sandbox| sandbox.confine_to_worktree(&case.worktree))
+        .expect("the run's box");
+    let (calls, strict) = (LinuxSupervisor::On, LinuxStrict::Off);
+    InstalledSandbox::install(sandbox, &leaves.profile, calls, strict).expect("installed")
+}
+
+/// Makes the files of a new run of plugin [`A`], as the provider does for a start.
+fn reserved(case: &Case) -> Leaves {
+    let owner = case.caps.held().owner(A);
+    let seq = case.caps.seq.fetch_add(1, Ordering::Relaxed);
+    let leaves = case.caps.reserve(&run_key(std::process::id(), seq), owner);
+    leaves.expect("reserved")
+}
+
+/// Starts a program in the box of [`installed`]. The provider has its files made and starts it, and
+/// does not hold the run.
+fn started(case: &Case, program: &str, args: &[&str]) -> (RunId, Live) {
+    let leaves = reserved(case);
+    let installed = installed(case, &leaves);
+    let live = Live { leaves, installed };
+    let binding = RunBinding {
+        project_root: case.project.clone(),
+        worktree: case.worktree.clone(),
+        paths: LaunchPaths::default(),
+    };
+    let launch = pipe(program, args, &case.worktree);
+    let words = case.caps.found(program).expect("a program of Windows");
+    let id = case
+        .caps
+        .spawned(&binding, &launch, &case.worktree, &words, &live);
+    (id.expect("the run starts"), live)
 }
 
 fn granted(case: &Case, live: &Live) {
@@ -57,11 +100,26 @@ fn stopped(case: &Case, id: RunId, live: &Live) {
 #[test]
 fn a_run_that_ended_has_no_access_left() {
     let case = Case::new();
-    case.bind(A);
-    let run = case.start(A, pipe(STAND_IN, &["where.exe"], &case.worktree));
-    case.output(A, run.expect("the run starts"));
-    assert_eq!(case.leaves(), (0, 0));
-    assert_eq!(records(&case), 0);
+    let (id, live) = started(&case, STAYS, &[]);
+    granted(&case, &live);
+    assert!(records(&case) > 0);
+    let folders = [live.leaves.folder.clone(), live.leaves.profile.clone()];
+    let container = container(&live);
+    held_once(&mut case.caps.held().runs, id.0, live);
+
+    let run = Run::from_kernel(id.0);
+    case.stop(A, run).expect("stopped");
+    assert!(!is_listed(&case.worktree, &container));
+    assert!(folders.iter().all(|path| !path.exists()), "{folders:?}");
+    assert_eq!((records(&case), case.leaves()), (0, (0, 0)));
+
+    let (id, live) = started(&case, STAND_IN, &["where.exe"]);
+    let container = self::container(&live);
+    held_once(&mut case.caps.held().runs, id.0, live);
+    let (_, code) = case.output(A, Run::from_kernel(id.0));
+    assert!(code.is_some(), "it ended by itself");
+    assert!(!is_listed(&case.worktree, &container));
+    assert_eq!((records(&case), case.leaves()), (0, (0, 0)));
 }
 
 /// A run of a host that was killed: while its program is there nothing is taken from it, and
@@ -69,7 +127,7 @@ fn a_run_that_ended_has_no_access_left() {
 #[test]
 fn a_run_found_dead_at_the_next_start_is_released() {
     let case = Case::new();
-    let (id, live) = started(&case);
+    let (id, live) = started(&case, STAYS, &[]);
     granted(&case, &live);
     assert!(!torn_down(&live.leaves.folder, &live.leaves.profile));
     assert_eq!(sweep_leftovers(&case.caps.layout), 0);
@@ -88,19 +146,14 @@ fn a_run_found_dead_at_the_next_start_is_released() {
 #[test]
 fn a_start_that_failed_halfway_has_no_access_left() {
     let case = Case::new();
-    let leaves = case.caps.reserve("1-9", Owner(1)).expect("reserved");
-    let binding = RunBinding {
-        project_root: case.project.clone(),
-        worktree: case.worktree.clone(),
-        paths: LaunchPaths::default(),
-    };
-    case.caps.installed(&binding, &leaves).expect("installed");
+    let leaves = reserved(&case);
+    installed(&case, &leaves);
     assert!(fs::metadata(&leaves.profile).expect("there").len() > 0);
     assert!(torn_down(&leaves.folder, &leaves.profile));
     assert_eq!((records(&case), case.leaves()), (0, (0, 0)));
 
     for _ in 0..3 {
-        let (id, live) = started(&case);
+        let (id, live) = started(&case, STAYS, &[]);
         stopped(&case, id, &live);
         assert!(torn_down(&live.leaves.folder, &live.leaves.profile));
         assert!(!has(&case, &live));
@@ -112,7 +165,7 @@ fn a_start_that_failed_halfway_has_no_access_left() {
 #[test]
 fn a_release_that_failed_is_done_before_the_next_run() {
     let case = Case::new();
-    let (id, live) = started(&case);
+    let (id, live) = started(&case, STAYS, &[]);
     granted(&case, &live);
     stopped(&case, id, &live);
     let late = private::between_changes(WAIT, || {
@@ -125,7 +178,7 @@ fn a_release_that_failed_is_done_before_the_next_run() {
     assert!(records(&case) > 0);
 
     let released = poll_until(Instant::now() + WAIT, || {
-        let next = case.caps.reserve("1-9", Owner(1)).expect("reserved");
+        let next = reserved(&case);
         assert!(torn_down(&next.folder, &next.profile));
         !has(&case, &live)
     });
@@ -137,7 +190,7 @@ fn a_release_that_failed_is_done_before_the_next_run() {
 #[test]
 fn a_run_whose_profile_is_damaged_is_released_from_its_record() {
     let case = Case::new();
-    let (id, live) = started(&case);
+    let (id, live) = started(&case, STAYS, &[]);
     granted(&case, &live);
     stopped(&case, id, &live);
     fs::write(&live.leaves.profile, "no profile").expect("damaged");
