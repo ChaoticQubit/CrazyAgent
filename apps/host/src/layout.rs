@@ -764,11 +764,12 @@ pub(crate) fn agent_sandbox_running(
         #[cfg(unix)]
         Checkout::Own => sandbox.confine_to_clone(worktree)?,
     };
-    kernel_sandbox::toolchains::prepare_cargo_home(
+    let links = kernel_sandbox::toolchains::prepare_cargo_home(
         HOST_HOOKS.toolchain,
         agent_home,
         &kernel_sandbox::toolchains::ToolHomes::owner()?,
     )?;
+    let sandbox = sandbox.keep_cache_links(links);
     #[cfg(unix)]
     let sandbox = sandbox.allow_scratch(&kernel_sandbox::toolchains::make_tmp(
         HOST_HOOKS.toolchain,

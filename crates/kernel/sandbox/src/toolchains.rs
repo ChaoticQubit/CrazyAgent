@@ -42,6 +42,14 @@ const PYTHON_HOMES: &[&str] = &[".pyenv", ".local/share/uv/python"];
 /// the git checkouts.
 pub const CARGO_SHARED: &[&str] = &["registry", "git"];
 
+/// A link [`prepare_cargo_home`] left in an agent's home: its name, relative to the home, and the
+/// owner's folder it leads to, exactly as the link spells it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheLink {
+    pub(crate) name: String,
+    pub(crate) target: PathBuf,
+}
+
 /// The engine's parts the agent toolchain setup reaches. Production code passes the engine's
 /// one value; rows pass stand-ins.
 #[derive(Debug)]
@@ -438,15 +446,15 @@ pub fn agent_path(homes: &ToolHomes, base: &str) -> String {
 /// has none, a link there goes, and a folder an agent made goes at the engine's launch reset, while
 /// a folder in the owner's IDE terminal home stays. A launch that finds the exact link another
 /// launch of the same home made at a name it saw free takes it. Inputs: the agent home, the hooks
-/// the removal goes through and the owner's tool homes. Output: the cargo home, or a refusal when
-/// `.cargo` is not a plain folder or a name will not give way, whose text is
+/// the removal goes through and the owner's tool homes. Output: the links it leaves, or a refusal
+/// when `.cargo` is not a plain folder or a name will not give way, whose text is
 /// `cleanup_walk_too_long` when removing the name ran past its walk budget.
 #[cfg(unix)]
 pub fn prepare_cargo_home(
     hooks: &ToolchainHooks,
     home: &Path,
     homes: &ToolHomes,
-) -> io::Result<PathBuf> {
+) -> io::Result<Vec<CacheLink>> {
     use rustix::fs::{CWD, Mode, OFlags};
     use std::os::fd::AsFd;
     use std::os::unix::ffi::OsStrExt;
@@ -469,6 +477,7 @@ pub fn prepare_cargo_home(
         rustix::fs::readlinkat(&folder, name, Vec::new())
             .is_ok_and(|target| target.as_bytes() == shared.as_os_str().as_bytes())
     };
+    let mut links = Vec::new();
     for name in CARGO_SHARED {
         let found = rustix::fs::readlinkat(&folder, *name, Vec::new());
         let Some(shared) = existing(&homes.cargo().join(name), true) else {
@@ -477,6 +486,11 @@ pub fn prepare_cargo_home(
             }
             continue;
         };
+        let kept = CacheLink {
+            name: format!(".cargo/{name}"),
+            target: shared.clone(),
+        };
+        links.push(kept);
         match found {
             Ok(target) if target.as_bytes() == shared.as_os_str().as_bytes() => continue,
             Err(rustix::io::Errno::NOENT) => {}
@@ -487,7 +501,7 @@ pub fn prepare_cargo_home(
             made => made?,
         }
     }
-    Ok(cargo)
+    Ok(links)
 }
 
 /// No agent cargo home outside Unix, where no agent sandbox runs. Takes the hooks, agent
@@ -497,7 +511,7 @@ pub fn prepare_cargo_home(
     _hooks: &ToolchainHooks,
     _home: &Path,
     _homes: &ToolHomes,
-) -> io::Result<PathBuf> {
+) -> io::Result<Vec<CacheLink>> {
     Err(io::ErrorKind::Unsupported.into())
 }
 

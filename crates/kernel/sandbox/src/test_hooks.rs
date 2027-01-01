@@ -104,12 +104,18 @@ fn binding(home: &Path) -> PathBuf {
 }
 
 /// Stands in for the agent home's pinned entries, each folder ahead of what it holds: the
-/// folders a launch keeps only part of, cargo's registry link and each config folder, as
+/// folders a launch keeps only part of, cargo's cache links and each config folder, as
 /// the profile requires of every hooks value. Output: the paths below the home.
 fn pinned() -> Vec<String> {
-    ["Library", ".cargo", ".cargo/registry", ".config"]
-        .map(str::to_owned)
-        .to_vec()
+    [
+        "Library",
+        ".cargo",
+        ".cargo/registry",
+        ".cargo/git",
+        ".config",
+    ]
+    .map(str::to_owned)
+    .to_vec()
 }
 
 /// Stands in for the agent home's entries a launch keeps whole: its state folder, lock and

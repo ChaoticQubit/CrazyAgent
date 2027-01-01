@@ -245,6 +245,15 @@ impl ProjectSandbox {
         Ok(self)
     }
 
+    /// Names the links to the owner's crate caches this launch left in the agent's home, which a
+    /// Linux launch then holds as the links they are, with what they lead to; a link at a held name
+    /// it is not told of refuses that launch. Input: what
+    /// [`crate::toolchains::prepare_cargo_home`] answered for this home. Output: the sandbox.
+    pub fn keep_cache_links(mut self, links: Vec<crate::toolchains::CacheLink>) -> Self {
+        self.cache_links.extend(links);
+        self
+    }
+
     /// Lets the agent start one exact program the engine itself launches, such as its
     /// harness or the engine executable, from an app bundle's `Contents/MacOS`, which no
     /// agent may start otherwise. One inside a folder the agent can write stays

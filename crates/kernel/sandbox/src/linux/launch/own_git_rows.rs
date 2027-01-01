@@ -139,7 +139,7 @@ impl Site {
     }
 
     /// A linked worktree for an agent of its own. Output: its folder.
-    fn copy(&self) -> PathBuf {
+    pub(super) fn copy(&self) -> PathBuf {
         let copy = (STAND_IN.access.state_folder)(&self.project).join("worktrees/own");
         let path = copy.to_str().unwrap();
         git(&self.project, &["worktree", "add", "-q", "-b", "own", path]);
