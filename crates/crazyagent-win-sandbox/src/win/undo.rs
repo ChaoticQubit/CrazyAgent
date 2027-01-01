@@ -1,18 +1,18 @@
 use super::turn::Files;
-use super::walk::{ENDLESS, Stopped};
+use super::walk::Stopped;
 use super::{BoundaryError, Words, left};
 use crate::back::{Root, walks};
-use crate::limit::Limit;
+use crate::limit::{Limit, Reached};
 use crate::say::say;
 
 /// How many files and folders still let an agent in, the first of them, whether all of it is on drives
-/// that are not there, and whether a walk came to its limit.
+/// that are not there, and where a walk ended that came to its limit.
 #[derive(Default)]
 pub(super) struct Tally {
     count: usize,
     first: Option<String>,
     here: bool,
-    endless: bool,
+    endless: Option<Reached>,
 }
 
 impl Tally {
@@ -33,6 +33,7 @@ impl Tally {
             count: self.count,
             first,
             away: !self.here,
+            endless: self.endless.clone(),
         })
     }
 
@@ -41,8 +42,8 @@ impl Tally {
         let Some(first) = self.first else {
             return Ok(());
         };
-        if self.endless {
-            return Err(BoundaryError::Refused(ENDLESS));
+        if let Some(reached) = self.endless {
+            return Err(BoundaryError::Endless(reached));
         }
         Err(BoundaryError::Kept {
             count: self.count,
@@ -82,7 +83,9 @@ pub(super) fn cleared<'a>(
             left.count, root.path
         ));
         tally.add(left.count, &path, matches!(why, Stopped::Away));
-        tally.endless |= matches!(why, Stopped::Endless);
+        if matches!(why, Stopped::Endless) {
+            tally.endless = Some(limit.reached());
+        }
     }
     assert!(done.len() <= roots.len());
     done

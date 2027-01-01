@@ -11,6 +11,8 @@ pub(super) mod later;
 )]
 mod told;
 
+#[cfg(windows)]
+use told::Fullest;
 pub(super) use told::Kept;
 
 /// How long the end of one run that somebody waits for waits for other agents that are starting or
@@ -62,10 +64,31 @@ pub(super) fn release(profile: &Path, longest: Duration) -> Release {
 #[cfg(windows)]
 fn kept(error: crazyagent_win_sandbox::BoundaryError) -> Option<Kept> {
     use crazyagent_win_sandbox::BoundaryError::Stays;
-    match error {
-        Stays { count, first, away } => Some(Kept { count, first, away }),
-        _ => None,
-    }
+    use crazyagent_win_sandbox::limit::thousands;
+    let Stays {
+        count,
+        first,
+        away,
+        endless,
+    } = error
+    else {
+        return None;
+    };
+    let fullest = endless.filter(|reached| reached.waited.is_none());
+    let fullest = fullest.and_then(|reached| {
+        let (path, entries) = reached.most?;
+        Some(Fullest {
+            limit: thousands(reached.entries),
+            path,
+            entries: thousands(entries),
+        })
+    });
+    Some(Kept {
+        count,
+        first,
+        away,
+        fullest,
+    })
 }
 
 #[cfg(not(windows))]

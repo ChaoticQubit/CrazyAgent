@@ -68,7 +68,9 @@ fn recorded(case: &Case, container: &str) -> Vec<String> {
 /// How many files a release left, the first of them and whether their drives are away.
 fn stays(released: Result<(), BoundaryError>) -> (usize, String, bool) {
     match released {
-        Err(BoundaryError::Stays { count, first, away }) => (count, first, away),
+        Err(BoundaryError::Stays {
+            count, first, away, ..
+        }) => (count, first, away),
         other => panic!("{other:?}"),
     }
 }

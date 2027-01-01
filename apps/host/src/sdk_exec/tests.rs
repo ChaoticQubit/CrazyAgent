@@ -1225,7 +1225,12 @@ fn what_stays_only_in_the_runs_own_folder_goes_with_it() {
     let kept = |first: PathBuf| {
         let first = first.to_str().expect("a path").to_owned();
         let (count, away) = (1, false);
-        Release::Failed(Some(Kept { count, first, away }))
+        Release::Failed(Some(Kept {
+            count,
+            first,
+            away,
+            fullest: None,
+        }))
     };
     let folder = swept.plant("1-7");
     let profile = swept.layout.profiles().join("exec-1-7.sb");

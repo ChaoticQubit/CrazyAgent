@@ -47,6 +47,7 @@ pub use tree::ProcessTree;
 pub use turn::access_lock;
 pub use ways::Blocked;
 
+use crate::limit::Reached;
 use crate::plan::{nested_read_roots, plan, ways as ways_to};
 use crate::profile::{BoundaryProfile, ProfileError};
 use crate::request::Request;
@@ -64,8 +65,9 @@ use windows_sys::Win32::Foundation::GetLastError;
 /// folder above the agent's own that could not be opened for it to pass, with its path, or the
 /// folder of the lock all helpers of this user share, when it cannot be used. `Running` refuses a
 /// release while a helper runs the agent. `Stays` says how many files and folders still let in an
-/// agent that ended, the first of them, and whether all of them are on drives that are not there; `Kept`
-/// says the same of a start, where an earlier run of the agent had more access than this one may have.
+/// agent that ended, the first of them, whether all of them are on drives that are not there and where
+/// going through them ended when that came to its limit; `Kept` says the first two of a start, where the
+/// agent had or has more access than it may have now, and `Endless` the last one.
 /// `Ended` alone means the agent ran: the boundary ended it for a plain reason.
 #[derive(Debug)]
 pub enum BoundaryError {
@@ -94,7 +96,9 @@ pub enum BoundaryError {
         count: usize,
         first: String,
         away: bool,
+        endless: Option<Reached>,
     },
+    Endless(Reached),
     Kept {
         count: usize,
         first: String,
@@ -143,9 +147,26 @@ impl fmt::Display for BoundaryError {
                 }
             }
             Self::Running => write!(f, "agent not released: it still runs"),
-            Self::Stays { count, first, .. } => write!(
+            Self::Stays {
+                count,
+                first,
+                endless,
+                ..
+            } => {
+                write!(
+                    f,
+                    "{count} files or folders still let in an agent that ended, the first is {first}"
+                )?;
+                match endless {
+                    Some(reached) => write!(f, "; going through them came to no end: {reached}"),
+                    None => Ok(()),
+                }
+            }
+            Self::Endless(reached) => write!(
                 f,
-                "{count} files or folders still let in an agent that ended, the first is {first}"
+                "agent not started: going through the files of this agent's folders came to no end: \
+                 {reached}; move files out of there or end the other agents that work there, and \
+                 start this agent again"
             ),
             Self::Kept { count, first } => write!(
                 f,

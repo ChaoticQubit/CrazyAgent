@@ -24,12 +24,6 @@ use windows_sys::Win32::Storage::FileSystem::{
 const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 const LOOKS: u32 = READ_CONTROL | FILE_READ_ATTRIBUTES;
 
-/// Why a start ends at the limit of a walk, and what its owner can do.
-pub(super) const ENDLESS: &str = "going through the files of this agent's folders came to no end: \
-                                  other programs keep making, moving or locking files there, or the \
-                                  folders hold more than four million files; end the other agents \
-                                  that work there or move files out, and start this agent again";
-
 /// What the walks of one pass may do in all.
 pub(super) fn limit() -> Limit {
     if failing("endless") {
@@ -77,11 +71,7 @@ impl fmt::Display for Stopped {
             Self::Elsewhere => write!(f, "its files are not on this computer"),
             Self::Away => write!(f, "its drive is not there"),
             Self::Busy => write!(f, "other agents were starting or ending all the time"),
-            Self::Endless => write!(
-                f,
-                "going through its files came to no end, since other programs keep making, moving or \
-                 locking some or there are too many"
-            ),
+            Self::Endless => write!(f, "going through its files came to no end"),
         }
     }
 }
@@ -130,9 +120,10 @@ pub(super) type Visited<'a> = (Option<(File, Place<'a>)>, Option<Stopped>);
 pub(super) type Visit<'v, 'a> = dyn FnMut(Seen<'_, 'a>) -> Visited<'a> + 'v;
 
 /// A folder the walk is in: its name, its handle, its listing and the entries of the piece read last
-/// that are still to come.
+/// that are still to come, and how many came.
 struct Inside<'a> {
     name: OsString,
+    entries: u64,
     held: File,
     listing: Listing,
     piece: std::vec::IntoIter<Listed>,
@@ -143,6 +134,7 @@ impl<'a> Inside<'a> {
     fn of(name: &OsStr, (held, place): (File, Place<'a>)) -> Self {
         Self {
             name: name.to_owned(),
+            entries: 0,
             held,
             listing: Listing::default(),
             piece: Vec::new().into_iter(),
@@ -154,6 +146,7 @@ impl<'a> Inside<'a> {
     fn next(&mut self) -> io::Result<Option<Listed>> {
         loop {
             if let Some(entry) = self.piece.next() {
+                self.entries += 1;
                 return Ok(Some(entry));
             }
             match self.listing.piece(&self.held)? {
@@ -169,14 +162,15 @@ impl<'a> Inside<'a> {
 /// agent made nor the length of a path leads elsewhere. A root the walk does not come to, as one
 /// behind a junction, is walked by its own path afterwards. What fails is counted and the rest goes
 /// on, but for [`Stopped::Busy`] and the limit, which end the walk and count for each of its roots; a
-/// folder is read piece by piece. Inputs: the roots, the first one around the others, what the pass
-/// may still do and the visit. Output: what is left in each root, nothing for one that is gone.
+/// folder is read piece by piece. The limit takes note of the folder that holds the most. Inputs: the
+/// roots, the first one around the others, what the pass may still do and the visit. Output: what is left in each root, nothing for one that is gone.
 pub(super) fn walked<'a>(
     roots: &[Root<'a>],
     limit: &mut Limit,
     visit: &mut Visit<'_, 'a>,
 ) -> Vec<Left> {
     let mut before = waited();
+    let mut most = (String::new(), 0);
     let mut visit = |seen: Seen<'_, 'a>| {
         let now = waited();
         limit.waited(now.saturating_sub(before));
@@ -186,17 +180,23 @@ pub(super) fn walked<'a>(
         }
         visit(seen)
     };
-    let (mut left, met) = walked_once(roots, &mut visit);
+    let (mut left, met) = walked_once(roots, &mut most, &mut visit);
     assert!(left.len() == roots.len() && met.len() == roots.len());
     for (index, root) in roots.iter().enumerate().filter(|(index, _)| !met[*index]) {
-        let (alone, _) = walked_once(std::slice::from_ref(root), &mut visit);
+        let (alone, _) = walked_once(std::slice::from_ref(root), &mut most, &mut visit);
         left[index] = alone.into_iter().next().expect("one root");
     }
+    let (path, entries) = most;
+    limit.held(entries, || path);
     left
 }
 
-/// One walk of [`walked`]. Output: what is left in each root and which ones the walk came to.
-fn walked_once<'a>(roots: &[Root<'a>], visit: &mut Visit<'_, 'a>) -> (Vec<Left>, Vec<bool>) {
+/// One walk of [`walked`]. Inputs: the roots, the folder that held the most so far and the visit. Output: what is left in each root and which ones the walk came to.
+fn walked_once<'a>(
+    roots: &[Root<'a>],
+    most: &mut (String, u64),
+    visit: &mut Visit<'_, 'a>,
+) -> (Vec<Left>, Vec<bool>) {
     let top = roots[0];
     let mut left: Vec<Left> = roots.iter().map(|_| Left::default()).collect();
     let mut met = vec![false; roots.len()];
@@ -234,6 +234,7 @@ fn walked_once<'a>(roots: &[Root<'a>], visit: &mut Visit<'_, 'a>) -> (Vec<Left>,
         let entry = match folder.next() {
             Ok(Some(entry)) => entry,
             Ok(None) => {
+                fuller(most, top.path, &way);
                 way.pop();
                 continue;
             }
@@ -267,13 +268,40 @@ fn walked_once<'a>(roots: &[Root<'a>], visit: &mut Visit<'_, 'a>) -> (Vec<Left>,
         });
         match stopped {
             Some(Stopped::Busy) => return ended(roots, || Stopped::Busy),
-            Some(Stopped::Endless) => return ended(roots, || Stopped::Endless),
+            Some(Stopped::Endless) => {
+                while !way.is_empty() {
+                    fuller(most, top.path, &way);
+                    way.pop();
+                }
+                return ended(roots, || Stopped::Endless);
+            }
             Some(stopped) => left[root].add(top.path, &way, Some(&entry.name), stopped),
             None => {}
         }
         way.extend(entered.map(|entered| Inside::of(&entry.name, entered)));
     }
     (left, met)
+}
+
+/// Takes note of the last folder a walk is in when it held more than each one before. Inputs: the folder
+/// that held the most, the path the walk began at and the folders it is in.
+fn fuller(most: &mut (String, u64), top: &str, way: &[Inside<'_>]) {
+    let entries = way.last().expect("the walk is in a folder").entries;
+    if entries > most.1 {
+        *most = (path_to(top, way, None), entries);
+    }
+}
+
+/// The path of an entry, or of the last folder a walk is in. Inputs: the path the walk began at, the
+/// folders it is in and the entry, if any.
+fn path_to(top: &str, way: &[Inside<'_>], name: Option<&OsStr>) -> String {
+    let folders = way.iter().skip(1).map(|folder| folder.name.as_os_str());
+    let mut place = top.to_owned();
+    for part in folders.chain(name) {
+        place.push('\\');
+        place.push_str(&part.to_string_lossy());
+    }
+    place
 }
 
 /// What a walk gives that ended before its time: each root has something left, and none is walked
@@ -318,13 +346,7 @@ impl Left {
     fn add(&mut self, top: &str, way: &[Inside<'_>], name: Option<&OsStr>, stopped: Stopped) {
         self.count += 1;
         if self.first.is_none() {
-            let folders = way.iter().skip(1).map(|folder| folder.name.as_os_str());
-            let mut place = top.to_owned();
-            for part in folders.chain(name) {
-                place.push('\\');
-                place.push_str(&part.to_string_lossy());
-            }
-            self.first = Some((place, stopped));
+            self.first = Some((path_to(top, way, name), stopped));
         }
     }
 }
@@ -422,5 +444,32 @@ mod tests {
                 "the next walk of the pass"
             );
         }
+    }
+
+    /// The pass ends in the second of three folders, which it came to more files of than of the first.
+    #[test]
+    fn a_pass_that_ends_names_the_folder_that_held_the_most() {
+        let top = tempfile::tempdir().unwrap();
+        for (name, files) in [("a", 20), ("b", 90), ("c", 3)] {
+            let folder = top.path().join(name);
+            fs::create_dir(&folder).unwrap();
+            for file in 0..files {
+                fs::write(folder.join(file.to_string()), "").unwrap();
+            }
+        }
+        let path = top.path().to_str().unwrap();
+        let roots = [Root { path, wrote: true }];
+        let mut limit = Limit::of(70, LONG);
+        let left = walked(&roots, &mut limit, &mut |seen| {
+            let (held, _) = opened(seen.above, seen.name).unwrap().unwrap();
+            let folder = seen.may_hold.then(|| to_list(&held, 0).unwrap());
+            (folder.map(|folder| (folder, seen.place)), None)
+        });
+        assert!(matches!(left[0].first, Some((_, Stopped::Endless))));
+        let reached = limit.reached();
+        assert_eq!((reached.entries, reached.waited), (70, None));
+        let (fullest, entries) = reached.most.unwrap();
+        assert_eq!(fullest, format!(r"{path}\b"));
+        assert!((20..=70).contains(&entries), "{entries}");
     }
 }

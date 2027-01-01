@@ -654,6 +654,12 @@ fn a_walk_without_end_refuses_the_start_and_keeps_the_record() {
         "{last}"
     );
     assert!(last.contains("start this agent again"), "{last}");
+    let fullest = |told: &str| {
+        let (_, folder) = told.split_once("the folder with the most is ").expect(told);
+        folder.starts_with(&plain(&case.project))
+            && told.contains("more than 100 files and folders")
+    };
+    assert!(fullest(last), "{last}");
     let some = naming(&all, &sid).len();
     assert!(some < all.len(), "{some}");
 
@@ -661,7 +667,12 @@ fn a_walk_without_end_refuses_the_start_and_keeps_the_record() {
     assert_eq!(naming(&all, &sid).len(), all.len());
     for _ in 0..2 {
         let stopped = released_apart(&case.profile, CONTAINER, "endless");
-        assert!(ran(&stopped).contains("Stays"), "{}", ran(&stopped));
+        let told = String::from_utf8_lossy(&stopped.stderr).into_owned();
+        say(&format!("a release at the limit: {told}"));
+        assert!(
+            told.contains("Stays") && told.contains("most: Some"),
+            "{told}"
+        );
         assert!(records(&case, CONTAINER));
     }
     assert!(!naming(&all, &sid).is_empty());

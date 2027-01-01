@@ -3,7 +3,7 @@ use super::below::{descriptor, passed_on};
 use super::list::{self, Fault};
 use super::private::info;
 use super::turn::Files;
-use super::walk::{ENDLESS, Left, Seen, Stopped, Visited, going, opened, to_list, walked};
+use super::walk::{Left, Seen, Stopped, Visited, going, opened, to_list, walked};
 use super::{BoundaryError, Words};
 use crate::back::{Root, Within, goes_in};
 use crate::handed::handed;
@@ -46,7 +46,7 @@ pub(super) fn hand_on(
                      all the time; start this agent again when they are done",
                 ));
             }
-            Some((_, Stopped::Endless)) => return Err(BoundaryError::Refused(ENDLESS)),
+            Some((_, Stopped::Endless)) => return Err(BoundaryError::Endless(limit.reached())),
             Some((path, why)) => say(format_args!(
                 "crazyagent-win-boundary: {count} files and folders in {} do not let this agent \
                  in, the first is {path} ({why})",
