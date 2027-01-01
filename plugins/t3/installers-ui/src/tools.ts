@@ -4,7 +4,7 @@ import { remove, run, status } from "../../../../crates/sdk/ts/src/generated/set
 import type { Tool } from "../../../../crates/sdk/ts/src/generated/setup.ts";
 import { actionable, button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-import { job, jobLines, refusalWords } from "./jobs.ts";
+import { codeWords, job, jobLines, refusalWords } from "./jobs.ts";
 import type { Job } from "./jobs.ts";
 
 const NAMES: ReadonlyMap<string, string> = new Map([["uv", "uv"], ["node", "Node.js"], ["graphify", "graphify"], ["headroom", "headroom"], ["context-mode", "context-mode"], ["git", "git"], ["powershell", "PowerShell 7"]]);
@@ -16,7 +16,9 @@ export const toolName = (id: string): string => NAMES.get(id) ?? clean(id);
 
 const STALL_MS = 20 * 60 * 1000;
 const ALREADY_UNDER_WAY = "installer_queued";
+const IN_USE = ["install_in_use", " because it's in use"] as const;
 const CAUSES: ReadonlyMap<string, string> = new Map([
+  IN_USE,
   ["install_uv_missing", " because uv isn't installed"],
   ["install_installer_missing", " because Node.js isn't installed"],
   ["install_node_missing", " because Node.js isn't installed"],
@@ -25,6 +27,7 @@ const CAUSES: ReadonlyMap<string, string> = new Map([
 ]);
 
 const POWERSHELL_CAUSES: ReadonlyMap<string, string> = new Map([
+  IN_USE,
   ["install_download_failed", " because the download didn't finish"],
   ["install_checksum_mismatch", " because the download isn't the release CrazyAgent checked"],
   ["install_unpack_failed", " because the download couldn't be unpacked"],
@@ -135,7 +138,9 @@ function removal(id: string, found: Job): Tree[] {
     return [text(line, "muted")];
   }
   return [
-    ...(found.ended?.ok === false ? [text(`Couldn't remove ${toolName(id)}.`, "danger")] : []),
+    ...(found.ended?.ok === false
+      ? [text(`Couldn't remove ${toolName(id)}${found.ended.code === IN_USE[0] ? IN_USE[1] : ""}.`, "danger")]
+      : []),
     row(button("Remove", `remove:${id}`)),
   ];
 }
@@ -177,6 +182,7 @@ async function card(host: Host, one: Tool, waiting: readonly string[] | null, ea
       ]
       : []),
     ...(!present && one.id === STATUS_ONLY ? [text("Install git yourself.", "muted")] : []),
+    ...(!present && !one.installable && one.id !== STATUS_ONLY ? [text(codeWords("installer_unavailable"), "muted")] : []),
     ...(busy ? jobLines(found) : []),
     ...(failed ? [text(failedWords(toolName(one.id), found?.ended?.code ?? null), "danger")] : []),
     ...(missing && each && waiting !== null && !busy ? [row(button("Install", `tool:${one.id}`))] : []),

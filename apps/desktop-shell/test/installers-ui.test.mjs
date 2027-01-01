@@ -197,10 +197,35 @@ test("a Python tool is offered by name and says when uv has to come first", asyn
   assert.ok(!seen.some((line) => /agent/iu.test(line) && /graphify/iu.test(line)));
 });
 
+test("a tool that can't be installed on this computer says so and has no button", async () => {
+  const tools = [tool("context-mode"), tool("graphify", null, false), tool("headroom", null, false)];
+  const { draw } = await open(undefined, { "setup.status": ok(tools) });
+  const page = await draw();
+  const said = texts(page).filter((line) => line === "CrazyAgent can't install this one on this computer.");
+  assert.equal(said.length, 2);
+  const ids = actions(page);
+  assert.ok(ids.includes("tool:context-mode") && !ids.includes("tool:graphify") && !ids.includes("tool:headroom"));
+});
+
+test("an install that needs Node.js first, or finds the old one in use, says so", async () => {
+  for (const [code, line] of [
+    ["install_node_missing", "Install Node.js from this page first."],
+    ["install_in_use", "It's in use right now, so CrazyAgent kept the one you have. Close it and try again."],
+  ]) {
+    const { state, draw, plugin } = await open();
+    await plugin.act("install:codex");
+    state.queue = [];
+    state.ends.codex = ended("codex", 5, { ok: false, code });
+    const seen = texts(await draw());
+    assert.ok(seen.some((one) => one.includes(line)), seen.join("\n"));
+  }
+});
+
 test("context-mode is offered by name and says in plain words why its install failed", async () => {
   const tools = [tool("node"), tool("context-mode")];
   const reasons = [
     ["install_node_missing", "Couldn't install context-mode because Node.js isn't installed."],
+    ["install_in_use", "Couldn't install context-mode because it's in use."],
     ["install_tarball_mismatch", "Couldn't install context-mode because the download isn't the release CrazyAgent checked."],
     ["install_program_mismatch", "Couldn't install context-mode because the download isn't the release CrazyAgent checked."],
   ];

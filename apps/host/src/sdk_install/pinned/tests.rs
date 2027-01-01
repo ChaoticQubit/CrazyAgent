@@ -717,23 +717,25 @@ mod windows {
         HostLayout::from_env(&env).expect("the fixture layout")
     }
 
-    /// The two CLIs, the Python tools and context-mode are not installed on Windows, and neither
-    /// is a download that is not the pin's. Nothing is made for either.
+    /// The Python tools are not installed on Windows, and neither is a package or a download that
+    /// is not the pin's. Nothing is made for any of them.
     #[test]
     fn what_has_no_pin_on_windows_is_refused() {
         let dir = tempfile::tempdir().expect("a temp folder");
         let layout = layout(dir.path());
         let _scope = LayoutScope::enter(&layout);
-        for package in ["@anthropic-ai/claude-code", "@openai/codex", "context-mode"] {
-            for verb in [Verb::Install, Verb::Update] {
-                let recipe = Recipe::NpmGlobal {
-                    package: package.to_owned(),
-                    version: String::new(),
-                    verb,
-                    flags: vec!["--ignore-scripts".to_owned()],
-                };
-                assert_eq!(pinned(&recipe).map(|_| ()), Err("installer_unavailable"));
-            }
+        for (package, version) in [
+            ("left-pad", ""),
+            ("@openai/codex", "0.0.1"),
+            ("context-mode", "0.0.1"),
+        ] {
+            let recipe = Recipe::NpmGlobal {
+                package: package.to_owned(),
+                version: version.to_owned(),
+                verb: Verb::Install,
+                flags: vec!["--ignore-scripts".to_owned()],
+            };
+            assert_eq!(pinned(&recipe).map(|_| ()), Err("installer_unpinned"));
         }
         let other = Recipe::PowershellArchive {
             version: installers::POWERSHELL_VERSION.to_owned(),
@@ -746,6 +748,24 @@ mod windows {
             Err("installer_unavailable")
         );
         assert!(!layout.setup().setup.exists());
+    }
+
+    /// The three npm tools need the app's own Node first, whichever this computer has.
+    #[test]
+    fn the_npm_tools_ask_for_the_apps_own_node_on_windows() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let layout = layout(dir.path());
+        let _scope = LayoutScope::enter(&layout);
+        layout.prepare().expect("the host folders");
+        for installer in [
+            installers::Installer::ClaudeCode,
+            installers::Installer::Codex,
+            installers::Installer::ContextMode,
+        ] {
+            let recipe = installers::recipe(installer, Verb::Install, HOST_TARGET);
+            let asked = pinned(&recipe.expect("a recipe")).map(|_| ());
+            assert_eq!(asked, Err("install_node_missing"), "{installer:?}");
+        }
     }
 
     /// PowerShell is removed under the setup lock, which one holder has at a time, and removing
