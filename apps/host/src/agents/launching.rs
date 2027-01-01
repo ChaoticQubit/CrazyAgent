@@ -30,7 +30,7 @@ use super::records::Record;
 use super::turn::Turn;
 use super::writer::boot;
 use super::{
-    AgentCaps, Driver, Live, Picked, RUNNING_MAX, SEQ, SavedKey, failed, rejected, stopped,
+    AgentCaps, Driver, Live, Picked, RUNNING_MAX, SEQ, SavedKey, failed, given_up, rejected,
     unstarted,
 };
 use super::{clone_git, codex, codex_folder, reach, relay, sign_in, terminal, typing, usage};
@@ -202,7 +202,7 @@ impl AgentCaps {
                             end
                         });
                         Self::written_by(held, record, |writer| writer.ended(end == End::Whole))?;
-                        return stopped(end).and(Err(failed(code)));
+                        return Err(given_up(end, code));
                     }
                 };
                 let note = typing::note_file(self.layout.state_root(), &record.id);
@@ -621,7 +621,7 @@ impl AgentCaps {
             Err(code) => {
                 let end = self.end_run(leaves.owner, run);
                 Err(Unstarted {
-                    refusal: stopped(end).err().unwrap_or_else(|| failed(code)),
+                    refusal: given_up(end, code),
                     end,
                 })
             }

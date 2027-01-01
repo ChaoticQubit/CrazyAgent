@@ -2982,7 +2982,7 @@ const ICONS                                      = {
   accepted: "check", undone: "refresh-cw", discarded: "x", restored: "inbox",
   run_started: "search", run_saved: "file-text", run_failed: "circle-x",
   landing_finished: "check", landing_undone: "refresh-cw", files_kept: "inbox", files_left: "circle-x", index_left: "circle-x",
-  not_accepted: "circle-x",
+  not_accepted: "circle-x", end_unknown: "circle-x",
 };
 
 let project                = null;
