@@ -182,7 +182,8 @@ pub fn clear_acl(entry: std::os::fd::BorrowedFd<'_>) -> std::io::Result<()> {
 
 /// A process's unique id and the unique id of the process it was forked from, as the kernel
 /// keeps them: unique ids are never reused, and the second stays the forking parent's after
-/// that parent exits and the process is handed to launchd.
+/// that parent exits and the process is handed to launchd, until the process runs another
+/// program, from when on it is launchd's.
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProcessIds {
@@ -204,13 +205,25 @@ struct UniqueIdsInfo {
     _program: [u8; 16],
     unique: u64,
     forked_from: u64,
-    _version: i32,
-    _forked_from_version: i32,
+    version: i32,
+    parent_version: i32,
     _reserved: [u64; 2],
 }
 
 #[cfg(target_os = "macos")]
 const _: () = assert!(std::mem::size_of::<UniqueIdsInfo>() == 56);
+
+#[cfg(target_os = "macos")]
+impl UniqueIdsInfo {
+    /// The ids of a record the kernel filled. Output: them, or none for a record with no id or with
+    /// a forking parent that is not older than the process.
+    fn ids(&self) -> Option<ProcessIds> {
+        (self.unique != 0 && self.forked_from < self.unique).then_some(ProcessIds {
+            unique: self.unique,
+            forked_from: self.forked_from,
+        })
+    }
+}
 
 /// Reads a process's [`ProcessIds`] via `proc_pidinfo`. A process that ended, one of another
 /// user, or an answer that is not a whole record with a forking parent older than the process
@@ -223,13 +236,7 @@ pub fn process_ids(pid: i32) -> Option<ProcessIds> {
     let mut info = UniqueIdsInfo::default();
     let size = libc::c_int::try_from(std::mem::size_of::<UniqueIdsInfo>()).ok()?;
     let read = unsafe { libc::proc_pidinfo(pid, PID_UNIQUE_IDS, 0, (&raw mut info).cast(), size) };
-    if read != size || info.unique == 0 || info.forked_from >= info.unique {
-        return None;
-    }
-    Some(ProcessIds {
-        unique: info.unique,
-        forked_from: info.forked_from,
-    })
+    (read == size).then(|| info.ids()).flatten()
 }
 
 /// How many times a list the kernel fills is asked for again, with more room, while it
@@ -597,6 +604,13 @@ fn volume_keeps_lists(reply: &[u8], device: u64, fs_type: u32, root: Option<(u64
 mod ending;
 #[cfg(target_os = "macos")]
 pub use ending::{ExitReason, exit_reason};
+
+/// What the kernel keeps of a process from its birth on, a signal only that process can get, and
+/// word of each process one started.
+#[cfg(target_os = "macos")]
+mod births;
+#[cfg(target_os = "macos")]
+pub use births::{Birth, Forks, birth, signal_born};
 
 /// The memory the processes of a group hold together.
 #[cfg(target_os = "macos")]
