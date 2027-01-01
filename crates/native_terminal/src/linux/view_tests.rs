@@ -14,7 +14,7 @@ use gtk::prelude::*;
 use super::super::clip::desktop::Desktop;
 use super::super::clip::{Board, Clip};
 use super::super::rows::{Desk, Look, ROOM, looks, style};
-use super::super::signals::tests::{Hands, TOOL_WAIT, held, made, press};
+use super::super::signals::tests::{Hands, Plugged, TOOL_WAIT, held, made, press};
 use super::super::surface_tests::{
     SCREENS, STEP_WAIT, Stage, System, bare, near, pixel, pump_until, rescale_x11, run_for, swaymsg,
 };
@@ -792,6 +792,7 @@ fn keys_come_through_a_flood_of_output_drawn_at_most_once_a_frame() {
     if let Some(hands) = &hands {
         hands.focus(&stage.window);
     }
+    let _plugged = Plugged::into(&stage);
     desk.with(|state| state.view.as_ref().expect("a view").focus());
     let wait = hands.as_ref().map_or(TOOL_WAIT, |_| Duration::ZERO);
     let key = || {
