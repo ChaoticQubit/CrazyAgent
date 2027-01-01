@@ -285,14 +285,14 @@ mod tests {
             answered(move |dialog| typed(&dialog, &text, |_, entry| entry.emit_activate())),
             &one,
         );
-        let opened = project.clone();
-        holds(
-            answered(move |dialog| {
-                dialog.set_current_folder(&opened);
+        for opened in [&project, &one] {
+            let folder = opened.clone();
+            let answer = answered(move |dialog| {
+                dialog.set_current_folder(&folder);
                 glib::timeout_add_local_once(QUIET, move || choose(&dialog));
-            }),
-            &project,
-        );
+            });
+            holds(answer, opened);
+        }
         let listed = project.clone();
         holds(
             answered(move |dialog| {
