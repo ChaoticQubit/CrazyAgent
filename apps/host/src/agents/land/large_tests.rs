@@ -6,6 +6,7 @@ use sdk::Refusal;
 use sdk::generated::agents::{Agent, Provide as _};
 
 use super::super::settle_tests::{leftovers, stopped_at};
+#[cfg(target_os = "macos")]
 use super::lost_tests::unreadable;
 use crate::agents::tests::{Case, PLUGIN, finished, git, shown};
 

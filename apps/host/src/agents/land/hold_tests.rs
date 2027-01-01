@@ -7,7 +7,7 @@ use std::time::Duration;
 use sdk::Refusal;
 use sdk::generated::agents::{Agent, Provide as _};
 
-use super::super::large::tests::{ENDLESS, NOT_KEPT, READING, changed, code, read, unkept};
+use super::super::large::tests::{NOT_KEPT, READING, changed, code, read, unkept};
 use super::super::putback_tests::put;
 use super::super::steps::{acting, while_others_wait};
 use super::tests::{in_the_midst, killed_at};
@@ -15,7 +15,7 @@ use crate::agents::tests::{Case, PLUGIN, finished, git, shown};
 use crate::layout::LayoutScope;
 #[cfg(target_os = "macos")]
 use {
-    super::super::large::tests::{UNREAD, sparse},
+    super::super::large::tests::{ENDLESS, UNREAD, sparse},
     super::tests::{Way, gone, own_git, ready},
 };
 
