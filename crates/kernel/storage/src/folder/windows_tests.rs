@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use crazyagent_win_sandbox::dacl;
 use crazyagent_win_sandbox::private;
 
+use super::windows::ENTRIES_AT_ONCE;
 use super::*;
 
 const SHARE_READ: u32 = 0x1;
@@ -821,6 +822,69 @@ fn a_removal_goes_down_only_so_far() {
     assert!(case.nothing("d"));
 }
 
+/// Makes `folders` more folders of the name `d`, each in the one before. Output: the innermost.
+fn deeper(from: Below, folders: usize) -> Below {
+    let mut at = from;
+    for _ in 0..folders {
+        at = at.make_new(b"d").expect("made");
+    }
+    at
+}
+
+/// A tree far deeper than one path goes, with files at every end of it, goes whole, also when the
+/// names the removal gives what it moves up are taken, and a junction deep in it goes as itself.
+#[test]
+fn a_whole_removal_goes_down_any_depth() {
+    let case = Case::new();
+    let outside = tempfile::tempdir().expect("a folder");
+    fs::write(outside.path().join("far.txt"), "far").expect("written");
+    for number in 1..ENTRIES_AT_ONCE {
+        case.write(&format!("own/a{number}"), "listed before the deep folder");
+    }
+    case.write("own/deep-0/a.txt", "a");
+    case.write("own/deep-1", "b");
+    let made = case.at("made");
+    ran(
+        "cmd",
+        &["/c", "mklink", "/J", text(&made), text(outside.path())],
+    );
+    let own = || case.below.below(b"own").expect("opened").expect("there");
+    let middle = deeper(own(), 700);
+    let beside = middle.make_new(b"beside").expect("made");
+    drop(deeper(beside, 300).create(b"last.txt").expect("made"));
+    let last = deeper(middle, 700);
+    drop(last.create(b"last.txt").expect("made"));
+    case.below.rename(b"made", &last, b"jump").expect("moved");
+    drop(last);
+
+    case.below.remove_whole_own(b"own").expect("removed");
+    assert!(case.nothing("own"));
+    case.below.remove_whole_own(b"own").expect("nothing there");
+    let far = fs::read_to_string(outside.path().join("far.txt"));
+    assert_eq!(far.expect("kept"), "far");
+}
+
+/// A folder with more entries than the removal holds at once goes whole, read-only ones too, and
+/// a file another program has open stops it, after which it goes on.
+#[test]
+fn a_whole_removal_takes_more_entries_than_it_holds_at_once() {
+    let case = Case::new();
+    for number in 0..ENTRIES_AT_ONCE * 3 {
+        case.write(&format!("own/{number}.txt"), "a");
+        fs::create_dir(case.at(&format!("own/{number}"))).expect("made");
+    }
+    let file = case.at("own/7.txt");
+    let mut rights = fs::metadata(&file).expect("there").permissions();
+    rights.set_readonly(true);
+    fs::set_permissions(&file, rights).expect("set");
+    let holder = Holder::of(&case.at("own/300.txt"));
+    let stopped = case.below.remove_whole_own(b"own");
+    stopped_at(stopped, "own/300.txt", true);
+    holder.let_go();
+    case.below.remove_whole_own(b"own").expect("removed");
+    assert!(case.nothing("own"));
+}
+
 fn changes_nothing(below: &Below, folder: &Path) {
     assert!(!below.tells_apart());
     assert!(below.below(b"in").expect("looked at").is_some());
@@ -832,6 +896,7 @@ fn changes_nothing(below: &Below, folder: &Path) {
         below.replace(b"a.txt", b"b.txt"),
         below.remove_own(b"a.txt"),
         below.remove_all_own(b"in"),
+        below.remove_whole_own(b"in"),
         below.remove_empty(b"in"),
     ] {
         assert_eq!(kind(refused), ErrorKind::Unsupported);

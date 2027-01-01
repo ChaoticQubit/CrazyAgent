@@ -111,6 +111,20 @@ pub fn local_ntfs(object: &File) -> io::Result<bool> {
 /// attributes. Input: the folder, opened to be listed. Output: the entries, `InvalidData` for
 /// more than one listing takes, or the Windows error.
 pub fn listed(folder: &File) -> io::Result<Vec<Listed>> {
+    let all = listed_first(folder, ENTRIES_MAX + 1)?;
+    if all.len() > ENTRIES_MAX {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "a folder holds more entries than one listing takes",
+        ));
+    }
+    Ok(all)
+}
+
+/// Lists a held folder as [`listed`] does, but only its first entries. Inputs: the folder, opened
+/// to be listed, and how many entries are given at most. Output: the entries, or the Windows
+/// error.
+pub fn listed_first(folder: &File, most: usize) -> io::Result<Vec<Listed>> {
     const DOT: u16 = b'.' as u16;
     let mut buffer = vec![0_u64; 8192];
     let bytes = buffer.len() * size_of::<u64>();
@@ -148,11 +162,8 @@ pub fn listed(folder: &File) -> io::Result<Vec<Listed>> {
             let (units, _) = filled[at + name_at..at + name_at + length].as_chunks::<2>();
             let name: Vec<u16> = units.iter().copied().map(u16::from_ne_bytes).collect();
             if name != [DOT] && name != [DOT, DOT] {
-                if all.len() == ENTRIES_MAX {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "a folder holds more entries than one listing takes",
-                    ));
+                if all.len() == most {
+                    return Ok(all);
                 }
                 let number = &filled[at + number_at..at + number_at + 8];
                 all.push(Listed {

@@ -57,6 +57,9 @@ const PARTS_MAX: usize = 256;
 /// The most entries one removal looks at.
 const ENTRIES_MAX: usize = 1_048_576;
 
+/// How many entries of each folder a removal with no bound on the tree holds at once.
+pub(super) const ENTRIES_AT_ONCE: usize = 128;
+
 /// How long one step waits for another program to let go of a file, how long all steps below
 /// one held folder do, after which each is tried once more only, and how long it is between two
 /// tries. One try takes up to half a second when that program does not answer.
@@ -306,6 +309,26 @@ fn one_part(name: &[u8]) -> io::Result<&OsStr> {
 
 fn is_plain(found: &Stat) -> bool {
     !is_link(found) && !is_folder(found)
+}
+
+/// What a removal takes away below a folder, which goes itself when nothing is left in it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Goes {
+    /// Folders that hold no file.
+    Empty,
+    /// Everything, within [`PARTS_MAX`] and [`ENTRIES_MAX`].
+    Bounded,
+    /// Everything, however deep the folders are in each other and however many entries there are.
+    Whole,
+}
+
+impl Goes {
+    fn listed(self, folder: &File) -> io::Result<Vec<Listed>> {
+        match self {
+            Self::Whole => private::listed_first(folder, ENTRIES_AT_ONCE),
+            Self::Empty | Self::Bounded => private::listed(folder),
+        }
+    }
 }
 
 /// One folder of a removal: its handle, what is still to look at in it, and its name.
@@ -1113,42 +1136,72 @@ impl Below {
     /// removal goes through, [`Stopped`] while another program has a file in it open, or as
     /// [`Self::create_private`].
     pub fn remove_all_own(&self, path: &[u8]) -> io::Result<()> {
-        self.emptied(path, true)
+        self.emptied(path, Goes::Bounded)
+    }
+
+    /// Removes a folder of the host's own as [`Self::remove_all_own`] does, however deep the
+    /// folders in it are in each other and however many entries it holds, with a bounded number
+    /// of both held at once. Only for a folder nothing else adds to. A folder too deep to go down
+    /// to is first moved up to the top of the one removed, where it stays when the removal stops.
+    ///
+    /// # Errors
+    ///
+    /// [`Stopped`] while another program has a file in it open, or as [`Self::create_private`].
+    pub fn remove_whole_own(&self, path: &[u8]) -> io::Result<()> {
+        self.emptied(path, Goes::Whole)
     }
 
     /// Removes the folder at a path and those in it that hold no file, and no file.
     pub fn remove_empty_all(&self, path: &[u8]) {
-        let _ = self.emptied(path, false);
+        let _ = self.emptied(path, Goes::Empty);
     }
 
-    /// Removes a folder of the host's own from the innermost folder out, with the files in it or
-    /// only as far as it holds none. Inputs: the path and whether files go too.
-    fn emptied(&self, path: &[u8], files: bool) -> io::Result<()> {
+    /// Removes a folder of the host's own from the innermost folder out. Windows moves nothing into
+    /// a folder that is open to be deleted, so the top one of [`Goes::Whole`] is opened for that
+    /// only at the end. Inputs: the path and what goes.
+    fn emptied(&self, path: &[u8], goes: Goes) -> io::Result<()> {
         const TOO_MUCH: &str = "a folder holds more than one removal goes through";
         let too_much = || io::Error::new(ErrorKind::InvalidData, TOO_MUCH);
+        let files = goes != Goes::Empty;
         let (parent, leaf) = entry_parts(path)?;
         self.may_change()?;
         let Some(parent) = self.folder(&parent)? else {
             return Ok(());
         };
-        let down = |inside: &[u8], folder: &File, name: &OsStr| {
-            self.patient(inside, &[SHARED], || level(folder, name, FOLDER | DELETE))
+        let down = |inside: &[u8], folder: &File, name: &OsStr, access: u32| {
+            self.patient(inside, &[SHARED], || {
+                level(folder, name, access, |folder| goes.listed(folder))
+            })
         };
-        let top = match down(path, &parent, leaf) {
+        let to_top = match goes {
+            Goes::Whole => FOLDER,
+            Goes::Empty | Goes::Bounded => FOLDER | DELETE,
+        };
+        let top = match down(path, &parent, leaf, to_top) {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
             top => top?,
         };
         self.by_its_name(&top.folder, &[leaf])?;
         let mut levels = vec![top];
         let mut looked_at = 0;
+        let mut names = 0_u64..;
         while let Some(at) = levels.last_mut() {
+            if goes == Goes::Whole && at.left.is_empty() {
+                at.left = goes.listed(&at.folder)?;
+            }
             let next = at.left.pop();
             let Some(next) = next else {
                 let done = levels.pop().expect("the level just seen");
                 let inside = shown(path, &levels, &done.name);
-                let removed = self.patient(&inside, &[NOT_ALLOWED, SHARED], || {
-                    private::delete_read_only(&done.folder)
-                });
+                let removed = if goes == Goes::Whole && levels.is_empty() {
+                    self.patient(&inside, &[NOT_ALLOWED, SHARED], || {
+                        private::delete_read_only(&private::again(&done.folder, DELETE)?)
+                    })
+                } else {
+                    self.patient(&inside, &[NOT_ALLOWED, SHARED], || {
+                        private::delete_read_only(&done.folder)
+                    })
+                };
                 if files || self.waited_enough() {
                     removed?;
                 }
@@ -1156,13 +1209,20 @@ impl Below {
             };
             looked_at += 1;
             let folder = next.attributes & (IS_FOLDER | IS_LINK) == IS_FOLDER;
-            if looked_at > ENTRIES_MAX || (folder && levels.len() == PARTS_MAX) {
+            let too_deep = folder && levels.len() == PARTS_MAX;
+            if goes != Goes::Whole && (too_deep || looked_at > ENTRIES_MAX) {
                 return Err(too_much());
             }
             let inside = shown(path, &levels, &next.name);
+            if too_deep {
+                let top = &levels.first().expect("the folder removed").folder;
+                let at = &levels.last().expect("the level just seen").folder;
+                self.lifted(&inside, at, &next.name, top, &mut names)?;
+                continue;
+            }
             let at = &levels.last().expect("the level just seen").folder;
             if folder {
-                match down(&inside, at, &next.name) {
+                match down(&inside, at, &next.name, FOLDER | DELETE) {
                     Ok(inner) => levels.push(inner),
                     Err(error) if files || self.waited_enough() => return Err(error),
                     Err(_) => {}
@@ -1182,16 +1242,50 @@ impl Below {
         }
         Ok(())
     }
+
+    /// Moves a folder of a removal to the top of it under a name that is not taken. Inputs: its
+    /// path as [`shown`] gives it, the folder it is in, its name, the top folder and the numbers
+    /// not yet tried as names.
+    fn lifted(
+        &self,
+        inside: &[u8],
+        folder: &File,
+        name: &OsStr,
+        top: &File,
+        names: &mut impl Iterator<Item = u64>,
+    ) -> io::Result<()> {
+        let access = DELETE | READ_ATTRIBUTES;
+        let deep = self.patient(inside, &[SHARED], || {
+            private::open_at(folder, name, access, Kind::Any)
+        })?;
+        for number in names {
+            let new = OsString::from(format!("deep-{number}"));
+            let moved = self.patient(inside, &[NOT_ALLOWED, SHARED], || {
+                private::bounded(|| private::rename(&deep, top, &new, Mode::NoReplace))
+            });
+            match moved {
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                moved => return moved,
+            }
+        }
+        unreachable!("there are more numbers than entries on a disk")
+    }
 }
 
-/// Opens a folder in a held one as itself and lists it.
-fn level(folder: &File, name: &OsStr, access: u32) -> io::Result<Level> {
+/// Opens a folder in a held one as itself and lists it. Inputs: the held folder, the name, the
+/// access and how the folder is listed.
+fn level(
+    folder: &File,
+    name: &OsStr,
+    access: u32,
+    list: impl Fn(&File) -> io::Result<Vec<Listed>>,
+) -> io::Result<Level> {
     let folder = private::open_at(folder, name, access, Kind::Folder)?;
     if !is_real_folder(&folder)? {
         return Err(ErrorKind::NotADirectory.into());
     }
     Ok(Level {
-        left: private::listed(&folder)?,
+        left: list(&folder)?,
         folder,
         name: name.to_owned(),
     })
@@ -1199,10 +1293,11 @@ fn level(folder: &File, name: &OsStr, access: u32) -> io::Result<Level> {
 
 /// Opens a folder with every right to it, which its owner gives itself first when it has not.
 fn opened_up(folder: &File, name: &OsStr) -> io::Result<Level> {
-    match level(folder, name, EVERY_RIGHT) {
+    let opened = || level(folder, name, EVERY_RIGHT, private::listed);
+    match opened() {
         Err(error) if error.raw_os_error() == Some(NOT_ALLOWED) => {
             private::open_up_at(folder, name)?;
-            level(folder, name, EVERY_RIGHT)
+            opened()
         }
         opened => opened,
     }

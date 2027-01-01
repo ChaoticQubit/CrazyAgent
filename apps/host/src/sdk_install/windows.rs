@@ -275,7 +275,7 @@ fn swapped(setup: &Path, new: &str, name: &str) -> io::Result<()> {
 
 /// Removes the folder an install worked in with everything in it. Input: the setup folder.
 fn cleared(setup: &Path) -> io::Result<()> {
-    Below::open(setup)?.remove_all_own(STAGING.as_bytes())
+    Below::open(setup)?.remove_whole_own(STAGING.as_bytes())
 }
 
 /// Whether a folder stands at a path. Inputs: the setup folder and the path in it. Output: the

@@ -10,7 +10,7 @@ use crate::ways::{one_container, split};
 pub use crate::win::below::{
     Listed, again, check_handed_down, check_home, create_in_home_at, create_private_file_at,
     delete_read_only, hand_down, has_own_list, has_private_list, link_of, list_again, listed,
-    local_ntfs, make_home_at, open_up_at,
+    listed_first, local_ntfs, make_home_at, open_up_at,
 };
 #[cfg(windows)]
 pub use crate::win::bounded::bounded;

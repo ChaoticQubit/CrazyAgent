@@ -281,6 +281,23 @@ fn an_install_that_ended_at_any_moment_leaves_one_whole_tool() {
     assert_eq!(case.names(), [STAGING, "node"]);
 }
 
+/// What an ended install left is cleared however deep its folders are in each other.
+#[cfg(windows)]
+#[test]
+fn a_leftover_of_any_depth_is_cleared() {
+    let case = Case::new();
+    case.lay("download/out", b"half");
+    let out = case.setup.join(STAGING).join("out");
+    let mut at = Below::open(&out).expect("the leftover");
+    for _ in 0..1100 {
+        at = at.make_new(b"d").expect("one more folder");
+    }
+    drop(at);
+    settled(&case.setup, "node").expect("settled");
+    assert_eq!(case.names(), [STAGING]);
+    assert_eq!(fs::read_dir(case.setup.join(STAGING)).unwrap().count(), 0);
+}
+
 /// A new folder that cannot take the place leaves the old tool where it was.
 #[test]
 fn a_rename_that_fails_puts_the_old_tool_back() {
