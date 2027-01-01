@@ -895,7 +895,7 @@ jobs:
           while IFS=$'\t' read -r name program; do cp "$(cygpath -u "$program")" "C:/plain/$name.exe"; done < "$RUNNER_TEMP/rows.tsv"
           cp target/debug/examples/first-pipe.exe C:/plain/
           ls -l C:/plain target/debug/crazyagent-win-boundary.exe
-          [ "$(grep -c . "$RUNNER_TEMP/rows.tsv")" = 17 ]
+          [ "$(grep -c . "$RUNNER_TEMP/rows.tsv")" = 18 ]
       - name: Build the administrator step as a release does
         timeout-minutes: 25
         run: |
