@@ -12,6 +12,8 @@ pub const ALL_APPLICATION_PACKAGES: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 15, 2, 0, 0
 
 pub(crate) const ACL_HEADER_BYTES: usize = 8;
 const ACE_HEADER_BYTES: usize = 8;
+/// The bytes every entry begins with, whatever its type: the type, the flags and its size.
+const ANY_ACE_HEADER_BYTES: usize = 4;
 const ACL_REVISION: u8 = 2;
 const ACCESS_ALLOWED: u8 = 0;
 const ACCESS_DENIED: u8 = 1;
@@ -55,7 +57,8 @@ pub(crate) struct Span<'a> {
 }
 
 /// Splits an access list into its entries' spans, checking every size against the bytes
-/// present.
+/// present. An allow, a deny and a label hold at least a mask; an entry of another type may be
+/// nothing but its type, flags and size.
 pub(crate) fn spans(acl: &[u8]) -> Result<Vec<Span<'_>>, &'static str> {
     if acl.len() < ACL_HEADER_BYTES {
         return Err("the access list is shorter than its header");
@@ -68,13 +71,17 @@ pub(crate) fn spans(acl: &[u8]) -> Result<Vec<Span<'_>>, &'static str> {
     let mut at = ACL_HEADER_BYTES;
     let mut found = Vec::with_capacity(count);
     for _ in 0..count {
-        if at + ACE_HEADER_BYTES > size {
+        if at + ANY_ACE_HEADER_BYTES > size {
             return Err("an access entry runs past the list");
         }
         let kind = acl[at];
         let flags = acl[at + 1];
         let length = usize::from(u16::from_le_bytes([acl[at + 2], acl[at + 3]]));
-        if length < ACE_HEADER_BYTES || at + length > size {
+        let least = match kind {
+            ACCESS_ALLOWED | ACCESS_DENIED | MANDATORY_LABEL => ACE_HEADER_BYTES,
+            _ => ANY_ACE_HEADER_BYTES,
+        };
+        if length < least || at + length > size {
             return Err("an access entry has a bad size");
         }
         let entry = if matches!(kind, ACCESS_ALLOWED | ACCESS_DENIED) {
@@ -910,6 +917,24 @@ mod tests {
         );
         assert!(!found[1].allows);
         assert_eq!(found[1].sid, &ALL_APPLICATION_PACKAGES[..]);
+    }
+
+    #[test]
+    fn an_entry_of_an_unknown_type_may_be_as_short_as_its_header() {
+        let short = vec![0x2a, 0, 4, 0];
+        let list = acl(&[
+            short.clone(),
+            ace(ACCESS_ALLOWED, 0, MODIFY, &CONTAINER),
+            short.clone(),
+        ]);
+        assert_eq!(entries(&list).unwrap().len(), 1);
+        let rest = acl(&[short.clone(), short.clone()]);
+        assert_eq!(without_any(&list, &CONTAINER), Ok(Some(rest)));
+        assert!(other_writer(&list, &SYSTEM, MODIFY).is_err());
+        assert!(entries(&acl(&[vec![0x2a, 0, 3]])).is_err());
+        for read in [ACCESS_ALLOWED, ACCESS_DENIED, MANDATORY_LABEL] {
+            assert!(spans(&acl(&[vec![read, 0, 4, 0]])).is_err(), "{read}");
+        }
     }
 
     #[test]
