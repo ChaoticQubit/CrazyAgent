@@ -27,6 +27,30 @@ const FLOOD: Duration = Duration::from_secs(2);
 /// The most events one telling sends: three of the text, one of the cursor, one of the selection.
 const EVENTS_A_TELLING: usize = 5;
 
+/// How long the keyboard a row plugs in under sway stays at most, longer than the row takes.
+const PLUGGED: Duration = Duration::from_secs(120);
+
+/// A keyboard under sway, which has none of its own and gives no window the keyboard without one. It
+/// presses Shift once, which types nothing, and is unplugged as it is dropped.
+struct Plugged(Child);
+
+impl Plugged {
+    fn new() -> Plugged {
+        let (wait, stay) = (TOOL_WAIT.as_millis(), PLUGGED.as_millis());
+        let mut tool = Command::new("wtype");
+        tool.args(["-s", &wait.to_string(), "-k", "Shift_L"]);
+        tool.args(["-s", &stay.to_string()]);
+        Plugged(tool.stdin(Stdio::null()).spawn().expect("wtype"))
+    }
+}
+
+impl Drop for Plugged {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// A screen reader's stand-in: a program of its own, which knows this one by its process id alone.
 struct Outside {
     child: Child,
@@ -257,10 +281,16 @@ fn a_screen_reader_outside_gives_the_terminal_the_keyboard_and_types_nothing() {
     let terminal = Terminal::open(&stage).expect("a terminal");
     draws_with(&stage);
     terminal.prints(b"$ ");
+    let before = stage.window.has_toplevel_focus();
     let hands = (stage.system == System::X11).then(Hands::new);
+    let plugged = (stage.system == System::Sway).then(Plugged::new);
     if let Some(hands) = hands.as_ref() {
         hands.focus(&stage.window);
     }
+    pump_until("system's keyboard in the row's own window", || {
+        stage.window.has_toplevel_focus()
+    });
+    eprintln!("{row}: its window had the system's keyboard as it opened: {before}, and has it now");
     let outside = Outside::start();
     outside.finds("without the keyboard", |one| one["focused"] == false);
     outside.heard();
@@ -270,6 +300,7 @@ fn a_screen_reader_outside_gives_the_terminal_the_keyboard_and_types_nothing() {
     });
     outside.finds("with the keyboard", |one| one["focused"] == true);
     terminal.gets_nothing("taking the focus types nothing");
+    drop(plugged);
     match hands {
         Some(hands) => hands.tap(&[], hands.code("a")),
         None => {
