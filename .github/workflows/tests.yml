@@ -3,10 +3,7 @@ name: Tests
 on:
   push:
     branches:
-      - "chore/v242-batch*"
-      - "chore/v25*"
       - "test-farm/**"
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,472 +14,594 @@ concurrency:
 
 env:
   RUST_TOOLCHAIN: "1.98.1"
-  NODE_VERSION: "26.13.1"
-  BUN_VERSION: "1.4.3"
-  RCLI_SOURCE_REPOSITORY: Backboard-io/Backboard-R-CLI
-  RCLI_SOURCE_REVISION: 51bee17e02344de5fffd89523ce2b73d5042f216
-  TMUX_VERSION: "3.8"
-  TMUX_SHA256: e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e
   NEXTEST_VERSION: "0.9.152"
-  NEXTEST_PROFILE: farm
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
-  BUN_TESTS_EXCLUDE: scripts/rcli/host.construction.test.ts
-  NODE_TEST_TIMEOUT_MACOS_MS: "60000"
-  FARM_PARTS: >-
-    linux-rust-1 linux-rust-2 linux-rust-3 linux-rust-4 macos-rust-1 macos-rust-2 macos-rust-3
-    windows-rust-1 windows-rust-2 windows-rust-3 linux-node-1 linux-node-2 macos-node-1 linux-bun-1
+  PACKAGE: crazyagent-native-terminal
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  build-linux:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
+  view:
+    name: terminal, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     strategy:
+      fail-fast: false
       matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
+        os: [ubuntu-22.04, ubuntu-24.04]
     steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - name: Free disk on the Linux runner
-        run: |
-          set -euo pipefail
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
-          df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - name: Install Linux build packages
         timeout-minutes: 10
         run: bash scripts/ci/linux-packages.sh
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  build-macos:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 330
-    strategy:
-      matrix:
-        include:
-          - os: macos
-            runner: macos-15
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - name: Free disk on the macOS runner
-        run: |
-          set -euo pipefail
-          df -h /
-          case "${ANDROID_HOME:-}" in "$HOME"/?*) rm -rf "$ANDROID_HOME" ;; *) echo "no Android SDK under $HOME" ;; esac
-          df -h /
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  build-windows:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
-    strategy:
-      matrix:
-        include:
-          - os: windows
-            runner: windows-2022
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install SQLite for Windows
-        run: |
-          set -euo pipefail
-          vcpkg install sqlite3:x64-windows-static-md
-          {
-            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
-            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
-          } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-linux:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-linux
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-            part: 1
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 2
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 3
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 4
-            parts: 4
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install Linux packages
+      - name: Install the display systems, the software GPU drivers and the tools the rows call
         timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-macos:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-macos
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos
-            runner: macos-15
-            part: 1
-            parts: 3
-          - os: macos
-            runner: macos-15
-            part: 2
-            parts: 3
-          - os: macos
-            runner: macos-15
-            part: 3
-            parts: 3
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
         run: |
           set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install tmux on macOS
-        timeout-minutes: 20
+          sudo apt-get install -y --no-install-recommends xvfb weston sway grim wtype xclip wl-clipboard x11-xkb-utils libgtk-3-bin libxtst6 mesa-vulkan-drivers libgl1-mesa-dri libegl1 libvulkan1 vulkan-tools fonts-dejavu-core fonts-noto-color-emoji fonts-noto-cjk
+          for tool in Xvfb weston weston-screenshooter sway swaymsg grim wtype xclip wl-copy wl-paste setxkbmap xkbcomp broadwayd vulkaninfo; do command -v "$tool"; done
+          type -P kill
+          for font in truetype/dejavu/DejaVuSans.ttf truetype/noto/NotoColorEmoji.ttf opentype/noto/NotoSansCJK-Regular.ttc; do
+            [ -s "/usr/share/fonts/$font" ] || { echo "::error::no font $font, which the renderer reads"; exit 1; }
+          done
+      - name: Print the versions of the display systems and the drivers
         run: |
-          set -euo pipefail
-          test "$(uname -m)" = arm64
-          work="$RUNNER_TEMP/tmux"
-          mkdir -p "$work"
-          scripts/release/build-tmux.sh --target aarch64-apple-darwin --work "$work/build" --out "$work/tmux"
-          sudo mkdir -p /usr/local/bin
-          sudo install -m 0755 "$work/tmux" /usr/local/bin/tmux
-          test "$(command -v tmux)" = /usr/local/bin/tmux
-          test "$(tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Select Xcode 26.3, whose git the engine runs
+          set -uo pipefail
+          weston --version
+          sway --version
+          dpkg-query -W -f '${Package} ${Version}\n' xvfb weston sway grim wtype xclip wl-clipboard mesa-vulkan-drivers 'libgtk-3-0*' 'libwayland-client0' 'libwlroots*' 2>/dev/null || true
+          ls /usr/share/vulkan/icd.d
+          vulkaninfo --summary 2>/dev/null | grep -E 'deviceName|driverName|driverInfo|apiVersion' || echo "vulkaninfo names no device"
+          kiosk=$(find /usr/lib -name kiosk-shell.so | head -n 1)
+          if grep -q screenshooter_create "$kiosk"; then echo "$kiosk takes pictures of the screen"; else echo "$kiosk takes no pictures of the screen, so the rows run under desktop-shell.so"; fi
+      - name: Print what the loaders answer with and without a driver
         run: |
-          set -euo pipefail
-          sudo xcode-select -s /Applications/Xcode_26.3.app
-          git="$(env -i PATH=/usr/bin:/bin /usr/bin/xcrun --find git)"
-          version="$("$git" --version)"
-          echo "engine git $git: $version"
-          IFS=. read -r major minor _ <<< "${version#git version }"
-          (( major > 2 || (major == 2 && minor >= 40) )) || { echo "::error::the engine's landing needs git 2.40 or newer and xcrun finds $version"; exit 1; }
-          echo "confined-step git, which xcode-select does not move: $(/Library/Developer/CommandLineTools/usr/bin/git --version || echo missing)"
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-windows:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-windows
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows
-            runner: windows-2022
-            part: 1
-            parts: 3
-          - os: windows
-            runner: windows-2022
-            part: 2
-            parts: 3
-          - os: windows
-            runner: windows-2022
-            part: 3
-            parts: 3
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
+          set -uo pipefail
+          cat > "$RUNNER_TEMP/egl.py" <<'EGL'
+          import ctypes
+          egl = ctypes.CDLL("libEGL.so.1")
+          egl.eglQueryString.restype = ctypes.c_char_p
+          egl.eglQueryString.argtypes = [ctypes.c_void_p, ctypes.c_int]
+          egl.eglGetDisplay.restype = ctypes.c_void_p
+          egl.eglGetDisplay.argtypes = [ctypes.c_void_p]
+          print("client extensions:", egl.eglQueryString(None, 0x3055))
+          print("default display:", egl.eglGetDisplay(None), "error:", hex(egl.eglGetError()))
+          EGL
+          echo "--- EGL as installed"
+          timeout 30 python3 "$RUNNER_TEMP/egl.py" || echo "ended with $?"
+          echo "--- EGL with no driver"
+          __EGL_VENDOR_LIBRARY_FILENAMES=/nonexistent/driver.json timeout 30 python3 "$RUNNER_TEMP/egl.py" || echo "ended with $?"
+          echo "--- Vulkan with no driver"
+          VK_DRIVER_FILES=/nonexistent/driver.json VK_ICD_FILENAMES=/nonexistent/driver.json timeout 30 vulkaninfo --summary 2>&1 | tail -n 12 || true
+      - name: Install Rust
         run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install SQLite for Windows
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --component rustfmt
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+      - name: Keep the build small
         run: |
-          set -euo pipefail
-          vcpkg install sqlite3:x64-windows-static-md
           {
-            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
-            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
+            echo "CARGO_PROFILE_DEV_DEBUG=line-tables-only"
+            echo "CARGO_PROFILE_TEST_DEBUG=line-tables-only"
           } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/rust-shard
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
+          cache-on-failure: true
+      - name: Touch the workspace sources, so that cargo builds them again after the cache
+        run: find apps crates plugins -name '*.rs' -type f -exec touch {} +
+      - name: Fetch the crates
+        run: cargo fetch --locked
+      - name: Install cargo-nextest
+        run: bash scripts/ci/install-nextest.sh
+      - name: Lint
+        run: |
+          set -uo pipefail
+          status=0
+          cargo clippy --locked --all-targets --message-format short -p "$PACKAGE" -- -D warnings 2>&1 | tee "$RUNNER_TEMP/clippy.log" || status=1
+          cargo clippy --locked --message-format short -p "$PACKAGE" -- -D warnings || status=1
+          grep -qE "^ *(Checking|Compiling) $PACKAGE v" "$RUNNER_TEMP/clippy.log" || { echo "::error::the crate was not checked"; status=1; }
+          exit "$status"
+      - name: Build the rows
+        if: ${{ !cancelled() }}
+        id: build
+        run: cargo nextest run --no-run --profile farm --locked -p "$PACKAGE"
+      - name: Run every row with no display named
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: env -u DISPLAY -u WAYLAND_DISPLAY cargo nextest run --profile farm --locked --no-tests=fail --status-level fail -p "$PACKAGE"
+      - name: Write what starts a display and runs one row under it
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/row.sh" <<'ROW'
+          set -uo pipefail
+          label=$1 system=$2 scale=$3 row=$4
+          module=linux::surface_tests
+          case " $KEYS $ANYWHERE $MOUSE $SEATED $SEATLESS " in *" $row "*) module=linux::signals::tests ;; esac
+          case " $HOSTED $HOSTED_SEATED $HOSTED_X11 $HOSTED_APP " in *" $row "*) module=linux::host_rows ;; esac
+          case " $VIEWED $VIEW_PLACES $VIEW_X11 $VIEW_SWAY $VIEW_TIMES " in *" $row "*) module=linux::view::tests ;; esac
+          case " $COMPOSED $ENGINES $ENGINES_X11 " in *" $row "*) module=linux::ime_rows ;; esac
+          cell="$RUNNER_TEMP/cells/$label/$row"
+          mkdir -p "$cell/shots"
+          XDG_RUNTIME_DIR=$(mktemp -d)
+          chmod 700 "$XDG_RUNTIME_DIR"
+          export XDG_RUNTIME_DIR NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory
+          export NATIVE_TERMINAL_DISPLAY=$system NATIVE_TERMINAL_SCALE=$scale NATIVE_TERMINAL_SHOTS=$cell/shots
+          export RUST_BACKTRACE=1
+          unset DISPLAY WAYLAND_DISPLAY SWAYSOCK
+          log="$cell/$system.log"
+          held=()
+          screen=
+          made() { compgen -G "$1" >/dev/null; }
+          listens() { grep -qF "$1" /proc/net/unix; }
+          wait_for() {
+            local tries=0 by=${2:-made}
+            until "$by" "$1"; do
+              tries=$((tries + 1))
+              [ "$tries" -lt 150 ] || { echo "::error::$label $row: $system never made $1"; tail -n 40 "$log"; echo "| $label | $row | red, no display | | 0 |" >> "$RUNNER_TEMP/summary.md"; exit 1; }
+              sleep 0.2
+            done
+          }
+          case "$system" in
+            x11)
+              [ "$scale" = 1 ] || held+=("GDK_SCALE=$scale")
+              rm -f /tmp/.X11-unix/X97
+              Xvfb :97 -screen 0 1280x800x24 -nolisten tcp > "$log" 2>&1 &
+              server=$!
+              wait_for /tmp/.X11-unix/X97
+              held+=(DISPLAY=:97 GDK_BACKEND=x11)
+              ;;
+            weston)
+              shell=kiosk-shell.so
+              case "$row" in a_window_hidden_* | a_view_that_shows_nothing_* | a_view_goes_in_* | an_open_in_a_window_off_screen_*) shell=desktop-shell.so ;; esac
+              grep -q screenshooter_create "$(find /usr/lib -name kiosk-shell.so | head -n 1)" || shell=desktop-shell.so
+              echo "$label $row: $shell"
+              printf '[core]\nidle-time=0\n[shell]\nstartup-animation=none\nclose-animation=none\nanimation=none\npanel-position=none\nlocking=false\n' > "$cell/weston.ini"
+              renderer=--use-pixman
+              if weston --help 2>&1 | grep -q -- '--renderer='; then renderer=--renderer=pixman; fi
+              backend=headless-backend.so under=
+              case " $SEATED $VIEW_SEATED " in
+                *" $row "*)
+                  backend=x11-backend.so under=:96
+                  rm -f /tmp/.X11-unix/X96
+                  Xvfb "$under" -screen 0 1280x800x24 -nolisten tcp > "$cell/xvfb.log" 2>&1 &
+                  screen=$!
+                  wait_for /tmp/.X11-unix/X96
+                  ;;
+              esac
+              DISPLAY=$under weston --backend="$backend" "$renderer" --shell="$shell" --config="$cell/weston.ini" --width=1280 --height=800 --scale="$scale" --idle-time=0 --debug --socket=wayland-rows > "$log" 2>&1 &
+              server=$!
+              wait_for "$XDG_RUNTIME_DIR/wayland-rows"
+              held+=(WAYLAND_DISPLAY=wayland-rows GDK_BACKEND=wayland)
+              ;;
+            sway)
+              printf 'xwayland disable\ndefault_border none\ndefault_floating_border none\ngaps inner 0\ngaps outer 0\noutput HEADLESS-1 resolution 1280x800 position 0 0 scale %s\n' "$scale" > "$cell/sway.conf"
+              WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman sway --debug --config "$cell/sway.conf" > "$log" 2>&1 &
+              server=$!
+              wait_for "$XDG_RUNTIME_DIR/sway-ipc.*.sock"
+              wait_for "$XDG_RUNTIME_DIR/wayland-?"
+              socket=$(compgen -G "$XDG_RUNTIME_DIR/wayland-?" | head -n 1)
+              held+=("WAYLAND_DISPLAY=$(basename "$socket")" "SWAYSOCK=$(compgen -G "$XDG_RUNTIME_DIR/sway-ipc.*.sock" | head -n 1)" GDK_BACKEND=wayland)
+              ;;
+            broadway)
+              broadwayd --port 18085 --address 127.0.0.1 :7 > "$log" 2>&1 &
+              server=$!
+              wait_for "$XDG_RUNTIME_DIR/broadway8.socket" listens
+              held+=(BROADWAY_DISPLAY=:7 GDK_BACKEND=broadway)
+              ;;
+          esac
+          bus=
+          case " $ENGINES $ENGINES_X11 " in
+            *" $row "*)
+              export XDG_CONFIG_HOME=$cell/config XDG_CACHE_HOME=$cell/cache XDG_DATA_HOME=$cell/data
+              mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME"
+              dbus-daemon --session --fork --print-address=1 --print-pid=1 > "$cell/bus.txt"
+              DBUS_SESSION_BUS_ADDRESS=$(sed -n 1p "$cell/bus.txt")
+              bus=$(sed -n 2p "$cell/bus.txt")
+              export DBUS_SESSION_BUS_ADDRESS
+              screens=()
+              for one in "${held[@]}"; do case "$one" in DISPLAY=* | WAYLAND_DISPLAY=*) export "${one?}"; screens+=("$one") ;; esac; done
+              panel=default
+              [ "$system" = x11 ] || panel=disable
+              ibus-daemon --verbose --cache=refresh --panel="$panel" --emoji-extension=disable > "$cell/ibus.log" 2>&1 &
+              engines=$!
+              tries=0
+              until timeout 10 ibus list-engine --name-only 2>> "$cell/ibus.log" | grep -qx 'm17n:ko:han2'; do
+                tries=$((tries + 1))
+                [ "$tries" -lt 60 ] || { echo "::error::$label $row: IBus never listed the Korean engine"; tail -n 60 "$cell/ibus.log"; timeout 10 ibus list-engine --name-only | head -n 40; break; }
+                sleep 0.5
+              done
+              sleep 3
+              echo "$label $row: $(ibus version) with the engine $(timeout 10 ibus engine 2>&1 | head -n 1) under ${screens[*]}"
+              held+=(GTK_IM_MODULE=ibus)
+              ;;
+            *)
+              if command -v ibus-daemon >/dev/null; then
+                case "$system" in
+                  x11) held+=(GTK_IM_MODULE=gtk-im-context-simple) ;;
+                  *) held+=(GTK_IM_MODULE=wayland) ;;
+                esac
+              fi
+              ;;
+          esac
+          case "$row" in *_no_gpu_driver_* | *_can_draw_nothing_*) held+=(VK_LOADER_DEBUG=error,warn) ;; esac
+          code=0
+          timeout 240 env "${held[@]}" cargo nextest run --profile farm --locked --no-tests=fail --success-output final -p "$PACKAGE" -E "test(=$module::$row)" > "$cell/row.log" 2>&1 || code=$?
+          grep -E 'draws with|draws, half|refused in|so only|panicked|native_terminal_[a-z]+|screenshooter|CRITICAL' "$cell/row.log" | sort -u | sed "s/^/$label: /" || true
+          grep -E ': output (handed over|on the screen|taken by)|frames and [0-9]+ wakes|turns of output|the page drawn|after it was asked for' "$cell/row.log" | sed 's/^ *//' | sort -u | sed "s/^/- $label: /" | tee -a "$RUNNER_TEMP/times.md" || true
+          case "$row" in *_no_gpu_driver_* | *_can_draw_nothing_*) grep -iE 'vulkan|loader|egl' "$cell/row.log" | head -n 20 ;; esac
+          grep -E 'a dead key shows|(first line|fourth line|view moved): ' "$cell/row.log" | sed 's/^ *//' | sort -u | sed "s/^/$label: /" || true
+          adapter=$(grep -oE 'draws with .*' "$cell/row.log" | sort -u | paste -sd ';' -)
+          if [ "$code" -ne 0 ]; then
+            echo "::error::$label $row ended with $code"
+            tail -n 200 "$cell/row.log"
+            echo "--- the end of $system's own log"
+            tail -n 20 "$log"
+            echo "--- what $system says of keyboards, focus and selections"
+            grep -iE 'keyboard|focus|selection|serial' "$log" | tail -n 60 || true
+            if [ -n "$bus" ]; then echo "--- the end of IBus' own log"; tail -n 60 "$cell/ibus.log"; fi
+          fi
+          if grep -q 'so nothing was shown' "$cell/row.log"; then
+            echo "::error::$label $row did not run under $system"
+            code=1
+          fi
+          if [ -n "${BACKEND:-}" ] && ! grep -qE "draws with .* $BACKEND\$" "$cell/row.log"; then
+            echo "::error::$label $row was not drawn with $BACKEND"
+            code=1
+          fi
+          ends=PASS
+          case " $HOSTED_APP " in *" $row "*) ends='(PASS|LEAK)' ;; esac
+          grep -qE "$ends .* $module::$row\$" "$cell/row.log" || { echo "::error::$label $row has no passed row in its log"; code=1; }
+          case "$module $row" in
+            *signals* | *_refused_in_plain_words) ;;
+            *view* | *host_rows* | *ime_rows*)
+              case " $PICTURED " in
+                *" $row "*) [ "$(find "$cell/shots" -name "$row-*.png" -size +0 | wc -l)" -gt 0 ] || { echo "::error::$label $row left no picture of the screen"; code=1; } ;;
+              esac
+              ;;
+            *) [ -s "$cell/shots/$row-placed.png" ] || { echo "::error::$label $row left no picture of the screen"; code=1; } ;;
+          esac
+          [ -z "$bus" ] || { kill "$engines" 2>/dev/null && wait "$engines" 2>/dev/null; kill "$bus" 2>/dev/null; }
+          kill "$server" 2>/dev/null && wait "$server" 2>/dev/null
+          [ -z "$screen" ] || { kill "$screen" 2>/dev/null && wait "$screen" 2>/dev/null; }
+          [ "$code" -eq 0 ] && echo "$label $row passed"
+          echo "| $label | $row | $([ "$code" -eq 0 ] && echo passed || echo red) | ${adapter:-draws nothing} | $(find "$cell/shots" -name '*.png' | wc -l) |" >> "$RUNNER_TEMP/summary.md"
+          exit "$code"
+          ROW
+          cat > "$RUNNER_TEMP/rows.sh" <<'ROWS'
+          set -uo pipefail
+          label=$1 system=$2 scale=$3
+          shift 3
+          status=0
+          for row in "$@"; do bash "$RUNNER_TEMP/row.sh" "$label" "$system" "$scale" "$row" || status=1; done
+          exit "$status"
+          ROWS
+          {
+            echo "PLACED=a_placed_child_shows_its_pixels_and_the_page_shows_beside_it"
+            echo "EVERYWHERE=a_placed_child_shows_its_pixels_and_the_page_shows_beside_it a_child_moves_resizes_hides_and_shows_again a_child_shows_only_inside_the_page_and_follows_its_size a_window_hidden_and_shown_again_has_its_child_back a_window_closed_before_its_child_leaves_it_with_nothing_to_draw a_window_that_can_hold_no_child_is_refused_in_plain_words a_computer_with_no_gpu_driver_is_refused_in_plain_words"
+            echo "INPUT=a_child_keeps_its_place_on_the_page_at_every_scale_and_screen clicks_and_keys_reach_the_page_beside_the_child_and_under_it"
+            echo "KEYS=typed_keys_reach_the_program_as_a_terminal_sends_them the_owners_keys_paste_from_and_copy_to_other_apps a_desktop_board_is_not_read_outside_the_owners_key what_is_typed_after_a_paste_comes_after_its_text"
+            echo "ANYWHERE=an_answer_after_the_focus_moved_or_the_view_went_types_nothing a_view_that_goes_leaves_no_handler_and_the_page_its_keyboard a_panic_in_the_host_closes_the_views_input_and_stays_out_of_gtk"
+            echo "SEATED=a_selected_word_pastes_with_the_middle_button_on_every_desktop"
+            echo "SEATLESS=a_view_on_a_display_with_no_keyboard_or_pointer_opens_and_leaves_the_boards_alone"
+            echo "MOUSE=keys_of_other_layouts_send_what_linux_terminals_send clicks_select_report_and_scroll a_middle_click_is_the_programs_while_it_reads_the_mouse_and_else_pastes a_selection_by_the_owners_mouse_is_the_primary_selection"
+            echo "UNCOVERED=a_child_uncovered_by_another_window_is_drawn_again"
+            echo "TEXT=a_terminals_text_is_on_the_screen_as_it_was_printed"
+            echo "VIEWED=a_terminals_text_is_on_the_screen_as_it_was_printed a_view_that_shows_nothing_draws_nothing_and_wakes_nobody a_view_asked_for_the_keyboard_before_it_shows_has_it_then a_view_goes_in_any_order_of_window_page_and_view a_host_may_drop_a_view_from_what_the_view_tells_it a_computer_that_can_draw_nothing_is_told_so_as_a_view_opens at_rest_only_the_cursor_of_a_view_with_the_keyboard_is_drawn a_new_size_reaches_the_program_once_and_is_drawn_at_once a_lost_gpu_ends_its_view_in_plain_words_and_the_next_one_draws output_is_a_picture_soon_on_a_quiet_and_on_a_busy_computer a_view_on_screen_is_drawn_while_the_clock_of_its_page_stands_still"
+            echo "VIEW_PLACES=a_new_scale_or_monitor_has_the_text_drawn_again keys_come_through_a_flood_of_output_drawn_at_most_once_a_frame a_copy_takes_the_text_as_the_last_frame_showed_it"
+            echo "VIEW_X11=a_minimised_window_draws_nothing_and_is_drawn_once_it_is_back"
+            echo "VIEW_SWAY=a_frame_the_system_holds_back_wakes_nobody_until_the_view_is_seen"
+            echo "VIEW_SEATED=a_view_asked_for_the_keyboard_before_it_shows_has_it_then"
+            echo "VIEW_TIMES=a_new_size_reaches_the_program_once_and_is_drawn_at_once output_is_a_picture_soon_on_a_quiet_and_on_a_busy_computer"
+            echo "OPENED=a_linux_open_draws_the_bytes_the_host_sends"
+            echo "HOSTED=a_linux_open_draws_the_bytes_the_host_sends a_row_that_fails_with_a_view_open_ends_with_its_own_words a_view_that_lost_its_gpu_is_opened_again_once_and_then_says_so a_computer_that_can_draw_nothing_refuses_an_open_and_holds_nothing an_open_in_a_window_off_screen_is_refused_as_that a_button_held_over_a_view_that_lost_its_gpu_goes_up_for_the_program a_panic_in_the_work_on_one_view_leaves_the_input_of_the_view_it_ran_in"
+            echo "HOSTED_SEATED=the_owners_keys_and_the_pages_paste_reach_the_program_in_front a_program_that_prints_without_end_leaves_the_page_its_turns"
+            echo "HOSTED_X11=what_is_composed_as_the_gpu_is_lost_or_the_view_is_pressed_is_not_sent"
+            echo "COMPOSED=dead_keys_and_a_characters_number_type_one_character what_is_composed_goes_with_the_views_keys_and_types_nothing"
+            echo "ENGINES=an_engine_of_another_process_composes_at_the_cursor_and_types_each_syllable_once"
+            echo "ENGINES_X11=a_syllable_an_engine_still_composes_is_not_sent_when_the_view_lets_go an_engines_window_opens_under_the_marked_text_and_moves_with_it"
+            echo "HOSTED_APP=the_apps_own_webview_gets_a_terminal_over_its_page"
+            echo "PICTURED=a_linux_open_draws_the_bytes_the_host_sends a_view_that_lost_its_gpu_is_opened_again_once_and_then_says_so an_open_in_a_window_off_screen_is_refused_as_that the_owners_keys_and_the_pages_paste_reach_the_program_in_front a_program_that_prints_without_end_leaves_the_page_its_turns the_apps_own_webview_gets_a_terminal_over_its_page a_terminals_text_is_on_the_screen_as_it_was_printed a_view_that_shows_nothing_draws_nothing_and_wakes_nobody a_new_size_reaches_the_program_once_and_is_drawn_at_once a_lost_gpu_ends_its_view_in_plain_words_and_the_next_one_draws a_new_scale_or_monitor_has_the_text_drawn_again keys_come_through_a_flood_of_output_drawn_at_most_once_a_frame a_minimised_window_draws_nothing_and_is_drawn_once_it_is_back a_frame_the_system_holds_back_wakes_nobody_until_the_view_is_seen a_view_on_screen_is_drawn_while_the_clock_of_its_page_stands_still a_button_held_over_a_view_that_lost_its_gpu_goes_up_for_the_program a_panic_in_the_work_on_one_view_leaves_the_input_of_the_view_it_ran_in what_is_composed_as_the_gpu_is_lost_or_the_view_is_pressed_is_not_sent"
+          } >> "$GITHUB_ENV"
+      - name: Emoji in colour beside a font with plain glyphs, and what that costs
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -uo pipefail
+          cat > "$RUNNER_TEMP/emoji.sh" <<'EMOJI'
+          set -uo pipefail
+          status=0
+          for load in quiet busy; do
+            log="$RUNNER_TEMP/emoji-$load.log"
+            spinning=()
+            if [ "$load" = busy ]; then
+              for _ in $(seq "$(nproc)"); do sh -c 'while :; do :; done' & spinning+=("$!"); done
+            fi
+            env -u DISPLAY -u WAYLAND_DISPLAY cargo nextest run --profile farm --locked --no-tests=fail --success-output final -p "$PACKAGE" -E 'test(=render::tests::emoji_are_in_colour_beside_a_font_with_plain_glyphs_for_them) | test(=render::tests::asking_for_the_colour_font_makes_no_row_twice_as_slow)' > "$log" 2>&1 || status=1
+            for one in "${spinning[@]}"; do kill "$one"; done
+            [ "$status" -eq 0 ] || tail -n 60 "$log"
+            grep -q '2 passed' "$log" || { echo "::error::$load: not both rows passed"; status=1; }
+            if grep -qE 'so no font was asked|so nothing was timed' "$log"; then echo "::error::$load: a font is not installed"; status=1; fi
+            grep -E 'a row of .* is shaped in' "$log" | sed 's/^ *//' | sort -u | sed "s/^/- $1, $load: /" | tee -a "$RUNNER_TEMP/times.md"
+          done
+          exit "$status"
+          EMOJI
+          bash "$RUNNER_TEMP/emoji.sh" "as the rows are built"
+      - name: Host rows under Xvfb
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          # shellcheck disable=SC2086
+          bash "$RUNNER_TEMP/rows.sh" xvfb-host x11 1 $HOSTED $HOSTED_SEATED $HOSTED_X11 $HOSTED_APP
+      - name: Host rows under weston
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          # shellcheck disable=SC2086
+          bash "$RUNNER_TEMP/rows.sh" weston-host weston 1 $HOSTED
+      - name: Host rows under sway
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          # shellcheck disable=SC2086
+          bash "$RUNNER_TEMP/rows.sh" sway-host sway 1 $HOSTED $HOSTED_SEATED $HOSTED_APP
+      - name: View rows under Xvfb
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          # shellcheck disable=SC2086
+          bash "$RUNNER_TEMP/rows.sh" xvfb-view x11 1 $VIEWED $VIEW_PLACES $VIEW_X11
+      - name: View rows under weston
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          # shellcheck disable=SC2086
+          bash "$RUNNER_TEMP/rows.sh" weston-view weston 1 $VIEWED
+      - name: View rows under sway
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          # shellcheck disable=SC2086
+          bash "$RUNNER_TEMP/rows.sh" sway-view sway 1 $VIEWED $VIEW_PLACES $VIEW_SWAY
+      - name: A terminal's text at twice the scale
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -uo pipefail
+          status=0
+          bash "$RUNNER_TEMP/rows.sh" xvfb-text-twice x11 2 "$TEXT" "$OPENED" || status=1
+          bash "$RUNNER_TEMP/rows.sh" weston-text-twice weston 2 "$TEXT" "$OPENED" || status=1
+          bash "$RUNNER_TEMP/rows.sh" sway-text-twice sway 2 "$TEXT" "$OPENED" || status=1
+          exit "$status"
+      - name: A terminal's text drawn with GL, with no Vulkan driver
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          VK_DRIVER_FILES: /nonexistent/driver.json
+          VK_ICD_FILENAMES: /nonexistent/driver.json
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          BACKEND: Gl
+        run: |
+          set -uo pipefail
+          status=0
+          bash "$RUNNER_TEMP/rows.sh" xvfb-text-gl x11 1 "$TEXT" || status=1
+          bash "$RUNNER_TEMP/rows.sh" weston-text-gl weston 1 "$TEXT" || status=1
+          bash "$RUNNER_TEMP/rows.sh" sway-text-gl sway 1 "$TEXT" || status=1
+          exit "$status"
+      - name: Input rows under Xvfb
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          # shellcheck disable=SC2086
+          bash "$RUNNER_TEMP/rows.sh" xvfb-input x11 1 $KEYS $MOUSE $ANYWHERE $SEATED
+      - name: Input rows under weston
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          echo "headless weston has no seat, which the clipboard needs: $SEATED runs in a weston that is an X11 window, and $SEATLESS in the headless one"
+          # shellcheck disable=SC2086
+          bash "$RUNNER_TEMP/rows.sh" weston-input weston 1 $ANYWHERE $SEATED $SEATLESS
+      - name: Input rows under sway
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          # shellcheck disable=SC2086
+          bash "$RUNNER_TEMP/rows.sh" sway-input sway 1 $KEYS $ANYWHERE $SEATED
+      - name: Rows under Xvfb
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          # shellcheck disable=SC2086
+          bash "$RUNNER_TEMP/rows.sh" xvfb x11 1 $EVERYWHERE $INPUT $UNCOVERED
+      - name: Rows under weston
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          # shellcheck disable=SC2086
+          bash "$RUNNER_TEMP/rows.sh" weston weston 1 $EVERYWHERE
+      - name: Rows under sway
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          # shellcheck disable=SC2086
+          bash "$RUNNER_TEMP/rows.sh" sway sway 1 $EVERYWHERE $INPUT
+      - name: A placed child on a screen at twice the scale
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -uo pipefail
+          status=0
+          bash "$RUNNER_TEMP/rows.sh" xvfb-twice x11 2 "$PLACED" || status=1
+          bash "$RUNNER_TEMP/rows.sh" weston-twice weston 2 "$PLACED" || status=1
+          bash "$RUNNER_TEMP/rows.sh" sway-twice sway 2 "$PLACED" || status=1
+          exit "$status"
+      - name: A placed child drawn with GL, with no Vulkan driver
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          VK_DRIVER_FILES: /nonexistent/driver.json
+          VK_ICD_FILENAMES: /nonexistent/driver.json
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          BACKEND: Gl
+        run: |
+          set -uo pipefail
+          status=0
+          bash "$RUNNER_TEMP/rows.sh" xvfb-gl x11 1 "$PLACED" || status=1
+          bash "$RUNNER_TEMP/rows.sh" weston-gl weston 1 "$PLACED" || status=1
+          bash "$RUNNER_TEMP/rows.sh" sway-gl sway 1 "$PLACED" || status=1
+          exit "$status"
+      - name: A placed child drawn with Vulkan, with an EGL that has no driver
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          __EGL_VENDOR_LIBRARY_FILENAMES: /nonexistent/driver.json
+          BACKEND: Vulkan
+        run: |
+          set -uo pipefail
+          status=0
+          bash "$RUNNER_TEMP/rows.sh" xvfb-vulkan x11 1 "$PLACED" || status=1
+          bash "$RUNNER_TEMP/rows.sh" weston-vulkan weston 1 "$PLACED" || status=1
+          bash "$RUNNER_TEMP/rows.sh" sway-vulkan sway 1 "$PLACED" || status=1
+          exit "$status"
+      - name: A display that is neither X11 nor Wayland
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: bash "$RUNNER_TEMP/rows.sh" broadway broadway 1 a_window_that_can_hold_no_child_is_refused_in_plain_words
+      - name: Dead keys, characters by their number, and composing that ends, with GTK's own input method
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -uo pipefail
+          status=0
+          # shellcheck disable=SC2086
+          bash "$RUNNER_TEMP/rows.sh" xvfb-composed x11 1 $COMPOSED || status=1
+          # shellcheck disable=SC2086
+          bash "$RUNNER_TEMP/rows.sh" sway-composed sway 1 $COMPOSED || status=1
+          exit "$status"
+      - name: Install IBus and its engines, after the rows that run with no input method
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        id: ibus
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends ibus ibus-gtk3 ibus-m17n m17n-db dbus-daemon libglib2.0-bin dconf-gsettings-backend adwaita-icon-theme || sudo apt-get install -y --no-install-recommends ibus ibus-gtk3 ibus-m17n m17n-db dbus libglib2.0-bin dconf-gsettings-backend adwaita-icon-theme
+          for tool in ibus ibus-daemon dbus-daemon; do command -v "$tool"; done
+          dpkg-query -W -f '${Package} ${Version}\n' ibus ibus-gtk3 ibus-m17n m17n-db
+          ranks=$(dpkg -L ibus-m17n | grep '/default.xml$')
+          sudo sed -i 's#<rank>-1</rank>#<rank>0</rank>#' "$ranks"
+          grep -c '<rank>0</rank>' "$ranks"
+          "$(dpkg -L libgtk-3-0 libgtk-3-0t64 2>/dev/null | grep '/gtk-query-immodules-3.0$' | head -n 1)" | grep -F '"ibus"'
+      - name: A real input method, IBus, composes Korean and Chinese
+        if: ${{ !cancelled() && steps.ibus.outcome == 'success' }}
+        run: |
+          set -uo pipefail
+          status=0
+          # shellcheck disable=SC2086
+          bash "$RUNNER_TEMP/rows.sh" xvfb-ibus x11 1 $ENGINES $ENGINES_X11 || status=1
+          # shellcheck disable=SC2086
+          bash "$RUNNER_TEMP/rows.sh" xvfb-ibus-twice x11 2 $ENGINES_X11 || status=1
+          # shellcheck disable=SC2086
+          bash "$RUNNER_TEMP/rows.sh" sway-ibus sway 1 $ENGINES || status=1
+          exit "$status"
+      - name: The timed rows again in an optimised build, as the app is built
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          CARGO_PROFILE_DEV_OPT_LEVEL: "3"
+          CARGO_PROFILE_TEST_OPT_LEVEL: "3"
+        run: |
+          set -uo pipefail
+          status=0
+          cargo nextest run --no-run --profile farm --locked -p "$PACKAGE" || exit 1
+          bash "$RUNNER_TEMP/emoji.sh" "optimised" || status=1
+          # shellcheck disable=SC2086
+          bash "$RUNNER_TEMP/rows.sh" xvfb-optimised x11 1 $VIEW_TIMES $VIEW_PLACES || status=1
+          # shellcheck disable=SC2086
+          bash "$RUNNER_TEMP/rows.sh" weston-optimised weston 1 $VIEW_TIMES || status=1
+          # shellcheck disable=SC2086
+          bash "$RUNNER_TEMP/rows.sh" sway-optimised sway 1 $VIEW_TIMES $VIEW_PLACES || status=1
+          exit "$status"
+      - name: Print every row with what it was drawn with
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -uo pipefail
+          { echo '| step | row | end | drawn with | pictures |'; echo '|---|---|---|---|---|'; cat "$RUNNER_TEMP/summary.md"; } | tee -a "$GITHUB_STEP_SUMMARY"
+          [ -s "$RUNNER_TEMP/times.md" ] || { echo "::error::no row printed a time"; exit 1; }
+          { echo; echo "From output to picture, and the frames of a view at rest:"; echo; cat "$RUNNER_TEMP/times.md"; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Keep the pictures and logs of every row
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: host-${{ matrix.os }}
+          path: ${{ runner.temp }}/cells
+          if-no-files-found: error
+          retention-days: 7
 
-  node:
-    name: Node ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
+  shell:
+    name: desktop shell, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-            part: 1
-            parts: 2
-          - os: linux
-            runner: ubuntu-22.04
-            part: 2
-            parts: 2
-          - os: macos
-            runner: macos-15
-            part: 1
-            parts: 1
+        os: [ubuntu-22.04, ubuntu-24.04]
     env:
-      FARM_JUNIT: ${{ github.workspace }}/farm-junit/node.xml
-      FARM_PART: ${{ matrix.os }}-node-${{ matrix.part }}
+      SHELL_PACKAGE: crazyagent-desktop-shell
     steps:
-      - name: Refuse a runner that is not GitHub-hosted
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Free disk on the Linux runner
         run: |
           set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ env.RCLI_SOURCE_REPOSITORY }}
-          ref: ${{ env.RCLI_SOURCE_REVISION }}
-          path: .local-state/tools/rcli-source
-          persist-credentials: false
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Install Linux build packages
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          bash scripts/ci/linux-packages.sh
+          sudo apt-get install -y --no-install-recommends libnotify-bin
+          test -x /usr/bin/notify-send
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
-          node-version: ${{ env.NODE_VERSION }}
-      - id: bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+          node-version: "26.13.1"
+      - name: Install Rust
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
+          {
+            echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN"
+            echo "CARGO_PROFILE_DEV_DEBUG=line-tables-only"
+            echo "CARGO_PROFILE_TEST_DEBUG=line-tables-only"
+          } >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          bun-version: ${{ env.BUN_VERSION }}
+          cache-on-failure: true
+      - name: Touch the workspace sources, so that cargo builds them again after the cache
+        run: find apps crates plugins -name '*.rs' -type f -exec touch {} +
+      - name: Fetch the crates
+        run: cargo fetch --locked
+      - name: Install cargo-nextest
+        run: bash scripts/ci/install-nextest.sh
       - name: Install desktop shell dependencies
         working-directory: apps/desktop-shell
         run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install IDE extension dependencies
-        working-directory: apps/ide-extension
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install rcli source dependencies
-        working-directory: .local-state/tools/rcli-source
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Install Rust toolchain
+      - name: The committed page bundles are the ones their sources make
         run: |
           set -euo pipefail
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
-          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
-      - name: Fetch Rust dependencies
-        run: cargo fetch --locked
-      - name: Install Linux packages
-        if: matrix.os == 'linux'
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - name: Install tmux on Linux
-        if: matrix.os == 'linux'
+          node apps/desktop-shell/scripts/plugins.mjs
+          git diff --exit-code --stat
+      - name: Build the helper the sandbox rows run
         run: |
           set -euo pipefail
-          sudo chmod go-w /usr/local/bin
-          test -z "$(find /usr/local/bin -maxdepth 0 -perm /022)"
-          work="$RUNNER_TEMP/tmux"
-          prefix="$RUNNER_TEMP/tmux-$TMUX_VERSION"
-          mkdir -p "$work"
-          curl -fsSL --proto '=https' --tlsv1.2 -o "$work/tmux.tar.gz" "https://github.com/tmux/tmux/releases/download/$TMUX_VERSION/tmux-$TMUX_VERSION.tar.gz"
-          echo "$TMUX_SHA256  $work/tmux.tar.gz" | sha256sum -c -
-          tar -xzf "$work/tmux.tar.gz" -C "$work"
-          (cd "$work/tmux-$TMUX_VERSION" && ./configure --prefix="$prefix" && make -j"$(nproc)" && make install)
-          sudo install -m 0755 "$prefix/bin/tmux" /usr/local/bin/tmux
-          test "$(/usr/local/bin/tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Install tmux on macOS
-        if: matrix.os == 'macos'
-        timeout-minutes: 20
+          mkdir -p target/debug/deps
+          [ -f target/CACHEDIR.TAG ] || printf 'Signature: 8a477f597d28d172789f06886806bc55\n' > target/CACHEDIR.TAG
+          cargo build -p crazyagent-kernel-sandbox --bin crazyagent-landlock --locked --offline
+          cp target/debug/crazyagent-landlock target/debug/deps/crazyagent-landlock
+      - name: Build the host that the rows start, which a row would else build in its own time
+        if: ${{ !cancelled() }}
+        run: cargo build -p crazyagent-host --bin crazyagent-host --features test-support --locked --offline --target-dir target/host-under-test
+      - name: Type-check and lint the shell
+        if: ${{ !cancelled() }}
         run: |
-          set -euo pipefail
-          test "$(uname -m)" = arm64
-          work="$RUNNER_TEMP/tmux"
-          mkdir -p "$work"
-          scripts/release/build-tmux.sh --target aarch64-apple-darwin --work "$work/build" --out "$work/tmux"
-          sudo mkdir -p /usr/local/bin
-          sudo install -m 0755 "$work/tmux" /usr/local/bin/tmux
-          test "$(command -v tmux)" = /usr/local/bin/tmux
-          test "$(tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Run this share of the node suites
-        timeout-minutes: 60
-        env:
-          BUN: ${{ steps.bun.outputs.bun-path }}
+          set -uo pipefail
+          status=0
+          cargo clippy --locked --all-targets --message-format short -p "$SHELL_PACKAGE" -- -D warnings 2>&1 | tee "$RUNNER_TEMP/clippy.log" || status=1
+          cargo clippy --locked --message-format short -p "$SHELL_PACKAGE" -- -D warnings || status=1
+          grep -qE "^ *(Checking|Compiling) $SHELL_PACKAGE v" "$RUNNER_TEMP/clippy.log" || { echo "::error::the shell was not checked"; status=1; }
+          exit "$status"
+      - name: Test the shell
+        if: ${{ !cancelled() }}
         run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          limit=""
-          if [ "$RUNNER_OS" = macOS ]; then limit="--test-timeout=$NODE_TEST_TIMEOUT_MACOS_MS"; fi
-          make test-node BUN="$BUN" NODE_TEST_ARGS="--test-shard=${{ matrix.part }}/${{ matrix.parts }} --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=$FARM_JUNIT $limit"
-      - name: Keep a JUnit report for this part
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="%s wrote no JUnit report"><failure/></testcase></testsuites>\n' "$FARM_PART" > "$FARM_JUNIT"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: farm-junit-${{ env.FARM_PART }}
-          path: ${{ env.FARM_JUNIT }}
-          if-no-files-found: error
-          retention-days: 14
-
-  typecheck:
-    name: Bun suites
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
-    env:
-      FARM_JUNIT: ${{ github.workspace }}/farm-junit/bun.xml
-      FARM_PART: linux-bun-1
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ env.RCLI_SOURCE_REPOSITORY }}
-          ref: ${{ env.RCLI_SOURCE_REVISION }}
-          path: .local-state/tools/rcli-source
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - id: bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Install rcli source dependencies
-        if: always()
-        working-directory: .local-state/tools/rcli-source
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Run the Bun suites
-        if: always()
-        env:
-          BUN: ${{ steps.bun.outputs.bun-path }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          make test-bun BUN="$BUN" BUN_TEST_ARGS="--reporter=junit --reporter-outfile=$FARM_JUNIT"
-      - name: Keep a JUnit report for this part
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="%s wrote no JUnit report"><failure/></testcase></testsuites>\n' "$FARM_PART" > "$FARM_JUNIT"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: farm-junit-${{ env.FARM_PART }}
-          path: ${{ env.FARM_JUNIT }}
-          if-no-files-found: error
-          retention-days: 14
-
-  report:
-    name: Test farm report
-    needs: [build-linux, build-macos, build-windows, rust-linux, rust-macos, rust-windows, node, typecheck]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          pattern: farm-junit-*
-          path: ${{ runner.temp }}/junit
-      - name: Write the summary table
-        env:
-          FARM_NEEDS: ${{ toJSON(needs) }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/junit"
-          node scripts/ci/junit-summary.mjs "$RUNNER_TEMP/junit" | tee -a "$GITHUB_STEP_SUMMARY"
+          set -uo pipefail
+          env -u DISPLAY -u WAYLAND_DISPLAY cargo nextest run --profile farm --locked --no-tests=fail --status-level fail -p "$SHELL_PACKAGE" 2>&1 | tee "$RUNNER_TEMP/shell.log"
+          code=${PIPESTATUS[0]}
+          { echo "### ${{ matrix.os }}"; grep -E 'Summary|FAIL' "$RUNNER_TEMP/shell.log" | sort -u; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
+      - name: Test the pages
+        if: ${{ !cancelled() }}
+        working-directory: apps/desktop-shell
+        run: node --test test/terminals-ui.test.mjs test/terminal-input.test.mjs test/terminal-settings.test.mjs test/plugins-build.test.mjs
