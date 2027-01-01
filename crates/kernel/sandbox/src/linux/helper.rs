@@ -1,3 +1,4 @@
+use crate::grant_words;
 use crate::hidden_paths::HIDDEN_MAX;
 use crate::lines::HELD_NOT_PUT_BACK_EXIT;
 use crate::linux::cgroup::{AGAIN_TIME, Group, LAST_TIME, RUN_GROUP, WATCHING};
@@ -40,6 +41,14 @@ pub const BWRAP_PATHS: &[&str] = &["/usr/bin/bwrap", "/bin/bwrap", "/usr/local/b
 
 pub(crate) const GRANTS_MAX: usize = 1024;
 
+/// The most entries one launch is let write, each granted by itself, as Landlock cannot hold a name
+/// out of a folder it grants whole. Each costs the engine and the helper some system calls.
+pub(crate) const WRITES_MAX: usize = 16 * 1024;
+
+/// The most bytes the names of those entries take, which every program up to the helper is given as
+/// arguments and Linux takes two MiB of.
+pub(crate) const WRITES_BYTES_MAX: usize = 1024 * 1024;
+
 /// The most places the call supervisor holds in one launch, some eight for each copy.
 pub(crate) const HELD_MAX: usize = 2 * GRANTS_MAX;
 
@@ -48,6 +57,8 @@ pub(crate) const HELPER_PATHS_MAX: usize = GRANTS_MAX + 64;
 const READ: &str = "--read";
 
 const WRITE: &str = "--write";
+
+pub(crate) const WRITE_IN: &str = "--write-in";
 
 pub(crate) const GIT_WRITE: &str = "--git-write";
 
@@ -302,6 +313,11 @@ impl HelperRequest {
                 Some(OPEN_SOCKETS) => policy.open_sockets = true,
                 Some(READ) => policy.read.push(absolute(rest.next())?),
                 Some(WRITE) => policy.write.push(absolute(rest.next())?),
+                Some(WRITE_IN) => {
+                    let folder = absolute(rest.next())?;
+                    let names = rest.next().unwrap_or_default();
+                    policy.write.extend(grant_words::read(&folder, &names)?);
+                }
                 Some(GIT_WRITE) => policy.git_write.push(absolute(rest.next())?),
                 Some(READ_FILES) => policy.files.push(absolute(rest.next())?),
                 Some(READ_FILES_NOT) => policy.files_not.push(absolute(rest.next())?),
@@ -411,7 +427,8 @@ fn run_request(
         return Err(format!("{PRIVATE_MOUNTS} needs {NESTED}"));
     }
     let program = absolute(rest.next())?;
-    if policy.read.len() + policy.write.len() + policy.git_write.len() > HELPER_PATHS_MAX {
+    let whole = policy.read.len() + policy.git_write.len();
+    if whole > HELPER_PATHS_MAX || policy.write.len() > WRITES_MAX + 64 {
         return Err("too many path grants".into());
     }
     if policy.files.len() > TOOL_ROOTS_MAX || policy.files_not.len() > GRANTS_MAX {

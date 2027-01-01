@@ -1,4 +1,5 @@
 use crate::error::{SandboxError, invalid};
+use crate::grant_words;
 use crate::hidden_paths::HIDDEN_MAX;
 use crate::host::{AgentGap, GitGap};
 use crate::kept_answer::{FileMark, KeptAnswer};
@@ -670,6 +671,9 @@ impl LinuxSandbox {
                     let folder = folder.display();
                     eprintln!("linux_read_folder_left_out: {folder}: this needs Landlock");
                 }
+                if grants.read.len() + grants.write.len() > GRANTS_MAX {
+                    return Err(too_many_entries());
+                }
                 let bound = bound_roots(grants.read.iter().chain(&grants.write))
                     .map_err(SandboxError::Unavailable)?;
                 bwrap_command(bwrap, helper, &grants, &bound, cwd, self.sandbox.network())
@@ -858,8 +862,11 @@ impl Grants {
                 .filter(|root| *root != project)
                 .cloned(),
         );
-        if read.len() + write.len() + git_write.len() > GRANTS_MAX {
-            return Err(invalid("project folder has too many entries to grant"));
+        if read.len() + git_write.len() > GRANTS_MAX
+            || write.len() > WRITES_MAX
+            || grant_words::bytes(&write) > WRITES_BYTES_MAX
+        {
+            return Err(too_many_entries());
         }
         let covers =
             |path: &PathBuf, item: &PathBuf| path.starts_with(item) || item.starts_with(path);
@@ -1052,6 +1059,10 @@ fn set_aside(git: &Path) -> Result<Vec<PathBuf>, SandboxError> {
     Ok(paths)
 }
 
+fn too_many_entries() -> SandboxError {
+    invalid("project folder has too many entries to grant")
+}
+
 fn writable_children(
     dir: &Path,
     skip: &[&PathBuf],
@@ -1068,8 +1079,8 @@ fn writable_children(
         if kind.is_dir() || kind.is_file() {
             write.push(path);
         }
-        if write.len() > GRANTS_MAX {
-            return Err(invalid("project folder has too many entries to grant"));
+        if write.len() > WRITES_MAX {
+            return Err(too_many_entries());
         }
     }
     Ok(())
@@ -1207,7 +1218,7 @@ pub(crate) fn landlock_policy(grants: &Grants, sandbox: &ProjectSandbox) -> Land
     let keep_free = kept_free(sandbox);
     let git_write = grants.git_write.clone();
     assert!(
-        read.len() + write.len() + git_write.len() <= HELPER_PATHS_MAX,
+        read.len() + git_write.len() <= HELPER_PATHS_MAX && write.len() <= WRITES_MAX + 64,
         "the helper accepts every policy the engine writes"
     );
     assert!(
@@ -1412,6 +1423,8 @@ mod guard_rows;
 mod home_rows;
 #[cfg(test)]
 mod ipc_rows;
+#[cfg(test)]
+mod many_rows;
 #[cfg(test)]
 pub(in crate::linux) mod own_git_rows;
 #[cfg(test)]

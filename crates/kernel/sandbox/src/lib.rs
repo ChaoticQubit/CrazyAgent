@@ -29,6 +29,9 @@ pub mod error;
 /// The checks on a project's extra read-only folders: an absolute existing folder clear of
 /// the owner's home, credentials, the engine's data and every harness home.
 pub mod extra_paths;
+/// The helper words for granted paths, many entries of one folder named together.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod grant_words;
 /// The plain refusal sentences, the log row and the owner's private temp folder a grant
 /// of extra access reads.
 pub mod grants;

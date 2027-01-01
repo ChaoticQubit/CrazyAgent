@@ -1,5 +1,6 @@
 use super::*;
-use crate::linux::places::{fixed_place, granted_place, held_roots};
+use crate::grant_words;
+use crate::linux::places::{Places, fixed_place, granted_place, held_roots};
 use crate::tool_tree::{self, ENTRIES_MAX, Found, READING};
 use ::landlock::{
     ABI, Access, AccessFs, AccessNet, BitFlags, NetPort, PathBeneath, RestrictionStatus, Ruleset,
@@ -16,7 +17,7 @@ use seccompiler::{
 };
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -156,10 +157,7 @@ impl LandlockPolicy {
             args.push(READ.into());
             args.push(path.into());
         }
-        for path in &self.write {
-            args.push(WRITE.into());
-            args.push(path.into());
-        }
+        args.extend(grant_words::words(&self.write, WRITE, WRITE_IN));
         for path in &self.git_write {
             args.push(GIT_WRITE.into());
             args.push(path.into());
@@ -304,26 +302,25 @@ pub(super) fn write_rights() -> BitFlags<AccessFs> {
     AccessFs::from_all(FS_ABI) & !BitFlags::from(AccessFs::MakeSock)
 }
 
-/// Landlock rules for some places, and the node of each of those places in the same order.
-type PlaceRules = (Vec<PathBeneath<OwnedFd>>, Vec<Node>);
-
-/// The rules for one list of policy paths: a fixed place opens as the crate opens it, a
+/// Adds the rules for one list of policy paths, each from its open place, which is closed again once
+/// the kernel holds it, so they may be more than this process may hold open: a fixed place opens as the crate opens it, a
 /// granted place through [`granted_place`]; a place that does not open gets no rule, and
-/// one that is not a folder gets only the file rights of `access`. Inputs: the paths and
-/// the rights. Output: the rules with the node of each place, read from the very descriptor its
+/// one that is not a folder gets only the file rights of `access`. Inputs: the ruleset, the paths
+/// and the rights. Output: the node of each place with a rule, read from the very descriptor its
 /// rule is made from, or the refusal of a granted place that became a link.
-pub(super) fn place_rules(
+pub(super) fn add_places(
+    created: &mut RulesetCreated,
     paths: &[PathBuf],
     access: BitFlags<AccessFs>,
-) -> Result<PlaceRules, String> {
+) -> Result<Vec<Node>, String> {
     let flags = OFlags::PATH | OFlags::CLOEXEC;
-    let mut rules = Vec::with_capacity(paths.len());
+    let mut places = Places::default();
     let mut nodes = Vec::with_capacity(paths.len());
     for path in paths {
         let opened = if fixed_place(path) {
             rustix::fs::open(path.as_path(), flags, Mode::empty()).ok()
         } else {
-            granted_place(path)?
+            places.open(path)?
         };
         let Some(place) = opened else {
             continue;
@@ -335,12 +332,13 @@ pub(super) fn place_rules(
         } else {
             access & AccessFs::from_file(FS_ABI)
         };
-        rules.push(PathBeneath::new(place, rights));
+        (&mut *created)
+            .add_rule(PathBeneath::new(place, rights))
+            .map_err(|error| error.to_string())?;
         nodes.push((stat.st_dev, stat.st_ino));
     }
-    assert!(rules.len() <= paths.len());
-    assert_eq!(rules.len(), nodes.len());
-    Ok((rules, nodes))
+    assert!(nodes.len() <= paths.len());
+    Ok(nodes)
 }
 
 /// Applies the policy's Landlock rules to this process. A limited network handles every
@@ -354,11 +352,17 @@ pub(super) fn enforce(
     policy: &LandlockPolicy,
     rules: bool,
 ) -> Result<(RestrictionStatus, Writes), String> {
-    let (read, _) = place_rules(&policy.read, AccessFs::from_read(FS_ABI))?;
-    let (write, whole) = place_rules(&policy.write, write_rights())?;
-    let (git_write, git) = place_rules(&policy.git_write, git_folder_rights())?;
+    let text = |error: RulesetError| error.to_string();
+    let mut created = created(policy).map_err(text)?;
+    add_places(&mut created, &policy.read, AccessFs::from_read(FS_ABI))?;
+    let whole = add_places(&mut created, &policy.write, write_rights())?;
+    let git = add_places(&mut created, &policy.git_write, git_folder_rights())?;
+    for path in &policy.files {
+        add_files(&mut created, path, &policy.files_not)?;
+    }
     let writes = Writes::new(whole.into_iter().chain(git));
-    held_ruleset(policy, rules, [read, write, git_write]).map(|status| (status, writes))
+    let status = restricted(policy, rules, created).map_err(text)?;
+    Ok((status, writes))
 }
 
 /// Adds the rules for the files of a folder that is read file by file, and for the folders in it that
@@ -397,31 +401,9 @@ fn add_files(created: &mut RulesetCreated, path: &Path, others: &[PathBuf]) -> R
     })
 }
 
-/// Builds and applies the ruleset [`enforce`] describes from the path rules already opened.
-/// Inputs: the policy, whether to add the bind rules and the read, write and git write
-/// rules; the rules of the folders read file by file are made here one at a time, since they may be
-/// more than this process may hold open. Output: what the kernel enforced, or the error as text.
-fn held_ruleset(
-    policy: &LandlockPolicy,
-    rules: bool,
-    places: [Vec<PathBeneath<OwnedFd>>; 3],
-) -> Result<RestrictionStatus, String> {
-    let text = |error: RulesetError| error.to_string();
-    let mut created = created(policy).map_err(text)?;
-    for list in places {
-        created = created
-            .add_rules(list.into_iter().map(Ok::<_, RulesetError>))
-            .map_err(text)?;
-    }
-    for path in &policy.files {
-        add_files(&mut created, path, &policy.files_not)?;
-    }
-    restricted(policy, rules, created).map_err(text)
-}
-
 /// Makes the empty ruleset of a policy. Input: the policy. Output: the ruleset, which refuses every
 /// file right and the network rights the policy holds, or the error.
-fn created(policy: &LandlockPolicy) -> Result<RulesetCreated, RulesetError> {
+pub(super) fn created(policy: &LandlockPolicy) -> Result<RulesetCreated, RulesetError> {
     let mut ruleset = Ruleset::default().handle_access(AccessFs::from_all(FS_ABI))?;
     if policy.limit_network {
         ruleset = ruleset.handle_access(AccessNet::from_all(NET_ABI))?;
