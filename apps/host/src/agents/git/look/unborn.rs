@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::io::{self, Read as _};
 
-use kernel_storage::folder::{Below, Stood, folders_of};
+use kernel_storage::folder::{Below, Stood};
 use landing::write::STAGED_PARTLY;
 use landing::{Lease, Verb};
 
@@ -11,6 +11,10 @@ use super::names;
 /// The name of a file no copy has. An index that holds it in a folder has git take the files there as
 /// any others, and git drops it from the index as it stages them.
 const NO_FILE: &[u8] = b".crazyagent-no-file";
+
+/// The most bytes the folders of the names of one index take, more than a folder for each of a million
+/// files does.
+const FOLDER_BYTES_MAX: usize = 256 << 20;
 
 /// The most bytes of a repository's `HEAD` that are read.
 const HEAD_BYTES_MAX: u64 = 4096;
@@ -106,20 +110,18 @@ impl Git<'_> {
 
     /// The folders in which a look took files as any others, or had taken them before it: those with
     /// something in the index as the look began or as it is now, and those with a repository without a
-    /// commit. Input: the bytes an object id takes. Output: them, sorted, or none without a look or for
-    /// an index that cannot be read.
+    /// commit. Input: the bytes an object id takes. Output: them, sorted, or none without a look, for
+    /// an index that cannot be read or where its names or their folders take too much.
     pub(crate) fn staged_folders(&self, id: usize) -> Option<BTreeSet<Vec<u8>>> {
         let look = self.look.borrow();
         let look = look.as_ref()?;
+        let unborn = look.unborn.iter();
+        let unborn = unborn.map(|folder| size_of::<Vec<u8>>() + folder.len());
+        let left = FOLDER_BYTES_MAX.checked_sub(unborn.sum())?;
         let mut folders = look.unborn.clone();
         for parts in [&look.own, &look.parts] {
-            for name in names::listed(parts, id)? {
-                for folder in folders_of(&name.path) {
-                    if !folders.contains(folder) {
-                        folders.insert(folder.to_vec());
-                    }
-                }
-            }
+            let listed = names::listed(parts, id, &mut names::NAMES_BYTES_MAX.clone())?;
+            names::add_folders(&mut folders, &listed, &mut left.clone())?;
         }
         Some(folders)
     }

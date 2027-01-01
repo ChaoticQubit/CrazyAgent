@@ -355,7 +355,9 @@ fn a_look_that_goes_on_takes_line_ends_as_one_that_begins_anew_does() {
         }
         git(&case.project, &["config", "core.autocrlf", "false"]);
         fs::write(copy.join("bare/.gitattributes"), "* -text\n").expect("a file");
+        aged(&copy.join("bare/.gitattributes"));
         let first = shown(&case, &agent);
+        assert_eq!(case.caps.reads.looks.held().1, 1, "{what}");
         change(&copy, &case.project);
         let record = record(&case, &agent);
         let on = case.caps.git(&record.root);
