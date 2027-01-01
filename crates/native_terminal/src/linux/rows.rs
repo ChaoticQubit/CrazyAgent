@@ -48,6 +48,10 @@ pub(super) struct State {
     pub(super) typed: (Vec<u8>, Option<Instant>),
     /// The times the view asked to be looked at.
     pub(super) wakes: u32,
+    /// Every event the view told, in order.
+    pub(super) heard: Vec<String>,
+    /// For each copy the view asked for, what the pane answered and whether the board took it.
+    pub(super) copies: Vec<(Result<String, &'static str>, bool)>,
     /// When each frame was handed to the system, and how long it held GTK's thread.
     pub(super) frames: Vec<(Instant, Duration)>,
     /// The code the view ended with.
@@ -82,6 +86,17 @@ impl Desk {
         style: Style,
         css: [f64; 4],
     ) -> Result<Rc<Desk>, &'static str> {
+        Desk::open_over(stage, style, css, Clip::new())
+    }
+
+    /// Opens a view as `open` does, over boards of the row's own choice. Inputs: as `open` takes
+    /// them, and the boards. Output: as `open` gives.
+    pub(super) fn open_over(
+        stage: &Stage,
+        style: Style,
+        css: [f64; 4],
+        clip: Clip,
+    ) -> Result<Rc<Desk>, &'static str> {
         let mut pane = Pane::new(true);
         assert!(pane.on_attached(20, 5));
         let desk = Rc::new(Desk {
@@ -90,13 +105,15 @@ impl Desk {
                 pane,
                 shared: HashMap::new(),
                 style,
-                clip: Rc::new(Clip::new()),
+                clip: Rc::new(clip),
                 place: (css, false),
                 scale: 0,
                 asked: (20, 5),
                 sizes: Vec::new(),
                 typed: (Vec::new(), None),
                 wakes: 0,
+                heard: Vec::new(),
+                copies: Vec::new(),
                 frames: Vec::new(),
                 ended: None,
             }),
@@ -224,6 +241,7 @@ impl State {
     }
 
     fn hear(&mut self, event: ViewEvent) {
+        self.heard.push(format!("{event:?}"));
         match event {
             ViewEvent::Key(input) => {
                 let bytes = match self.pane.apply(input) {
@@ -235,8 +253,9 @@ impl State {
                 self.typed.1.get_or_insert_with(Instant::now);
             }
             ViewEvent::Copy => {
-                let text = self.pane.copy(false).expect("a selection to copy");
-                assert!(self.clip.write(&text), "the clipboard took the text");
+                let answer = self.pane.copy(false);
+                let written = answer.as_ref().is_ok_and(|text| self.clip.write(text));
+                self.copies.push((answer, written));
                 return;
             }
             ViewEvent::Focus(_) => self.pane.dirty = true,
