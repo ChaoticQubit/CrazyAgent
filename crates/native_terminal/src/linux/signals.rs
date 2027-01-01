@@ -170,6 +170,8 @@ struct Inner {
     clip: Rc<Clip>,
     tell: Box<dyn Fn(ViewEvent)>,
     closed: Cell<bool>,
+    #[cfg(test)]
+    bells: Cell<usize>,
 }
 
 /// Runs a handler's work on a view that is still open. A panic in it closes the view's input,
@@ -206,14 +208,27 @@ impl Inner {
         self.send_ready();
     }
 
-    /// Tells the host what the program may have now, in order.
+    /// Tells the host what the program may have now, in order, and the owner when a paste failed.
     fn send_ready(&self) {
         loop {
             let ready = self.seat.borrow_mut().ready();
             let Some(event) = ready else {
-                return;
+                break;
             };
             self.send(event);
+        }
+        let failed = self.seat.borrow_mut().failed();
+        if failed {
+            self.ring();
+        }
+    }
+
+    /// Rings the desktop's bell for what the owner did in vain, unless they turned GTK's off.
+    fn ring(&self) {
+        #[cfg(test)]
+        self.bells.set(self.bells.get() + 1);
+        if let Some(page) = self.page.upgrade() {
+            page.error_bell();
         }
     }
 
@@ -326,17 +341,17 @@ impl Inner {
         self.ask(|take| self.clip.read(board, take));
     }
 
-    /// Keeps a place for a paste in the line while a board is asked for its text, and gives it up
+    /// Keeps a place for a paste in the line while a board is asked for its text. The paste fails
     /// after `PASTE_WAIT`. Input: the question, which takes what the answer goes to and says
     /// whether the board was asked.
     fn ask(self: &Rc<Self>, question: impl FnOnce(Typing) -> bool) {
         let ticket = self.seat.borrow_mut().ticket();
         let Some(ticket) = ticket else {
-            return;
+            return self.send_ready();
         };
         let place = ticket.place();
         if !question(self.typing(ticket)) {
-            self.seat.borrow_mut().give_up(place);
+            self.seat.borrow_mut().withdraw(place);
         }
         self.send_ready();
         if self.seat.borrow().waits_for(place) {
@@ -347,7 +362,7 @@ impl Inner {
         }
     }
 
-    /// Lets what waits behind a paste go out without it. Input: the paste's place.
+    /// Fails a paste that still waits for its board. Input: its place.
     fn give_up(&self, place: u64) {
         self.seat.borrow_mut().give_up(place);
         self.send_ready();
@@ -466,6 +481,8 @@ impl Signals {
             clip,
             tell: Box::new(tell),
             closed: Cell::new(false),
+            #[cfg(test)]
+            bells: Cell::new(0),
         });
         VIEWS.with(|views| views.borrow_mut().push(Rc::downgrade(&inner)));
         let held = connect(toplevel, page, &inner);

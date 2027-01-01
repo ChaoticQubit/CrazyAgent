@@ -12,9 +12,10 @@ use x11_dl::{xlib, xtest};
 
 use super::super::clip::desktop::Desktop;
 use super::super::clip::tests::Slow;
-use super::super::clip::{Board, Clip};
+use super::super::clip::{Board, Boards, Clip};
 use super::super::surface_tests::{SCREENS, Stage, System, pump_until, run, run_for};
 use super::{LEFT, MIDDLE, PASTE_WAIT, Signals};
+use crate::codec::COPY_BYTES_MAX;
 use crate::event::{MouseKind, ViewEvent};
 use crate::pane::{Action, Input, Pane};
 
@@ -28,6 +29,9 @@ const CELL: (f64, f64) = (10.0, 20.0);
 
 /// How long a row waits before it says that nothing came.
 const QUIET: Duration = Duration::from_millis(500);
+
+/// How long a row waits for what the program is sent, shorter than `pump_until` waits.
+const LONGEST: Duration = Duration::from_secs(15);
 
 const KEYED: [System; 2] = [System::X11, System::Sway];
 
@@ -52,6 +56,7 @@ impl Seen {
     fn new(clip: &Rc<Clip>) -> Rc<Seen> {
         let mut pane = Pane::new(true);
         assert!(pane.on_attached(COLUMNS, ROWS));
+        pane.drew();
         Rc::new(Seen {
             pane: RefCell::new(pane),
             sent: RefCell::default(),
@@ -116,7 +121,11 @@ impl Seen {
             other => panic!("no view sends {other:?}"),
         };
         let mut pane = self.pane.borrow_mut();
-        let bytes = match pane.apply(input) {
+        let action = pane.apply(input);
+        if pane.dirty {
+            pane.drew();
+        }
+        let bytes = match action {
             Action::Input { bytes, .. } => bytes,
             Action::Paste { text } => pane.paste_bytes(&text),
             Action::Local | Action::Nothing => return,
@@ -124,9 +133,11 @@ impl Seen {
         self.sent.borrow_mut().extend(bytes);
     }
 
-    /// Prints what a program would into the pane. Input: the output.
+    /// Prints what a program would into the pane, and draws it. Input: the output.
     fn prints(&self, output: &[u8]) {
-        assert!(self.pane.borrow_mut().on_output(output));
+        let mut pane = self.pane.borrow_mut();
+        assert!(pane.on_output(output));
+        pane.drew();
     }
 
     /// Tells the view what its host does after an output. Input: the view's input.
@@ -134,11 +145,13 @@ impl Seen {
         signals.mouse(self.pane.borrow().reads_mouse(false));
     }
 
-    /// Waits for what the program is sent and takes it. Input: the bytes.
+    /// Waits for what the program is sent and takes it; a row that waits in vain shows what did
+    /// come. Input: the bytes.
     fn gets(&self, bytes: &[u8]) {
         let wanted = String::from_utf8_lossy(bytes).escape_debug().to_string();
+        let until = Instant::now() + LONGEST;
         pump_until(&format!("{wanted} sent"), || {
-            self.sent.borrow().len() >= bytes.len()
+            self.sent.borrow().len() >= bytes.len() || Instant::now() >= until
         });
         let sent = self.sent.take();
         assert_eq!(
@@ -526,7 +539,7 @@ fn typed_keys_reach_the_program_as_a_terminal_sends_them() {
         pump_until("end of the keys with the only keyboard", || {
             !seen.active.get()
         });
-        let text = ["-s", "300", "aé€", "-k", "Return", "-s", "700"];
+        let text = "-s 300 aé -k EuroSign -k Return -s 700".split(' ');
         run(Command::new("wtype").env("LC_ALL", "C.UTF-8").args(text));
         seen.gets("aé€\r".as_bytes());
         assert!(seen.told.take(), "a keyboard that comes back is heard");
@@ -661,12 +674,16 @@ fn what_is_typed_after_a_paste_comes_after_its_text() {
     let tool = strokes(system, &keys, stays);
     behind();
     let from = Instant::now();
-    seen.gets(b"\ra");
+    let waiting = || signals.inner.seat.borrow().waiting();
+    pump_until("end of the paste", || waiting() == 0);
     assert!(from.elapsed() < PASTE_WAIT, "the keyboard is free again");
     hung.signal("-CONT");
-    seen.gets_nothing("the answer came too late");
+    seen.gets_nothing("the answer came too late, and the rest went with the paste");
+    assert_eq!(signals.inner.bells.get(), 1, "the owner is told");
     tool.into_iter()
         .for_each(|tool| assert!(end(tool).success()));
+    press(system, &[], "a");
+    seen.gets(b"a");
     press(system, paste.0, paste.1);
     seen.gets(b"three");
 }
@@ -810,6 +827,7 @@ fn a_middle_click_is_the_programs_while_it_reads_the_mouse_and_else_pastes() {
     settings.set_gtk_enable_primary_paste(false);
     hands.click(2, first);
     seen.gets_nothing("the desktop's setting is off");
+    assert_eq!(signals.inner.bells.get(), 0, "no paste failed");
 }
 
 #[test]
@@ -900,6 +918,31 @@ fn a_selected_word_pastes_with_the_middle_button_on_every_desktop() {
 }
 
 #[test]
+fn a_view_on_a_display_with_no_keyboard_or_pointer_opens_and_leaves_the_boards_alone() {
+    let row = "a_view_on_a_display_with_no_keyboard_or_pointer_opens_and_leaves_the_boards_alone";
+    let Some(stage) = Stage::set(row, &[System::Weston]) else {
+        return;
+    };
+    assert!(stage.page.display().default_seat().is_none());
+    let clip = Rc::new(Clip::over(Desktop));
+    let (signals, seen) = open(&stage, &clip, BOX);
+    signals.focus(true);
+    seen.prints(b"hello world");
+    for kind in [EventType::ButtonPress, EventType::ButtonRelease] {
+        let click = made(stage.page.upcast_ref(), kind, (115.0, 90.0), LEFT);
+        stage.page.event(&click);
+    }
+    assert!(!clip.write("hello") && !Desktop.put(Board::Primary, "hello"));
+    signals.paste_command();
+    assert_eq!(signals.inner.bells.get(), 1, "there is no board to ask");
+    signals.show(false);
+    signals.show(true);
+    seen.gets_nothing("no board, no text");
+    drop(signals);
+    run_for(QUIET);
+}
+
+#[test]
 fn an_answer_after_the_focus_moved_or_the_view_went_types_nothing() {
     let row = "an_answer_after_the_focus_moved_or_the_view_went_types_nothing";
     let Some(stage) = Stage::set(row, &SCREENS) else {
@@ -922,9 +965,22 @@ fn an_answer_after_the_focus_moved_or_the_view_went_types_nothing() {
     ask();
     slow.answer(Some("kept"));
     seen.gets(b"kept\r");
-    ask();
-    slow.answer(None);
-    seen.gets(b"\r");
+    let bells = || signals.inner.bells.get();
+    assert_eq!(bells(), 0);
+    let over = "x".repeat(COPY_BYTES_MAX + 1);
+    for (told, text) in [None, Some(""), Some(over.as_str())]
+        .into_iter()
+        .enumerate()
+    {
+        ask();
+        slow.answer(text);
+        seen.gets_nothing("the key went with the paste that failed");
+        assert_eq!(bells(), told + 1, "the owner is told once");
+    }
+    slow.pressing.set(false);
+    signals.inner.paste(Board::Clipboard);
+    slow.pressing.set(true);
+    assert_eq!(bells(), 3, "no board was asked");
 
     seen.prints(b"\x1b[?1000h\x1b[?1006h");
     seen.says_who_reads_the_mouse(&signals);

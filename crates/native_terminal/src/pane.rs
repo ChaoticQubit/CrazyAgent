@@ -1,4 +1,5 @@
 mod bound;
+mod drawn;
 
 use super::codec;
 #[cfg(any(test, target_os = "linux"))]
@@ -12,6 +13,7 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use bound::Bounded;
 pub use bound::{Step, ZERO_WIDTH_MAX};
+use drawn::Drawn;
 use kernel_processes::terminal::paste_keys;
 use kernel_processes::terminal::{INPUT_BYTES_MAX, PASTE_BYTES_MAX, SIZE_MAX, SIZE_MIN};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -202,6 +204,7 @@ pub struct Pane {
     term: Option<Term<Replies>>,
     parser: Bounded,
     pub dirty: bool,
+    drawn: Drawn,
     button_down: bool,
     keys: bool,
     typing: bool,
@@ -217,6 +220,7 @@ impl Pane {
             term: None,
             parser: Bounded::default(),
             dirty: false,
+            drawn: Drawn::default(),
             button_down: false,
             keys,
             typing: true,
@@ -251,6 +255,7 @@ impl Pane {
         let replies = self.replies.clone();
         self.term = Some(Term::new(Config::default(), &size, replies));
         self.parser = Bounded::default();
+        self.drawn = Drawn::default();
         self.button_down = false;
         self.dirty = true;
         assert!(self.ready());
@@ -264,6 +269,7 @@ impl Pane {
     /// Feeds output into the terminal. Input: the bytes. Output: whether the terminal took
     /// them (none before the attach).
     pub fn on_output(&mut self, bytes: &[u8]) -> bool {
+        self.before_change();
         let Some(term) = self.term.as_mut() else {
             return false;
         };
@@ -277,6 +283,7 @@ impl Pane {
     /// a synchronized update ends the call too, and the time. Output: how far it read, all of
     /// it before the attach.
     pub fn read_some(&mut self, bytes: &[u8], most: usize, frame: usize, now: Instant) -> Step {
+        self.before_change();
         match self.term.as_mut() {
             Some(term) => self.parser.advance_some(term, bytes, most, frame, now),
             None => Step {
@@ -289,7 +296,16 @@ impl Pane {
     /// Notes that the screen was drawn as it is now.
     pub fn drew(&mut self) {
         self.dirty = false;
+        self.drawn = Drawn::Now;
         self.parser.drew();
+    }
+
+    /// Keeps what a copy takes until the next frame. It comes before each change of the cells or
+    /// of the scroll, and only the first after a frame does any work.
+    fn before_change(&mut self) {
+        if let Some(term) = self.term.as_ref() {
+            self.drawn.before_change(term);
+        }
     }
 
     /// How long the screen still waits to be drawn, since the program is inside a synchronized
@@ -320,6 +336,7 @@ impl Pane {
     }
 
     fn break_off(&mut self) {
+        self.before_change();
         if let Some(term) = self.term.as_mut() {
             self.parser.break_off(term);
         }
@@ -393,18 +410,27 @@ impl Pane {
             .is_some_and(|t| t.grid().display_offset() > 0)
     }
 
-    /// Whether the pane holds a selection of at least one cell, blank or not; the empty
-    /// selection a plain click leaves is none. Output: the answer.
-    #[cfg(windows)]
+    /// Whether the pane holds a selection of at least one cell, blank or not, or the last frame
+    /// showed one with text; the empty selection a plain click leaves is none. Output: the
+    /// answer.
+    #[cfg(any(test, windows))]
     pub fn has_selection(&self) -> bool {
         let selection = self.term.as_ref().and_then(|term| term.selection.as_ref());
-        selection.is_some_and(|selection| !selection.is_empty())
+        matches!(self.drawn, Drawn::Before(Ok(_)))
+            || selection.is_some_and(|selection| !selection.is_empty())
     }
 
     /// Drops the local selection, as the copy chord off a Mac does once it copied, and marks
-    /// the pane for a redraw when there was one.
-    #[cfg(windows)]
+    /// the pane for a redraw when there was one. A selection no frame showed stays, since a copy
+    /// took nothing of it.
+    #[cfg(any(test, windows))]
     pub fn clear_selection(&mut self) {
+        if matches!(self.drawn, Drawn::Unseen) {
+            return;
+        }
+        if !matches!(self.drawn, Drawn::Now) {
+            self.drawn = Drawn::Before(Err(COPY_EMPTY));
+        }
         let dropped = self.term.as_mut().and_then(|term| term.selection.take());
         self.dirty |= dropped.is_some();
     }
@@ -424,6 +450,7 @@ impl Pane {
         let mut all = Selection::new(SelectionType::Lines, top, Side::Left);
         all.update(bottom, Side::Right);
         term.selection = Some(all);
+        self.drawn.picked();
         self.dirty = true;
         assert!(term.selection.is_some());
         true
@@ -431,16 +458,10 @@ impl Pane {
 
     /// Scrolls back to the bottom of the output. Output: whether it moved.
     pub fn jump(&mut self) -> bool {
-        let Some(term) = self.term.as_mut() else {
-            return false;
-        };
-        if term.grid().display_offset() == 0 {
-            return false;
-        }
-        term.scroll_display(Scroll::Bottom);
-        self.dirty = true;
-        assert_eq!(term.grid().display_offset(), 0);
-        true
+        let moved = self.behind();
+        self.snap_bottom();
+        assert!(!self.behind());
+        moved
     }
 
     fn app_cursor(&self) -> bool {
@@ -495,12 +516,17 @@ impl Pane {
         action
     }
 
+    fn scroll(&mut self, by: Scroll) {
+        self.before_change();
+        if let Some(term) = self.term.as_mut() {
+            term.scroll_display(by);
+        }
+        self.dirty = true;
+    }
+
     fn snap_bottom(&mut self) {
-        if let Some(term) = self.term.as_mut()
-            && term.grid().display_offset() > 0
-        {
-            term.scroll_display(Scroll::Bottom);
-            self.dirty = true;
+        if self.behind() {
+            self.scroll(Scroll::Bottom);
         }
     }
 
@@ -521,16 +547,14 @@ impl Pane {
         if !page {
             return self.typed(named_bytes(key, mods, self.app_cursor()));
         }
-        let Some(term) = self.term.as_mut() else {
+        let Some(term) = self.term.as_ref() else {
             return Action::Nothing;
         };
         let rows = i32::try_from(term.screen_lines() - 1).unwrap_or(1).max(1);
         let lines = if key == Named::PageUp { rows } else { -rows };
         let before = term.grid().display_offset();
         let after = codec::scroll_clamp(before, lines, term.grid().history_size());
-        term.scroll_display(Scroll::Delta(after as i32 - before as i32));
-        self.dirty = true;
-        assert_eq!(term.grid().display_offset(), after);
+        self.scroll(Scroll::Delta(after as i32 - before as i32));
         Action::Local
     }
 
@@ -637,16 +661,15 @@ impl Pane {
             let bytes = named_bytes(key, 0, mode.contains(TermMode::APP_CURSOR));
             return Action::Input { bytes, wheel: true };
         }
-        let Some(term) = self.term.as_mut() else {
+        let Some(term) = self.term.as_ref() else {
             return Action::Nothing;
         };
         let before = term.grid().display_offset();
         let after = codec::scroll_clamp(before, lines, term.grid().history_size());
         if after != before {
-            term.scroll_display(Scroll::Delta(after as i32 - before as i32));
+            self.scroll(Scroll::Delta(after as i32 - before as i32));
         }
         self.dirty = true;
-        assert!(term.grid().display_offset() <= term.grid().history_size());
         Action::Local
     }
 
@@ -678,6 +701,7 @@ impl Pane {
                     _ => SelectionType::Lines,
                 };
                 term.selection = Some(Selection::new(kind, point, Side::Left));
+                self.drawn.picked();
             }
             self.dirty = true;
         }
@@ -723,6 +747,7 @@ impl Pane {
             (point, self.term.as_mut().and_then(|t| t.selection.as_mut()))
         {
             selection.update(point, Side::Right);
+            self.drawn.picked();
         }
         self.dirty = true;
         assert!(self.button_down);
@@ -731,30 +756,24 @@ impl Pane {
 }
 
 impl Pane {
-    /// The text a copy takes: the selection, or the whole output the view holds (history
-    /// and screen). Input: whether to take the whole output. Output: the text, or a plain
-    /// code when there is nothing to copy or it is over `COPY_BYTES_MAX`.
+    /// The text a copy takes: the selection as the last frame showed it, or the whole output the
+    /// view holds (history and screen) as it is now. Input: whether to take the whole output.
+    /// Output: the text, or a plain code when there is nothing to copy, when the selection was made
+    /// over cells no frame showed yet, or when the text is over `COPY_BYTES_MAX`.
     pub fn copy(&self, output: bool) -> Result<String, &'static str> {
         let term = self.term.as_ref().ok_or(COPY_EMPTY)?;
-        let text = if output {
-            let top = Point::new(Line(-(term.grid().history_size() as i32)), Column(0));
-            let bottom = Point::new(
-                Line(term.screen_lines() as i32 - 1),
-                Column(term.columns() - 1),
-            );
-            let mut all = Selection::new(SelectionType::Lines, top, Side::Left);
-            all.update(bottom, Side::Right);
-            all.to_range(term)
-                .map(|range| term.bounds_to_string(range.start, range.end))
-        } else {
-            term.selection_to_string()
-        };
-        let text = text.filter(|t| !t.trim().is_empty()).ok_or(COPY_EMPTY)?;
-        if text.len() > codec::COPY_BYTES_MAX {
-            return Err("native_terminal_copy_too_large");
+        if !output {
+            return self.drawn.copy(term);
         }
-        assert!(!text.is_empty() && text.len() <= codec::COPY_BYTES_MAX);
-        Ok(text)
+        let top = Point::new(Line(-(term.grid().history_size() as i32)), Column(0));
+        let bottom = Point::new(
+            Line(term.screen_lines() as i32 - 1),
+            Column(term.columns() - 1),
+        );
+        let mut all = Selection::new(SelectionType::Lines, top, Side::Left);
+        all.update(bottom, Side::Right);
+        let range = all.to_range(term);
+        drawn::within_bounds(range.map(|range| term.bounds_to_string(range.start, range.end)))
     }
 
     /// Fits the mirror to a grid, only when it changed; the host sends the size to the
@@ -762,10 +781,12 @@ impl Pane {
     /// attach.
     pub fn resize(&mut self, grid: (usize, usize)) -> Option<(u16, u16)> {
         assert!((GRID_MIN..=GRID_MAX).contains(&grid.0) && (GRID_MIN..=GRID_MAX).contains(&grid.1));
-        let term = self.term.as_mut()?;
+        let term = self.term.as_ref()?;
         if grid == (term.columns(), term.screen_lines()) {
             return None;
         }
+        self.before_change();
+        let term = self.term.as_mut()?;
         term.resize(GridSize {
             columns: grid.0,
             lines: grid.1,
