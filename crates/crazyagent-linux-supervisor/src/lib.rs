@@ -5,6 +5,7 @@ pub mod acts;
 #[cfg(any(target_os = "linux", test))]
 mod climb;
 pub mod filter;
+mod held;
 #[cfg(all(test, unix))]
 mod held_rows;
 pub mod rules;
