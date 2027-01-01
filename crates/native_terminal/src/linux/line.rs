@@ -56,21 +56,24 @@ impl Line {
         self.asked
     }
 
-    /// Puts an event at the end of the line. Input: the event.
-    pub fn add(&mut self, event: ViewEvent) {
-        self.put(Waiting::Event(event));
+    /// Puts an event at the end of the line. Input: the event. Output: whether there was room for
+    /// it, or a paste that waits for its board failed and took it along.
+    pub fn add(&mut self, event: ViewEvent) -> bool {
+        self.put(Waiting::Event(event))
     }
 
     /// Puts one thing at the end of the line. The first paste that waits for its board fails once
-    /// there is no room, and takes this along.
-    fn put(&mut self, last: Waiting) {
+    /// there is no room, and takes this along. Output: whether there was room.
+    fn put(&mut self, last: Waiting) -> bool {
         self.waiting.push_back(last);
         let asked = |waiting: &Waiting| matches!(waiting, Waiting::Asked(_));
         if self.waiting.len() > WAITS_MAX
             && let Some(first) = self.waiting.iter().position(asked)
         {
             self.fail_from(first);
+            return false;
         }
+        true
     }
 
     fn fail_from(&mut self, at: usize) {
@@ -252,11 +255,11 @@ mod tests {
         let mut line = Line::default();
         let hung = line.ask();
         for _ in 1..WAITS_MAX {
-            line.add(key(b'a'));
+            assert!(line.add(key(b'a')));
         }
         assert!(line.waits_for(hung), "as many as fit wait");
         assert_eq!(line.ready(), None);
-        line.add(key(b'\r'));
+        assert!(!line.add(key(b'\r')), "the rest of a long text stays away");
         assert!(!line.waits_for(hung) && line.failed());
         assert_eq!(all(&mut line), [], "the key that did not fit is gone too");
         let hung = line.ask();
@@ -293,7 +296,9 @@ mod tests {
             let mut line = Line::default();
             let place = line.ask();
             line.add(key(b'\r'));
-            kinds.iter().for_each(|kind| line.add(mouse(*kind)));
+            for kind in kinds {
+                line.add(mouse(*kind));
+            }
             line.forget();
             assert!(!line.failed(), "the owner went elsewhere");
             line.fill(place, Some(paste("late")));

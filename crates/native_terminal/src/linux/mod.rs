@@ -2,6 +2,7 @@ mod clip;
 mod frame;
 #[cfg(all(test, target_os = "linux"))]
 mod host_rows;
+mod ime;
 mod keys;
 mod line;
 mod place;

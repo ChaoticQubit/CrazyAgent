@@ -316,9 +316,8 @@ impl View {
         match self.canvas.child.draw(shared, frame) {
             Ok(()) => {
                 self.canvas.clock.pace(Pace::rest);
+                let cell = self.signals.drawn(frame, shared.cell_points());
                 if self.lit() {
-                    let cursor = frame.cursor.as_ref();
-                    let cell = cursor.map(|cursor| (cursor.row, cursor.column));
                     let point = cursor_point(cell, Some(shared.cell_points()));
                     self.signals.cursor(point);
                 }
@@ -369,7 +368,13 @@ impl View {
         self.signals.keyboard() || self.wanted.get()
     }
 
-    /// Drops what the owner typed after a paste whose text has not come, and that paste.
+    /// What the input method composes. Output: the marked text a frame shows at the cursor, or none.
+    pub fn marked(&self) -> Option<String> {
+        self.signals.marked()
+    }
+
+    /// Drops what the input method composes, what the owner typed after a paste whose text has not
+    /// come, and that paste.
     pub fn forget_waiting(&self) {
         self.signals.forget();
     }

@@ -130,6 +130,7 @@ pub fn units(text: &str) -> usize {
 /// The part of a text a UTF-16 range asks for, clamped to the text and widened to whole
 /// characters. Inputs: the text and the location and length. Output: the slice and the
 /// range it covers, or none when the location is past the end, or at the end with a length.
+#[cfg(any(not(target_os = "linux"), test))]
 pub fn slice_units(text: &str, range: (usize, usize)) -> Option<(String, (usize, usize))> {
     let total = units(text);
     let (location, length) = range;
@@ -220,6 +221,7 @@ impl Ime {
 
     /// Commits a text the input method inserted, ending any composition. Input: the text.
     /// Output: the inputs to send.
+    #[cfg(any(not(target_os = "linux"), test))]
     pub fn commit(&mut self, text: &str) -> Vec<Input> {
         self.cancel();
         assert!(!self.composing());
@@ -248,6 +250,7 @@ impl Ime {
 
     /// The marked range of the view's document, which is the marked text alone. Output:
     /// (0, length in UTF-16 units), or none when not composing.
+    #[cfg(any(not(target_os = "linux"), test))]
     pub fn marked_range(&self) -> Option<(usize, usize)> {
         self.composing().then(|| (0, units(&self.marked)))
     }

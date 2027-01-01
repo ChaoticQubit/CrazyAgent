@@ -245,9 +245,10 @@ pub fn ended(view: &View) {
     view.shown.forget_waiting();
 }
 
-/// The input method's marked text. Input: the view. Output: none, as no input method is served.
-pub fn marked(_view: &View) -> Option<String> {
-    None
+/// The input method's marked text. Input: the view. Output: the text, or none while nothing is
+/// composed.
+pub fn marked(view: &View) -> Option<String> {
+    view.shown.marked()
 }
 
 /// Takes what a frame showed for assistive tools, none of which is served. Inputs: the view, the

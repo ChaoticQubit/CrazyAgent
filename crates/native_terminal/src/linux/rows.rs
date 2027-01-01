@@ -317,7 +317,8 @@ impl State {
         }
         let shared = self.shared.get_mut(&self.scale).expect("a renderer");
         let term = self.pane.term().expect("an attached pane");
-        let frame = screen::frame(term, &self.style.theme, view.lit(), None);
+        let marked = view.marked();
+        let frame = screen::frame(term, &self.style.theme, view.lit(), marked.as_deref());
         let asked = Instant::now();
         let painted = view.paint(shared, &frame);
         let took = asked.elapsed();
