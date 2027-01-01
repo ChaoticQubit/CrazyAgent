@@ -33,3 +33,11 @@ test("the sandbox settings say that agents do not start with the Linux check off
   const { desktop } = await plugin.renderBoth({ page: "sandbox" });
   assert.ok(texts(desktop.page).some((words) => /no agent starts on Linux/iu.test(words)));
 });
+
+test("the hidden folder reasons name the list as its setting does, and where it is", () => {
+  const title = /kind: "hidden", title: "([^"]+)"/u.exec(read("plugins/t3/project-ui/src/folders.ts"))[1];
+  for (const code of ["linux_hidden_needs_namespaces", "linux_hidden_mounted_again", "linux_hidden_mounts_not_private"]) {
+    assert.ok(REFUSED[code].includes(`off "${title}" in the project's settings, under Sandbox.`), `${code}: ${REFUSED[code]}`);
+    assert.equal(PAGE.get(code), REFUSED[code], code);
+  }
+});
