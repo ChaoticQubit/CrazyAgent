@@ -5,6 +5,7 @@ use gtk::gdk;
 use gtk::prelude::*;
 use x11_dl::xlib;
 
+use super::ime::REST;
 use super::rows::{Desk, Look, ROOM, looks, style};
 use super::signals::tests::{Chord, Hands, end, strokes};
 use super::surface_tests::{Stage, System, near, pump_until, run, run_for};
@@ -350,6 +351,17 @@ fn keys_a_hung_ibus_had_as_the_view_let_go_type_nothing() {
     gets_nothing(&desk, "the page had the keyboard meanwhile");
     strikes(&stage, &[(&[], "2")]);
     gets(&desk, "2");
+
+    syllable(&stage, &desk);
+    let hung = Hung::new();
+    let scale = stage.window.scale_factor();
+    Hands::new().click(1, (300 * scale, 200 * scale));
+    pump_until("end of the syllable", || marked(&desk).is_none());
+    run_for(2 * REST);
+    drop(hung);
+    gets_nothing(&desk, "the press ended the syllable");
+    strikes(&stage, &[(&[], "3")]);
+    gets(&desk, "3");
 }
 
 /// Puts a field of GTK's own on the page's window, under the page. Input: the stage. Output: the

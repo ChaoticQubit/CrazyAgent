@@ -12,7 +12,7 @@ use gtk::prelude::*;
 use super::caught;
 use super::clip::{Board, Clip};
 use super::handed::{Handed, Key};
-use super::ime::Composer;
+use super::ime::{Composer, REST};
 use super::keys::{self, Command, Mods, Stroke};
 use super::place::{Rect, rect};
 use super::seat::{At, LEFT, MIDDLE, RIGHT, Route, Seat, Ticket};
@@ -369,9 +369,9 @@ impl Inner {
 
     /// Ends what the input method composes, with nothing sent, in a view that keeps its keys. A
     /// method may commit what it had in answer, also later, so one that had marked text or a key
-    /// is heard again only from the next press of a key on. One that had neither stays heard, as
-    /// it may type with no key, such as an on-screen keyboard does.
-    fn drop_marked(&self) {
+    /// is heard again only from the next press of a key on, or as `wait_to_hear` says. One that
+    /// had neither stays heard, as it may type with no key, such as an on-screen keyboard does.
+    fn drop_marked(self: &Rc<Self>) {
         if !self.composer.borrow().hears() {
             return;
         }
@@ -381,7 +381,42 @@ impl Inner {
         if told.is_none() && !keys && self.seat.borrow().active() {
             self.composer.borrow_mut().hear();
         }
+        self.wait_to_hear();
         told.into_iter().for_each(|event| self.send(event));
+    }
+
+    /// Has an ended input method heard again with no key pressed, `REST` after it shows no marked
+    /// text of its own, which says that it is through with the end. A method that hangs still
+    /// shows it, and is not heard.
+    fn wait_to_hear(self: &Rc<Self>) {
+        if self.composer.borrow().hears() || !self.seat.borrow().active() {
+            return;
+        }
+        let shows = !self.method.preedit_string().0.is_empty();
+        if !shows && self.composer.borrow_mut().cleared(Instant::now()) {
+            self.hear_after_rest();
+        }
+    }
+
+    /// Hears the input method once it has rested, and later while it still has a key of this
+    /// turn, which it may yet answer with a text. A key it never gives back counts for as long as
+    /// `Handed` keeps it.
+    fn hear_after_rest(self: &Rc<Self>) {
+        let view = Rc::downgrade(self);
+        glib::timeout_add_local_once(REST, move || {
+            with(&view, (), |view| {
+                let rested = view.composer.borrow().rested(Instant::now());
+                if !rested || !view.seat.borrow().active() {
+                    return;
+                }
+                if HANDED.with_borrow_mut(|handed| handed.holds(Instant::now())) {
+                    return view.hear_after_rest();
+                }
+                view.composer.borrow_mut().hear();
+                view.place_method();
+                view.composed();
+            });
+        });
     }
 
     /// Tells the input method where the cursor is on the page, when that changed.
@@ -405,7 +440,7 @@ impl Inner {
     /// Hands a key to the input method. Input: the event. Output: whether the method took it. One
     /// that answers later takes every key and puts those it leaves back in GTK's line, marked. What
     /// it commits at once is the key's own text, and heard even while the method is not.
-    fn method_takes(&self, event: &EventKey) -> bool {
+    fn method_takes(self: &Rc<Self>, event: &EventKey) -> bool {
         let unheard = !self.composer.borrow().hears();
         if unheard {
             self.composer.borrow_mut().hear();
@@ -418,6 +453,7 @@ impl Inner {
         }
         if unheard {
             let told = self.composer.borrow_mut().end();
+            self.wait_to_hear();
             told.into_iter().for_each(|event| self.send(event));
         }
         taken
@@ -431,9 +467,9 @@ impl Inner {
     }
 
     /// Shows what the input method composes now.
-    fn composed(&self) {
+    fn composed(self: &Rc<Self>) {
         if !self.composer.borrow().hears() {
-            return;
+            return self.wait_to_hear();
         }
         let (text, _, caret) = self.method.preedit_string();
         let told = self.composer.borrow_mut().mark(&text, caret);
@@ -547,7 +583,7 @@ impl Inner {
 
     /// A key going up, ahead of the page. Only the input method reads it. Input: the event.
     /// Output: as `key_down`.
-    fn key_up(&self, event: &EventKey) -> Propagation {
+    fn key_up(self: &Rc<Self>, event: &EventKey) -> Propagation {
         if !self.seat.borrow().active() {
             return Propagation::Proceed;
         }

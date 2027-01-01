@@ -15,7 +15,7 @@ use super::super::clip::desktop::Desktop;
 use super::super::clip::tests::Slow;
 use super::super::clip::{Board, Boards, Clip};
 use super::super::surface_tests::{SCREENS, Stage, System, pump_until, run, run_for};
-use super::{HANDED, LEFT, MIDDLE, PASTE_WAIT, PUT_BACK, Signals, put_back};
+use super::{HANDED, LEFT, MIDDLE, PASTE_WAIT, PUT_BACK, REST, Signals, put_back};
 use crate::codec::COPY_BYTES_MAX;
 use crate::event::{MouseKind, ViewEvent};
 use crate::pane::{Action, Input, Pane};
@@ -1221,11 +1221,23 @@ fn what_a_method_commits_in_answer_to_a_press_in_the_view_is_not_typed() {
     says("é");
     seen.gets("é".as_bytes());
 
+    signals.inner.composer.borrow_mut().mark("か", 1);
+    hands.click(1, inside);
+    pump_until("end of the marked text", || signals.marked().is_none());
+    says("か");
+    seen.gets_nothing("the press ended what was composed with no key");
+    run_for(REST);
+    says("é");
+    seen.gets("é".as_bytes());
+
     composes(&hands, &signals);
     hands.click(1, inside);
     pump_until("end of the marked text", || signals.marked().is_none());
     says("u20");
     seen.gets_nothing("the press ended what was composed");
+    run_for(REST);
+    says("u20");
+    seen.gets_nothing("the method may still answer a key");
     hands.tap(&[], a);
     seen.gets(b"a");
     says("é");
