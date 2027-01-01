@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
+use std::ffi::{c_int, c_uint};
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gtk::gdk::{self, EventKey, EventType, ModifierType, ScrollDirection};
 use gtk::glib::object::ObjectType;
@@ -10,6 +11,7 @@ use gtk::prelude::*;
 
 use super::caught;
 use super::clip::{Board, Clip};
+use super::handed::{Handed, Key};
 use super::ime::Composer;
 use super::keys::{self, Command, Mods, Stroke};
 use super::place::{Rect, rect};
@@ -29,6 +31,9 @@ const DEPTH_MAX: usize = 16;
 /// the most text a paste takes still makes it, and a clipboard whose app hangs holds the keyboard
 /// for no longer than a pause; GTK itself gives up after 30 seconds on X11 and never on Wayland.
 const PASTE_WAIT: Duration = Duration::from_secs(2);
+
+/// The bit of a key's state that IBus and Fcitx set on a key they took and put back in GTK's line.
+const PUT_BACK: u32 = 1 << 25;
 
 /// A handler on a GTK object, disconnected when dropped unless the object let go of it first.
 pub struct Signal {
@@ -156,6 +161,64 @@ fn on_page(page: &gtk::Widget, event: &gdk::Event) -> Option<(f64, f64)> {
 thread_local! {
     /// Every view that takes input, so that one window's keyboard is one view's.
     static VIEWS: RefCell<Vec<Weak<Inner>>> = const { RefCell::new(Vec::new()) };
+
+    /// The keys the input methods of all views have.
+    static HANDED: RefCell<Handed> = RefCell::default();
+
+    /// GTK's number for `first_look`, or 0 before a view first had keys.
+    static LOOK: Cell<c_uint> = const { Cell::new(0) };
+}
+
+/// Has GTK show every key to `first_look` ahead of the input methods loaded so far. IBus and Fcitx
+/// take a key by a snooper of their own, before any widget has it, and GTK asks the latest first.
+fn look_first() {
+    let old = LOOK.take();
+    // SAFETY: it runs on GTK's thread, `old` is this function's own and was not removed since, and
+    // `first_look` lives as long as the program and reads no data of its own.
+    let look = unsafe {
+        if old != 0 {
+            gtk::ffi::gtk_key_snooper_remove(old);
+        }
+        gtk::ffi::gtk_key_snooper_install(Some(first_look), std::ptr::null_mut())
+    };
+    LOOK.set(look);
+}
+
+/// GTK's call with a key no widget and no input method has seen. Inputs: the widget with GTK's
+/// grab, the key event and no data. Output: whether the key ends here, for everyone.
+unsafe extern "C" fn first_look(
+    _grab: *mut gtk::ffi::GtkWidget,
+    event: *mut gdk::ffi::GdkEventKey,
+    _data: glib::ffi::gpointer,
+) -> c_int {
+    // SAFETY: GTK hands over the key event it is about to deliver, which outlives the call.
+    let event = unsafe { &*event };
+    c_int::from(!caught(true, || goes_on(event)))
+}
+
+/// Notes a new key that a view's input method is about to have, and stops one a method puts back
+/// after the turn it was typed in. Input: the event. Output: whether the key goes on.
+fn goes_on(event: &gdk::ffi::GdkEventKey) -> bool {
+    let (key, now) = (key(event), Instant::now());
+    HANDED.with_borrow_mut(|handed| {
+        if put_back(event) {
+            return handed.back(key, now);
+        }
+        handed.take(key, now);
+        true
+    })
+}
+
+fn key(event: &gdk::ffi::GdkEventKey) -> Key {
+    Key {
+        time_ms: event.time,
+        code: event.hardware_keycode,
+        down: event.type_ == gdk::ffi::GDK_KEY_PRESS,
+    }
+}
+
+fn put_back(event: &gdk::ffi::GdkEventKey) -> bool {
+    event.state & PUT_BACK != 0
 }
 
 /// What takes a board's text for the program, or none when there is no text to paste.
@@ -171,6 +234,7 @@ struct Inner {
     cursor: Cell<(f64, f64)>,
     method: gtk::IMMulticontext,
     composer: RefCell<Composer>,
+    turn: Cell<u64>,
     clip: Rc<Clip>,
     tell: Box<dyn Fn(ViewEvent)>,
     closed: Cell<bool>,
@@ -269,15 +333,18 @@ impl Inner {
             return;
         }
         let over = self.page.upgrade().and_then(|page| page.window());
+        self.turn.set(HANDED.with_borrow_mut(Handed::begin));
         self.composer.borrow_mut().hear();
         self.method.set_client_window(over.as_ref());
         self.place_method();
         self.method.focus_in();
+        look_first();
     }
 
     /// Ends what the input method composes, with nothing sent, and its reading of the view's keys.
     /// A method may commit what it composed as it is told so, which is not heard.
     fn leave_method(&self) {
+        HANDED.with_borrow_mut(|handed| handed.end(self.turn.get()));
         let told = self.composer.borrow_mut().end();
         self.method.reset();
         self.method.focus_out();
@@ -320,7 +387,19 @@ impl Inner {
     /// that answers later takes every key and puts those it leaves back in GTK's line, marked.
     fn method_takes(&self, event: &EventKey) -> bool {
         self.place_method();
-        self.method.filter_keypress(event)
+        let taken = self.method.filter_keypress(event);
+        if !taken {
+            self.left(event);
+        }
+        taken
+    }
+
+    /// Notes that the input method did not take a key. Input: the event.
+    fn left(&self, event: &EventKey) {
+        let event = event.as_ref();
+        if !put_back(event) {
+            HANDED.with_borrow_mut(|handed| handed.done(key(event)));
+        }
     }
 
     /// Shows what the input method composes now.
@@ -419,7 +498,10 @@ impl Inner {
             return Propagation::Stop;
         }
         match command {
-            Some(Command::Desktop) => return Propagation::Proceed,
+            Some(Command::Desktop) => {
+                self.left(event);
+                return Propagation::Proceed;
+            }
             Some(Command::Copy) => self.send(ViewEvent::Copy),
             Some(Command::Paste) => self.paste(Board::Clipboard),
             Some(Command::Menu) => self.send(ViewEvent::Menu {
@@ -591,6 +673,7 @@ impl Signals {
             cursor: Cell::new((0.0, 0.0)),
             method: gtk::IMMulticontext::new(),
             composer: RefCell::default(),
+            turn: Cell::new(0),
             clip,
             tell: Box::new(tell),
             closed: Cell::new(false),

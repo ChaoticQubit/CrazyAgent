@@ -274,6 +274,55 @@ fn a_syllable_an_engine_still_composes_is_not_sent_when_the_view_lets_go() {
     }
 }
 
+/// The desktop's IBus, stopped in the middle of its work until it is dropped.
+struct Hung(String);
+
+impl Hung {
+    fn new() -> Hung {
+        let hung = Hung(std::env::var("IBUS_DAEMON").expect("the daemon's number"));
+        run(Command::new("kill").args(["-STOP", &hung.0]));
+        hung
+    }
+}
+
+impl Drop for Hung {
+    /// Lets the daemon go on.
+    fn drop(&mut self) {
+        let _ = Command::new("kill").args(["-CONT", &self.0]).status();
+    }
+}
+
+#[test]
+fn keys_a_hung_ibus_had_as_the_view_let_go_type_nothing() {
+    let row = "keys_a_hung_ibus_had_as_the_view_let_go_type_nothing";
+    let Some(stage) = Stage::set(row, &[System::X11]) else {
+        return;
+    };
+    engine(KOREAN);
+    let desk = Desk::open(&stage, style(false), ROOM).expect("a view");
+    desk.drawn();
+    sits(&stage, &desk);
+    let keys: [Chord; 2] = [(&[], "1"), (&[], "Return")];
+    strikes(&stage, &keys);
+    gets(&desk, "1\r");
+
+    let hung = Hung::new();
+    strikes(&stage, &keys);
+    gets_nothing(&desk, "IBus has the keys");
+    drop(hung);
+    gets(&desk, "1\r");
+
+    let hung = Hung::new();
+    strikes(&stage, &keys);
+    gets_nothing(&desk, "IBus has the keys");
+    desk.with(|state| state.view.as_ref().expect("a view").blur());
+    sits(&stage, &desk);
+    drop(hung);
+    gets_nothing(&desk, "the page had the keyboard meanwhile");
+    strikes(&stage, &[(&[], "2")]);
+    gets(&desk, "2");
+}
+
 /// The windows on screen that no window manager places, such as an input method's. Output: the
 /// corner of each in the screen's own pixels.
 fn popups() -> Vec<(i32, i32)> {
