@@ -1,4 +1,6 @@
+use super::given::Below;
 use super::records::{Others, lock, mark_of, marked, recorded, records, replace, text};
+use super::spot::{self, Place, Spot};
 use super::turn::{Queue, Turn};
 use super::undo::{Back, Tally, cleared};
 use super::walk::limit;
@@ -24,6 +26,9 @@ const STAYS: &str = "its access list still names the agent";
 const AWAY: &str = "its drive is not there";
 /// How a helper ends that a test stops between two changes.
 pub(super) const STOPPED_EXIT: i32 = 86;
+const CHANGED: BoundaryError = BoundaryError::Refused(
+    "the folders of this agent changed while it was starting; start it again",
+);
 const AT_ONCE: Duration = Duration::ZERO;
 const STARTING: &str = "another launch of this agent is still setting its access";
 pub(super) const RUN_ENDS: Duration = Duration::from_millis(200);
@@ -161,15 +166,19 @@ impl Record {
     /// ways, the other records and each root's own list, guarded paths first. They are never held while
     /// this launch goes through its folders, to take back or to hand a root's entry on, which it does
     /// one file at a time beside other launches ([`Files::alone`]). A root is marked in the record
-    /// before its list changes and until all below it has its entry ([`grants::begun`]), so a launch
-    /// after a stop hands it on again. Inputs: the container SID, the plan, the folders on the way, this
-    /// run and the queue. Output: Ok, or the refusal or failed step, with the record kept for the next
-    /// launch.
+    /// before its list changes and until all below it has its entry ([`grants::begun`]), and so is a
+    /// guarded path; one whose guard ends is from before that until all below it follows
+    /// ([`grants::ended`]). So a launch after a stop hands each of them on again. Every path is opened once
+    /// for all that is done on its list ([`Spot`]), and once they are open the plan is made again: one
+    /// that differs then is refused. A path with a file below it whose list is still to be changed stays
+    /// marked, so the next launch tries again. Inputs: the container SID, what makes the plan, that plan as it was
+    /// made and the folders on the way, this run and the queue. Output: Ok, or the refusal or failed step,
+    /// with the record kept for the next launch.
     pub(super) fn reconcile(
         mut self,
         container: &Words,
-        aces: &[Ace],
-        ways: &[Ace],
+        plans: &dyn Fn() -> Result<Vec<Ace>, BoundaryError>,
+        (aces, ways): (&[Ace], &[Ace]),
         run: &Run,
         queue: &Queue,
     ) -> Result<(), BoundaryError> {
@@ -184,13 +193,18 @@ impl Record {
         let mut planned = aces.to_vec();
         planned.extend(opening.iter().map(|(way, _)| (*way).clone()));
         let before = self.entries.clone();
-        self.save(grants::union(&before, &planned))?;
+        let ending = shared.guards(&before, &planned);
+        self.save(grants::ended(&grants::union(&before, &planned), &ending))?;
         let others = Others::read(&self.folder, &self.path);
         let mut back = shared.withdraw_all(container, &before, &planned, &others);
-        self.save(grants::taken_back(&before, &planned, &back.undone()))?;
+        let taken_back = grants::taken_back(&before, &planned, &back.undone());
+        self.save(grants::ended(&taken_back, &back.ended))?;
         std::mem::take(&mut back.left).refusal()?;
+        let granted = granting(aces);
         let guards = grants::shut(&before, aces);
-        let guards = guards.into_iter().filter(|path| acl::present(path));
+        let guards = guards
+            .into_iter()
+            .filter(|path| spot::present(path, &granted));
         back.roots
             .extend(guards.map(|path| Root { path, wrote: true }));
         if !back.roots.is_empty() {
@@ -221,48 +235,65 @@ impl Record {
         if run.beside {
             keep_open(&mut walk, &left);
         }
-        let (cuts, roots): (Vec<&Ace>, Vec<&Ace>) = aces.iter().partition(|ace| ace.access.cuts());
-        for ace in cuts {
-            shared.apply(container, ace)?;
-        }
-        let steps = roots
-            .iter()
-            .map(|ace| acl::role(container, ace, None))
-            .collect::<Result<Vec<_>, _>>()?;
-        let handed: Vec<Root<'_>> = roots
-            .iter()
-            .zip(&steps)
-            .filter(|(ace, step)| step.alone || grants::unfinished(&before, &ace.path))
-            .map(|(ace, _)| Root {
-                path: &ace.path,
-                wrote: ace.access.writes_below(),
-            })
-            .collect();
-        let marked: Vec<&str> = handed.iter().map(|root| root.path).collect();
-        self.save(grants::begun(&self.entries, &marked))?;
-        for (ace, step) in roots.iter().zip(&steps) {
-            if step.alone {
-                acl::give(container, ace)?;
+        let mut opened = Vec::new();
+        for ace in aces {
+            let spot = if ace.access.cuts() {
+                spot::guarded(&ace.path, &granted)?.spot()
             } else {
-                shared.apply(container, ace)?;
+                Some(spot::at(&ace.path)?.granted()?)
+            };
+            let needs = spot.as_ref().map(|spot| acl::needs(container, ace, spot));
+            opened.push((ace, needs.transpose()?.unwrap_or_default(), spot));
+        }
+        if plans()? != aces {
+            return Err(CHANGED);
+        }
+        let mut handed = follow(&back.ended, &granting(&before))?;
+        let mut giving = Vec::new();
+        for (ace, needs, spot) in opened {
+            let Some(spot) = spot else { continue };
+            let path = ace.path.as_str();
+            let ended = grants::has_ended(&before, path);
+            let follows = needs.change || ended || grants::unfinished(&before, path);
+            giving.push((ace, needs, handed.len(), follows && spot.folder()));
+            handed.push(Below {
+                root: Root {
+                    path,
+                    wrote: ace.access.writes_below(),
+                },
+                spot,
+                whole: needs.others || ace.access.cuts() || ended,
+                strict: ace.access.shuts(),
+            });
+        }
+        let marked = giving.iter().filter(|(.., follows)| *follows);
+        let marked: Vec<&str> = marked.map(|(ace, ..)| ace.path.as_str()).collect();
+        self.save(grants::begun(&self.entries, &marked))?;
+        for (ace, needs, at, _) in &giving {
+            let spot = &handed[*at].spot;
+            if ace.access.cuts() {
+                if shared.cut(container, ace, spot)? && !needs.change {
+                    return Err(CHANGED);
+                }
+            } else if needs.change {
+                acl::give(container, ace, spot)?;
             }
             if ace.access.writes_below() && failing("stopped") {
                 std::process::exit(STOPPED_EXIT);
             }
         }
         drop(shared);
+        for (_, _, at, _) in giving.iter().rev().filter(|(.., follows)| !*follows) {
+            handed.remove(*at);
+        }
+        let mut lacking = Vec::new();
         if !handed.is_empty() {
-            let files = queue.files()?;
-            let mut limit = limit();
-            for walk in walks(&handed, &[]) {
-                given::hand_on(container, &walk, &files, &mut limit)?;
-            }
+            lacking = given::hand_on(container, &handed, &queue.files()?, &mut limit())?;
+            lacking.retain(|path| aces.iter().any(|ace| same(&ace.path, path)));
         }
         planned.extend(left);
-        self.save(grants::union(
-            &planned,
-            &grants::undone(&before, &back.away),
-        ))?;
+        let done = grants::union(&planned, &grants::undone(&before, &back.away));
+        self.save(grants::begun(&done, &lacking))?;
         assert!(self.entries.len() >= aces.len() + opening.len());
         Ok(())
     }
@@ -297,6 +328,7 @@ impl Record {
         }
         let recorded = self.entries.clone();
         let mut shared = Shared::open(&self.folder, queue)?;
+        self.save(grants::ended(&recorded, &shared.guards(&recorded, &[])))?;
         let others = Others::read(&self.folder, &self.path);
         let mut back = shared.withdraw_all(container, &recorded, &[], &others);
         let ways = close(&mut Walk::new(container), &grants::passed(&recorded, &[]));
@@ -306,13 +338,27 @@ impl Record {
         }
         let mut undone = back.undone();
         undone.extend(ways.iter().map(|way| way.path.as_str()));
-        self.save(grants::undone(&recorded, &undone))?;
+        let mut behind = std::mem::take(&mut back.ended);
+        self.save(grants::ended(&grants::undone(&recorded, &undone), &behind))?;
         drop(shared);
         let files = queue.files()?;
         let mut limit = limit();
         let mut done = Vec::new();
         for walk in back.walks() {
             done.extend(cleared(container, &walk, &files, &mut limit, &mut left));
+        }
+        let followed = follow(&behind, &granting(&recorded))
+            .and_then(|below| given::hand_on(container, &below, &files, &mut limit));
+        match followed {
+            Ok(_) => behind.clear(),
+            Err(why) => {
+                for path in &behind {
+                    say(format_args!(
+                        "crazyagent-win-boundary: not all in {path} has its own access again ({why:?})"
+                    ));
+                }
+                left.add_behind(behind[0], why);
+            }
         }
         let walked = back.walked();
         if !walked.is_empty() {
@@ -324,9 +370,12 @@ impl Record {
             }
         }
         undone.retain(|path| !done.iter().any(|root| same(root, path)));
-        self.save(grants::undone(&recorded, &undone))?;
+        self.save(grants::ended(&grants::undone(&recorded, &undone), &behind))?;
         left.answer()?;
-        assert!(undone.is_empty(), "what is left is told");
+        assert!(
+            undone.is_empty() && behind.is_empty(),
+            "what is left is told"
+        );
         container::delete(&self.container)?;
         if let Err(error) = fs::remove_file(&self.path)
             && error.kind() != ErrorKind::NotFound
@@ -498,6 +547,30 @@ fn keep_open(walk: &mut Walk, ways: &[Ace]) {
     }
 }
 
+/// The folders whose guards ended, opened so that all below them can follow their lists. Inputs: the paths
+/// and the roots around them. Output: the ones that are there, or the failed step.
+fn follow<'a>(paths: &[&'a str], granted: &[&str]) -> Result<Vec<Below<'a>>, BoundaryError> {
+    let mut below = Vec::new();
+    for path in paths {
+        let spot = spot::guarded(path, granted)?.spot();
+        below.extend(spot.filter(Spot::folder).map(|spot| Below {
+            root: Root { path, wrote: false },
+            spot,
+            whole: true,
+            strict: false,
+        }));
+    }
+    Ok(below)
+}
+
+/// The roots among some roles, in which the other ones lie.
+fn granting(aces: &[Ace]) -> Vec<&str> {
+    let roots = aces
+        .iter()
+        .filter(|ace| !ace.access.cuts() && ace.access != Access::Pass);
+    roots.map(|ace| ace.path.as_str()).collect()
+}
+
 /// The snapshots of guarded paths every container on the machine shares, read and written
 /// under the shared lock, which a launch takes after its container's lock (DEC-193 D2).
 struct Shared {
@@ -538,19 +611,27 @@ impl Shared {
         })
     }
 
-    /// Applies one planned role, saving a guarded path's snapshot before its list changes, so
-    /// a launch stopped between the two still knows the original.
-    fn apply(&mut self, container: &Words, ace: &Ace) -> Result<(), BoundaryError> {
-        let step = acl::role(container, ace, self.find(&ace.path))?;
-        let cut = ace.access.cuts();
-        assert!(!cut || step.snapshot.is_some() || step.change.is_none());
-        if let Some(snapshot) = step.snapshot {
-            self.keep(&ace.path, Some(snapshot))?;
-        }
-        if let Some(change) = &step.change {
-            acl::write(change)?;
-        }
-        Ok(())
+    /// Cuts one guarded path for a planned role, saving its snapshot before its list changes, so
+    /// a launch stopped between the two still knows the original. What lies below follows later
+    /// ([`given::hand_on`]). Output: whether the list was written.
+    fn cut(&mut self, container: &Words, ace: &Ace, spot: &Spot) -> Result<bool, BoundaryError> {
+        let saved = self.find(&ace.path).cloned();
+        acl::cut(container, ace, spot, saved.as_ref(), |snapshot| {
+            self.keep(&ace.path, Some(snapshot))
+        })
+    }
+
+    /// The recorded paths a plan does not keep whose guard ends with this container's, or that other ones
+    /// guard. Inputs: the record and the plan. Output: the paths, none on a drive that is not there.
+    fn guards<'a>(&self, recorded: &'a [Ace], planned: &[Ace]) -> Vec<&'a str> {
+        let withdrawn = grants::withdrawn(recorded, planned).into_iter();
+        let guards = withdrawn.filter(|path| {
+            let mut roles = recorded.iter().filter(|entry| same(&entry.path, path));
+            roles.any(|entry| entry.access.cuts())
+                || self.find(path).is_some()
+                || grants::has_ended(recorded, path)
+        });
+        guards.filter(|path| !acl::away(path)).collect()
     }
 
     /// Takes the container off every recorded guarded path the plan does not keep, in the order of
@@ -587,11 +668,8 @@ impl Shared {
         let writes: Vec<&str> = writes.map(|entry| entry.path.as_str()).collect();
         let wrote_in = |path: &str| writes.iter().any(|root| within(path, root));
         let read = |path: &str| had(path, |access| access == Access::ReadExecute);
-        let guards: Vec<&str> = here
-            .iter()
-            .copied()
-            .filter(|path| had(path, |access| access.cuts()) || self.find(path).is_some())
-            .collect();
+        let guards = self.guards(recorded, planned);
+        let granted = granting(recorded);
         let roots: Vec<&str> = here
             .iter()
             .copied()
@@ -618,16 +696,21 @@ impl Shared {
                     let sid = container.bytes();
                     let reaches = others.reaches(path, &sid, wrote_in(path));
                     let guarded = others.guard(path);
-                    (
-                        path,
-                        self.guard_back(container, path, planned, &reaches, guarded),
-                    )
+                    let spot = spot::guarded(path, &granted).map(Place::spot);
+                    let done = spot.and_then(|spot| {
+                        let at = (path, spot.as_ref());
+                        self.guard_back(container, at, planned, &reaches, guarded)
+                    });
+                    (path, done)
                 }
             };
-            if let Err(error) = done {
-                kept(path, &error);
-                back.left.add(1, path, false);
-                back.failed.push(path);
+            match done {
+                Ok(()) => back.ended.push(path),
+                Err(error) => {
+                    kept(path, &error);
+                    back.left.add(1, path, false);
+                    back.failed.push(path);
+                }
             }
         }
         let around: Vec<Root<'_>> = roots
@@ -690,7 +773,11 @@ impl Shared {
                     "crazyagent-win-boundary: {path} may still name this agent ({why})"
                 ));
             }
-            let without = acl::unnamed(&saved, &others.reaches(path, &sid, wrote));
+            let granted: Vec<&str> = roots.iter().map(|root| root.path).collect();
+            let spot = spot::guarded(path, &granted).map(Place::spot);
+            let without = spot.and_then(|spot| {
+                acl::unnamed(&saved, spot.as_ref(), &others.reaches(path, &sid, wrote))
+            });
             let kept = without.and_then(|without| match without {
                 Some(snapshot) => self.keep(path, Some(snapshot)),
                 None => Ok(()),
@@ -708,22 +795,23 @@ impl Shared {
         failed
     }
 
-    /// One guarded path of [`Self::withdraw_all`]. Output: Ok once the path no longer names the
-    /// container, or why it may.
+    /// One guarded path of [`Self::withdraw_all`], by name and, when it is there, opened. Output: Ok once
+    /// the path no longer names the container, or why it may.
     fn guard_back(
         &mut self,
         container: &Words,
-        path: &str,
+        (path, spot): (&str, Option<&Spot>),
         planned: &[Ace],
         reaches: &[Reach<'_>],
         guarded_by_others: bool,
     ) -> Result<(), BoundaryError> {
-        self.withdraw(container, path, reaches, guarded_by_others)?;
+        self.withdraw(container, (path, spot), reaches, guarded_by_others)?;
         let passed_on = planned.iter().any(|ace| {
             let above = within(path, &ace.path) && !same(path, &ace.path);
             above && ace.access != Access::Pass
         });
-        if acl::names(container, path, !passed_on)? {
+        let Some(spot) = spot else { return Ok(()) };
+        if acl::names(container, (path, spot), !passed_on)? {
             return Err(BoundaryError::Refused(STAYS));
         }
         Ok(())
@@ -735,17 +823,14 @@ impl Shared {
     fn withdraw(
         &mut self,
         container: &Words,
-        path: &str,
+        at: (&str, Option<&Spot>),
         reaches: &[Reach<'_>],
         guarded_by_others: bool,
     ) -> Result<(), BoundaryError> {
+        let (path, _) = at;
         let saved = self.find(path).cloned();
-        let withdrawal =
-            acl::withdrawal(container, path, saved.as_ref(), reaches, guarded_by_others)?;
+        let withdrawal = acl::withdraw(container, at, saved.as_ref(), reaches, guarded_by_others)?;
         assert!(saved.is_some() || withdrawal.snapshot.is_none());
-        if let Some(change) = &withdrawal.change {
-            acl::write(change)?;
-        }
         if withdrawal.owner_changed {
             say(format_args!(
                 "crazyagent-win-boundary: the access list of {path} changed while it was \

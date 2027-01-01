@@ -24,6 +24,14 @@ impl Tally {
         self.first.get_or_insert_with(|| first.to_owned());
     }
 
+    /// Counts a folder below which not all follows it yet. Inputs: its path and what ended the walk.
+    pub(super) fn add_behind(&mut self, path: &str, why: BoundaryError) {
+        self.add(1, path, false);
+        if let BoundaryError::Endless(reached) = why {
+            self.endless = Some(reached);
+        }
+    }
+
     /// Output: Ok when nothing is left, else what is.
     pub(super) fn answer(&self) -> Result<(), BoundaryError> {
         let Some(first) = self.first.clone() else {
@@ -92,13 +100,14 @@ pub(super) fn cleared<'a>(
 }
 
 /// What one withdrawal leaves to do: the roots still to be gone through, the paths that failed, whose
-/// lists stay as their snapshots know them, the ones on a drive that is not there, and the tally of
-/// what failed.
+/// lists stay as their snapshots know them, the ones on a drive that is not there, the paths whose
+/// guards ended, below which all has to follow, and the tally of what failed.
 #[derive(Default)]
 pub(super) struct Back<'a> {
     pub(super) roots: Vec<Root<'a>>,
     pub(super) failed: Vec<&'a str>,
     pub(super) away: Vec<&'a str>,
+    pub(super) ended: Vec<&'a str>,
     pub(super) left: Tally,
 }
 
@@ -113,7 +122,7 @@ impl<'a> Back<'a> {
         self.walks().into_iter().flatten().collect()
     }
 
-    /// Every path that is not done yet.
+    /// Every path that is not done yet, but for what lies below the ended guards.
     pub(super) fn undone(&self) -> Vec<&'a str> {
         let roots = self.roots.iter().map(|root| root.path);
         roots

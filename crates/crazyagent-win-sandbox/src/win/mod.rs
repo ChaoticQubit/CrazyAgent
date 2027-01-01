@@ -22,6 +22,7 @@ pub(crate) mod private;
 mod pty;
 mod record;
 mod records;
+mod spot;
 mod system;
 mod tree;
 pub(crate) mod turn;
@@ -170,9 +171,8 @@ impl fmt::Display for BoundaryError {
             ),
             Self::Kept { count, first } => write!(
                 f,
-                "agent not started: {count} files or folders still have access from an earlier run of \
-                 this agent that it must not have now, the first is {first}; close the programs that \
-                 use them and start this agent again"
+                "agent not started: {count} files or folders still let this agent do more than it may \
+                 now, the first is {first}; close the programs that use them and start this agent again"
             ),
             Self::Ended(reason) => write!(f, "agent ended: {reason}"),
         }
@@ -213,14 +213,20 @@ fn access_list(step: &'static str, path: &str) -> impl FnOnce(u32) -> BoundaryEr
 /// started, or why the boundary ended the agent.
 pub fn run(request: &Request) -> Result<u32, BoundaryError> {
     let profile = BoundaryProfile::load(&request.profile).map_err(BoundaryError::Profile)?;
-    let aces = plan(&profile, acl::present).map_err(BoundaryError::Refused)?;
+    spot::straight(&profile)?;
+    let roots = profile.roots();
+    let planned = || {
+        let present = |path: &str| spot::present(path, &roots);
+        plan(&profile, present).map_err(BoundaryError::Refused)
+    };
+    let aces = planned()?;
     let ways = ways_to(&profile, &ways::left_alone()?);
     let queue = turn::Queue::join()?;
     record::sweep(&profile.grants, &profile.container, &queue);
     let record = record::Record::open(&profile.grants, &profile.container, &queue)?;
     let container = container::open(&profile.container)?;
     let run = record.begin()?;
-    if let Err(refusal) = record.reconcile(&container, &aces, &ways, &run, &queue) {
+    if let Err(refusal) = record.reconcile(&container, &planned, (&aces, &ways), &run, &queue) {
         run.end(&container, &queue);
         return Err(refusal);
     }
@@ -265,7 +271,7 @@ fn confined(
 /// Output: Ok, or the refusal or the failed read.
 fn reach(profile: &BoundaryProfile, container: &Words) -> Result<(), BoundaryError> {
     for root in nested_read_roots(profile) {
-        if acl::present(root) && !acl::reached(container, root)? {
+        if !acl::reached(container, root)? {
             return Err(BoundaryError::Unreached(root.to_owned()));
         }
     }

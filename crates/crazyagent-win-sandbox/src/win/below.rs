@@ -23,11 +23,13 @@ use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJEC
 use windows_sys::Win32::Security::{
     ACL, CreatePrivateObjectSecurityEx, DACL_SECURITY_INFORMATION, DestroyPrivateObjectSecurity,
     GENERIC_MAPPING, GROUP_SECURITY_INFORMATION, GetSecurityDescriptorControl,
-    GetSecurityDescriptorDacl, InitializeSecurityDescriptor, LABEL_SECURITY_INFORMATION,
-    OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-    SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED, SECURITY_DESCRIPTOR,
-    SEF_DACL_AUTO_INHERIT, SetKernelObjectSecurity, SetSecurityDescriptorControl,
-    SetSecurityDescriptorDacl, SetSecurityDescriptorSacl, TOKEN_QUERY,
+    GetSecurityDescriptorDacl, GetSecurityDescriptorGroup, GetSecurityDescriptorOwner,
+    InitializeSecurityDescriptor, LABEL_SECURITY_INFORMATION, OBJECT_SECURITY_INFORMATION,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SE_DACL_AUTO_INHERIT_REQ,
+    SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED, SECURITY_DESCRIPTOR, SEF_AVOID_OWNER_CHECK,
+    SEF_AVOID_PRIVILEGE_CHECK, SEF_DACL_AUTO_INHERIT, SetKernelObjectSecurity,
+    SetSecurityDescriptorControl, SetSecurityDescriptorDacl, SetSecurityDescriptorGroup,
+    SetSecurityDescriptorOwner, SetSecurityDescriptorSacl, TOKEN_QUERY,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ALL_ACCESS, FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY,
@@ -628,6 +630,38 @@ unsafe fn list_in(descriptor: PSECURITY_DESCRIPTOR) -> io::Result<Option<Vec<u8>
 /// system and not by a path. Inputs: the folder's descriptor and whether the new entry is a folder.
 /// Output: the list, or the error.
 pub(super) fn passed_on(parent: &Local, to_folder: bool) -> io::Result<Vec<u8>> {
+    passed_to(parent, std::ptr::null_mut(), to_folder)
+}
+
+/// The list Windows gives a file or folder that is in a folder already when it passes its own one on:
+/// what the folder has for whoever creates something is for the owner and the group of the file. Inputs:
+/// both descriptors and whether the one below is a folder. Output: the list, or the error.
+pub(super) fn passed_on_to(parent: &Local, object: &Local, is_folder: bool) -> io::Result<Vec<u8>> {
+    let (mut owner, mut group) = (std::ptr::null_mut(), std::ptr::null_mut());
+    let (mut defaulted, mut descriptor) = (0, SECURITY_DESCRIPTOR::default());
+    let named: PSECURITY_DESCRIPTOR = (&raw mut descriptor).cast();
+    // SAFETY: `object` keeps the whole descriptor, and the owner and group in it, for these calls and the
+    // one below, each out place outlives its call and `named` is one descriptor this frame owns.
+    let built = unsafe {
+        GetSecurityDescriptorOwner(object.0, &mut owner, &mut defaulted) != 0
+            && GetSecurityDescriptorGroup(object.0, &mut group, &mut defaulted) != 0
+            && InitializeSecurityDescriptor(named, SECURITY_DESCRIPTOR_REVISION) != 0
+            && SetSecurityDescriptorOwner(named, owner, 0) != 0
+            && SetSecurityDescriptorGroup(named, group, 0) != 0
+    };
+    if !built {
+        return Err(code(last_error()));
+    }
+    passed_to(parent, named, is_folder)
+}
+
+/// The work of [`passed_on`] and [`passed_on_to`], whose `creator` is null or a whole descriptor with an
+/// owner and a group that outlives the call.
+fn passed_to(
+    parent: &Local,
+    creator: PSECURITY_DESCRIPTOR,
+    to_folder: bool,
+) -> io::Result<Vec<u8>> {
     let mut token: HANDLE = std::ptr::null_mut();
     // SAFETY: `token` outlives the call, which writes one handle to it.
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
@@ -641,17 +675,22 @@ pub(super) fn passed_on(parent: &Local, to_folder: bool) -> io::Result<Vec<u8>> 
         GenericExecute: FILE_GENERIC_EXECUTE,
         GenericAll: FILE_ALL_ACCESS,
     };
+    let flags = if creator.is_null() {
+        SEF_DACL_AUTO_INHERIT
+    } else {
+        SEF_DACL_AUTO_INHERIT | SEF_AVOID_OWNER_CHECK | SEF_AVOID_PRIVILEGE_CHECK
+    };
     let mut made: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-    // SAFETY: the parent's descriptor, the token and the mapping outlive the call, a new object
-    // without a descriptor or a type of its own is allowed, and `made` takes one descriptor.
+    // SAFETY: the parent's descriptor, the creator's, the token and the mapping outlive the call, a new
+    // object without a descriptor or a type of its own is allowed, and `made` takes one descriptor.
     let worked_out = unsafe {
         CreatePrivateObjectSecurityEx(
             parent.0,
-            std::ptr::null_mut(),
+            creator,
             &mut made,
             std::ptr::null(),
             i32::from(to_folder),
-            SEF_DACL_AUTO_INHERIT,
+            flags,
             token.as_raw_handle(),
             &mapping,
         )

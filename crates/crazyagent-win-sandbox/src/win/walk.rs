@@ -59,6 +59,10 @@ pub(super) enum Stopped {
     Busy,
     /// The walk came to its limit. It ends with the first of these.
     Endless,
+    /// It is not the folder that was there when the start looked at it.
+    Moved,
+    /// It lets the agent do more than it may.
+    Open,
 }
 
 impl fmt::Display for Stopped {
@@ -72,6 +76,8 @@ impl fmt::Display for Stopped {
             Self::Away => write!(f, "its drive is not there"),
             Self::Busy => write!(f, "other agents were starting or ending all the time"),
             Self::Endless => write!(f, "going through its files came to no end"),
+            Self::Moved => write!(f, "another folder came in its place meanwhile"),
+            Self::Open => write!(f, "it lets this agent do more than it may"),
         }
     }
 }
@@ -92,7 +98,7 @@ impl From<Fault> for Stopped {
 /// a folder made for the agent alone, and which roots may still come below.
 #[derive(Clone)]
 pub(super) struct Place<'a> {
-    root: usize,
+    pub(super) root: usize,
     pub(super) wrote: bool,
     pub(super) own: bool,
     ahead: Ahead<'a>,
@@ -104,6 +110,8 @@ pub(super) struct Seen<'f, 'a> {
     pub(super) above: &'f File,
     pub(super) name: &'f OsStr,
     pub(super) place: Place<'a>,
+    /// The root the folder it is in belongs to, its own one for the first root.
+    pub(super) within: usize,
     /// Whether it may be a folder.
     pub(super) may_hold: bool,
     /// Whether it is a root itself.
@@ -221,6 +229,7 @@ fn walked_once<'a>(
             own: false,
             ahead: Ahead::of(roots),
         },
+        within: 0,
         may_hold: true,
         root: true,
         top: true,
@@ -264,6 +273,7 @@ fn walked_once<'a>(
             above: &folder.held,
             name: &entry.name,
             place,
+            within: folder.place.root,
             may_hold: entry.attributes & FILE_ATTRIBUTE_DIRECTORY != 0,
             root: found.is_some(),
             top: false,
