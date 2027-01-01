@@ -58,6 +58,14 @@ struct Terminal {
     feeder: Arc<Feeder>,
 }
 
+/// The output that fills the first cells of the screen with a colour and leaves a word, and the
+/// cursor after it, behind them. Input: the colour. Output: what a program prints.
+fn filling(color: Rgb) -> String {
+    let Rgb { r, g, b } = color;
+    let room = " ".repeat(WIDE);
+    format!("\x1b[H\x1b[48;2;{r};{g};{b}m{room}\x1b[0m {SECRET}")
+}
+
 /// What a page asks as it opens a terminal. Inputs: where its events go and where its typing goes.
 /// Output: the open.
 fn opening(heard: &Arc<Mutex<Vec<String>>>, wire: mpsc::Sender<Wire>) -> Open {
@@ -118,10 +126,7 @@ impl Terminal {
 
     /// Prints a row of cells in a colour at the top of the screen, and a word after them.
     fn fills(&self, color: Rgb) {
-        let Rgb { r, g, b } = color;
-        let room = " ".repeat(WIDE);
-        let line = format!("\x1b[H\x1b[48;2;{r};{g};{b}m{room}\x1b[0m {SECRET}");
-        self.prints(line.as_bytes());
+        self.prints(filling(color).as_bytes());
     }
 
     fn ask(&self, call: Command) -> Result<(), &'static str> {
@@ -517,11 +522,9 @@ fn the_apps_own_webview_gets_a_terminal_over_its_page() {
     let opened = opens.join().expect("the open").expect("a terminal");
     draws_with(&stage);
 
-    let Rgb { r, g, b } = FIRST;
-    let room = " ".repeat(WIDE);
     let output = Fed::Output {
         view: opened.view,
-        bytes: format!("\x1b[48;2;{r};{g};{b}m{room}\x1b[0m\x1b[6n").into_bytes(),
+        bytes: format!("{}\x1b[6n", filling(FIRST)).into_bytes(),
         dropped: 0,
         quiet: false,
     };
