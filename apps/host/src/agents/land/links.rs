@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::ops::ControlFlow;
 
 use landing::{Verb, tree};
@@ -9,7 +10,8 @@ use super::super::records::Record;
 use super::ignored;
 use super::large::UNREAD;
 use super::lost::{self, Loss, Lost};
-use kernel_storage::folder::Below;
+use super::way::Way;
+use kernel_storage::folder::{Below, Stood};
 
 /// The refusal of an accept that would leave files or commits behind in the agent's copy.
 pub(super) const LEAVES: &str = "agents_accept_leaves_files";
@@ -49,6 +51,9 @@ fn of(git: &Git<'_>, tree: &str) -> Result<Links, &'static str> {
         .map(|(path, commit)| (path.to_vec(), commit.to_owned()))
         .collect())
 }
+
+/// The code of an agent's copy whose folders cannot be opened or looked at.
+const UNREADABLE: &str = "agents_copy_unreadable";
 
 /// Whether the index an agent's copy was staged in may hold a link, told from its bytes alone so that
 /// a copy without one costs no git run.
@@ -165,45 +170,81 @@ pub(in super::super) fn holds_apart(git: &Git<'_>, record: &Record, tree: &str) 
         || !lost::repositories(&copy, &ignored, || git.over()).is_empty()
 }
 
-/// The folders whose files and commits an accept does not take, since git holds a link in place
-/// of each.
+/// The folders with a repository an accept does not take, in most of them since git holds a link in
+/// place of each.
 #[derive(Debug, Default)]
 pub(super) struct Behind {
     /// Those of links the change makes or moves, and those with files git does not look at.
     pub(super) left: Vec<Vec<u8>>,
     /// The repositories the project's own links are checked out as.
     pub(super) checked_out: Vec<Vec<u8>>,
+    /// The folders whose files it takes as any others, but not the repository that is there with them.
+    pub(super) beside: Vec<Vec<u8>>,
 }
 
 /// What an accept leaves in an agent's copy, refused as unread when it takes longer than the
 /// reads of a copy may. Inputs: the git, the record and the tree accepted.
 pub(super) fn behind(git: &Git<'_>, record: &Record, tree: &str) -> Result<Behind, &'static str> {
-    let mut behind = Behind::default();
-    if !may_hold(git) {
-        return Ok(behind);
-    }
     let read = git.within(git.limits.copy_within, || {
-        let links = of(git, tree)?;
-        if links.is_empty() {
-            return Ok(behind);
+        let mut behind = Behind::default();
+        if may_hold(git) {
+            of_links(git, record, tree, &mut behind)?;
         }
-        let base = of(git, &record.base)?;
-        let mut look = Look::new(git, record).map_err(|_| "agents_copy_unreadable")?;
-        for (path, commit) in links {
-            match look.inside(&path) {
-                Inside::Nothing => {}
-                Inside::Repository if base.get(&path) == Some(&commit) => {
-                    behind.checked_out.push(path);
-                }
-                Inside::Repository | Inside::Files | Inside::Unlooked => behind.left.push(path),
-            }
-        }
+        behind.beside = beside(git, record)?;
         if git.over() {
             return Err(UNREAD);
         }
         Ok(behind)
     });
     read.map_err(|code| if git.cut() { UNREAD } else { code })
+}
+
+/// Adds the folders git holds a link for. Inputs: the git, the record, the tree accepted and what is
+/// added to. Output: done, or the failure.
+fn of_links(
+    git: &Git<'_>,
+    record: &Record,
+    tree: &str,
+    behind: &mut Behind,
+) -> Result<(), &'static str> {
+    let links = of(git, tree)?;
+    if links.is_empty() {
+        return Ok(());
+    }
+    let base = of(git, &record.base)?;
+    let mut look = Look::new(git, record).map_err(|_| UNREADABLE)?;
+    for (path, commit) in links {
+        match look.inside(&path) {
+            Inside::Nothing => {}
+            Inside::Repository if base.get(&path) == Some(&commit) => {
+                behind.checked_out.push(path);
+            }
+            Inside::Repository | Inside::Files | Inside::Unlooked => behind.left.push(path),
+        }
+    }
+    Ok(())
+}
+
+/// The folders whose files an accept takes though a repository is there, but for closed ones, which
+/// git took nothing out of either. Inputs: the git the copy was staged with and the record. Output:
+/// them, or the failure.
+fn beside(git: &Git<'_>, record: &Record) -> Result<Vec<Vec<u8>>, &'static str> {
+    let folders = git.staged_folders(record.base.len() / 2).ok_or(UNREAD)?;
+    let copy = Below::open(&AgentCaps::worktree(record)).map_err(|_| UNREADABLE)?;
+    let mut way = Way::new(&copy);
+    let mut beside = Vec::new();
+    for folder in folders {
+        if git.over() {
+            return Err(UNREAD);
+        }
+        match way.stood(&[&folder, &b"/.git"[..]].concat()) {
+            Ok(Stood::Nothing) => {}
+            Ok(_) => beside.push(folder),
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => {}
+            Err(_) => return Err(UNREADABLE),
+        }
+    }
+    Ok(beside)
 }
 
 #[cfg(test)]

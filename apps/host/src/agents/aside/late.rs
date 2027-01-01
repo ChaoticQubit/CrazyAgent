@@ -1,5 +1,5 @@
-use std::hash::{BuildHasher as _, RandomState};
-use std::io::ErrorKind;
+use std::hash::{BuildHasher as _, Hasher as _, RandomState};
+use std::io::{ErrorKind, Read as _};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -12,6 +12,9 @@ use super::super::now_ms;
 
 /// The most entries of a folder that are looked at.
 const LOOKED_AT_MAX: usize = 1 << 24;
+
+/// The bytes of a file that are read at once.
+const PIECE: usize = 1 << 16;
 
 /// The moments, in milliseconds since the epoch, up to which what is in a folder was decided on. The
 /// one of the folders in it is later where the host itself takes files out of them after the other.
@@ -33,6 +36,9 @@ impl Since {
 
 /// One entry of a folder that is looked through.
 struct Entry<'a> {
+    /// The folder it is in and its name there.
+    folder: &'a Below,
+    name: &'a [u8],
     /// Its path below the top.
     path: &'a [u8],
     is_folder: bool,
@@ -56,6 +62,30 @@ impl Entry<'_> {
         let (seconds, nanos) = written.max(changed);
         let millis = seconds.saturating_mul(1_000);
         u64::try_from(millis.saturating_add(nanos / 1_000_000)).unwrap_or_default()
+    }
+
+    /// The content of a file with more names than this one, in one number. Its other names may be moved
+    /// without a change of what it holds, and that sets the time anything of it changed. Inputs: what
+    /// makes the number and whether the time is over. Output: the number, or none for a file with one
+    /// name, for one that cannot be read and where the time was over first.
+    #[allow(clippy::unnecessary_cast)]
+    fn content(&self, by: &RandomState, over: &dyn Fn() -> bool) -> Option<u64> {
+        let kind = FileType::from_raw_mode(self.found.st_mode);
+        if kind != FileType::RegularFile || self.found.st_nlink as u64 == 1 {
+            return None;
+        }
+        let mut file = self.folder.file(self.name).ok()??;
+        let mut hasher = by.build_hasher();
+        let mut piece = vec![0; PIECE];
+        loop {
+            match file.read(&mut piece) {
+                _ if over() => return None,
+                Ok(0) => return Some(hasher.finish()),
+                Ok(count) => hasher.write(&piece[..count]),
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(_) => return None,
+            }
+        }
     }
 
     /// Whether it was last changed by its own move or its rights, which leave the time its content
@@ -116,6 +146,8 @@ impl Look<'_> {
                 continue;
             }
             let entry = Entry {
+                folder,
+                name: &name,
                 path: &path,
                 is_folder,
                 found: &found,
@@ -221,7 +253,8 @@ pub(super) fn written(top: &Path, since: Since, within: Duration) -> bool {
 
 /// What a folder held at one moment, in one number: the path of each folder and file in it, and of a
 /// file what tells it from itself after any change, its times down to the nanosecond, its size and its
-/// number on the disk. No time is held against a clock, so one that lies ahead tells no less.
+/// number on the disk. Of a file with several names its content and rights stand for the time anything
+/// of it changed, which a move of another name sets too. No time is held against a clock, so one that lies ahead tells no less.
 pub(in super::super) struct Note {
     sum: u64,
     by: RandomState,
@@ -273,7 +306,12 @@ fn summed(
                 return may;
             }
             let of = entry.found;
-            let file = (!entry.is_folder).then(|| (of.st_ino, of.st_size, entry.times()));
+            let file = (!entry.is_folder).then(|| {
+                let [written, changed] = entry.times();
+                let content = entry.content(by, over).map(|content| (content, of.st_mode));
+                let changed = content.ok_or(changed);
+                (of.st_ino, of.st_size, written, changed)
+            });
             sum = sum.wrapping_add(by.hash_one((entry.path, file)));
             true
         },

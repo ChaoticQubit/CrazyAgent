@@ -349,7 +349,9 @@ fn a_deep_chain_in_the_folder_of_a_link_holds_no_call_up_and_is_not_taken() {
     let files = discarded(&case, &agent, &tree);
     let gone = began.elapsed();
     let link = "sub/ (a submodule's folder, whose files Git does not look at)";
-    assert!(files.iter().any(|file| file == link), "{files:?}");
+    let deep = "Other files in the agent's copy (too many files or folders too deep to look \
+                through for Git repositories)";
+    assert_eq!(files, [deep, link]);
     eprintln!("deep chain: read {read:?} accept {accepted:?} discard {gone:?}");
     assert!(
         read.max(accepted).max(gone) < 3 * BUSY,

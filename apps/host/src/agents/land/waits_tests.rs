@@ -171,6 +171,13 @@ fn work_beside_pipes_can_be_discarded_and_restored() {
     assert_eq!(code(refused), "agents_ignored_files_not_kept");
     assert!(took < SOON, "{took:?}");
     let files = case.caps.unkept(PLUGIN, id()).expect("the files").files;
+    assert_eq!(
+        files,
+        [
+            "Every file Git ignores (Git could not list them)",
+            "inner/ (a Git repository of its own, with its commits and files)"
+        ]
+    );
     let discarded = case.caps.discard_without(PLUGIN, id(), tree, files);
     discarded.expect("discarded");
     assert!(!case.worktree(&agent).exists());
@@ -207,7 +214,7 @@ fn a_pipe_put_in_as_the_agent_is_stopped_holds_no_decision_up() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn a_repository_whose_branch_is_a_device_is_refused_soon() {
+fn a_repository_whose_branch_is_a_device_is_read_soon_as_one_without_a_commit() {
     let case = Case::new();
     let agent = finished(&case);
     let inner = case.worktree(&agent).join("inner");
@@ -217,8 +224,10 @@ fn a_repository_whose_branch_is_a_device_is_refused_soon() {
     fs::write(inner.join("work.txt"), "work\n").expect("a file");
     fs::write(inner.join(".git/HEAD"), "ref: refs/heads/m\n").expect("a file");
     symlink("/dev/zero", inner.join(".git/refs/heads/m")).expect("a link");
-    let (took, read) = timed(|| case.caps.diff(PLUGIN, agent.id.clone(), 0));
-    assert_eq!(code(read), "agents_copy_unread");
+    let (took, read) = timed(|| case.caps.changes(PLUGIN, agent.id.clone(), 0));
+    let files = read.expect("a list").files;
+    let has = |name: &str| files.iter().any(|file| file.path == name);
+    assert!(has("added.txt") && has("inner/work.txt"), "{files:?}");
     assert!(took < SOON, "{took:?}");
 }
 

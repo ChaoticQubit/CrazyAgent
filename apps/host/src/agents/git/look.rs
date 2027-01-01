@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read as _, Write as _};
@@ -17,6 +18,10 @@ use super::{FAILED, Git};
 mod kept;
 /// The names an index holds.
 mod names;
+/// What says how git takes the files of a copy.
+mod taken_as;
+/// The repositories in a copy that have no commit yet.
+mod unborn;
 pub(crate) use kept::Looks;
 
 const INDEX: &[u8] = b"index";
@@ -103,6 +108,12 @@ pub(super) struct Look {
     /// The files as they were in it when the look began.
     own: Vec<Part>,
     parts: Vec<Part>,
+    /// The folders whose repositories had no commit yet, so that their files are staged as any others.
+    unborn: BTreeSet<Vec<u8>>,
+    /// When it began, and what tells its copy's own index, how that is read and what said for the whole
+    /// copy how git takes its files, in one number, none where these cannot be told.
+    began: SystemTime,
+    number: Option<u64>,
     /// The ended look this one goes on from, none for one that began with the copy's own index.
     from: Option<Arc<kept::Kept>>,
 }
@@ -116,6 +127,9 @@ impl Look {
             of: gitdir.to_owned(),
             parts: own.clone(),
             own,
+            unborn: BTreeSet::new(),
+            began: SystemTime::now(),
+            number: None,
             from: None,
         })
     }
@@ -185,23 +199,22 @@ impl Look {
     }
 }
 
-/// The lease of a verb that reads a working copy or stages it, and whether it does so with the
-/// index as the look began and not as it goes on.
-fn lease_of(verb: &mut Verb) -> Option<(&mut Lease, bool)> {
+/// The lease of a verb that reads a working copy or stages it.
+fn lease_of(verb: &mut Verb) -> Option<&mut Lease> {
     match verb {
-        Verb::Untracked { lease } => Some((lease, true)),
         Verb::StageAll { lease, .. }
+        | Verb::Untracked { lease }
         | Verb::IndexInfo { lease }
         | Verb::WriteTree { lease }
         | Verb::Gone { lease }
-        | Verb::Ignored { lease } => Some((lease, false)),
+        | Verb::Ignored { lease } => Some(lease),
         _ => None,
     }
 }
 
 impl Git<'_> {
     /// Whether an admin folder is the one of an agent's copy.
-    fn is_of_agent(&self, gitdir: &Path) -> bool {
+    pub(super) fn is_of_agent(&self, gitdir: &Path) -> bool {
         let name = gitdir.file_name().and_then(OsStr::to_str);
         gitdir.parent() == Some(&self.root.join(".git/worktrees"))
             && name.is_some_and(entries::is_agent)
@@ -228,15 +241,14 @@ impl Git<'_> {
     /// with the first of them. Inputs: the verb and the run's home. Output: the verb as it is run, or
     /// the failure as [`Git::look_begun`] gives it.
     pub(super) fn looking(&self, mut verb: Verb, home: &Path) -> Result<Verb, &'static str> {
-        let lease = lease_of(&mut verb).filter(|(lease, _)| self.is_of_agent(&lease.gitdir));
-        let Some((lease, own)) = lease else {
+        let lease = lease_of(&mut verb).filter(|lease| self.is_of_agent(&lease.gitdir));
+        let Some(lease) = lease else {
             return Ok(verb);
         };
         self.look_begun(&lease.gitdir)?;
         let look = self.look.borrow();
         let look = look.as_ref().expect("a look has begun");
-        let parts = if own { &look.own } else { &look.parts };
-        lease.gitdir = Look::given(parts, home, self.root).map_err(|error| {
+        lease.gitdir = Look::given(&look.parts, home, self.root).map_err(|error| {
             eprintln!("{FAILED} look {}", error.kind());
             FAILED
         })?;

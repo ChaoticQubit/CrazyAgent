@@ -154,6 +154,9 @@ pub(super) enum Told<'a> {
     /// The project holds a link in place of these folders of the agent's copy, which were left out
     /// of an accept, so the copy is not removed.
     LeftOut(&'a [Vec<u8>]),
+    /// The files in these folders of the agent's copy were accepted, but not the repositories there,
+    /// so the copy is not removed.
+    Beside(&'a [Vec<u8>]),
     /// The project moved, and a git link of the agent's copy still names its old folder.
     Unlinked,
 }
@@ -216,7 +219,8 @@ impl Told<'_> {
             | Self::CopyUnremoved
             | Self::CopyHoldsDisk
             | Self::CopyAside(_)
-            | Self::LeftOut(_) => "files_kept",
+            | Self::LeftOut(_)
+            | Self::Beside(_) => "files_kept",
             Self::Left(_)
             | Self::Aside(_)
             | Self::Unlinked
@@ -263,6 +267,17 @@ impl Told<'_> {
                 folders(all),
                 kernel_common::names::CRAZYAGENT_DIRECTORY
             ),
+            Self::Beside(all) => {
+                let (left, of) = match all {
+                    [_] => ("repository", "it"),
+                    _ => ("repositories", "them"),
+                };
+                format!(
+                    "The accepted changes for \"{goal}\" have the files in {}, but not the Git {left} there, nor any commits in {of}. The agent's copy was kept for {of}. It is in {}/worktrees/{agent} in the project's folder. Remove copy on the agent deletes it",
+                    folders(all),
+                    kernel_common::names::CRAZYAGENT_DIRECTORY
+                )
+            }
             Self::CopyStays => format!(
                 "Files in the agent's copy for \"{goal}\" changed after you accepted it, or could not all be checked, so the copy was kept. It is in {}/worktrees/{agent} in the project's folder. Remove copy on the agent deletes it",
                 kernel_common::names::CRAZYAGENT_DIRECTORY
@@ -429,6 +444,7 @@ pub(super) fn tell(state_root: &Path, record: &Record, told: Told<'_>, at_ms: u6
             | Told::Merged(_)
             | Told::Behind(_)
             | Told::LeftOut(_)
+            | Told::Beside(_)
     );
     if once && holds(&file, row.agent, row.kind, Some(&row.text)) {
         return;

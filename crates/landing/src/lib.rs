@@ -303,11 +303,15 @@ pub enum Verb {
     Branches,
     /// Stages all of a working copy; `packed` writes the new contents as one pack, not as a
     /// file each. `eol` has git refuse a line ending change it could not undo; without it,
-    /// git warns of no line ending, and it never warns of a repository inside.
+    /// git warns of no line ending, and it never warns of a repository inside. `whole` stages
+    /// what lies outside a sparse checkout too, and what git cannot stage does not keep it from
+    /// the rest: git then ends with [`write::STAGED_PARTLY`]. At a line ending `eol` refuses, git
+    /// ends with 128, also with `whole`, and stages nothing more.
     StageAll {
         lease: Lease,
         packed: bool,
         eol: bool,
+        whole: bool,
     },
     WriteTree {
         lease: Lease,
@@ -666,13 +670,9 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
             fixed(&["config", "--null", "--list"])
         }
         Verb::Branches => fixed(&["for-each-ref", "--format=%(refname)", "refs/heads/"]),
-        Verb::StageAll { lease, packed, eol } => {
+        Verb::StageAll { lease, .. } => {
             words.extend(scoped(lease)?);
-            if *packed {
-                words.extend(fixed(&["-c", "core.bigFileThreshold=1"]));
-            }
-            words.extend(["-c".into(), format!("core.safecrlf={eol}")]);
-            fixed(&["add", "--no-warn-embedded-repo", "-A"])
+            write::staging(verb)
         }
         Verb::WriteTree { lease } => {
             words.extend(scoped(lease)?);

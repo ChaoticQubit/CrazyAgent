@@ -9,7 +9,7 @@ use std::time::Duration;
 use sdk::Refusal;
 use sdk::generated::agents::{Agent, CleanupMode, CleanupSettings, Provide as _};
 
-use super::super::large::tests::{NOT_KEPT, changed, code, sparse, unkept};
+use super::super::large::tests::{ENDLESS, NOT_KEPT, SOON, changed, code, sparse, unkept};
 use super::super::putback_tests::{on_disk, put};
 use super::super::settle_tests::leftovers;
 use super::super::steps::{acting, stops};
@@ -65,6 +65,14 @@ fn long_ago(case: &Case, agent: &Agent) {
     AgentCaps::put(&mut held, record).expect("saved");
 }
 
+/// Gives a case whose copy stays readable all the time a look at it may need. A way that writes a
+/// file without end keeps the shorter time, all of which each look at that file takes.
+pub(super) fn patient(case: &mut Case, way: Way) {
+    if way != Way::DiscardUnread {
+        case.caps.git_limits.copy_within = SOON;
+    }
+}
+
 /// What a way needs before the press that deletes the copy. Output: the press.
 pub(super) fn ready<'a>(
     case: &'a Case,
@@ -81,6 +89,7 @@ pub(super) fn ready<'a>(
             let refused = case.caps.discard(PLUGIN, id.clone(), String::new());
             assert_eq!(code(refused), NOT_KEPT);
             files = unkept(case, agent);
+            assert_eq!(files, [ENDLESS]);
         }
         Way::Accept => {
             cleaned(case, CleanupMode::OnceLanded);
@@ -252,6 +261,7 @@ fn a_copy_whose_removal_was_cut_short_goes_at_the_next_look_and_all_comes_back()
     for way in WAYS {
         for stop in STOPS {
             let (mut case, agent, tree, copy) = changed();
+            patient(&mut case, way);
             let had = on_disk(&copy);
             let press = ready(&case, &agent, way);
             killed_at(stop, press);
@@ -380,6 +390,7 @@ fn a_removal_that_failed_loses_nothing_and_says_nothing_untrue() {
     for ((way, own), by) in ways.flat_map(|way| [(way, Stuck::Copy), (way, Stuck::Admin)]) {
         let label = format!("{way:?} {own} {by:?}");
         let (mut case, agent, _, copy) = changed();
+        patient(&mut case, way);
         put(&copy, "more/file.txt", "x\n");
         let tree = shown(&case, &agent);
         let press = ready(&case, &agent, way);

@@ -1,5 +1,29 @@
 use crate::diff::FILES_MAX;
-use crate::{LISTING_BYTES_MAX, OPTION_SHAPED, PATH_BYTES_MAX, TOO_MANY, inside, object};
+use crate::{LISTING_BYTES_MAX, OPTION_SHAPED, PATH_BYTES_MAX, TOO_MANY, Verb, inside, object};
+
+/// How git ends once it staged a whole working copy but for what it could not.
+pub const STAGED_PARTLY: i32 = 1;
+
+/// The words of a verb that stages a working copy, after those that say which copy. Input: the verb.
+/// Output: the words, none for any other verb.
+pub(crate) fn staging(verb: &Verb) -> Vec<String> {
+    let Verb::StageAll {
+        packed, eol, whole, ..
+    } = verb
+    else {
+        return Vec::new();
+    };
+    let mut words = Vec::new();
+    if *packed {
+        words.extend(["-c", "core.bigFileThreshold=1"].map(str::to_owned));
+    }
+    words.extend(["-c".to_owned(), format!("core.safecrlf={eol}")]);
+    words.extend(["add", "--no-warn-embedded-repo", "-A"].map(str::to_owned));
+    if *whole {
+        words.extend(["--sparse", "--ignore-errors"].map(str::to_owned));
+    }
+    words
+}
 
 /// The most bytes of a commit message.
 pub const MESSAGE_BYTES_MAX: usize = 4096;

@@ -1,5 +1,4 @@
 use std::fs;
-use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use sdk::Refusal;
@@ -35,13 +34,12 @@ fn named(case: &Case, agent: &Agent, tree: &str) -> Vec<String> {
     files
 }
 
-/// Makes a repository in a copy whose branch git reads without end.
-fn unreadable(copy: &Path) {
-    for folder in ["objects", "refs/heads"] {
-        fs::create_dir_all(copy.join("inner/.git").join(folder)).expect("a folder");
-    }
-    fs::write(copy.join("inner/.git/HEAD"), "ref: refs/heads/m\n").expect("a file");
-    symlink("/dev/zero", copy.join("inner/.git/refs/heads/m")).expect("a link");
+/// Makes a repository in a copy whose settings git cannot read, so that it stages nothing.
+pub(super) fn unreadable(copy: &Path) {
+    let inner = copy.join("inner");
+    fs::create_dir_all(&inner).expect("a folder");
+    git(&inner, &["init", "-q"]);
+    fs::write(inner.join(".git/config"), "[[[\n").expect("a file");
 }
 
 fn restored(case: &Case, agent: &Agent) {

@@ -20,13 +20,13 @@ fn is_in(path: &[u8], folder: &[u8]) -> bool {
 
 /// The folders on the way to the last path that was asked for, each opened from the one it is in,
 /// so that going through paths in order opens a folder once and not again for each thing in it.
-pub(super) struct Way<'a> {
+pub(in super::super) struct Way<'a> {
     top: &'a Below,
     open: VecDeque<(Vec<u8>, Below)>,
 }
 
 impl<'a> Way<'a> {
-    pub(super) fn new(top: &'a Below) -> Self {
+    pub(in super::super) fn new(top: &'a Below) -> Self {
         let open = VecDeque::new();
         Self { top, open }
     }
@@ -60,7 +60,7 @@ impl<'a> Way<'a> {
     }
 
     /// The folder at a path. Output: it, none when a part is absent or no folder, or the error.
-    pub(super) fn to(&mut self, folder: &[u8]) -> io::Result<Option<&Below>> {
+    pub(in super::super) fn to(&mut self, folder: &[u8]) -> io::Result<Option<&Below>> {
         self.through(folder, |_, _, _| Ok(()))
     }
 

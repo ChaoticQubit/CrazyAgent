@@ -1,6 +1,4 @@
 use std::fs;
-#[cfg(target_os = "macos")]
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -8,16 +6,21 @@ use sdk::Refusal;
 use sdk::generated::agents::{Agent, Provide as _};
 
 use super::super::settle_tests::{leftovers, stopped_at};
+use super::lost_tests::unreadable;
 use crate::agents::tests::{Case, PLUGIN, finished, git, shown};
 
 /// Longer than two tries to read a copy take on a busy machine, and far shorter than a read of
 /// a file without end.
 pub(in super::super) const SOON: Duration = Duration::from_secs(60);
 
+/// How long a row that must succeed gives a look at a copy. A look at a file without end lasts
+/// all of it.
+pub(in super::super) const LOOK: Duration = Duration::from_secs(6);
+
 pub(in super::super) const UNREAD: &str = "agents_copy_unread";
 pub(in super::super) const NOT_KEPT: &str = "agents_ignored_files_not_kept";
 pub(in super::super) const READING: &str = "agents_changes_reading";
-const ENDLESS: &str = "sub/endless.bin (larger than 512 MB)";
+pub(in super::super) const ENDLESS: &str = "sub/endless.bin (larger than 512 MB)";
 pub(super) const ALL: &str =
     "Every change since the last commit on the agent's branch (Git could not read the copy)";
 
@@ -42,7 +45,7 @@ pub(in super::super) fn changed() -> (Case, Agent, String, PathBuf) {
     fs::write(case.project.join(".gitignore"), "/.env\n").expect("a file");
     git(&case.project, &["add", "."]);
     git(&case.project, &["commit", "-qm", "ignores"]);
-    case.caps.git_limits.copy_within = Duration::from_secs(3);
+    case.caps.git_limits.copy_within = LOOK;
     let agent = finished(&case);
     let copy = case.worktree(&agent);
     fs::write(copy.join(".env"), "KEY=mine\n").expect("a file");
@@ -158,11 +161,8 @@ fn a_read_that_takes_too_much_memory_names_the_file() {
 #[test]
 fn a_copy_git_cannot_read_for_another_reason_is_discarded_down_to_its_last_commit() {
     let (case, agent, _, copy) = changed();
-    fs::create_dir_all(copy.join("inner/.git/objects")).expect("a folder");
-    fs::create_dir_all(copy.join("inner/.git/refs/heads")).expect("a folder");
-    fs::write(copy.join("inner/.git/HEAD"), "ref: refs/heads/m\n").expect("a file");
+    unreadable(&copy);
     fs::write(copy.join("inner/work.txt"), "work\n").expect("a file");
-    symlink("/dev/zero", copy.join("inner/.git/refs/heads/m")).expect("a link");
     assert_eq!(code(discard(&case, &agent, "")), NOT_KEPT);
     let files = unkept(&case, &agent);
     assert!(files.contains(&ALL.to_owned()), "{files:?}");
@@ -199,7 +199,7 @@ fn a_large_file_git_can_read_is_not_deleted_unseen() {
 #[test]
 fn a_tracked_file_made_endless_is_restored_as_it_was_last_read() {
     let mut case = Case::new();
-    case.caps.git_limits.copy_within = Duration::from_secs(3);
+    case.caps.git_limits.copy_within = LOOK;
     let agent = finished(&case);
     let kept = case.worktree(&agent).join("kept.txt");
     fs::write(&kept, "second\n").expect("a file");

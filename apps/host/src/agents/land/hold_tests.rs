@@ -7,7 +7,7 @@ use std::time::Duration;
 use sdk::Refusal;
 use sdk::generated::agents::{Agent, Provide as _};
 
-use super::super::large::tests::{NOT_KEPT, READING, changed, code, read, unkept};
+use super::super::large::tests::{ENDLESS, NOT_KEPT, READING, changed, code, read, unkept};
 use super::super::putback_tests::put;
 use super::super::steps::{acting, while_others_wait};
 use super::tests::{in_the_midst, killed_at};
@@ -214,6 +214,7 @@ fn many_files_git_cannot_read_do_not_make_other_agents_wait() {
     let refused = few("unread", || pressed(&case, &agent, "", Press::Discard));
     assert_eq!(code(refused), NOT_KEPT);
     let files = unkept(&case, &agent);
+    assert_eq!(files, [ENDLESS]);
     let (id, none) = (agent.id.clone(), String::new());
     few("without", || {
         case.caps.discard_without(PLUGIN, id, none, files)
