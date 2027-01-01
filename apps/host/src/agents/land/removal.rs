@@ -116,12 +116,14 @@ impl AgentCaps {
     }
 
     /// Removes an agent's worktree, its admin folder, its branch and its own tool caches. The
-    /// worktree goes out of its place whole or stays there whole, and is deleted meanwhile. Each
+    /// worktree goes out of its place whole or stays there whole, and is deleted meanwhile. One that
+    /// cannot be looked at stays, and no git starts for it. Each
     /// folder must be the real folder at its own path, so a link removes nothing outside the
     /// project. Nothing is removed where git may not change the project
     /// ([`super::super::git::Git::may_change`]). Inputs: the record and since when what is written
     /// into the worktree keeps it, beside the others and told of, none for one that goes as it is.
     fn copy_out(&self, record: &Record, since: Option<Since>) -> Result<(), &'static str> {
+        aside::is_real(&Self::worktree(record))?;
         let git = self.git(&record.root);
         git.may_change()?;
         self.set_copy_aside(record, since)?;

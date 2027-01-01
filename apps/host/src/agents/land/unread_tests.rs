@@ -9,7 +9,7 @@ use sdk::generated::agents::Provide;
 use super::moved_tests::stopped;
 use super::putback_tests::{accept, on_disk, put, undo};
 use super::settle_tests::{every_kind, head, leftovers, stopped_at};
-use super::steps::acting;
+use super::steps::{acting, listing_runs};
 use crate::agents::tests::{Case, PLUGIN, git};
 
 const UNSETTLED: &str = "agents_landing_unsettled";
@@ -191,9 +191,12 @@ fn a_copy_that_cannot_be_looked_at_is_neither_gone_nor_removed() {
     accept(&case, &agent).expect("accepted");
     let on = head(&case);
     let open = shut(copy.parent().expect("the folder of the copies"));
-    let undone = undo(&case, &agent);
-    let removed = case.caps.remove(PLUGIN, agent.id.clone());
+    let ((undone, removed), runs) = listing_runs(|| {
+        let undone = undo(&case, &agent);
+        (undone, case.caps.remove(PLUGIN, agent.id.clone()))
+    });
     open();
+    assert_eq!(runs.len(), 0, "no git starts for a copy nobody can look at");
     assert_eq!(undone, Err("agents_copy_unreadable".into()));
     assert!(format!("{removed:?}").contains("agents_copy_remove_failed"));
     assert_eq!(head(&case), on);
