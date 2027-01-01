@@ -2,7 +2,7 @@ use crate::back::Reach;
 use crate::dacl::{entries, explicit, package, spans, without};
 use crate::plan::same;
 use crate::profile::check_path;
-use crate::ways::{joined, split};
+use crate::ways::{joined, one_container, split};
 
 /// The first line of the shared record of guarded paths, naming its format and version.
 pub const HEADER: &str = "crazyagent-win-protected 1";
@@ -92,11 +92,22 @@ fn written(list: &[u8]) -> Result<Vec<Vec<u8>>, &'static str> {
     Ok(kept)
 }
 
+/// The entries of a list that count but for those of single containers. A start that was stopped after it saved
+/// a list and before it wrote it leaves the two different in nothing else. Input: the list. Output: as
+/// [`written`].
+fn written_by_others(list: &[u8]) -> Result<Vec<Vec<u8>>, &'static str> {
+    const SID_AT: usize = 8;
+    let mut kept = written(list)?;
+    kept.retain(|entry| entry[0] > 1 || !one_container(&entry[SID_AT..]));
+    Ok(kept)
+}
+
 /// The snapshot to save before a container cuts and sets a guarded path, called while the
 /// shared lock is held. A path seen for the first time keeps its protection and explicit
 /// entries as they are now, less the container's own, such as an older boundary's deny, unless a list
 /// that inherits nothing holds only those, which [`release`] replaces. A path already guarded is marked
-/// changed when its list is neither what the boundary last wrote nor its uncut original, as when the owner edited it. A container's way through the path is no
+/// changed when its list is neither what the boundary last wrote nor its uncut original, apart from the entries
+/// of single containers, as when the owner edited it. A container's way through the path is no
 /// such edit and is never kept ([`split`]). Inputs: the saved snapshot if any, the
 /// path, the container SID, whether its list is protected now, its list now and the list
 /// about to be written. Output: the snapshot, or the refusal when a list is malformed or
@@ -133,7 +144,8 @@ pub fn guard(
     };
     assert!(same(&saved.path, path));
     let uncut = protected == saved.protected && found == saved.original;
-    let changed = saved.changed || (written(&current)? != written(&saved.set)? && !uncut);
+    let changed =
+        saved.changed || (written_by_others(&current)? != written_by_others(&saved.set)? && !uncut);
     Ok(Snapshot {
         set: target,
         changed,
@@ -844,5 +856,32 @@ mod tests {
         assert_eq!(without_any(&list, &CONTAINER).unwrap(), None);
         let alone = release(&saved, &held, &TEAMMATE, &GONE_TEAMMATE, false).unwrap();
         assert!(alone.owner_changed, "nobody is known to have taken it off");
+    }
+
+    /// A start that guards a path beside a teammate is stopped after it saved the list and before it wrote it:
+    /// neither its next start nor another teammate's takes that for the owner's change, so the last release
+    /// still gives the path back. What the owner changes is seen all the same.
+    #[test]
+    fn a_start_stopped_before_it_wrote_its_list_is_not_the_owners_change() {
+        const THIRD: [u8; 20] = [1, 3, 0, 0, 0, 0, 0, 15, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0];
+        let beside = |sid: &[u8]| {
+            let list = converge(&cut(), sid, Access::ReadOnly, true);
+            list.unwrap().unwrap()
+        };
+        let first = guard(None, HOOKS, &CONTAINER, false, &uncut(), &cut()).unwrap();
+        let both = beside(&TEAMMATE);
+        let stopped = guard(Some(&first), HOOKS, &TEAMMATE, true, &cut(), &both).unwrap();
+        for sid in [TEAMMATE, THIRD] {
+            let next = guard(Some(&stopped), HOOKS, &sid, true, &cut(), &beside(&sid)).unwrap();
+            assert!(!next.changed, "{sid:?}");
+        }
+        for entry in [
+            ace(0, 0, 0x2, &OWNER),
+            ace(0, 0, 0x2, &crate::dacl::ALL_APPLICATION_PACKAGES),
+        ] {
+            let edited = acl(&[entry]);
+            let next = guard(Some(&stopped), HOOKS, &TEAMMATE, true, &edited, &both).unwrap();
+            assert!(next.changed);
+        }
     }
 }
