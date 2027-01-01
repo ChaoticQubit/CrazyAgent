@@ -320,8 +320,10 @@ pub(in crate::linux) fn press(system: System, mods: &[&str], key: &str) {
         .for_each(|tool| assert!(end(tool).success()));
 }
 
-/// Presses keys in one go. Inputs: the system, the keys and how long the tool under sway stays
-/// after the last, as the only keyboard goes with it. Output: that tool, or none on X11.
+/// Presses keys in one go. The tool under sway reads a key's name as a small letter's, so a
+/// capital goes to it as text, of which it takes one in a call. Inputs: the system, the keys and
+/// how long that tool stays after the last, as the only keyboard goes with it. Output: that tool,
+/// or none on X11.
 pub(in crate::linux) fn strokes(system: System, keys: &[Chord], stay: Duration) -> Option<Child> {
     if system == System::X11 {
         let hands = Hands::new();
@@ -336,7 +338,11 @@ pub(in crate::linux) fn strokes(system: System, keys: &[Chord], stay: Duration) 
         for name in *mods {
             tool.args(["-M", name]);
         }
-        tool.args(["-k", key]);
+        if matches!(key.as_bytes(), [b'A'..=b'Z']) {
+            tool.arg(key);
+        } else {
+            tool.args(["-k", key]);
+        }
         for name in *mods {
             tool.args(["-m", name]);
         }

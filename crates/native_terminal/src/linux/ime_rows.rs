@@ -156,9 +156,12 @@ fn what_is_composed_goes_with_the_views_keys_and_types_nothing() {
     desk.drawn();
     sits(&stage, &desk);
     if stage.system == System::Sway {
-        strikes(&stage, &[(HEX, "U"), (HEX, "2"), (HEX, "0")]);
+        let keys: [Chord; 3] = [(HEX, "U"), (HEX, "2"), (HEX, "0")];
+        let tool = strokes(stage.system, &keys, STAY);
+        composes(&desk, "u20");
+        assert!(end(tool.expect("the tool")).success());
+        pump_until("end of the marked text", || marked(&desk).is_none());
         gets_nothing(&desk, "the only keyboard went in the middle");
-        assert_eq!(marked(&desk), None);
         strikes(&stage, &[(&[], "a")]);
         return gets(&desk, "a");
     }
@@ -387,6 +390,7 @@ fn popups() -> Vec<(i32, i32)> {
     found
 }
 
+/// An open window of IBus takes its new place with the next key that changes what it shows.
 #[test]
 fn an_engines_window_opens_under_the_marked_text_and_moves_with_it() {
     let row = "an_engines_window_opens_under_the_marked_text_and_moves_with_it";
@@ -423,9 +427,12 @@ fn an_engines_window_opens_under_the_marked_text_and_moves_with_it() {
     };
     opens("first line", ROOM, 0.0);
     desk.prints(b"\r\n\n\nabc");
+    desk.drawn();
+    strikes(&stage, &[(&[], "a"), (&[], "n")]);
     opens("fourth line", ROOM, 3.0);
     let moved = [ROOM[0] + 60.0, ROOM[1] + 40.0, ROOM[2], ROOM[3]];
     desk.place(moved, false);
+    strikes(&stage, &[(&[], "g")]);
     opens("view moved", moved, 3.0);
     gets_nothing(&desk, "a list of candidates is not sent");
     desk.place(moved, true);

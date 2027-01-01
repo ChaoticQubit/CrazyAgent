@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn the_methods_window_follows_the_cursor_the_caret_and_the_view() {
-        let pane = pane(b"$ ");
+        let mut pane = pane(b"$ ");
         let mut composer = composer();
         assert_eq!(composer.place(AREA), None, "nothing was drawn");
         assert_eq!(
@@ -252,6 +252,11 @@ mod tests {
             h: 40,
         };
         assert_eq!(composer.place(moved), Some(large), "the cells grew");
+        assert!(pane.on_output(b"\r\n\n\nabc"));
+        composer.drawn(&frame(&pane, &composer, true), CELL);
+        assert_eq!(composer.place(AREA), at(170, 140), "the cursor moved");
+        composer.drawn(&shown, (20.0, 40.0));
+        assert_eq!(composer.place(moved), Some(large));
         composer.mark("", 0);
         assert_eq!(composer.drawn(&frame(&pane, &composer, false), CELL), None);
         assert_eq!(
