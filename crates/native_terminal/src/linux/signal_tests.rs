@@ -1,8 +1,8 @@
 use std::cell::{Cell, RefCell};
 use std::fs::File;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gtk::gdk::{self, EventType};
 use gtk::glib::Propagation;
@@ -14,7 +14,7 @@ use super::super::clip::desktop::Desktop;
 use super::super::clip::tests::Slow;
 use super::super::clip::{Board, Clip};
 use super::super::surface_tests::{SCREENS, Stage, System, pump_until, run, run_for};
-use super::Signals;
+use super::{PASTE_WAIT, Signals};
 use crate::event::{MouseKind, ViewEvent};
 use crate::pane::{Action, Input, Pane};
 
@@ -117,6 +117,11 @@ impl Seen {
     /// Prints what a program would into the pane. Input: the output.
     fn prints(&self, output: &[u8]) {
         assert!(self.pane.borrow_mut().on_output(output));
+    }
+
+    /// Tells the view what its host does after an output. Input: the view's input.
+    fn says_who_reads_the_mouse(&self, signals: &Signals) {
+        signals.mouse(self.pane.borrow().reads_mouse(false));
     }
 
     /// Waits for what the program is sent and takes it. Input: the bytes.
@@ -269,23 +274,100 @@ fn modifier(name: &str) -> &'static str {
     }
 }
 
+/// A key and the modifiers held with it, by their names.
+type Chord<'a> = (&'a [&'a str], &'a str);
+
 /// Presses a key as the system's own test tool does. Inputs: the system, the modifiers and the
-/// key's name. The tool under sway stays a while, as its keyboard goes with it.
+/// key's name.
 fn press(system: System, mods: &[&str], key: &str) {
+    let tool = strokes(system, &[(mods, key)], Duration::from_millis(700));
+    tool.into_iter()
+        .for_each(|tool| assert!(end(tool).success()));
+}
+
+/// Presses keys in one go. Inputs: the system, the keys and how long the tool under sway stays
+/// after the last, as the only keyboard goes with it. Output: that tool, or none on X11.
+fn strokes(system: System, keys: &[Chord], stay: Duration) -> Option<Child> {
     if system == System::X11 {
         let hands = Hands::new();
-        return hands.tap(mods, hands.code(key));
+        for (mods, key) in keys {
+            hands.tap(mods, hands.code(key));
+        }
+        return None;
     }
     let mut tool = Command::new("wtype");
     tool.args(["-s", "300"]);
-    for name in mods {
-        tool.args(["-M", name]);
+    for (mods, key) in keys {
+        for name in *mods {
+            tool.args(["-M", name]);
+        }
+        tool.args(["-k", key]);
+        for name in *mods {
+            tool.args(["-m", name]);
+        }
     }
-    tool.args(["-k", key]);
-    for name in mods {
-        tool.args(["-m", name]);
+    tool.args(["-s", &stay.as_millis().to_string()]);
+    Some(tool.stdin(Stdio::null()).spawn().expect("wtype"))
+}
+
+/// Waits for a tool to end while GTK goes on. Input: the tool. Output: how it ended.
+fn end(mut tool: Child) -> ExitStatus {
+    let mut status = None;
+    pump_until("end of a tool", || {
+        status = tool.try_wait().expect("a tool's end");
+        status.is_some()
+    });
+    status.expect("an end")
+}
+
+/// Another app that holds the clipboard, which a row stops and lets go on. It ends with the row.
+struct Owner {
+    app: Child,
+    _text: tempfile::TempDir,
+}
+
+impl Owner {
+    /// Starts the app and waits until others paste from it. Inputs: the system and the text.
+    fn of(system: System, text: &str) -> Owner {
+        let folder = tempfile::tempdir().expect("a folder");
+        let file = folder.path().join("text");
+        std::fs::write(&file, text).expect("the text");
+        let mut app = if system == System::X11 {
+            let mut app = Command::new("xclip");
+            app.args(["-quiet", "-selection", "clipboard", "-in"]);
+            app.arg(&file);
+            app
+        } else {
+            let mut app = Command::new("wl-copy");
+            app.args(["--foreground", "--type", "text/plain;charset=utf-8"]);
+            app.args(["--", text]);
+            app
+        };
+        app.stdin(Stdio::null());
+        app.stdout(Stdio::null()).stderr(Stdio::null());
+        let owner = Owner {
+            app: app.spawn().expect("a clipboard's app"),
+            _text: folder,
+        };
+        let started = Instant::now();
+        while held(system, Board::Clipboard).as_deref() != Some(text) {
+            let waited = started.elapsed();
+            assert!(waited < Duration::from_secs(10), "{text:?} on no clipboard");
+        }
+        owner
     }
-    run(tool.args(["-s", "700"]));
+
+    fn signal(&self, name: &str) {
+        run(Command::new("kill").args([name, &self.app.id().to_string()]));
+    }
+}
+
+impl Drop for Owner {
+    /// Ends the app, stopped or not.
+    fn drop(&mut self) {
+        let _ = self.app.kill();
+        let _ = self.app.wait();
+    }
 }
 
 /// Gives the view its window's keyboard, and the window the system's.
@@ -304,11 +386,8 @@ fn fill(system: System, board: Board, text: &str) {
     std::fs::write(&file, text).expect("the text");
     let mut tool = if system == System::X11 {
         let mut tool = Command::new("xclip");
-        let name = match board {
-            Board::Clipboard => "clipboard",
-            Board::Primary => "primary",
-        };
-        tool.args(["-selection", name, "-in"]).arg(&file);
+        tool.args(["-selection", board_name(board), "-in"])
+            .arg(&file);
         tool
     } else {
         let mut tool = Command::new("wl-copy");
@@ -322,21 +401,34 @@ fn fill(system: System, board: Board, text: &str) {
     run_for(Duration::from_millis(200));
 }
 
-/// What another app pastes from the clipboard. Input: the system. Output: the text.
-fn pasted_elsewhere(system: System) -> String {
+/// What another app pastes from a board. Inputs: the system and the board. Output: the text, or
+/// none from a board nobody holds.
+fn held(system: System, board: Board) -> Option<String> {
     let folder = tempfile::tempdir().expect("a folder");
     let file = folder.path().join("text");
     let mut tool = if system == System::X11 {
         let mut tool = Command::new("xclip");
-        tool.args(["-selection", "clipboard", "-out"]);
+        tool.args(["-selection", board_name(board), "-out"]);
         tool
     } else {
         let mut tool = Command::new("wl-paste");
         tool.arg("--no-newline");
+        if board == Board::Primary {
+            tool.arg("--primary");
+        }
         tool
     };
-    run(tool.stdout(File::create(&file).expect("a file")));
-    std::fs::read_to_string(&file).expect("the text")
+    tool.stdin(Stdio::null()).stderr(Stdio::null());
+    let tool = tool.stdout(File::create(&file).expect("a file")).spawn();
+    let held = end(tool.expect("a tool that pastes")).success();
+    held.then(|| std::fs::read_to_string(&file).expect("the text"))
+}
+
+fn board_name(board: Board) -> &'static str {
+    match board {
+        Board::Clipboard => "clipboard",
+        Board::Primary => "primary",
+    }
 }
 
 /// An event of the left button or of a key that GTK never handed over itself. Inputs: the
@@ -433,7 +525,7 @@ fn keys_of_other_layouts_send_what_linux_terminals_send() {
     run_for(QUIET);
     let copied = Rc::new(RefCell::new(String::new()));
     let into = Rc::clone(&copied);
-    clip.read_command(move |text| *into.borrow_mut() = text);
+    clip.read_command(move |text| *into.borrow_mut() = text.expect("a copy"));
     assert_eq!(*copied.borrow(), "hello");
     hands.layout("fr", key::c);
     hands.tap(&["ctrl"], Q_KEY);
@@ -478,7 +570,59 @@ fn the_owners_keys_paste_from_and_copy_to_other_apps() {
     seen.gets(b"\x03");
     press(stage.system, chord, "c");
     seen.gets_nothing("a copy types nothing");
-    assert_eq!(pasted_elsewhere(stage.system), "hello");
+    let copied = held(stage.system, Board::Clipboard);
+    assert_eq!(copied.as_deref(), Some("hello"));
+}
+
+#[test]
+fn what_is_typed_after_a_paste_comes_after_its_text() {
+    let row = "what_is_typed_after_a_paste_comes_after_its_text";
+    let Some(stage) = Stage::set(row, &KEYED) else {
+        return;
+    };
+    let system = stage.system;
+    let clip = Rc::new(Clip::over(Desktop));
+    let (signals, seen) = open(&stage, &clip, BOX);
+    sit(&stage, &signals);
+    let paste: Chord = (&["ctrl", "shift"], "v");
+    let keys = [paste, (&[], "Return"), (&[], "a")];
+    let stays = PASTE_WAIT + Duration::from_secs(4);
+    let behind = || {
+        let waiting = || signals.inner.seat.borrow().waiting();
+        pump_until("keys behind the paste", || waiting() == keys.len());
+        seen.gets_nothing("the clipboard's app has not answered");
+    };
+
+    let quick = Owner::of(system, "one");
+    let tool = strokes(system, &keys, Duration::from_millis(700));
+    seen.gets(b"one\ra");
+    tool.into_iter()
+        .for_each(|tool| assert!(end(tool).success()));
+    drop(quick);
+
+    let slow = Owner::of(system, "two");
+    slow.signal("-STOP");
+    let tool = strokes(system, &keys, stays);
+    behind();
+    slow.signal("-CONT");
+    seen.gets(b"two\ra");
+    tool.into_iter()
+        .for_each(|tool| assert!(end(tool).success()));
+    drop(slow);
+
+    let hung = Owner::of(system, "three");
+    hung.signal("-STOP");
+    let tool = strokes(system, &keys, stays);
+    behind();
+    let from = Instant::now();
+    seen.gets(b"\ra");
+    assert!(from.elapsed() < PASTE_WAIT, "the keyboard is free again");
+    hung.signal("-CONT");
+    seen.gets_nothing("the answer came too late");
+    tool.into_iter()
+        .for_each(|tool| assert!(end(tool).success()));
+    press(system, paste.0, paste.1);
+    seen.gets(b"three");
 }
 
 #[test]
@@ -554,6 +698,7 @@ fn clicks_select_report_scroll_and_paste() {
     seen.gets_nothing("selecting types nothing");
 
     seen.prints(b"\x1b[?1000h\x1b[?1002h\x1b[?1006h");
+    seen.says_who_reads_the_mouse(&signals);
     run_for(QUIET);
     hands.drag((102, 90), (122, 110));
     seen.gets(b"\x1b[<0;1;1M\x1b[<32;3;2M\x1b[<0;3;2m");
@@ -602,10 +747,29 @@ fn an_answer_after_the_focus_moved_or_the_view_went_types_nothing() {
         signals.focus(true);
         signals.inner.paste(Board::Clipboard);
         assert_eq!(slow.asked.borrow().len(), 1);
+        let key = Input::Text(b"\r".to_vec());
+        signals.inner.pass(ViewEvent::Key(key));
+        assert!(seen.sent.borrow().is_empty(), "the key waits");
     };
     ask();
     slow.answer(Some("kept"));
-    seen.gets(b"kept");
+    seen.gets(b"kept\r");
+    ask();
+    slow.answer(None);
+    seen.gets(b"\r");
+
+    seen.prints(b"\x1b[?1000h\x1b[?1006h");
+    seen.says_who_reads_the_mouse(&signals);
+    ask();
+    for kind in [EventType::ButtonPress, EventType::ButtonRelease] {
+        let click = made(stage.page.upcast_ref(), kind, (115.0, 90.0), 0);
+        stage.page.event(&click);
+    }
+    assert!(seen.sent.borrow().is_empty(), "the reports wait");
+    slow.answer(Some("kept"));
+    seen.gets(b"kept\r\x1b[<0;2;1M\x1b[<0;2;1m");
+    seen.prints(b"\x1b[?1000l");
+    seen.says_who_reads_the_mouse(&signals);
     ask();
     stage.page.grab_focus();
     assert!(!signals.inner.seat.borrow().keyboard(), "the page took it");

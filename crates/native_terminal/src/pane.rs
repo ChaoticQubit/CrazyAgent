@@ -442,7 +442,9 @@ impl Pane {
             .is_some_and(|t| t.mode().contains(TermMode::APP_CURSOR))
     }
 
-    fn reads_mouse(&self, option: bool) -> bool {
+    /// Whether a click goes to the program instead of selecting. Input: whether Option or Shift
+    /// is held. Output: the answer.
+    pub fn reads_mouse(&self, option: bool) -> bool {
         self.keys && self.typing && !option && self.mouse_mode()
     }
 }

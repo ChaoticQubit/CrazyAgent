@@ -1,5 +1,6 @@
 mod clip;
 mod keys;
+mod line;
 mod place;
 mod seat;
 #[cfg(target_os = "linux")]

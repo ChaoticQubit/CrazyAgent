@@ -2,6 +2,8 @@ use std::rc::Rc;
 
 use super::super::event::ViewEvent;
 use super::super::mouse::{Limits, Mouse, Notch};
+use super::super::pane::Input;
+use super::line::Line;
 use super::place::Rect;
 
 /// The lines one wheel notch scrolls, Windows' own default; GTK has no setting for it.
@@ -39,17 +41,23 @@ pub enum Route {
     Paste,
 }
 
-/// The right of one question to a board to have its answer typed, until the view loses the
-/// keyboard or its place.
+/// The place one question to a board holds in the view's line for the text it asks for.
 #[derive(Debug)]
 pub struct Ticket {
-    turn: u64,
+    place: u64,
     _open: Rc<()>,
 }
 
+impl Ticket {
+    /// The place's number in the line. Output: it.
+    pub fn place(&self) -> u64 {
+        self.place
+    }
+}
+
 /// What one view may take of its window's input: its box on the page and whether it shows,
-/// whether it has the keyboard and its window too, the press it holds and the questions it waits
-/// for.
+/// whether it has the keyboard and its window too, the press it holds, whether its program reads
+/// the mouse and the left press it holds, the questions it waits for and the line behind them.
 #[derive(Debug)]
 pub struct Seat {
     rect: Option<Rect>,
@@ -58,7 +66,9 @@ pub struct Seat {
     window: bool,
     pressing: Option<u32>,
     mouse: Mouse,
-    turn: u64,
+    reads: bool,
+    reported: bool,
+    line: Line,
     open: Rc<()>,
 }
 
@@ -73,7 +83,9 @@ impl Seat {
             window,
             pressing: None,
             mouse: Mouse::default(),
-            turn: 0,
+            reads: false,
+            reported: false,
+            line: Line::default(),
             open: Rc::new(()),
         }
     }
@@ -99,7 +111,7 @@ impl Seat {
     }
 
     /// Makes a change; a view that stops showing lets go of the keyboard, and one that loses
-    /// its keys or its place answers no earlier question. Input: the change. Output: whether
+    /// its keys or its place drops what waits in its line. Input: the change. Output: whether
     /// keys go to the view now, when that changed.
     fn change(&mut self, change: impl FnOnce(&mut Seat)) -> Option<bool> {
         let (active, open, keyboard) = (self.active(), self.open(), self.keyboard);
@@ -108,7 +120,7 @@ impl Seat {
         let left = keyboard && !self.keyboard;
         let lost = left || (active && !self.active()) || (open && !self.open());
         if lost {
-            self.turn += 1;
+            self.line.forget();
             self.open = Rc::new(());
         }
         assert!(self.open() || !self.active(), "no keys to a hidden view");
@@ -144,20 +156,68 @@ impl Seat {
         self.mouse.lost()
     }
 
-    /// A ticket for one question to a board. Output: the ticket, or none for a view that takes
-    /// no input or waits for `ASKS_MAX` answers already.
-    pub fn ticket(&self) -> Option<Ticket> {
-        let room = Rc::strong_count(&self.open) <= ASKS_MAX;
+    /// Notes whether the program reads the mouse. Input: whether a click with no Shift held
+    /// goes to it.
+    pub fn reads(&mut self, mouse: bool) {
+        self.reads = mouse;
+    }
+
+    /// A ticket for one question to a board, with a place at the end of the line. Output: the
+    /// ticket, or none for a view that takes no input, waits for `ASKS_MAX` answers already or
+    /// has as many pastes in its line.
+    pub fn ticket(&mut self) -> Option<Ticket> {
+        let room = Rc::strong_count(&self.open) <= ASKS_MAX && self.line.pastes() < ASKS_MAX;
         (self.open() && room).then(|| Ticket {
-            turn: self.turn,
+            place: self.line.ask(),
             _open: Rc::clone(&self.open),
         })
     }
 
-    /// Whether an answer may still be typed. Input: its question's ticket, used up. Output: the
+    /// How much waits in the line. Output: the events and the places of pastes.
+    #[cfg(all(test, target_os = "linux"))]
+    pub fn waiting(&self) -> usize {
+        self.line.length()
+    }
+
+    /// Whether a question's place still waits for its answer. Input: the place. Output: the
     /// answer.
-    pub fn lands(&self, ticket: Ticket) -> bool {
-        self.open() && ticket.turn == self.turn
+    pub fn waits_for(&self, place: u64) -> bool {
+        self.line.waits_for(place)
+    }
+
+    /// Puts a board's text in the place of its question, unless that was given up or the view
+    /// lost its keys or its place since. Inputs: the question's ticket, used up, and the text,
+    /// or none to leave the place empty.
+    pub fn answer(&mut self, ticket: Ticket, text: Option<String>) {
+        let paste = text.map(|text| ViewEvent::Key(Input::Paste { text }));
+        self.line.fill(ticket.place, paste);
+    }
+
+    /// Gives up a question that got no answer. Input: its place.
+    pub fn give_up(&mut self, place: u64) {
+        self.line.fill(place, None);
+    }
+
+    /// Whether an event is for the program, which gets what the owner does in the order they
+    /// did it: keys, the wheel, and a left drag that began while it read the mouse. Input: the
+    /// event. Output: the answer.
+    pub fn in_line(&self, event: &ViewEvent) -> bool {
+        match event {
+            ViewEvent::Key(_) | ViewEvent::Wheel { .. } => true,
+            ViewEvent::Mouse { .. } => self.reported,
+            _ => false,
+        }
+    }
+
+    /// Puts an event for the program at the end of the line. Input: the event.
+    pub fn wait(&mut self, event: ViewEvent) {
+        self.line.add(event);
+    }
+
+    /// Takes the next event the program may have. Output: it, or none when the line is empty or
+    /// a paste at its head waits for its board.
+    pub fn ready(&mut self) -> Option<ViewEvent> {
+        self.line.ready()
     }
 
     /// A point of the page in the view's own, held to the box unless a press is. Input: the
@@ -185,6 +245,7 @@ impl Seat {
         }
         match button {
             LEFT => {
+                self.reported = self.reads && !at.shift;
                 let px = (at.point.0.round() as i32, at.point.1.round() as i32);
                 let press = self.mouse.press(at.time_ms, px, point, at.shift, limits);
                 Route::Press(press)
@@ -319,6 +380,17 @@ mod tests {
         assert_eq!(seat.place(None), Some(false));
     }
 
+    fn key() -> ViewEvent {
+        ViewEvent::Key(Input::Text(b"a".to_vec()))
+    }
+
+    /// Answers a question and says whether its text goes out. Inputs: the seat and the ticket.
+    fn lands(seat: &mut Seat, ticket: Ticket) -> bool {
+        seat.answer(ticket, Some("text".to_owned()));
+        let text = "text".to_owned();
+        seat.ready() == Some(ViewEvent::Key(Input::Paste { text }))
+    }
+
     #[test]
     fn an_answer_lands_only_while_nothing_was_lost_since_its_question() {
         type Loss = fn(&mut Seat);
@@ -346,22 +418,29 @@ mod tests {
             let mut seat = seat();
             seat.give(true);
             let ticket = seat.ticket().expect("a ticket");
-            assert!(seat.lands(ticket));
+            assert!(lands(&mut seat, ticket));
             let ticket = seat.ticket().expect("a ticket");
+            seat.wait(key());
+            assert!(seat.waits_for(ticket.place()));
             lose(&mut seat);
+            assert!(!seat.waits_for(ticket.place()), "case {case}");
             assert!(seat.active(), "case {case}: the keyboard came back");
-            assert!(!seat.lands(ticket), "case {case}");
+            assert!(!lands(&mut seat, ticket), "case {case}");
+            assert_eq!(seat.ready(), None, "case {case}: the key is gone too");
         }
         let mut behind = seat();
         behind.window(false);
         behind.give(true);
         let ticket = behind.ticket().expect("a ticket");
         behind.give(false);
-        assert!(!behind.lands(ticket), "the page took it in a window behind");
+        assert!(
+            !lands(&mut behind, ticket),
+            "the page took it in a window behind"
+        );
         let mut seat = seat();
         let asked_by_the_page = seat.ticket().expect("a ticket");
         seat.give(true);
-        assert!(seat.lands(asked_by_the_page), "nothing was lost");
+        assert!(lands(&mut seat, asked_by_the_page), "nothing was lost");
         seat.show(false);
         assert!(seat.ticket().is_none(), "a hidden view asks for nothing");
     }
@@ -373,9 +452,16 @@ mod tests {
         let mut open: Vec<_> = (0..ASKS_MAX).filter_map(|_| seat.ticket()).collect();
         assert_eq!(open.len(), ASKS_MAX);
         assert!(seat.ticket().is_none(), "one too many");
-        drop(open.pop());
+        let last = open.pop().expect("a ticket");
+        seat.answer(last, Some("answered".to_owned()));
+        assert!(seat.ticket().is_none(), "its text waits in the line");
+        seat.give_up(open[0].place());
         open.extend(seat.ticket());
         assert_eq!(open.len(), ASKS_MAX, "room for one again");
+        seat.give_up(open[1].place());
+        assert!(seat.ticket().is_none(), "the board may still answer");
+        drop(open.remove(1));
+        assert!(seat.ticket().is_some());
         seat.window(false);
         seat.window(true);
         assert!(
@@ -465,6 +551,41 @@ mod tests {
             Route::Press(press),
             "another button ends a run of clicks"
         );
+    }
+
+    #[test]
+    fn only_what_the_program_gets_waits_for_a_paste() {
+        let mut seat = seat();
+        let inside = at(110.0, 100.0);
+        let shifted = At {
+            shift: true,
+            ..inside
+        };
+        for (reads, at, waits) in [
+            (false, inside, false),
+            (true, inside, true),
+            (true, shifted, false),
+        ] {
+            seat.reads(reads);
+            let Route::Press(press) = seat.press(LEFT, at, false, LIMITS) else {
+                panic!("a press expected");
+            };
+            assert_eq!(seat.in_line(&press), waits, "{reads} {at:?}");
+            seat.reads(!reads);
+            let Route::Tell(release) = seat.release(LEFT, at) else {
+                panic!("a release expected");
+            };
+            assert_eq!(
+                seat.in_line(&release),
+                waits,
+                "it goes where its press went"
+            );
+        }
+        let Route::Tell(wheel) = seat.scroll(inside, 1.0) else {
+            panic!("a wheel expected");
+        };
+        assert!(seat.in_line(&wheel) && seat.in_line(&key()));
+        assert!(!seat.in_line(&ViewEvent::Focus(true)));
     }
 
     #[test]

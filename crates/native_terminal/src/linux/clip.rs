@@ -60,8 +60,9 @@ impl Clip {
 
     /// Asks a board for its text while the owner's key or click that wants it is being handled,
     /// and for nothing outside one. Inputs: the board and what takes the text, which is called
-    /// at most once and never with empty or oversized text. Output: whether the board was asked.
-    pub fn read(&self, board: Board, take: impl FnOnce(String) + 'static) -> bool {
+    /// at most once, with none for a board that holds no text, or empty or oversized text.
+    /// Output: whether the board was asked.
+    pub fn read(&self, board: Board, take: impl FnOnce(Option<String>) + 'static) -> bool {
         let pressing = self.boards.pressing();
         if pressing {
             self.ask(board, take);
@@ -72,15 +73,13 @@ impl Clip {
     /// Asks the clipboard for its text for the page's own Paste, which the owner clicks in the
     /// page and which comes as a command, with no key or click of the system's. Input: what
     /// takes the text, as `read` calls it.
-    pub fn read_command(&self, take: impl FnOnce(String) + 'static) {
+    pub fn read_command(&self, take: impl FnOnce(Option<String>) + 'static) {
         self.ask(Board::Clipboard, take);
     }
 
-    fn ask(&self, board: Board, take: impl FnOnce(String) + 'static) {
+    fn ask(&self, board: Board, take: impl FnOnce(Option<String>) + 'static) {
         let answer = move |text: Option<&str>| {
-            if let Some(text) = text.filter(|text| fits(text)) {
-                take(text.to_owned());
-            }
+            take(text.filter(|text| fits(text)).map(str::to_owned));
         };
         self.boards.ask(board, Box::new(answer));
     }
@@ -196,10 +195,10 @@ pub mod desktop {
         fn a_driven_build_and_a_row_keep_their_copies_in_the_process() {
             let clip = Clip::new();
             assert!(clip.write("one"));
-            let taken = Rc::new(RefCell::new(String::new()));
+            let taken = Rc::new(RefCell::new(None));
             let into = Rc::clone(&taken);
             clip.read_command(move |text| *into.borrow_mut() = text);
-            assert_eq!(*taken.borrow(), "one");
+            assert_eq!(taken.borrow().as_deref(), Some("one"));
             let primary = Rc::new(RefCell::new(Some("unanswered".to_owned())));
             let into = Rc::clone(&primary);
             let answer = move |text: Option<&str>| *into.borrow_mut() = text.map(str::to_owned);
@@ -246,7 +245,7 @@ pub mod tests {
         }
     }
 
-    type Taken = Rc<RefCell<Vec<String>>>;
+    type Taken = Rc<RefCell<Vec<Option<String>>>>;
 
     fn slow() -> (Rc<Slow>, Clip, Taken) {
         let slow = Rc::new(Slow::default());
@@ -254,7 +253,7 @@ pub mod tests {
         (slow, clip, Taken::default())
     }
 
-    fn into(taken: &Taken) -> impl FnOnce(String) + 'static {
+    fn into(taken: &Taken) -> impl FnOnce(Option<String>) + 'static {
         let taken = Rc::clone(taken);
         move |text| taken.borrow_mut().push(text)
     }
@@ -271,7 +270,7 @@ pub mod tests {
         slow.pressing.set(false);
         assert_eq!(slow.asked.borrow().len(), 1);
         slow.answer(Some("one"));
-        assert_eq!(*taken.borrow(), ["one"]);
+        assert_eq!(*taken.borrow(), [Some("one".to_owned())]);
     }
     #[test]
     fn the_pages_own_paste_asks_the_clipboard_with_no_key() {
@@ -280,7 +279,7 @@ pub mod tests {
         assert_eq!(slow.asked.borrow()[0].0, Board::Clipboard);
         assert!(taken.borrow().is_empty(), "the answer is not waited for");
         slow.answer(Some("two"));
-        assert_eq!(*taken.borrow(), ["two"]);
+        assert_eq!(*taken.borrow(), [Some("two".to_owned())]);
     }
 
     #[test]
@@ -298,7 +297,7 @@ pub mod tests {
         ] {
             assert!(clip.read(Board::Clipboard, into(&taken)));
             slow.answer(text);
-            let got = taken.borrow_mut().pop();
+            let got = taken.borrow_mut().pop().expect("every answer is told");
             assert_eq!(got.as_deref(), text.filter(|_| kept));
         }
         assert!(!clip.write("") && !clip.write(&over));

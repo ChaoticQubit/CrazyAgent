@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 use gtk::gdk::{self, EventKey, EventType, ModifierType, ScrollDirection};
 use gtk::glib::object::ObjectType;
@@ -15,13 +16,17 @@ use super::seat::{At, LEFT, MIDDLE, RIGHT, Route, Seat, Ticket};
 use super::surface::UNAVAILABLE;
 use crate::event::ViewEvent;
 use crate::mouse::Limits;
-use crate::pane::Input;
 
 /// The most layouts one X or Wayland keymap holds.
 const LAYOUTS: i32 = 4;
 
 /// The most windows between an event's own and the page's.
 const DEPTH_MAX: usize = 16;
+
+/// How long what the owner does after a paste waits for its text. An app that is slow to hand over
+/// the most text a paste takes still makes it, and a clipboard whose app hangs holds the keyboard
+/// for no longer than a pause; GTK itself gives up after 30 seconds on X11 and never on Wayland.
+const PASTE_WAIT: Duration = Duration::from_secs(2);
 
 /// A handler on a GTK object, disconnected when dropped unless the object let go of it first.
 pub struct Signal {
@@ -151,6 +156,9 @@ thread_local! {
     static VIEWS: RefCell<Vec<Weak<Inner>>> = const { RefCell::new(Vec::new()) };
 }
 
+/// What takes a board's text for the program, or none when there is no text to paste.
+type Typing = Box<dyn FnOnce(Option<String>)>;
+
 /// What a view's handlers share. No borrow of it is held while the host, GTK's focus or a board
 /// is called, as each may call back.
 struct Inner {
@@ -187,6 +195,28 @@ impl Inner {
         }
     }
 
+    /// Tells the host an event: at once, or behind a paste that waits for its board when it is for
+    /// the program. Input: the event.
+    fn pass(&self, event: ViewEvent) {
+        let waits = self.seat.borrow().in_line(&event);
+        if !waits {
+            return self.send(event);
+        }
+        self.seat.borrow_mut().wait(event);
+        self.send_ready();
+    }
+
+    /// Tells the host what the program may have now, in order.
+    fn send_ready(&self) {
+        loop {
+            let ready = self.seat.borrow_mut().ready();
+            let Some(event) = ready else {
+                return;
+            };
+            self.send(event);
+        }
+    }
+
     /// Changes what the view may take and tells the host when its keys start or stop. Inputs: the
     /// change, and whether the page gets the keyboard back when the view lets go of it.
     fn change(&self, back: bool, change: impl FnOnce(&mut Seat) -> Option<bool>) {
@@ -196,6 +226,7 @@ impl Inner {
             let changed = change(&mut seat);
             (had, changed, seat.keyboard())
         };
+        self.send_ready();
         if let Some(active) = changed {
             self.send(ViewEvent::Focus(active));
         }
@@ -282,7 +313,7 @@ impl Inner {
             }),
             None => {
                 if let Some(input) = keys::input(stroke) {
-                    self.send(ViewEvent::Key(input));
+                    self.pass(ViewEvent::Key(input));
                 }
             }
         }
@@ -292,24 +323,45 @@ impl Inner {
     /// Asks a board for what the owner pastes with the key or click being handled. Input: the
     /// board.
     fn paste(self: &Rc<Self>, board: Board) {
-        let ticket = self.seat.borrow().ticket();
-        if let Some(ticket) = ticket {
-            self.clip.read(board, self.typing(ticket));
+        self.ask(|take| self.clip.read(board, take));
+    }
+
+    /// Keeps a place for a paste in the line while a board is asked for its text, and gives it up
+    /// after `PASTE_WAIT`. Input: the question, which takes what the answer goes to and says
+    /// whether the board was asked.
+    fn ask(self: &Rc<Self>, question: impl FnOnce(Typing) -> bool) {
+        let ticket = self.seat.borrow_mut().ticket();
+        let Some(ticket) = ticket else {
+            return;
+        };
+        let place = ticket.place();
+        if !question(self.typing(ticket)) {
+            self.give_up(place);
+        }
+        if self.seat.borrow().waits_for(place) {
+            let view = Rc::downgrade(self);
+            glib::timeout_add_local_once(PASTE_WAIT, move || {
+                with(&view, (), |view| view.give_up(place));
+            });
         }
     }
 
-    /// What types a board's answer, as one paste, unless the view was closed or lost its keyboard
-    /// or its place since the question. Input: the question's ticket. Output: it.
-    fn typing(self: &Rc<Self>, ticket: Ticket) -> impl FnOnce(String) + 'static {
+    /// Lets what waits behind a paste go out without it. Input: the paste's place.
+    fn give_up(&self, place: u64) {
+        self.seat.borrow_mut().give_up(place);
+        self.send_ready();
+    }
+
+    /// What types a board's answer, as one paste, unless the view was closed, lost its keyboard or
+    /// its place, or gave the question up since. Input: the question's ticket. Output: it.
+    fn typing(self: &Rc<Self>, ticket: Ticket) -> Typing {
         let view = Rc::downgrade(self);
-        move |text| {
+        Box::new(move |text| {
             with(&view, (), |view| {
-                let lands = view.seat.borrow().lands(ticket);
-                if lands {
-                    view.send(ViewEvent::Key(Input::Paste { text }));
-                }
+                view.seat.borrow_mut().answer(ticket, text);
+                view.send_ready();
             });
-        }
+        })
     }
 
     /// A pointer event of the page, ahead of the page. Input: the event. Output: whether GTK goes
@@ -318,7 +370,7 @@ impl Inner {
         let kind = event.event_type();
         if kind == EventType::GrabBroken {
             let lost = self.seat.borrow_mut().lost();
-            lost.into_iter().for_each(|release| self.send(release));
+            lost.into_iter().for_each(|release| self.pass(release));
             return Propagation::Proceed;
         }
         let ours = matches!(
@@ -356,10 +408,10 @@ impl Inner {
         match route {
             Route::Page => return Propagation::Proceed,
             Route::Held => {}
-            Route::Tell(event) => self.send(event),
+            Route::Tell(event) => self.pass(event),
             Route::Press(event) => {
                 self.take_keyboard();
-                self.send(event);
+                self.pass(event);
             }
             Route::Paste => {
                 self.take_keyboard();
@@ -429,7 +481,7 @@ impl Signals {
         if !shown {
             let lost = self.inner.seat.borrow_mut().lost();
             lost.into_iter()
-                .for_each(|release| self.inner.send(release));
+                .for_each(|release| self.inner.pass(release));
         }
         self.inner.change(true, |seat| seat.show(shown));
     }
@@ -449,13 +501,19 @@ impl Signals {
         self.inner.cursor.set(point);
     }
 
+    /// Notes whether the program reads the mouse, as the pane says after each output. Input:
+    /// whether a click with no Shift held goes to it.
+    pub fn mouse(&self, reads: bool) {
+        self.inner.seat.borrow_mut().reads(reads);
+    }
+
     /// Types the clipboard's text for the page's own Paste command, which the owner clicks and
     /// which comes with no event of GTK's. It lands as a pasted key's text does.
     pub fn paste_command(&self) {
-        let ticket = self.inner.seat.borrow().ticket();
-        if let Some(ticket) = ticket {
-            self.inner.clip.read_command(self.inner.typing(ticket));
-        }
+        self.inner.ask(|take| {
+            self.inner.clip.read_command(take);
+            true
+        });
     }
 }
 
