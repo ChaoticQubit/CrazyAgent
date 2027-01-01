@@ -666,6 +666,10 @@ impl LinuxSandbox {
                 )
             }
             LinuxBackend::Bubblewrap { bwrap, helper } => {
+                for folder in self.sandbox.read_by_file() {
+                    let folder = folder.display();
+                    eprintln!("linux_read_folder_left_out: {folder}: this needs Landlock");
+                }
                 let bound = bound_roots(grants.read.iter().chain(&grants.write))
                     .map_err(SandboxError::Unavailable)?;
                 bwrap_command(bwrap, helper, &grants, &bound, cwd, self.sandbox.network())
@@ -1210,10 +1214,24 @@ pub(crate) fn landlock_policy(grants: &Grants, sandbox: &ProjectSandbox) -> Land
         !keep_free.is_empty(),
         "every agent is held to the ports Linux picks"
     );
+    let files = sandbox.read_by_file();
+    let secrets = sandbox.secret_paths();
+    assert!(files.iter().all(|folder| {
+        secrets
+            .iter()
+            .all(|secret| !folder.starts_with(secret) && !secret.starts_with(folder))
+    }));
+    let files_not = if files.is_empty() {
+        Vec::new()
+    } else {
+        sandbox.own_folders()
+    };
     LandlockPolicy {
         read,
         write,
         git_write,
+        files,
+        files_not,
         connect,
         limit_network,
         open_sockets,
@@ -1386,6 +1404,8 @@ fn private_tree(hidden: &[PathBuf]) -> Option<&[PathBuf]> {
 mod change_rows;
 #[cfg(test)]
 mod engine_rows;
+#[cfg(test)]
+mod file_rows;
 #[cfg(test)]
 mod guard_rows;
 #[cfg(test)]

@@ -273,6 +273,7 @@ pub struct ProjectSandbox {
     worktrees: Vec<PathBuf>,
     read_roots: Vec<PathBuf>,
     tool_roots: Vec<PathBuf>,
+    extra_reads: Vec<PathBuf>,
     tool_files: Vec<PathBuf>,
     execs: Vec<PathBuf>,
     #[cfg(unix)]
@@ -393,6 +394,7 @@ impl ProjectSandbox {
             worktrees: Vec::new(),
             read_roots: Vec::new(),
             tool_roots: Vec::new(),
+            extra_reads: Vec::new(),
             tool_files: Vec::new(),
             execs: Vec::new(),
             #[cfg(unix)]

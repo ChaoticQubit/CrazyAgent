@@ -7,6 +7,7 @@ use crate::paths::clean_absolute;
 use crate::ports::{
     KEPT_PORTS_MAX, OWNER_PORTS, PICKED_PORTS_START, PROXY_PORTS, RELAY_PORTS, REMOTES_MAX,
 };
+use crate::profile::consts::TOOL_ROOTS_MAX;
 use crate::run_group::is_run_group;
 use ::landlock::RulesetStatus;
 use crazyagent_linux_supervisor::rules::GitOwn;
@@ -49,6 +50,10 @@ const READ: &str = "--read";
 const WRITE: &str = "--write";
 
 pub(crate) const GIT_WRITE: &str = "--git-write";
+
+pub(crate) const READ_FILES: &str = "--read-files";
+
+pub(crate) const READ_FILES_NOT: &str = "--read-files-not";
 
 pub(crate) const CONNECT: &str = "--connect";
 
@@ -298,6 +303,8 @@ impl HelperRequest {
                 Some(READ) => policy.read.push(absolute(rest.next())?),
                 Some(WRITE) => policy.write.push(absolute(rest.next())?),
                 Some(GIT_WRITE) => policy.git_write.push(absolute(rest.next())?),
+                Some(READ_FILES) => policy.files.push(absolute(rest.next())?),
+                Some(READ_FILES_NOT) => policy.files_not.push(absolute(rest.next())?),
                 Some(CONNECT) => policy.connect.push(port(rest.next())?),
                 Some(KEEP_FREE) => policy.keep_free.push(port(rest.next())?),
                 Some(DIE_WITH) if policy.die_with.is_none() => {
@@ -329,6 +336,8 @@ impl HelperRequest {
         let bare = policy.read.is_empty()
             && policy.write.is_empty()
             && policy.git_write.is_empty()
+            && policy.files.is_empty()
+            && policy.files_not.is_empty()
             && policy.connect.is_empty()
             && policy.die_with.is_none()
             && !policy.nested
@@ -404,6 +413,9 @@ fn run_request(
     let program = absolute(rest.next())?;
     if policy.read.len() + policy.write.len() + policy.git_write.len() > HELPER_PATHS_MAX {
         return Err("too many path grants".into());
+    }
+    if policy.files.len() > TOOL_ROOTS_MAX || policy.files_not.len() > GRANTS_MAX {
+        return Err("too many folders to read file by file".into());
     }
     Ok(HelperRequest::Run {
         policy: Box::new(policy),

@@ -611,6 +611,8 @@ fn a_private_tree_comes_with_a_nested_run_a_probe_or_the_filter_and_absolute_cov
 fn a_nested_policy_reads_back_from_its_own_arguments() {
     let policy = LandlockPolicy {
         read: vec![PathBuf::from("/usr")],
+        files: vec![PathBuf::from("/w/server")],
+        files_not: vec![PathBuf::from("/w/server/project")],
         nested: true,
         ..LandlockPolicy::default()
     };
@@ -628,6 +630,10 @@ fn a_nested_policy_reads_back_from_its_own_arguments() {
     let parse = |words: &[&str]| HelperRequest::parse(words.iter().map(OsString::from).collect());
     assert!(parse(&[NESTED, DIE_WITH, "4242", "--", "/bin/true"]).is_err());
     assert!(parse(&[PROBE, NESTED]).is_err());
+    assert!(parse(&[PROBE, READ_FILES, "/w/server"]).is_err());
+    assert!(parse(&[READ_FILES, "server", "--", "/bin/true"]).is_err());
+    let many = [READ_FILES, "/w/server"].repeat(TOOL_ROOTS_MAX + 1);
+    assert!(parse(&[&many[..], &["--", "/bin/true"]].concat()).is_err());
     assert!(parse(&[FILTER_SOCKETS, NESTED, "--", "/bin/true"]).is_err());
 }
 

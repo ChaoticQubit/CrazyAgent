@@ -1,8 +1,9 @@
 use super::*;
 use crate::linux::places::{fixed_place, granted_place, held_roots};
+use crate::tool_tree::{self, ENTRIES_MAX, Found, READING};
 use ::landlock::{
     ABI, Access, AccessFs, AccessNet, BitFlags, NetPort, PathBeneath, RestrictionStatus, Ruleset,
-    RulesetAttr, RulesetCreatedAttr, RulesetError, Scope, make_bitflags,
+    RulesetAttr, RulesetCreated, RulesetCreatedAttr, RulesetError, Scope, make_bitflags,
 };
 use crazyagent_linux_supervisor::filter::{self, Calls, Insn, Rule};
 use crazyagent_linux_supervisor::rules::{GitOwn, Held, Node, Reach};
@@ -15,7 +16,7 @@ use seccompiler::{
 };
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -51,6 +52,11 @@ pub struct LandlockPolicy {
     pub read: Vec<PathBuf>,
     pub write: Vec<PathBuf>,
     pub git_write: Vec<PathBuf>,
+    /// The folders whose files it reads and starts one by one, but those credentials are kept in
+    /// ([`crate::tool_tree::each`]).
+    pub files: Vec<PathBuf>,
+    /// The folders `files` passes over, as they have grants of their own.
+    pub files_not: Vec<PathBuf>,
     pub connect: Vec<u16>,
     pub limit_network: bool,
     pub open_sockets: bool,
@@ -156,6 +162,14 @@ impl LandlockPolicy {
         }
         for path in &self.git_write {
             args.push(GIT_WRITE.into());
+            args.push(path.into());
+        }
+        for path in &self.files {
+            args.push(READ_FILES.into());
+            args.push(path.into());
+        }
+        for path in &self.files_not {
+            args.push(READ_FILES_NOT.into());
             args.push(path.into());
         }
         if self.limit_network {
@@ -344,30 +358,87 @@ pub(super) fn enforce(
     let (write, whole) = place_rules(&policy.write, write_rights())?;
     let (git_write, git) = place_rules(&policy.git_write, git_folder_rights())?;
     let writes = Writes::new(whole.into_iter().chain(git));
-    let held = held_ruleset(policy, rules, [read, write, git_write]);
-    held.map(|status| (status, writes))
-        .map_err(|error| error.to_string())
+    held_ruleset(policy, rules, [read, write, git_write]).map(|status| (status, writes))
+}
+
+/// Adds the rules for the files of a folder that is read file by file, and for the folders in it that
+/// may be listed. Inputs: the ruleset, the folder and the folders with grants of their own. Output:
+/// done, also for a folder that is gone, or the reason.
+fn add_files(created: &mut RulesetCreated, path: &Path, others: &[PathBuf]) -> Result<(), String> {
+    let Some(place) = granted_place(path)? else {
+        return Ok(());
+    };
+    let Ok(folder) = rustix::fs::openat(&place, ".", READING, Mode::empty()) else {
+        return Ok(());
+    };
+    let reads = AccessFs::ReadFile | AccessFs::Execute;
+    let mut add = |place: BorrowedFd<'_>, rights: BitFlags<AccessFs>| {
+        (&mut *created)
+            .add_rule(PathBeneath::new(place, rights))
+            .map(drop)
+            .map_err(|error| error.to_string())
+    };
+    let most = 2 * ENTRIES_MAX;
+    tool_tree::each(folder, path, others, most, &mut |found| match found {
+        Found::Listed(folder) => add(folder, AccessFs::ReadDir.into()),
+        Found::File(folder, name) => {
+            let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let Ok(file) = rustix::fs::openat(folder, name, flags, Mode::empty()) else {
+                return Ok(());
+            };
+            let plain = rustix::fs::fstat(&file)
+                .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile);
+            if plain {
+                add(file.as_fd(), reads)
+            } else {
+                Ok(())
+            }
+        }
+    })
 }
 
 /// Builds and applies the ruleset [`enforce`] describes from the path rules already opened.
 /// Inputs: the policy, whether to add the bind rules and the read, write and git write
-/// rules. Output: what the kernel enforced, or the ruleset error.
+/// rules; the rules of the folders read file by file are made here one at a time, since they may be
+/// more than this process may hold open. Output: what the kernel enforced, or the error as text.
 fn held_ruleset(
     policy: &LandlockPolicy,
     rules: bool,
     places: [Vec<PathBeneath<OwnedFd>>; 3],
-) -> Result<RestrictionStatus, RulesetError> {
-    let keeps = !policy.limit_network && !policy.keep_free.is_empty();
+) -> Result<RestrictionStatus, String> {
+    let text = |error: RulesetError| error.to_string();
+    let mut created = created(policy).map_err(text)?;
+    for list in places {
+        created = created
+            .add_rules(list.into_iter().map(Ok::<_, RulesetError>))
+            .map_err(text)?;
+    }
+    for path in &policy.files {
+        add_files(&mut created, path, &policy.files_not)?;
+    }
+    restricted(policy, rules, created).map_err(text)
+}
+
+/// Makes the empty ruleset of a policy. Input: the policy. Output: the ruleset, which refuses every
+/// file right and the network rights the policy holds, or the error.
+fn created(policy: &LandlockPolicy) -> Result<RulesetCreated, RulesetError> {
     let mut ruleset = Ruleset::default().handle_access(AccessFs::from_all(FS_ABI))?;
     if policy.limit_network {
         ruleset = ruleset.handle_access(AccessNet::from_all(NET_ABI))?;
-    } else if keeps {
+    } else if !policy.keep_free.is_empty() {
         ruleset = ruleset.handle_access(AccessNet::BindTcp)?;
     }
-    let mut created = ruleset.create()?;
-    for list in places {
-        created = created.add_rules(list.into_iter().map(Ok::<_, RulesetError>))?;
-    }
+    ruleset.create()
+}
+
+/// Adds the port rules of a policy and applies its ruleset to this process. Inputs: the policy,
+/// whether to add the bind rules and the ruleset. Output: what the kernel enforced, or the error.
+fn restricted(
+    policy: &LandlockPolicy,
+    rules: bool,
+    mut created: RulesetCreated,
+) -> Result<RestrictionStatus, RulesetError> {
+    let keeps = !policy.limit_network && !policy.keep_free.is_empty();
     for port in &policy.connect {
         created = created.add_rule(NetPort::new(*port, AccessNet::ConnectTcp))?;
     }

@@ -142,16 +142,23 @@ impl ProjectSandbox {
         Ok(self)
     }
 
-    /// Whether a system, granted or toolchain folder already makes a path readable. Only
-    /// Seatbelt grants the toolchain folders, so elsewhere they never count. Input: an
-    /// absolute path. Output: the answer.
+    /// Whether a system, granted or toolchain folder already makes a path readable. Seatbelt
+    /// grants every toolchain folder and the Linux sandbox those of
+    /// [`Self::allow_extra_reads`] alone, so elsewhere none counts. Input: an absolute path.
+    /// Output: the answer, which passes over the credential names held out below such a folder.
     pub fn reads(&self, path: &Path) -> bool {
         let tools: &[PathBuf] = if cfg!(target_os = "macos") {
             &self.tool_roots
+        } else if cfg!(target_os = "linux") {
+            &self.extra_reads
         } else {
             &[]
         };
-        SYSTEM_READ_ROOTS
+        #[cfg(target_os = "linux")]
+        let system = crate::linux::launch::SYSTEM_READ_ROOTS;
+        #[cfg(not(target_os = "linux"))]
+        let system = SYSTEM_READ_ROOTS;
+        system
             .iter()
             .map(Path::new)
             .chain(self.read_roots.iter().map(PathBuf::as_path))
@@ -330,20 +337,36 @@ impl ProjectSandbox {
     /// Grants the owner's extra read-only folders for this project (see
     /// [`crate::extra_paths::checked`]) as toolchain folders are granted, with credential names
     /// carved out, skipping each one that is gone or no longer passes
-    /// [`Self::allow_read`]'s checks. Input: the saved folders. Output: the widened sandbox
-    /// and how many folders were skipped.
+    /// [`Self::allow_read`]'s checks. The Linux sandbox grants such a folder file by file as it is
+    /// at the launch, so it also skips one with too many entries for that and says so on stderr.
+    /// Input: the saved folders. Output: the widened sandbox and how many folders were skipped.
     pub fn allow_extra_reads(mut self, paths: &[PathBuf]) -> Result<(Self, usize), SandboxError> {
         let secrets = self.secret_paths();
         let mut skipped = 0;
         for path in paths {
-            if self.tool_roots.contains(path) {
+            if self.extra_reads.contains(path) {
                 continue;
             }
-            if self.tool_roots.len() >= TOOL_ROOTS_MAX || self.kept.grant(path, &secrets).is_err() {
+            let known = self.tool_roots.contains(path);
+            if !known
+                && (self.tool_roots.len() >= TOOL_ROOTS_MAX
+                    || self.kept.grant(path, &secrets).is_err())
+            {
                 skipped += 1;
                 continue;
             }
-            self.tool_roots.push(path.clone());
+            #[cfg(target_os = "linux")]
+            if !self.reads(path)
+                && let Err(reason) = crate::tool_tree::fits(path, &self.own_folders())
+            {
+                eprintln!("linux_read_folder_left_out: {reason}");
+                skipped += 1;
+                continue;
+            }
+            if !known {
+                self.tool_roots.push(path.clone());
+            }
+            self.extra_reads.push(path.clone());
         }
         assert!(skipped <= paths.len() && self.tool_roots.len() <= TOOL_ROOTS_MAX);
         Ok((self, skipped))
@@ -1059,6 +1082,29 @@ impl ProjectSandbox {
     /// How this agent's sockets are held on Linux when its network is limited.
     pub fn linux_sockets(&self) -> LinuxSockets {
         self.linux_sockets
+    }
+
+    /// The folders the Linux sandbox reads file by file: those of [`Self::allow_extra_reads`] that
+    /// no whole folder it reads already holds.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn read_by_file(&self) -> Vec<PathBuf> {
+        let held = |path: &Path| {
+            path.starts_with(&self.project_root)
+                || crate::linux::launch::SYSTEM_READ_ROOTS
+                    .iter()
+                    .any(|root| path.starts_with(root))
+        };
+        let folders = self.extra_reads.iter().filter(|path| !held(path));
+        folders.cloned().collect()
+    }
+
+    /// The project folder and its worktrees, which have grants of their own.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn own_folders(&self) -> Vec<PathBuf> {
+        let worktrees = self.worktrees.iter().cloned();
+        std::iter::once(self.project_root.clone())
+            .chain(worktrees)
+            .collect()
     }
 
     /// The extra worktrees, beside the project folder, the agent writes in and may start in.
