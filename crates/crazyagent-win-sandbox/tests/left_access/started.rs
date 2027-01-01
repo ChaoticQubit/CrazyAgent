@@ -9,7 +9,7 @@ use crazyagent_win_sandbox::profile::{Guard, Guarded};
 use crazyagent_win_sandbox::request::REFUSED_EXIT;
 use crazyagent_win_sandbox::wait::Wait;
 use crazyagent_win_sandbox::{container_sid, private, release, release_left};
-use std::fs;
+use std::fs::{self, File};
 use std::io::Write;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -271,7 +271,7 @@ fn a_start_over_many_files_keeps_nobody_waiting_for_a_turn() {
     assert!(longest < SOON, "{longest:?}");
 }
 
-/// Keeps every processor busy while it lives.
+/// Keeps what runs beside a step going while it lives.
 struct Busy<'a>(&'a AtomicBool);
 
 impl Drop for Busy<'_> {
@@ -334,20 +334,13 @@ fn what_a_start_over_many_files_costs_it_and_the_ones_beside_it() {
         began.elapsed()
     };
     let earlier = std::env::var_os(BEFORE).expect("the helper to measure against is named");
-    let started = |profile: &Path, cwd: &Path, earlier: Option<&std::ffi::OsString>| {
-        let now = starting(profile, cwd, None);
-        let Some(earlier) = earlier else { return now };
-        let mut helper = Command::new(earlier);
-        helper.args(now.get_args()).current_dir(cwd);
-        helper
-    };
     for loaded in [false, true] {
         for (way, how) in [("before", Some(&earlier)), ("after", None)] {
             for (place, container, profile) in &others {
                 let (own, others) = under(loaded, || {
                     std::thread::scope(|scope| {
                         let first =
-                            scope.spawn(|| timed(started(&case.profile, &case.project, how)));
+                            scope.spawn(|| timed(by_helper(how, &case.profile, &case.project)));
                         let begun = Wait::lasting(LONG)
                             .answer(|| Ok::<_, ()>(record.exists().then_some(())));
                         assert_eq!(begun, Ok(Some(())), "the first one begins");
@@ -356,7 +349,7 @@ fn what_a_start_over_many_files_costs_it_and_the_ones_beside_it() {
                         } else {
                             &case.project
                         };
-                        let other = timed(started(profile, cwd, how));
+                        let other = timed(by_helper(how, profile, cwd));
                         (first.join().unwrap(), other)
                     })
                 });
@@ -371,15 +364,38 @@ fn what_a_start_over_many_files_costs_it_and_the_ones_beside_it() {
     }
 }
 
-/// How long an agent of another project takes to start and end beside a start over 20,000 files,
-/// several times quiet and with every processor busy. Every time is printed, with what the two helpers
-/// say.
+/// The helper that takes its place for some starts, or this build's own.
+fn by_helper(helper: Option<&std::ffi::OsString>, profile: &Path, cwd: &Path) -> Command {
+    let own = starting(profile, cwd, None);
+    let Some(path) = helper else { return own };
+    let mut other = Command::new(path);
+    other.args(own.get_args()).current_dir(cwd);
+    other
+}
+
+/// The longest of the times a step takes that is done again and again while it is told to go on.
+fn longest(goes: &AtomicBool, mut step: impl FnMut()) -> Duration {
+    let mut most = Duration::ZERO;
+    while goes.load(Ordering::Relaxed) {
+        let began = Instant::now();
+        step();
+        most = most.max(began.elapsed());
+        let pause = Wait::lasting(Duration::from_millis(20));
+        assert_eq!(pause.answer(|| Ok::<Option<()>, ()>(None)), Ok(None));
+    }
+    most
+}
+
+/// How long an agent of another project takes to start and end beside a start over 20,000 files, with the
+/// named helper and this build's in turn, each one first as often as the other, quiet and with every
+/// processor busy. Printed for each start: its time, the big one's, its time with nothing beside it, and the
+/// longest time that a small write took to reach the disk and that the turn took to come meanwhile.
 #[test]
 #[ignore = "measures for minutes, which every start of this user beside it holds up"]
 fn what_an_agent_of_another_project_waits_beside_a_big_start() {
     const FIRST: &str = "crazyagent.test.started.big";
     const APART: &str = "crazyagent.test.started.beside-big";
-    const ROUNDS: usize = 4;
+    let earlier = std::env::var_os(BEFORE).expect("the helper to measure against is named");
     let case = case(FIRST);
     many(&case.project, 20_000);
     let apart = case.outside.join("project");
@@ -387,38 +403,55 @@ fn what_an_agent_of_another_project_waits_beside_a_big_start() {
     fs::write(apart.join("main.rs"), "main\r\n").unwrap();
     let other = beside(&case, APART, &[], &apart);
     let record = case.grants.join(format!("container-{FIRST}.grants"));
-    let timed = |profile: &Path, cwd: &Path| {
+    let probe = case.outside.join("probe");
+    let to_disk = || {
+        let mut file = File::create(&probe).unwrap();
+        file.write_all(&[7; 4096]).unwrap();
+        file.sync_all().unwrap();
+    };
+    let turn = || private::between_changes(LONG, || Ok(())).unwrap();
+    let timed = |helper: Command| {
         let began = Instant::now();
-        let done = output(starting(profile, cwd, None), &ENDS);
+        let done = output(helper, &ENDS);
         let took = began.elapsed();
         assert!(done.status.success(), "{}", ran(&done));
-        (took, String::from_utf8_lossy(&done.stderr).into_owned())
+        took.as_millis()
     };
-    for loaded in [false, true] {
-        for round in 0..ROUNDS {
-            let (big, small) = under(loaded, || {
-                std::thread::scope(|scope| {
-                    let big = scope.spawn(|| timed(&case.profile, &case.project));
-                    let begun =
-                        Wait::lasting(LONG).answer(|| Ok::<_, ()>(record.exists().then_some(())));
-                    assert_eq!(begun, Ok(Some(())), "the big one begins");
-                    let small = timed(&other, &apart);
-                    (big.join().unwrap(), small)
-                })
-            });
-            say(&format!(
-                "beside a big start, every processor busy {loaded}, round {round}: {} ms, the big one \
-                 {} ms",
-                small.0.as_millis(),
-                big.0.as_millis()
-            ));
-            for (who, told) in [("small", small.1), ("big", big.1)] {
-                for line in told.lines() {
-                    say(&format!("{who}| {line}"));
-                }
+    for (loaded, rounds) in [(false, 32), (true, 8)] {
+        for round in 0..rounds {
+            let mut codes = [("old", Some(&earlier)), ("new", None)];
+            if round % 2 == 1 {
+                codes.reverse();
             }
-            release(&other, APART).unwrap();
-            release(&case.profile, FIRST).unwrap();
+            for (code, helper) in codes {
+                let goes = AtomicBool::new(true);
+                let (alone, big, small, disk, turn) = under(loaded, || {
+                    let alone = timed(by_helper(helper, &other, &apart));
+                    release(&other, APART).unwrap();
+                    std::thread::scope(|scope| {
+                        let big =
+                            scope.spawn(|| timed(by_helper(helper, &case.profile, &case.project)));
+                        let begun = Wait::lasting(LONG)
+                            .answer(|| Ok::<_, ()>(record.exists().then_some(())));
+                        assert_eq!(begun, Ok(Some(())), "the big one begins");
+                        let ends = Busy(&goes);
+                        let disk = scope.spawn(|| longest(&goes, to_disk));
+                        let waits = scope.spawn(|| longest(&goes, turn));
+                        let small = timed(by_helper(helper, &other, &apart));
+                        drop(ends);
+                        let (disk, waits) = (disk.join().unwrap(), waits.join().unwrap());
+                        (alone, big.join().unwrap(), small, disk, waits)
+                    })
+                });
+                say(&format!(
+                    "SPEED busy {loaded} round {round} {code}: small {small} big {big} alone {alone} \
+                     disk {} turn {}",
+                    disk.as_millis(),
+                    turn.as_millis()
+                ));
+                release(&other, APART).unwrap();
+                release(&case.profile, FIRST).unwrap();
+            }
         }
     }
 }
