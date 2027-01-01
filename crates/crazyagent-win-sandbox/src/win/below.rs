@@ -28,8 +28,7 @@ use windows_sys::Win32::Security::{
     OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SE_DACL_AUTO_INHERIT_REQ,
     SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED, SECURITY_DESCRIPTOR, SEF_AVOID_OWNER_CHECK,
     SEF_AVOID_PRIVILEGE_CHECK, SEF_DACL_AUTO_INHERIT, SetKernelObjectSecurity,
-    SetSecurityDescriptorControl, SetSecurityDescriptorDacl, SetSecurityDescriptorGroup,
-    SetSecurityDescriptorOwner, SetSecurityDescriptorSacl, TOKEN_QUERY,
+    SetSecurityDescriptorGroup, SetSecurityDescriptorOwner, SetSecurityDescriptorSacl, TOKEN_QUERY,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ALL_ACCESS, FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY,
@@ -721,23 +720,12 @@ impl Drop for Worked {
     }
 }
 
-/// Sets the access list of an open object as it is given, with nothing worked out from the folder
-/// it is in. Inputs: the handle, opened to change its list, the list and the control bits.
-/// Output: Ok, or the Windows error.
+/// Sets the access list of one of the host's own files or folders as it is given, with nothing worked out from
+/// the folder it is in ([`super::list::write`]). Inputs: the handle, opened to change its list, the list and the
+/// control bits. Output: Ok, or the Windows error.
 fn set_list(object: &File, wanted: &[u8], control: u16) -> io::Result<()> {
-    let list = Words::from_bytes(wanted);
-    let mut descriptor = SECURITY_DESCRIPTOR::default();
-    let place: PSECURITY_DESCRIPTOR = (&raw mut descriptor).cast();
-    // SAFETY: `place` is one descriptor this frame owns, and the list it points to outlives it.
-    let built = unsafe {
-        InitializeSecurityDescriptor(place, SECURITY_DESCRIPTOR_REVISION) != 0
-            && SetSecurityDescriptorDacl(place, 1, list.words.as_ptr().cast(), 0) != 0
-            && SetSecurityDescriptorControl(place, control, control) != 0
-    };
-    if !built {
-        return Err(code(last_error()));
-    }
-    set_security(object, DACL_SECURITY_INFORMATION, place)
+    super::list::write(object, &crate::held::Leave::apart(), wanted, control)?;
+    Ok(())
 }
 
 /// Takes the integrity label off an open object, which then has the usual level. Input: the
@@ -758,11 +746,18 @@ fn take_label_off(object: &File) -> io::Result<()> {
     set_security(object, LABEL_SECURITY_INFORMATION, place)
 }
 
+/// Sets the owner, the group or the label of an open object. Inputs: the object, which part and the descriptor
+/// that holds it. Output: Ok, or the Windows error.
+///
+/// # Panics
+///
+/// When the part is the access list, which [`super::list::write`] sets.
 fn set_security(
     object: &File,
     part: OBJECT_SECURITY_INFORMATION,
     descriptor: PSECURITY_DESCRIPTOR,
 ) -> io::Result<()> {
+    assert_eq!(part & DACL_SECURITY_INFORMATION, 0);
     bounded(|| {
         // SAFETY: the handle stays open for the call, and both callers pass a descriptor that is
         // whole and outlives it.

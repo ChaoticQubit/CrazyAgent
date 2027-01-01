@@ -36,7 +36,7 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, InitializeSecurityDescriptor, LABEL_SECURITY_INFORMATION,
-    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_AUTO_INHERITED,
     SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SetSecurityDescriptorControl,
     SetSecurityDescriptorDacl, SetSecurityDescriptorOwner, SetSecurityDescriptorSacl,
 };
@@ -178,6 +178,7 @@ fn store_labelled(folder: &File, store: Store) -> io::Result<()> {
         return Ok(());
     }
     let words = Words::from_bytes(&wanted);
+    // SAFETY: the folder's handle stays open for the call, and `words` holds a whole list that outlives it.
     let status = unsafe {
         SetSecurityInfo(
             folder.as_raw_handle(),
@@ -222,21 +223,13 @@ pub fn repair(path: &Path) -> io::Result<File> {
             "a folder that already holds files is not made private, as they keep their own lists",
         ));
     }
-    let wanted = Words::from_bytes(&list(&user, true));
-    let status = unsafe {
-        SetSecurityInfo(
-            folder.as_raw_handle(),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            wanted.words.as_ptr().cast(),
-            std::ptr::null(),
-        )
-    };
-    if status != ERROR_SUCCESS {
-        return Err(code(status));
-    }
+    let inherits = SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED;
+    super::list::write(
+        &folder,
+        &crate::held::Leave::apart(),
+        &list(&user, true),
+        inherits,
+    )?;
     private_as(&folder, &user, true)?;
     if holds_entries(&folder)? {
         return Err(refused(
@@ -797,9 +790,9 @@ pub(super) fn nt_tried(
 }
 
 /// One try of [`nt_create`], which never waits for another program. Inputs: the attributes,
-/// what is asked for and the option that opens a link as itself, if that is wanted. Output: the handle and whether it may be used, which one to an entry
-/// another program still has a lock on may not, or the status. An entry made by this call may,
-/// since a lock is on the folder it is in then.
+/// what is asked for and the option that opens a link as itself, if that is wanted. Output: the handle and whether
+/// it may be used, which one to an entry another program still has a lock on may not, or the status. An entry made
+/// by this call may, since a lock is on the folder it is in then.
 ///
 /// # Safety
 ///

@@ -151,6 +151,56 @@ pub fn place_of(volume: u64, id: [u8; 16]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+
+    /// The lines of each source file before its rows, by the file's path below `src`.
+    fn sources(folder: &Path, below: &str, all: &mut Vec<(String, String)>) {
+        for item in std::fs::read_dir(folder).unwrap() {
+            let item = item.unwrap();
+            let name = format!("{below}{}", item.file_name().to_str().unwrap());
+            if item.file_type().unwrap().is_dir() {
+                sources(&item.path(), &format!("{name}/"), all);
+            } else if name.ends_with(".rs") {
+                let text = std::fs::read_to_string(item.path()).unwrap();
+                let text = text.replace("\r\n", "\n");
+                let code = text.split("\n#[cfg(test)]\nmod tests {").next().unwrap();
+                all.push((name, code.to_owned()));
+            }
+        }
+    }
+
+    #[test]
+    fn one_function_writes_access_lists() {
+        let mut all = Vec::new();
+        sources(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            "",
+            &mut all,
+        );
+        all.sort();
+        let having = |words: &str| -> Vec<(&str, usize)> {
+            let times = all
+                .iter()
+                .map(|(name, code)| (name.as_str(), code.matches(words).count()));
+            times.filter(|(_, times)| *times > 0).collect()
+        };
+        let list = ("win/list.rs", 1);
+        assert_eq!(
+            having("SetKernelObjectSecurity("),
+            [("win/below.rs", 1), list]
+        );
+        assert_eq!(having("SetSecurityInfo("), [("win/private.rs", 1)]);
+        assert_eq!(having("DACL_SECURITY_INFORMATION, to)"), [list]);
+        for other in [
+            "SetNamedSecurityInfo",
+            "SetFileSecurity",
+            "SetUserObjectSecurity",
+        ] {
+            assert_eq!(having(other), []);
+        }
+        let apart = ["win/below.rs", "win/places.rs", "win/private.rs"].map(|name| (name, 1));
+        assert_eq!(having("Leave::apart()"), apart);
+    }
 
     #[test]
     fn the_turn_and_a_file_come_one_after_the_other() {
