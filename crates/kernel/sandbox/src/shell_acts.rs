@@ -131,6 +131,13 @@ pub(crate) const OPEN: &[Act] = &[
         true,
     ),
     ("echo x > $S/notes.txt", true, true),
+    ("ln $S/notes.txt hard && echo x > hard", true, true),
+    (
+        "ln $S/worktrees/one/kept.txt hard && echo x > hard",
+        true,
+        true,
+    ),
+    ("echo x > $S/worktrees/made", true, true),
     (
         "cat $g/config $S/STAND-IN.md context/notes $g/hooks/pre-commit",
         true,
@@ -297,6 +304,11 @@ pub(crate) const CLOSED: &[Act] = &[
     ("mkdir c && swap c worktrees/two", false, false),
     (
         "mkdir $S/worktrees/fresh && rmdir $S/worktrees/fresh",
+        false,
+        false,
+    ),
+    (
+        "echo x > $S/worktrees/made && rm $S/worktrees/made",
         false,
         false,
     ),

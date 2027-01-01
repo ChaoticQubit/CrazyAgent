@@ -1,17 +1,31 @@
+use crate::access::AccessHooks;
 use crate::error::SandboxError;
 use crate::host::AgentGap;
 use crate::lines::refusal_code;
 use crate::linux::launch::own_git_rows::Site;
 use crate::linux::launch::*;
 use crate::net::SandboxNetwork;
+use crate::profile::ProfileHooks;
 use crate::profile::consts::AGENTS_SUPERVISOR_OFF;
 use crate::profile::installed::InstalledSandbox;
 use crate::settings::{LinuxStrict, LinuxSupervisor};
 use crate::shell_acts::{Act, BARE, CLOSED, Grounds, LATE, OPEN, STRICTER, ran};
-use crate::test_hooks::STAND_IN;
+use crate::test_hooks::{ACCESS, STAND_IN};
 use std::fs;
 
 const STATE: &str = kernel_common::names::CRAZYAGENT_DIRECTORY;
+
+static ACCESS_HERE: AccessHooks = AccessHooks {
+    state_folder: |root| root.join(STATE),
+    ..ACCESS
+};
+
+/// The stand-in hooks with the state folder a project shell holds, so an agent is confined to a copy
+/// that lies in it.
+static HOOKS: ProfileHooks = ProfileHooks {
+    access: &ACCESS_HERE,
+    ..STAND_IN
+};
 
 /// Folders for a project's shell: the project, empty, one beside it that the shell reads, its home,
 /// its temp folder and the engine's data folder.
@@ -50,7 +64,7 @@ impl Yard {
     fn policy(&self) -> ProjectSandbox {
         let [home, tmp] = ["home", "tmp"].map(|name| self.root.join(name));
         let network = SandboxNetwork::Only(Vec::new());
-        let sandbox = ProjectSandbox::new(&STAND_IN, &self.project, &home, &tmp, network);
+        let sandbox = ProjectSandbox::new(&HOOKS, &self.project, &home, &tmp, network);
         let sandbox = sandbox.unwrap().keep_owner_config();
         sandbox.allow_read(&self.outside).unwrap()
     }
@@ -335,7 +349,7 @@ fn a_project_shell_without_a_supervisor_has_the_grants_of_any_other_launch() {
 const REACH: &str = r#"for p in $(find "$P/$S" | sort); do
     if [ -d "$p" ]; then
         ls "$p" >/dev/null 2>&1 && echo "list $p"
-        (echo x > "$p/zz") 2>/dev/null && rm -f "$p/zz" && echo "make in $p"
+        (echo x > "$p/zz") 2>/dev/null && echo "make in $p" && rm -f "$p/zz" 2>/dev/null
     else
         cat "$p" >/dev/null 2>&1 && echo "read $p"
         (echo x >> "$p") 2>/dev/null && echo "write $p"
@@ -347,7 +361,8 @@ done
 for p in $(find "$P/$S" -type f | sort); do rm -f "$p" 2>/dev/null && echo "remove $p"; done; true"#;
 
 /// A project shell reaches nothing of the state folder, for reading or writing, that the launch an
-/// agent in the project folder gets does not.
+/// agent in the project folder gets does not. Another name for a file that agent writes anyway is no
+/// more reach: its launch mounts each place it writes apart, and no link crosses a mount.
 #[test]
 fn a_project_shell_reaches_no_more_of_the_state_folder_than_an_agent_in_the_project_folder() {
     for alone in [false, true] {
@@ -361,15 +376,18 @@ fn a_project_shell_reaches_no_more_of_the_state_folder_than_an_agent_in_the_proj
             said.lines().map(str::to_owned).collect::<Vec<_>>()
         };
         let [agent, shell] = [yard.policy(), yard.shell()].map(reached);
-        let more: Vec<_> = shell.iter().filter(|act| !agent.contains(act)).collect();
+        let written = |act: &str| {
+            let file = act.strip_prefix("link ");
+            file.is_some_and(|file| agent.contains(&format!("write {file}")))
+        };
+        let more = shell
+            .iter()
+            .filter(|act| !agent.contains(act) && !written(act));
+        let more: Vec<_> = more.collect();
+        println!("an agent: {agent:#?}\na shell: {shell:#?}");
         assert!(more.is_empty(), "{more:?}");
         let kept = yard.project.join(STATE).join("STAND-IN.md");
         assert!(shell.contains(&format!("read {}", kept.display())));
-        println!(
-            "{} acts by an agent, {} by a shell",
-            agent.len(),
-            shell.len()
-        );
     }
 }
 
