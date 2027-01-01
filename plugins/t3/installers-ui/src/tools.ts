@@ -7,9 +7,10 @@ import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { job, jobLines, refusalWords } from "./jobs.ts";
 import type { Job } from "./jobs.ts";
 
-const NAMES: ReadonlyMap<string, string> = new Map([["uv", "uv"], ["node", "Node.js"], ["graphify", "graphify"], ["headroom", "headroom"], ["context-mode", "context-mode"], ["git", "git"]]);
+const NAMES: ReadonlyMap<string, string> = new Map([["uv", "uv"], ["node", "Node.js"], ["graphify", "graphify"], ["headroom", "headroom"], ["context-mode", "context-mode"], ["git", "git"], ["powershell", "PowerShell 7"]]);
 const STATUS_ONLY = "git";
-const REMOVABLE: ReadonlySet<string> = new Set(["graphify", "headroom", "context-mode"]);
+const POWERSHELL = "powershell";
+const REMOVABLE: ReadonlySet<string> = new Set(["graphify", "headroom", "context-mode", "powershell"]);
 
 export const toolName = (id: string): string => NAMES.get(id) ?? clean(id);
 
@@ -21,6 +22,14 @@ const CAUSES: ReadonlyMap<string, string> = new Map([
   ["install_node_missing", " because Node.js isn't installed"],
   ["install_tarball_mismatch", " because the download isn't the release CrazyAgent checked"],
   ["install_program_mismatch", " because the download isn't the release CrazyAgent checked"],
+]);
+
+const POWERSHELL_CAUSES: ReadonlyMap<string, string> = new Map([
+  ["install_download_failed", " because the download didn't finish"],
+  ["install_checksum_mismatch", " because the download isn't the release CrazyAgent checked"],
+  ["install_unpack_failed", " because the download couldn't be unpacked"],
+  ["install_version_mismatch", " because it didn't start"],
+  ["install_store_unavailable", " because CrazyAgent couldn't change its folder"],
 ]);
 
 const asked = new Map<string, string>();
@@ -97,7 +106,8 @@ export function follow(id: string, found: Job, present: boolean): Job {
 
 /** The sentence for an install that ended badly. Inputs: the name and the code. Output: it. */
 export function failedWords(name: string, code: string | null): string {
-  return `Couldn't install ${name}${CAUSES.get(code ?? "") ?? ""}.`;
+  const causes = name === toolName(POWERSHELL) ? POWERSHELL_CAUSES : CAUSES;
+  return `Couldn't install ${name}${causes.get(code ?? "") ?? ""}.`;
 }
 
 /** Says an install has not moved for longer than the host lets one run. Inputs: the names still
@@ -130,6 +140,15 @@ function removal(id: string, found: Job): Tree[] {
   ];
 }
 
+/** What PowerShell 7 is for, and its size before it is downloaded or that the computer already
+ * had it. Input: the tool. Output: the lines. */
+function powershellLines(one: Tool): Tree[] {
+  const lines = ["Agents use it to run commands."];
+  if (one.path === null) lines.push("The download is about 110 MB.");
+  else if (!one.installable) lines.push("It was already on this computer, so CrazyAgent uses that one.");
+  return lines.map((line) => text(line, "muted"));
+}
+
 type Drawn = { readonly tree: Tree; readonly busy: string | null; readonly missing: boolean; readonly failed: boolean };
 
 async function card(host: Host, one: Tool, waiting: readonly string[] | null, each: boolean): Promise<Drawn> {
@@ -143,13 +162,14 @@ async function card(host: Host, one: Tool, waiting: readonly string[] | null, ea
     row(heading(toolName(one.id)), el({
       kind: "status_chip", text: present ? "Installed" : "Not installed", tone: present ? "success" : "muted",
     })),
+    ...(one.id === POWERSHELL ? powershellLines(one) : []),
     ...(present
       ? [el({ kind: "kv", rows: [
         { key: "Version", value: one.version === null ? "Unknown" : clean(one.version), tone: "normal" },
         { key: "Found at", value: clean(one.path ?? ""), tone: "normal" },
       ] })]
       : []),
-    ...(present && each && found !== null && REMOVABLE.has(one.id) ? removal(one.id, found) : []),
+    ...(present && each && found !== null && REMOVABLE.has(one.id) && (one.installable || one.id !== POWERSHELL) ? removal(one.id, found) : []),
     ...(!present && one.other !== null
       ? [
         text(`Yours was found at ${clean(one.other)}. CrazyAgent doesn't use it.`, "muted"),

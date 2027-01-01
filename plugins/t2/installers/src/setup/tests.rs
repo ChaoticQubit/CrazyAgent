@@ -32,11 +32,21 @@ fn the_status_names_what_is_found_and_what_the_app_can_install() {
             ("graphify", None, true),
             ("headroom", None, true),
             ("context-mode", None, true),
+            ("powershell", None, true),
             ("git", Some("/usr/bin/git"), false),
         ]
     );
+}
+
+#[test]
+fn powershell_is_not_listed_where_it_is_neither_found_nor_offered() {
     let bare = status(&mut Memory::default()).unwrap();
     assert!(bare.iter().all(|tool| !tool.installable));
+    let ids: Vec<&str> = bare.iter().map(|tool| tool.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["uv", "node", "graphify", "headroom", "context-mode", "git"]
+    );
 }
 
 #[test]
@@ -56,10 +66,15 @@ fn a_tool_install_runs_the_pinned_archive_through_the_shared_queue() {
     let mut memory = pinned();
     start(&mut memory, "node").unwrap();
     start(&mut memory, "uv").unwrap();
-    assert_eq!(memory.queued, vec!["setup:node", "setup:uv"]);
+    start(&mut memory, "powershell").unwrap();
+    assert_eq!(
+        memory.queued,
+        vec!["setup:node", "setup:uv", "setup:powershell"]
+    );
     assert_eq!(start(&mut memory, "node"), Err(failed("installer_queued")));
     assert_eq!(drain_one(&mut memory).id, "node");
     assert_eq!(drain_one(&mut memory).id, "uv");
+    assert_eq!(drain_one(&mut memory).id, "powershell");
     let ran: Vec<_> = memory
         .started
         .iter()
@@ -70,6 +85,7 @@ fn a_tool_install_runs_the_pinned_archive_through_the_shared_queue() {
         [
             (Installer::NodeArchive, Some("node-1")),
             (Installer::UvRelease, Some("uv-1")),
+            (Installer::PowershellArchive, Some("powershell-1")),
         ]
     );
 }
@@ -143,6 +159,7 @@ fn only_a_tool_the_app_keeps_for_itself_is_removed_by_its_package() {
         ("graphify", Installer::UvTool, "graphifyy"),
         ("headroom", Installer::UvTool, "headroom-ai"),
         ("context-mode", Installer::NpmGlobal, "context-mode"),
+        ("powershell", Installer::PowershellArchive, "powershell"),
     ];
     for (id, installer, package) in wanted {
         remove(&mut memory, id).expect(id);

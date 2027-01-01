@@ -16,10 +16,14 @@ pub const QUEUE_KEY: &str = "queue";
 pub const RUNNING_KEY: &str = "running";
 
 /// The tools setup installs, after the harnesses in the queue's numbering.
-pub const TOOLS: [&str; 5] = ["uv", "node", "graphify", "headroom", NPM_TOOL];
+pub const TOOLS: [&str; 6] = ["uv", "node", "graphify", "headroom", NPM_TOOL, POWERSHELL];
 
 /// The tool setup installs with npm; its id is also its npm package.
 const NPM_TOOL: &str = "context-mode";
+
+/// PowerShell 7, which only a Windows computer finds or is offered; its id is also the name it
+/// is removed by.
+pub(crate) const POWERSHELL: &str = "powershell";
 
 /// The tools setup installs with uv, by id, each with its Python package.
 const UV_TOOLS: [(&str, &str); 2] = [("graphify", "graphifyy"), ("headroom", "headroom-ai")];
@@ -82,7 +86,7 @@ fn tool_package(target: usize) -> Option<&'static str> {
     let with_uv = UV_TOOLS.iter().find(|(uv, _)| uv == id);
     with_uv
         .map(|(_, package)| *package)
-        .or((*id == NPM_TOOL).then_some(NPM_TOOL))
+        .or([NPM_TOOL, POWERSHELL].into_iter().find(|own| own == id))
 }
 
 /// What the queue needs from the host besides storage: its events, the programs found, the
@@ -288,9 +292,11 @@ fn recipe_of(keep: &mut dyn Runs, started: Entry) -> Result<Option<InstallRecipe
     }
     if started.verb == QueueVerb::Remove {
         let package = tool_package(started.target).ok_or_else(|| failed(NOT_REMOVABLE))?;
-        if package != NPM_TOOL {
-            recipe.installer = Installer::UvTool;
-        }
+        recipe.installer = match package {
+            NPM_TOOL => Installer::NpmGlobal,
+            POWERSHELL => Installer::PowershellArchive,
+            _ => Installer::UvTool,
+        };
         recipe.name = String::from(package);
         recipe.verb = Some(InstallVerb::Remove);
         return Ok(Some(recipe));
@@ -312,6 +318,7 @@ fn recipe_of(keep: &mut dyn Runs, started: Entry) -> Result<Option<InstallRecipe
     }
     recipe.installer = match started.id() {
         "uv" => Installer::UvRelease,
+        POWERSHELL => Installer::PowershellArchive,
         _ => Installer::NodeArchive,
     };
     recipe.version = Some(pin.version);
