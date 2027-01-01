@@ -2,9 +2,9 @@ use std::collections::BTreeSet;
 use std::io::{self, Read as _};
 use std::time::{Duration, SystemTime};
 
-use kernel_storage::folder::{Below, folders_of};
+use kernel_storage::folder::Below;
 use landing::Lease;
-use rustix::fs::{AtFlags, Stat, fstat, statat};
+use rustix::fs::{AtFlags, Stat, statat};
 use rustix::io::Errno;
 
 use super::super::Git;
@@ -70,11 +70,10 @@ impl Attributes {
     }
 
     /// Whether git found these and no others all through a look. One the index holds and that is not on
-    /// the disk may lie outside a sparse checkout, or was there until a moment ago. Inputs: the copy, the
-    /// paths the index holds and when the look began. Output: no also where it cannot be told.
+    /// the disk was there until a moment ago. Inputs: the paths the index holds and when the look began.
+    /// Output: no also where it cannot be told.
     pub(super) fn were_all<'a>(
         &self,
-        copy: &Below,
         held: impl Iterator<Item = &'a [u8]>,
         began: SystemTime,
     ) -> bool {
@@ -87,26 +86,12 @@ impl Attributes {
                 (seconds, nanos) < (until.as_secs(), i64::from(until.subsec_nanos()))
             })
         };
-        let mut way = Way::new(copy);
-        let mut gone_before = |folder: &[u8]| {
-            let mut near = None;
-            for path in std::iter::once(&b""[..])
-                .chain(folders_of(folder))
-                .chain([folder])
-            {
-                let Ok(Some(there)) = way.to(path) else {
-                    break;
-                };
-                near = fstat(there).ok().map(|found| times(&found));
-            }
-            near.is_some_and(|[_, changed]| older(changed))
-        };
         self.0
             .iter()
             .all(|(_, (_, _, [_, changed]))| older(*changed))
             && held.filter_map(folder_of).all(|folder| {
                 let has = |(path, _): &Found| path[..].cmp(folder);
-                self.0.binary_search_by(has).is_ok() || gone_before(folder)
+                self.0.binary_search_by(has).is_ok()
             })
     }
 

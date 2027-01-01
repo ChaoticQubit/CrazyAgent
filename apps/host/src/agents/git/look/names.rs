@@ -1,3 +1,8 @@
+use std::collections::BTreeSet;
+
+use kernel_storage::folder::folders_of;
+use landing::PATH_BYTES_MAX;
+
 use super::{INDEX, Part, SHARED};
 
 /// The kind of an entry that is a link to a commit of another repository.
@@ -49,60 +54,73 @@ fn left_out(index: &[u8], mut at: usize) -> Option<(usize, usize)> {
 
 /// What the file of an index says of its entries, without the times and the numbers of their files on
 /// the disk, which git writes anew whenever it looks at a file. Inputs: its bytes and the bytes an
-/// object id takes. Output: that, none for an index that shares entries or cannot be read.
+/// object id takes. Output: that, none for an index that shares entries, that cannot be read or that
+/// holds a name longer than [`PATH_BYTES_MAX`].
 pub(super) fn without_times(index: &[u8], id: usize) -> Option<Vec<u8>> {
     let mut said = Vec::with_capacity(index.len());
-    let (_, rest) = entries_with(index, id, |entry| {
+    let rest = walk(index, id, |entry, _, _| {
         said.extend_from_slice(&entry[MODE..MODE + 4]);
         said.extend_from_slice(&entry[STAT..]);
+        Some(())
     })?;
     shared(rest, id).is_none().then_some(said)
 }
 
-/// The entries of the file of an index in their order. Inputs: its bytes and the bytes an object id
-/// takes. Output: the names, empty for an entry that takes the place of a shared one, and what comes
-/// after the entries.
-fn entries(index: &[u8], id: usize) -> Option<(Vec<Name>, &[u8])> {
-    entries_with(index, id, |_| {})
+/// The entries of the file of an index in their order. Inputs: its bytes, the bytes an object id takes
+/// and the bytes the names may still take, which theirs are taken from. Output: the names, empty for an
+/// entry that takes the place of a shared one, and what comes after the entries, none once they would
+/// take more.
+fn entries<'a>(index: &'a [u8], id: usize, left: &mut usize) -> Option<(Vec<Name>, &'a [u8])> {
+    let mut names = Vec::new();
+    let rest = walk(index, id, |_, mode, path| {
+        *left = left.checked_sub(size_of::<Name>() + path.len())?;
+        let (path, is_link) = (path.to_vec(), mode == LINK);
+        names.push(Name { path, is_link });
+        Some(())
+    })?;
+    Some((names, rest))
 }
 
-/// [`entries`], with what is given the bytes of each entry.
-fn entries_with(
+/// Gives each entry of the file of an index in its order. Inputs: its bytes, the bytes an object id
+/// takes and what is given the bytes of an entry, its kind and its name, and stops the walk with none.
+/// Output: what comes after the entries, none also for a name longer than [`PATH_BYTES_MAX`].
+fn walk(
     index: &[u8],
     id: usize,
-    mut each: impl FnMut(&[u8]),
-) -> Option<(Vec<Name>, &[u8])> {
+    mut each: impl FnMut(&[u8], u32, &[u8]) -> Option<()>,
+) -> Option<&[u8]> {
     let version = word(index, 4)?;
     if !index.starts_with(b"DIRC") || !(2..=4).contains(&version) {
         return None;
     }
-    let mut names: Vec<Name> = Vec::new();
+    let mut path = Vec::new();
     let mut at = HEADER;
     for _ in 0..word(index, 8)? {
         let mode = word(index, at + MODE)?;
         let flags = at + STAT + id;
         let longer = version > 2 && index.get(flags)? & 0x40 != 0;
         let mut start = flags + if longer { 4 } else { 2 };
-        let mut path = Vec::new();
         if version == 4 {
             let (less, next) = left_out(index, start)?;
-            let last = names.last().map_or(&[][..], |name| &name.path);
-            path.extend_from_slice(&last[..last.len().checked_sub(less)?]);
+            path.truncate(path.len().checked_sub(less)?);
             start = next;
+        } else {
+            path.clear();
         }
         let rest = index.get(start..)?;
         let length = rest.iter().position(|byte| *byte == 0)?;
+        if path.len() + length > PATH_BYTES_MAX {
+            return None;
+        }
         path.extend_from_slice(&rest[..length]);
         let end = start + length;
-        each(&index[at..end + 1]);
+        each(&index[at..end + 1], mode, &path)?;
         at = match version {
             4 => end + 1,
             _ => at + ((end - at) / 8 + 1) * 8,
         };
-        let is_link = mode == LINK;
-        names.push(Name { path, is_link });
     }
-    Some((names, index.get(at..)?))
+    index.get(at..)
 }
 
 /// What an index says of the shared file it leaves entries to, none when it names all of them.
@@ -149,28 +167,98 @@ fn gone(list: &[u8], count: usize) -> Option<Vec<bool>> {
     Some(gone)
 }
 
-/// The paths an index holds, sorted, each once. Inputs: its files and the bytes an object id takes.
-/// Output: them, none for an index that does not name them all or that cannot be read.
-pub(super) fn held(parts: &[Part], id: usize) -> Option<Vec<Name>> {
-    let names = listed(parts, id)?;
+/// Whether an entry of an index is one a caller looks for. Inputs: the files of the index, the bytes an
+/// object id takes and what tells it from the bytes of an entry and its name, which is empty for an
+/// entry that takes the place of a shared one. Output: that, also for a shared file no entry is left to,
+/// or none for an index that cannot be read.
+fn any(parts: &[Part], id: usize, is: impl Fn(&[u8], &[u8]) -> bool) -> Option<bool> {
+    let mut found = false;
+    for part in parts.iter().filter(|part| part.is_index()) {
+        walk(&part.bytes, id, |entry, _, path| {
+            found |= is(entry, path);
+            Some(())
+        })?;
+    }
+    Some(found)
+}
+
+/// Whether git is told of a file of an index not to look at it, as for one outside a sparse checkout or
+/// one that is taken to be unchanged. Inputs and output: as [`any`].
+pub(super) fn is_marked(parts: &[Part], id: usize) -> Option<bool> {
+    const UNCHANGED: u8 = 0x80;
+    const LONGER: u8 = 0x40;
+    const SKIPPED: u8 = 0x40;
+    let flags = STAT + id;
+    any(parts, id, |entry, _| {
+        entry[flags] & UNCHANGED != 0
+            || entry[flags] & LONGER != 0 && entry[flags + 2] & SKIPPED != 0
+    })
+}
+
+/// Whether an index holds an object for a file of some name in any folder. Inputs: the files of the
+/// index, the object and the name. Output: as [`any`].
+pub(super) fn holds(parts: &[Part], object: &str, name: &[u8]) -> Option<bool> {
+    let id = object.len() / 2;
+    any(parts, id, |entry, path| {
+        let is_named = path.rsplit(|byte| *byte == b'/').next() == Some(name);
+        is_named && hex(&entry[STAT..STAT + id]) == object
+    })
+}
+
+fn hex(id: &[u8]) -> String {
+    id.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The most bytes the names decoded for one reading of a copy take together.
+pub(super) const NAMES_BYTES_MAX: usize = 512 << 20;
+
+/// Adds the folders some names are in. A folder that a name shares with the one before it is not
+/// looked up again, so names in their order give each folder once. Inputs: what they are added to, the
+/// names and the bytes the folders may still take, which those of each one looked up are taken from.
+/// Output: none once they would take more, with no further folder added.
+pub(super) fn add_folders(
+    folders: &mut BTreeSet<Vec<u8>>,
+    names: &[Name],
+    left: &mut usize,
+) -> Option<()> {
+    let mut last: &[u8] = &[];
+    for name in names {
+        let pairs = last.iter().zip(&name.path);
+        let same = pairs.take_while(|(one, other)| one == other).count();
+        last = &name.path;
+        for folder in folders_of(&name.path).filter(|folder| folder.len() >= same) {
+            *left = left.checked_sub(size_of::<Vec<u8>>() + folder.len())?;
+            if !folders.contains(folder) {
+                folders.insert(folder.to_vec());
+            }
+        }
+    }
+    Some(())
+}
+
+/// The paths an index holds, sorted, each once. Inputs: as [`listed`]. Output: them, none for an index
+/// that does not name them all or that [`listed`] gives none for.
+pub(super) fn held(parts: &[Part], id: usize, left: &mut usize) -> Option<Vec<Name>> {
+    let names = listed(parts, id, left)?;
     let all = names.iter().all(|name| !name.path.ends_with(b"/"));
     all.then_some(names)
 }
 
-/// The entries of an index, sorted, each once. Inputs: its files and the bytes an object id takes.
+/// The entries of an index, sorted, each once. Inputs: its files, the bytes an object id takes and the
+/// bytes the names may still take, which those of the index and of its shared file are taken from.
 /// Output: them, one that stands for a folder of files not on the disk with a slash at its end, or
-/// none for an index that cannot be read.
-pub(super) fn listed(parts: &[Part], id: usize) -> Option<Vec<Name>> {
+/// none for an index that cannot be read, whose names would take more or with a name longer than
+/// [`PATH_BYTES_MAX`].
+pub(super) fn listed(parts: &[Part], id: usize, left: &mut usize) -> Option<Vec<Name>> {
     let file = |name: &[u8]| parts.iter().find(|part| part.name == name);
     let Some(index) = file(INDEX) else {
         return Some(Vec::new());
     };
-    let (mut names, rest) = entries(&index.bytes, id)?;
+    let (mut names, rest) = entries(&index.bytes, id, left)?;
     if let Some(link) = shared(rest, id) {
         let (of, list) = link.split_at_checked(id)?;
-        let hex: String = of.iter().map(|byte| format!("{byte:02x}")).collect();
-        let base = file(&[SHARED, hex.as_bytes()].concat())?;
-        let (base, _) = entries(&base.bytes, id)?;
+        let base = file(&[SHARED, hex(of).as_bytes()].concat())?;
+        let (base, _) = entries(&base.bytes, id, left)?;
         let gone = match list.is_empty() {
             true => vec![false; base.len()],
             false => gone(list, base.len())?,

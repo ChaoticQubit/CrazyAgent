@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-use kernel_storage::folder::{Below, Stood, folders_of};
+use kernel_storage::folder::{Below, Stood};
 use landing::{Lease, Verb};
 
 use super::super::{FAILED, Git};
@@ -157,15 +157,12 @@ fn is_back(last: &Kept, lease: &Lease) -> bool {
     })
 }
 
-/// The folders of the files an index holds and those above them, the copy itself among them.
-fn folders(names: &[Name]) -> BTreeSet<Vec<u8>> {
+/// The folders of the files an index holds and those above them, the copy itself among them, none
+/// once they take more than a kept look may.
+fn folders(names: &[Name]) -> Option<BTreeSet<Vec<u8>>> {
     let mut folders = BTreeSet::from([Vec::new()]);
-    for folder in names.iter().flat_map(|name| folders_of(&name.path)) {
-        if !folders.contains(folder) {
-            folders.insert(folder.to_vec());
-        }
-    }
-    folders
+    names::add_folders(&mut folders, names, &mut BYTES_MAX.clone())?;
+    Some(folders)
 }
 
 /// Whether what says in the folders of the last look how git takes the files there is what it was.
@@ -216,12 +213,27 @@ fn still_unborn(last: &Kept, lease: &Lease) -> Option<BTreeSet<Vec<u8>>> {
     Some(still)
 }
 
+/// Whether every link the last look added to the copy's own index is a repository that may have a
+/// commit still, without which git leaves a link as it was. Inputs: that look and the lease of the
+/// copy. Output: no also where it cannot be told.
+fn still_linked(last: &Kept, lease: &Lease) -> bool {
+    let mut links = last.more.iter().filter(|name| name.is_link).peekable();
+    if links.peek().is_none() {
+        return true;
+    }
+    let Ok(copy) = Below::open(&lease.path) else {
+        return false;
+    };
+    links.all(|link| matches!(now(&copy, &link.path), Ok(Now::Other)))
+}
+
 impl Git<'_> {
     /// Stages an agent's copy, with a look that begins with the index the last one staged, so that
     /// git reads no file again that did not change since. It begins with the copy's own index where
     /// that is another one by now, where a file it holds and the last look had lost is back, where a
-    /// repository that had no commit may have one, and where git takes files in another way by now. A look that goes on is left as it is. Another git
-    /// meanwhile lists the files that a look which begins with the copy's own index would stage as new.
+    /// repository that had no commit may have one or one that had has none, and where git takes files in
+    /// another way by now. A look that goes on is left as it is. Another git meanwhile lists the files
+    /// that a look which begins with the copy's own index would stage as new.
     /// Inputs: the lease of the copy and what stages it. Output: what that gave, or the failure, with
     /// [`Git::locked`] set while another git holds the index, also where a file of the last look would
     /// not be staged as it was, since git ignores it now, has it under another name or takes its folder
@@ -280,7 +292,9 @@ impl Git<'_> {
         let id = agent(&lease.gitdir);
         let last = id.zip(look.number).filter(|_| on);
         let last = last.and_then(|(id, own)| looks.of(id, own));
-        let last = last.filter(|last| !is_back(last, lease) && takes_alike(last, lease));
+        let last = last.filter(|last| {
+            !is_back(last, lease) && takes_alike(last, lease) && still_linked(last, lease)
+        });
         let Some(last) = last else {
             return Ok(None);
         };
@@ -304,13 +318,13 @@ impl Git<'_> {
     }
 
     /// Ends a look that went on from the last one and failed, as it does once git has dropped an object
-    /// of that, and has the next one of this git begin with the copy's own index. The last look is kept
-    /// until another one takes its place, since a file that was there for a moment may be why. Output:
-    /// whether the copy can be staged again so, no where the time was over, another git held that index
-    /// or a file could not be staged.
+    /// of that or cannot stage a file of it, and has the next one of this git begin with the copy's own
+    /// index. The last look is kept until another one takes its place, since a file that was there for a
+    /// moment may be why. Output: whether the copy can be staged again so, no where the time was over or
+    /// another git held that index.
     pub(crate) fn look_failed(&self) -> bool {
         let began = |look: &mut Look| look.from.is_some();
-        if self.cut() || self.locked() || self.partly.take() {
+        if self.cut() || self.locked() {
             return false;
         }
         let look = self.look.borrow_mut().take_if(began);
@@ -334,8 +348,10 @@ impl Git<'_> {
 }
 
 impl Look {
-    /// This look as it is kept, none where the names its indexes hold cannot be told, or whether git
-    /// took all files in the same way. Inputs: the lease of the copy and the bytes an object id takes.
+    /// This look as it is kept, none where the names its indexes hold cannot be told or they or their
+    /// folders take too much, where git is told not to look at some file, a mark that staging takes from
+    /// it or gives it, or where it cannot be told whether git took all files in the same way. Inputs: the lease of
+    /// the copy and the bytes an object id takes.
     fn ended(&self, lease: &Lease, id: usize) -> Option<Kept> {
         let index = || self.parts.iter().filter(|part| part.is_index());
         let bytes: usize = index().map(|part| part.bytes.len()).sum();
@@ -368,12 +384,17 @@ impl Look {
                 ..kept
             });
         }
-        let (now, own) = (names::held(&self.parts, id)?, names::held(&self.own, id)?);
-        let folders = folders(&now);
+        if names::is_marked(&self.own, id)? || names::is_marked(&self.parts, id)? {
+            return None;
+        }
+        let mut left = names::NAMES_BYTES_MAX;
+        let now = names::held(&self.parts, id, &mut left)?;
+        let own = names::held(&self.own, id, &mut left)?;
+        let folders = folders(&now)?;
         let copy = Below::open(&lease.path).ok()?;
         let attributes = Attributes::of(&copy, &folders).ok()?;
         let held = now.iter().map(|name| &name.path[..]);
-        if !attributes.were_all(&copy, held, self.began) {
+        if !attributes.were_all(held, self.began) {
             return None;
         }
         Some(Kept {

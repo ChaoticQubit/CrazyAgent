@@ -932,5 +932,9 @@ mod window_tests;
 mod stop_tests;
 
 #[cfg(test)]
+#[path = "land/marked_tests.rs"]
+mod marked_tests;
+
+#[cfg(test)]
 #[path = "land/unborn_tests.rs"]
 mod unborn_tests;

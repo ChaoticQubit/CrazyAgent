@@ -1,12 +1,15 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use sdk::generated::agents::{Agent, Provide as _};
 
-use super::large::tests::{NOT_KEPT, code, read, unkept};
+use super::AgentCaps;
+use super::large::tests::{NOT_KEPT, UNREAD, code, read, unkept};
 use super::putback_tests::{accept, commit, on_disk, put};
 use super::settle_tests::activity;
+use super::steps::acting;
 use crate::agents::tests::{Case, PLUGIN, finished, git, shown};
 
 /// Longer than the git runs of one read take on a busy machine.
@@ -20,7 +23,7 @@ const ONE: &str = "The accepted changes for \"fix the thing\" have the files in 
                    repository there, nor any commits in it. The agent's copy was kept for it.";
 
 /// A case with a stopped agent whose copy has new files, the project one it ignores a folder of.
-fn stopped() -> (Case, Agent, PathBuf) {
+pub(super) fn stopped() -> (Case, Agent, PathBuf) {
     let mut case = Case::new();
     case.caps.git_limits.copy_within = BUSY;
     put(&case.project, ".gitignore", "made/\n");
@@ -49,7 +52,7 @@ fn born(at: &Path) {
 }
 
 /// The files the owner is shown as changed, those of the fake agent left out.
-fn names(case: &Case, agent: &Agent) -> Vec<String> {
+pub(super) fn names(case: &Case, agent: &Agent) -> Vec<String> {
     let list = case.caps.changes(PLUGIN, agent.id.clone(), 0);
     let files = list.expect("a list").files.into_iter();
     files
@@ -59,7 +62,7 @@ fn names(case: &Case, agent: &Agent) -> Vec<String> {
 }
 
 /// Starts the host again, which then knows of no look.
-fn restart(case: &mut Case) {
+pub(super) fn restart(case: &mut Case) {
     case.caps = case.restarted();
     case.caps.git_limits.copy_within = BUSY;
 }
@@ -263,4 +266,112 @@ fn a_sparse_index_keeps_no_repository_from_being_named() {
         .iter()
         .any(|(kind, text)| kind == "files_kept" && text.contains("inner/"));
     assert!(named, "{rows:?}");
+}
+
+/// A link the last look took is the files of its folder once the repository there is made anew
+/// without a commit, or is gone.
+#[test]
+fn a_repository_that_loses_its_commits_is_its_files_to_the_next_look() {
+    for made_anew in [true, false] {
+        let (mut case, agent, copy) = stopped();
+        let inner = copy.join("inner");
+        put(&copy, "inner/a.txt", "a\n");
+        unborn(&inner);
+        born(&inner);
+        shown(&case, &agent);
+        assert_eq!(names(&case, &agent), ["inner", "new.txt", "zoo.txt"]);
+        fs::remove_dir_all(inner.join(".git")).expect("gone");
+        if made_anew {
+            unborn(&inner);
+        }
+        let tree = shown(&case, &agent);
+        let files = ["inner/a.txt", "new.txt", "zoo.txt"];
+        assert_eq!(names(&case, &agent), files, "{made_anew}");
+        restart(&mut case);
+        assert_eq!(shown(&case, &agent), tree, "{made_anew}");
+        accept(&case, &agent).expect("accepted");
+        assert_eq!(read(&case.project.join("inner/a.txt")), "a\n");
+    }
+}
+
+fn rights(at: &Path, mode: u32) {
+    fs::set_permissions(at, fs::Permissions::from_mode(mode)).expect("rights");
+}
+
+/// The host names a file in the folder of such a repository to git, which drops it again but where it
+/// cannot look into the folder.
+#[test]
+fn no_file_of_the_host_stays_in_a_look_at_a_folder_that_is_closed_meanwhile() {
+    const NAMED: &str = "inner/.crazyagent-no-file";
+    for real in [false, true] {
+        let (case, agent, copy) = stopped();
+        put(&copy, "inner/a.txt", "a\n");
+        if real {
+            put(&copy, NAMED, "real\n");
+        }
+        unborn(&copy.join("inner"));
+        let record = AgentCaps::record(&case.caps.held(), &agent.id).expect("a record");
+        let look = || AgentCaps::staged_copy(&case.caps.git(&record.root), &record);
+        let inner = copy.join("inner");
+        let closes = move |point: &str| {
+            if point == "repository named" {
+                rights(&inner, 0o000);
+            }
+        };
+        let read = acting(closes, look);
+        rights(&copy.join("inner"), 0o755);
+        assert_eq!(read, Err(UNREAD), "{real}");
+        for _ in 0..2 {
+            let tree = look().expect("a tree");
+            let held = git(&case.project, &["ls-tree", "-r", "--name-only", &tree]);
+            assert!(held.lines().any(|name| name == "inner/a.txt"), "{real}");
+            assert_eq!(held.lines().any(|name| name == NAMED), real);
+            if real {
+                let text = git(
+                    &case.project,
+                    &["cat-file", "-p", &format!("{tree}:{NAMED}")],
+                );
+                assert_eq!(text, "real");
+            }
+        }
+    }
+}
+
+/// Git names a repository without a commit only once it looks into the one around it, so each takes
+/// it more runs.
+#[test]
+fn repositories_without_a_commit_in_one_another_are_looked_into_only_so_deep() {
+    for (deep, is_read) in [(8, true), (9, false)] {
+        let (case, agent, copy) = stopped();
+        let mut at = "in".to_owned();
+        for _ in 0..deep {
+            put(&copy, &format!("{at}/a.txt"), "a\n");
+            unborn(&copy.join(&at));
+            at.push_str("/in");
+        }
+        let looked = case.caps.diff(PLUGIN, agent.id.clone(), 0);
+        if is_read {
+            looked.expect("a look");
+            assert_eq!(names(&case, &agent).len(), deep + 2);
+        } else {
+            assert_eq!(code(looked), UNREAD);
+            let (id, any) = (agent.id.clone(), "1".repeat(40));
+            let pressed = case.caps.accept(PLUGIN, id, any, "agent: work".into());
+            assert_eq!(code(pressed), UNREAD);
+        }
+    }
+}
+
+/// Git takes more blanks in a `HEAD` than it writes.
+#[test]
+fn a_first_commit_is_seen_whatever_blanks_the_head_has() {
+    let (case, agent, copy) = stopped();
+    put(&copy, "inner/a.txt", "a\n");
+    unborn(&copy.join("inner"));
+    shown(&case, &agent);
+    born(&copy.join("inner"));
+    let head = read(&copy.join("inner/.git/HEAD"));
+    put(&copy, "inner/.git/HEAD", &head.replace("ref: ", "ref:  "));
+    shown(&case, &agent);
+    assert_eq!(names(&case, &agent), ["inner", "new.txt", "zoo.txt"]);
 }
