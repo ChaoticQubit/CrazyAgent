@@ -19,7 +19,7 @@ use sdk::generated::agents::Agent;
 use sdk::generated::agents::Provide;
 
 use super::is_aside;
-use super::late::{Since, written};
+use super::late::{Since, passed, written};
 #[cfg(target_os = "macos")]
 use crate::agents::land::settle_tests::activity;
 #[cfg(target_os = "macos")]
@@ -206,6 +206,19 @@ fn a_moment(clock: &Path) -> u64 {
     let mut after = std::iter::repeat_with(written).take(1 << 20);
     assert!(after.any(|at| at > moment), "the clock goes on");
     moment
+}
+
+/// What is written right after a moment that has passed counts as written since then, however fast.
+#[test]
+fn what_is_written_right_after_a_passed_moment_came_after_it() {
+    let held = tempfile::tempdir().expect("a folder");
+    for at in 0..200 {
+        let top = held.path().join(at.to_string());
+        fs::create_dir(&top).expect("a folder");
+        let moment = passed();
+        fs::write(top.join("late.txt"), "late\n").expect("a file");
+        assert!(written(&top, Since::moment(moment), SOON), "{at}");
+    }
 }
 
 /// What counts as written into a folder after a moment, and what does not.

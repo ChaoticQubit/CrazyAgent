@@ -5,7 +5,7 @@ use std::path::Path;
 use landing::Verb;
 
 use super::super::activity::{self, Told};
-use super::super::aside::late::Since;
+use super::super::aside::late::{self, Since};
 use super::super::records::{Record, Removal, State};
 use super::super::turn::Turn;
 use super::super::{AgentCaps, Held, aside, git, now_ms};
@@ -23,13 +23,14 @@ impl AgentCaps {
         }
     }
 
-    /// Notes that the deletion of a copy begins, unless one goes on already. Inputs: what is held,
-    /// the agent and up to when what is in the copy was read, 0 for one that goes as it is.
+    /// Notes that the deletion of a copy begins, unless one goes on already, at a moment
+    /// that whatever is written into the copy from then on comes after. Inputs: what is held, the
+    /// agent and up to when what is in the copy was read, 0 for one that goes as it is.
     pub(in super::super) fn noted_begun(held: &mut Held, id: &str, read_ms: u64) {
         let noted = held.records.get(id);
         if let Some(mut record) = noted.filter(|of| of.removal != Removal::Going).cloned() {
             record.removal = Removal::Going;
-            record.removal_ms = now_ms();
+            record.removal_ms = late::passed();
             record.read_ms = read_ms;
             Self::kept_noted(held, record);
         }
