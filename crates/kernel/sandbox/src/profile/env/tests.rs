@@ -57,6 +57,23 @@ fn an_agent_environment_refuses_secrets_and_the_owner_terminal_keeps_its_home() 
     assert_eq!(routed.clone(), routed);
 }
 
+/// No agent is told where the desktop keeps its session bus and its accessibility bus, in any
+/// letter case, and the folder of the tool cache keeps its name.
+#[test]
+fn an_agent_environment_names_neither_bus_of_the_desktop() {
+    let base = [("XDG_RUNTIME_DIR", OsStr::new("/tmp/agent-cache"))];
+    for name in [
+        "DBUS_SESSION_BUS_ADDRESS",
+        "AT_SPI_BUS_ADDRESS",
+        "dbus_session_bus_address",
+    ] {
+        let address = Some(OsStr::new("unix:path=/run/user/1000/bus"));
+        let refused = agent_process_env(&base, [(OsStr::new(name), address)]);
+        assert!(refused.is_err(), "{name}");
+    }
+    assert!(agent_process_env(&base, []).is_ok());
+}
+
 /// Windows reads variable names in any case, so a harness `Path` replaces the base `PATH`
 /// and a removed `Path` removes it, leaving one name each time, and a harness `tmpdir`
 /// never replaces the pinned `TMPDIR`.
