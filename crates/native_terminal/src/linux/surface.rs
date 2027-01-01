@@ -16,8 +16,7 @@ use crate::screen::Frame;
 /// neither X11 nor Wayland, without a part a surface needs, or with no GPU to draw it.
 pub const UNAVAILABLE: &str = "native_terminal_surface_unavailable";
 
-/// The code for a frame that was not drawn and is still owed.
-pub const SKIPPED: &str = "native_terminal_frame_skipped";
+pub(super) use crate::host::SKIPPED;
 
 /// The system's own half of a child.
 enum Native {
@@ -369,7 +368,8 @@ impl Child {
         key(self.inner.borrow().scale)
     }
 
-    /// The size it is drawn at. Output: width and height in device pixels.
+    /// Test builds only: the size it is drawn at. Output: width and height in device pixels.
+    #[cfg(test)]
     pub fn size(&self) -> (u32, u32) {
         self.inner.borrow().pixels()
     }

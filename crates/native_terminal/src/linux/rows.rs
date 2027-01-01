@@ -361,11 +361,24 @@ impl Look {
     }
 }
 
-/// Takes pictures of a view until nothing is wrong with one, which stays in the row's folder.
-/// Inputs: the stage, the desk, the view's box, the step and what is wrong with a picture.
+/// Takes pictures of a desk's view as `pictures` does. Inputs: the stage, the desk, the view's
+/// box, the step and what is wrong with a picture.
 pub(super) fn looks(
     stage: &Stage,
     desk: &Desk,
+    css: [f64; 4],
+    step: &str,
+    wrong: impl Fn(&Look) -> Vec<String>,
+) {
+    pictures(stage, || desk.cell(), css, step, wrong);
+}
+
+/// Takes pictures of a view until nothing is wrong with one, which stays in the row's folder.
+/// Inputs: the stage, what gives the size of one cell now, the view's box, the step and what is
+/// wrong with a picture.
+pub(super) fn pictures(
+    stage: &Stage,
+    cell: impl Fn() -> (f64, f64),
     css: [f64; 4],
     step: &str,
     wrong: impl Fn(&Look) -> Vec<String>,
@@ -379,7 +392,7 @@ pub(super) fn looks(
             shot,
             ratio,
             corner: (css[0], css[1]),
-            cell: desk.cell(),
+            cell: cell(),
         };
         let found = wrong(&look);
         if found.is_empty() {
