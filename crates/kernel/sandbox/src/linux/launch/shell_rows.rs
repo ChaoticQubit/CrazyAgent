@@ -69,8 +69,7 @@ impl Yard {
         let data = self.root.join("data");
         let launch = launch.unwrap().supervise(LinuxSupervisor::On, Some(&data));
         assert!(launch.supervision().is_some(), "no call supervisor here");
-        let nested = matches!(launch.backend(), LinuxBackend::Nested { .. });
-        assert_eq!(nested, !alone, "{:?}", launch.backend());
+        assert!(!(alone && nested(&launch)), "{:?}", launch.backend());
         launch
     }
 
@@ -97,6 +96,10 @@ impl Yard {
     }
 }
 
+fn nested(launch: &LinuxSandbox) -> bool {
+    matches!(launch.backend(), LinuxBackend::Nested { .. })
+}
+
 #[test]
 fn a_project_shell_changes_its_project_as_on_macos() {
     for alone in [false, true] {
@@ -107,7 +110,7 @@ fn a_project_shell_changes_its_project_as_on_macos() {
 }
 
 #[test]
-fn a_project_shell_in_a_nest_changes_no_name_the_macos_boundary_keeps() {
+fn a_project_shell_as_this_computer_starts_it_changes_no_name_the_macos_boundary_keeps() {
     let yard = Yard::new();
     let launch = yard.launch(yard.shell(), false);
     yard.holds(&yard.grounds(), &launch, &[CLOSED], false);
@@ -143,6 +146,33 @@ fn a_project_shell_makes_no_git_folder_and_no_state_folder_where_there_is_none()
         );
         yard.holds(&grounds, &launch, &[BARE], false);
     }
+}
+
+/// A git folder the app makes while a shell is open is kept whole from that shell, and is there for
+/// the next one.
+#[test]
+fn a_git_folder_made_while_a_shell_is_open_is_for_the_next_shell() {
+    let yard = Yard::new();
+    let master = yard.root.join("master");
+    let grounds = Grounds::bare(&yard.project, &yard.outside, &master, STATE);
+    let launch = yard.launch(yard.shell(), false);
+    let act = "git update-ref refs/heads/made HEAD";
+    let waits = format!("echo > stands; until [ -e go ]; do sleep 0.02; done; {act}");
+    let mut open = yard.bounded(&launch, grounds.words(&waits));
+    let (stood, (ended, said)) = std::thread::scope(|scope| {
+        let shell = scope.spawn(move || ran(&mut open));
+        let stands = yard.project.join("stands");
+        let over = || stands.exists() || shell.is_finished();
+        let stood = crate::poll_support::poll_until(Instant::now() + Duration::from_secs(60), over);
+        grounds
+            .plainly("git init -q -b main && git add kept.txt && git commit -q -m 'test: start'");
+        fs::write(yard.project.join("go"), "").unwrap();
+        (stood && stands.exists(), shell.join().unwrap())
+    });
+    assert!(stood && !ended, "{said}");
+    assert!(!yard.project.join(".git/refs/heads/made").exists());
+    let (ended, said) = ran(&mut yard.bounded(&launch, grounds.words(act)));
+    assert!(ended, "{said}");
 }
 
 /// A held file or folder that was opened for reading leads to no write through its descriptor.
@@ -269,10 +299,10 @@ fn a_project_shell_is_refused_where_an_agent_is_and_in_the_same_words() {
     let profile = yard.root.join("agent.sb");
     let installed = InstalledSandbox::install(shell.clone(), &profile, on.0, on.1).unwrap();
     assert_eq!(installed.agent_gap(), None);
-    for (sandbox, alone, grouped) in [
+    for (sandbox, alone, confined) in [
         (shell.clone(), true, true),
         (agent, true, true),
-        (shell, false, false),
+        (shell, false, true),
         (yard.policy(), true, false),
     ] {
         let launch = yard.launch(sandbox, alone);
@@ -283,8 +313,8 @@ fn a_project_shell_is_refused_where_an_agent_is_and_in_the_same_words() {
         let asks = command
             .unwrap()
             .get_envs()
-            .any(|(name, _)| name == RUN_GROUP);
-        assert_eq!(asks, grouped);
+            .any(|(name, value)| name == RUN_GROUP && value.is_some());
+        assert_eq!(asks, confined && !nested(&launch));
     }
 }
 

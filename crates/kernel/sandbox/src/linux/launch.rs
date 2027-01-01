@@ -919,11 +919,17 @@ impl Grants {
                 .all(|item| guarded.holds(item)),
             "a protected path in a git grant is held"
         );
-        if !sandbox.writes_whole_root() {
+        if sandbox.is_project_shell() && supervised {
             let kept = followed.into_iter().chain(&protected);
             project_shell::kept_are_held(&write, kept.chain([&objects_info]), |path| {
                 guarded.holds(path)
             });
+        } else {
+            assert!(
+                write
+                    .iter()
+                    .all(|path| !followed.contains(&path) && *path != objects_info)
+            );
         }
         if let Some(checkout) = checkout {
             if git_write.contains(checkout.admin()) {

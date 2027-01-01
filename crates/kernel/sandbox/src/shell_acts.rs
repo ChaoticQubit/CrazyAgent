@@ -139,8 +139,8 @@ pub(crate) const OPEN: &[Act] = &[
 ];
 
 /// Where Linux holds more than macOS: the times of the project folder itself, the top of the state
-/// folder, which no launch in the project folder changes there, and a folder moved into the git
-/// folder, which can carry a link in.
+/// folder, which no launch in the project folder changes there, a folder moved into the git folder,
+/// which can carry a link in, and a name there that is not ASCII, which may be a held one to the disk.
 pub(crate) const STRICTER: &[Act] = &[
     ("touch -t 202001010000 .", true, false),
     ("mkdir $S/made", true, false),
@@ -148,6 +148,7 @@ pub(crate) const STRICTER: &[Act] = &[
     ("mv $S/state $S/moved", true, false),
     ("rm $S/notes.txt", true, false),
     ("mkdir d && mv d $g/d", true, false),
+    ("echo x > $g/\u{e9}", true, false),
     ("mkdir d && ln -s /tmp d/l && mv d $g/d", true, false),
 ];
 
