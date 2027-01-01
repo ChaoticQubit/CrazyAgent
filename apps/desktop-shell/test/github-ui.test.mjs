@@ -117,7 +117,7 @@ const PROBLEMS = [
   "github_sign_in_expired", "github_sign_in_denied", "github_device_flow_refused", "github_client_id_refused",
   "github_reply_invalid", "github_sign_in_lost", "github_token_refused", "github_token_unsaved",
   "github_token_not_deleted", "github_not_granted", "github_unreachable", "github_sign_in_pending",
-  "github_sign_in_slow_down", "something_new",
+  "github_sign_in_slow_down", "curl_missing", "something_new",
 ];
 
 test("every problem is a sentence that says what to do, never a code", async () => {
@@ -131,6 +131,12 @@ test("every problem is a sentence that says what to do, never a code", async () 
     seen.add(notice.text);
   }
   assert.ok(seen.size >= 12);
+});
+
+test("a computer without curl is told to install it", async () => {
+  const { desktop } = await open(status({ problem: "curl_missing" }));
+  const notice = components(desktop).find((part) => part.kind === "notice");
+  assert.equal(notice.text, "CrazyAgent needs curl and this computer doesn't have it, so install curl and try again.");
 });
 
 test("a refused press is explained, and an unread status draws no button", async () => {
