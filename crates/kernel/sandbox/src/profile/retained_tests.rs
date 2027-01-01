@@ -276,6 +276,7 @@ fn the_windows_boundary_hides_a_retained_root_and_refuses_a_non_drive_one() {
     fs::create_dir_all(&grants).unwrap();
     let sandbox = retained(&folders, &folders.project, &folders.retained).unwrap();
     let profile = crate::windows::profile::boundary_profile(&sandbox, &grants).unwrap();
+    assert_eq!(profile.project.as_deref(), sandbox.project_root().to_str());
     let text = folders.retained.to_str().unwrap();
     assert!(
         profile

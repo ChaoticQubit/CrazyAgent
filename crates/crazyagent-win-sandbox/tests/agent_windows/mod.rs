@@ -94,6 +94,7 @@ impl Agent {
             guarded: Vec::new(),
             active_processes: 32,
             grants: text(grants),
+            project: None,
         };
         fs::write(&profile, words.encode().unwrap()).unwrap();
         Self {

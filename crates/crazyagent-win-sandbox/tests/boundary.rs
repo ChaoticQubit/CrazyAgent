@@ -105,6 +105,7 @@ fn case_in(container: &str, auto_inherited: bool) -> Case {
         ],
         active_processes: 32,
         grants: plain(&grants),
+        project: Some(plain(&project)),
     };
     let profile_path = profiles.join("agent.profile");
     fs::write(&profile_path, profile.encode().unwrap()).unwrap();
@@ -511,6 +512,7 @@ fn an_agent_writes_and_reads_a_root_made_under_the_data_root() {
         guarded: Vec::new(),
         active_processes: 32,
         grants: plain(&grants),
+        project: None,
     };
     let path = profiles.join("agent.profile");
     fs::write(&path, profile.encode().unwrap()).unwrap();
