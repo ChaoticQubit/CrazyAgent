@@ -117,6 +117,9 @@ pub enum Call {
     SchedSetattr,
     Setpriority,
     IoprioSet,
+    AddKey,
+    RequestKey,
+    Keyctl,
 }
 
 /// The calls that make a new name in a folder whatever their arguments say.
@@ -206,6 +209,9 @@ pub const STEERING: [Call; 7] = [
     Call::IoprioSet,
 ];
 
+/// The calls that reach the kernel's keyrings, which hold what other programs of the user put there.
+pub const KEYS: [Call; 3] = [Call::AddKey, Call::RequestKey, Call::Keyctl];
+
 /// One architecture's system call numbers: its audit id, whether it has the x32 number
 /// space beside its own, and the number of each [`Call`] it has. An architecture without
 /// the calls that take no folder descriptor leaves them out.
@@ -261,6 +267,9 @@ impl Calls {
             (Call::SchedSetaffinity, 203),
             (Call::Tgkill, 234),
             (Call::Utimes, 235),
+            (Call::AddKey, 248),
+            (Call::RequestKey, 249),
+            (Call::Keyctl, 250),
             (Call::IoprioSet, 251),
             (Call::Openat, 257),
             (Call::Mkdirat, 258),
@@ -339,6 +348,9 @@ impl Calls {
             (Call::Connect, 203),
             (Call::Sendto, 206),
             (Call::Sendmsg, 211),
+            (Call::AddKey, 217),
+            (Call::RequestKey, 218),
+            (Call::Keyctl, 219),
             (Call::Clone, 220),
             (Call::RtTgsigqueueinfo, 240),
             (Call::Prlimit64, 261),
@@ -505,31 +517,41 @@ fn steering(action: u32) -> Vec<Rule> {
     rules
 }
 
-/// The rules of every launch under the Landlock helper, with a call supervisor or without: no call
-/// of [`MOUNTING`], no mount namespace made or joined, and `clone3` answered as on a kernel without
+/// A rule that answers a call with an error. Inputs: the call, when and the error. Output: the rule.
+fn refused(call: Call, test: Test, error: u32) -> Rule {
+    Rule {
+        call,
+        test,
+        action: ERRNO | error,
+    }
+}
+
+/// The rules of every launch on every backend: each call of [`KEYS`] is answered as on a kernel
+/// built without keys, which programs that keep a secret elsewhere then do. No input. Output: the
+/// rules.
+pub fn everywhere() -> Vec<Rule> {
+    let keys = KEYS.map(|call| refused(call, Test::Always, ENOSYS));
+    keys.into_iter().collect()
+}
+
+/// The rules of every launch under the Landlock helper, with a call supervisor or without: those of
+/// [`everywhere`], no call of [`MOUNTING`], no mount namespace made or joined, and `clone3` answered as on a kernel without
 /// it, so programs fall back to `clone`, whose flags a filter can read. Other namespaces stay open
 /// to a program that shuts itself in one. Input: whether no supervisor judges the calls of
 /// [`STEERING`], which then name no other process at all. Output: the rules.
 pub fn standing(alone: bool) -> Vec<Rule> {
-    let rule = |call, test, error| Rule {
-        call,
-        test,
-        action: ERRNO | error,
-    };
     let mounts = |arg| Test::AnySet {
         arg,
         mask: CLONE_NEWNS,
     };
-    let mut rules: Vec<Rule> = MOUNTING
-        .into_iter()
-        .map(|call| rule(call, Test::Always, EPERM))
-        .collect();
+    let mut rules = everywhere();
+    rules.extend(MOUNTING.map(|call| refused(call, Test::Always, EPERM)));
     rules.extend([
-        rule(Call::Unshare, mounts(0), EPERM),
-        rule(Call::Clone, mounts(0), EPERM),
-        rule(Call::Setns, mounts(1), EPERM),
-        rule(Call::Setns, Test::Equals { arg: 1, value: 0 }, EPERM),
-        rule(Call::Clone3, Test::Always, ENOSYS),
+        refused(Call::Unshare, mounts(0), EPERM),
+        refused(Call::Clone, mounts(0), EPERM),
+        refused(Call::Setns, mounts(1), EPERM),
+        refused(Call::Setns, Test::Equals { arg: 1, value: 0 }, EPERM),
+        refused(Call::Clone3, Test::Always, ENOSYS),
     ]);
     if alone {
         rules.extend(steering(ERRNO | EPERM));
@@ -1009,6 +1031,41 @@ mod tests {
                 assert_eq!(told(Call::Clone3, [0; 6]), ERRNO | ENOSYS);
                 assert_eq!(told(Call::Openat, [0; 6]), ALLOW);
             }
+        }
+    }
+
+    /// What each launch answers a call: one on bubblewrap alone, then one under the Landlock helper
+    /// with no call supervisor and one with it.
+    fn launched(calls: &Calls, call: Call, args: [u64; 6]) -> [u32; 3] {
+        let data = Data {
+            nr: calls.number(call).unwrap(),
+            arch: calls.arch,
+            args,
+        };
+        [everywhere(), standing(true), standing(false)]
+            .map(|rules| run(&assembled(calls, &rules), &data))
+    }
+
+    #[test]
+    fn every_launch_answers_the_kernels_keys_as_missing() {
+        let pinned = [
+            (Call::AddKey, 248, 217),
+            (Call::RequestKey, 249, 218),
+            (Call::Keyctl, 250, 219),
+        ];
+        assert_eq!(pinned.map(|(call, _, _)| call), KEYS);
+        for (call, x86, arm) in pinned {
+            assert_eq!(Calls::X86_64.number(call), Some(x86), "{call:?}");
+            assert_eq!(Calls::AARCH64.number(call), Some(arm), "{call:?}");
+            for calls in [Calls::X86_64, Calls::AARCH64] {
+                for args in [[0; 6], [u64::MAX; 6]] {
+                    let told = launched(&calls, call, args);
+                    assert_eq!(told, [ERRNO | ENOSYS; 3], "{call:?}");
+                }
+            }
+        }
+        for calls in [Calls::X86_64, Calls::AARCH64] {
+            assert_eq!(launched(&calls, Call::Openat, [0; 6]), [ALLOW; 3]);
         }
     }
 
