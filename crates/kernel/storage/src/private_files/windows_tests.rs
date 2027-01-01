@@ -2,6 +2,7 @@ use std::fs;
 use std::io::{BufRead as _, BufReader, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::time::Duration;
 
 use crazyagent_win_sandbox::profile::BoundaryProfile;
 use crazyagent_win_sandbox::{container_sid, dacl, private, release};
@@ -328,11 +329,13 @@ fn hand_to(home: &Path, container: &str) {
     ran("icacls", &[text(home), "/grant", &change]);
 }
 
-/// Whether a file of a home passes the check for one, at this moment.
-fn checked(home: &Path, below: &str) -> io::Result<()> {
+/// Whether a file of a home passes the check for one, at this moment. Inputs: the home, the file's
+/// way below it and the container that may be there.
+fn checked(home: &Path, below: &str, container: &str) -> io::Result<()> {
     let home = Below::open(home).expect("opened");
     let file = home.unlinked(below.as_bytes(), 0).expect("opened");
-    home.check_in_home(below.as_bytes(), &file.expect("there"))
+    let agent = container_sid(container).expect("a container");
+    home.check_in_home(below.as_bytes(), &file.expect("there"), Some(&agent))
 }
 
 /// Whether a list has an entry for a container.
@@ -357,7 +360,7 @@ fn a_file_of_a_home_follows_the_homes_list_through_a_run() {
     };
     let all = |held: bool| {
         for file in FILES {
-            checked(&home, file).expect(file);
+            checked(&home, file, AGENT).expect(file);
             assert_eq!(names(&home.join(file), AGENT), held, "{file}");
             assert_eq!(list_of(&home.join(file)) == owners(false), !held, "{file}");
         }
@@ -367,7 +370,9 @@ fn a_file_of_a_home_follows_the_homes_list_through_a_run() {
     all(false);
     hand_to(&home, AGENT);
     all(true);
-    write();
+    for file in FILES {
+        fresh_in_running_home(&home, AGENT, &home.join(file), b"more").expect(file);
+    }
     all(true);
     ran("icacls", &[text(&home), "/remove", &named(AGENT)]);
     all(false);
@@ -384,13 +389,13 @@ fn a_home_others_have_rights_to_takes_no_file() {
         let (_top, home) = home();
         hand_to(&home, agents[0]);
         let file = home.join("sign-in");
-        fresh_in_home(&home, &file, b"words").expect("one agent only");
+        fresh_in_running_home(&home, agents[0], &file, b"words").expect("one agent only");
         ran("icacls", &[text(&home), "/grant", &change]);
-        let again = fresh_in_home(&home, &file, b"more");
+        let again = fresh_in_running_home(&home, agents[0], &file, b"more");
         assert_eq!(refused(again), ErrorKind::PermissionDenied, "{change}");
         assert_eq!(fs::read(&file).expect("read"), b"words", "{change}");
         let other = home.join("other");
-        fresh_in_home(&home, &other, b"no").expect_err("refused");
+        fresh_in_running_home(&home, agents[0], &other, b"no").expect_err("refused");
         assert!(!other.exists(), "{change}");
     }
 
@@ -405,6 +410,115 @@ fn a_home_others_have_rights_to_takes_no_file() {
     ran("icacls", &[text(&open), "/inheritance:e"]);
     let taken = fresh_in_home(&open, &open.join("sign-in"), b"no");
     assert_eq!(refused(taken), ErrorKind::PermissionDenied);
+}
+
+/// A home that carries the container of another agent, and no other one, is as wrong as one with two:
+/// before the start of its own agent and while that runs.
+#[test]
+fn a_home_another_agents_container_is_on_takes_no_file() {
+    let [own, other] = ["crazyagent.test.files.own", "crazyagent.test.files.other"];
+    let (_top, home) = home();
+    let file = home.join("sign-in");
+    fresh_in_home(&home, &file, b"words").expect("no agent is there");
+    fresh_in_running_home(&home, own, &file, b"words").expect("its start has not reached it");
+    hand_to(&home, other);
+    let next = home.join("next");
+    for refusal in [
+        fresh_in_home(&home, &file, b"no"),
+        fresh_in_running_home(&home, own, &file, b"no"),
+        new_file_in_home(&home, &next).map(drop),
+        make_folder_in_home(&home, &next),
+    ] {
+        assert_eq!(refused(refusal), ErrorKind::PermissionDenied);
+    }
+    assert_eq!(fs::read(&file).expect("read"), b"words");
+    assert!(!next.exists());
+    fresh_in_running_home(&home, other, &file, b"theirs").expect("the agent that is there");
+
+    let unnamed = fresh_in_running_home(&home, "no container", &file, b"no");
+    assert_eq!(refused(unnamed), ErrorKind::InvalidInput);
+    assert_eq!(fs::read(&file).expect("read"), b"theirs");
+}
+
+/// A write while another program changes lists waits, and the file then has what that change gave
+/// the home.
+#[test]
+fn a_write_in_a_running_home_waits_for_a_start_that_sets_its_list() {
+    const AGENT: &str = "crazyagent.test.files.turn";
+    let (_top, home) = home();
+    let file = home.join("sign-in");
+    std::thread::scope(|scope| {
+        let (asks, asked) = std::sync::mpsc::channel();
+        let written = private::between_changes(Duration::from_secs(60), || {
+            let (home, file) = (&home, &file);
+            let written = scope.spawn(move || {
+                asks.send(()).expect("heard");
+                fresh_in_running_home(home, AGENT, file, b"words")
+            });
+            asked.recv().expect("the write begins");
+            hand_to(home, AGENT);
+            assert!(!written.is_finished() && !file.exists());
+            Ok(written)
+        });
+        let written = written.expect("the turn").join().expect("no panic");
+        written.expect("written after the turn");
+    });
+    checked(&home, "sign-in", AGENT).expect("its list");
+    assert!(names(&file, AGENT));
+}
+
+/// Files written into a full home one after another while its agent starts all have the agent's
+/// entry, whichever part of the home the start had reached.
+#[test]
+fn a_file_written_while_its_agent_starts_is_the_agents_too() {
+    let user = std::env::var_os("USERPROFILE").expect("a user");
+    let top = tempfile::tempdir_in(user).expect("a folder");
+    let agent = Boxed::new(top.path(), "starts");
+    for number in 0..3000 {
+        fs::write(agent.home.join(format!("kept-{number}")), "words").expect("written");
+    }
+    let mut helper = agent.says("echo in").spawn().expect("the helper runs");
+    let mut written = Vec::new();
+    while helper.try_wait().expect("asked").is_none() {
+        let name = format!("new-{}", written.len());
+        let file = agent.home.join(&name);
+        fresh_in_running_home(&agent.home, &agent.container, &file, b"words").expect(&name);
+        written.push(name);
+    }
+    assert!(helper.wait().expect("ended").success());
+    assert!(!written.is_empty());
+    for name in &written {
+        checked(&agent.home, name, &agent.container).expect(name);
+        assert!(names(&agent.home.join(name), &agent.container), "{name}");
+    }
+    release(&agent.profile, &agent.container).expect("released");
+}
+
+/// A file that fails the check after its list is set is deleted, also when a program of the agent
+/// marked it read-only in between.
+#[test]
+fn a_refused_file_goes_when_it_was_marked_read_only() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const CHANGE_LIST_AND_DELETE: u32 = 0x0004_0000 | 0x0002_0000 | 0x0001_0000 | 0x0080;
+    let (_top, home) = home();
+    fs::create_dir_all(home.join("skills/one")).expect("made");
+    let own = format!("{EVERY_ACCOUNT}:(OI)(CI)(RX)");
+    ran("icacls", &[text(&home.join("skills")), "/grant", &own]);
+    let file = home.join(FILES[1]);
+    fs::write(&file, "").expect("written");
+    let mut marks = fs::metadata(&file).expect("there").permissions();
+    marks.set_readonly(true);
+    fs::set_permissions(&file, marks).expect("marked");
+
+    let held = Below::open(&home).expect("opened");
+    let passed = held.check_home(None).expect("a home");
+    let mut asks = fs::OpenOptions::new();
+    let opened = asks.access_mode(CHANGE_LIST_AND_DELETE).open(&file);
+    let opened = opened.expect("opened");
+    let taken = held.hand_down(&passed, FILES[1].as_bytes(), &opened, None);
+    assert_eq!(refused(taken), ErrorKind::PermissionDenied);
+    drop(opened);
+    assert!(!file.exists());
 }
 
 #[test]
@@ -579,11 +693,12 @@ fn only_the_agents_own_box_reads_a_file_of_its_home_and_only_during_the_run() {
     assert_eq!(reader.reads(), "the first");
     assert_eq!(mine.reads(&skill).as_deref(), Some("the skill"));
     shut_out();
-    fresh_in_home(&mine.home, &sign_in, b"the second\r\n").expect("replaced");
+    let second = b"the second\r\n";
+    fresh_in_running_home(&mine.home, &mine.container, &sign_in, second).expect("replaced");
     assert_eq!(reader.reads(), "the second");
     shut_out();
     for file in FILES {
-        checked(&mine.home, file).expect(file);
+        checked(&mine.home, file, &mine.container).expect(file);
         assert!(names(&mine.home.join(file), &mine.container), "{file}");
         assert!(!names(&mine.home.join(file), &other.container), "{file}");
     }
@@ -613,7 +728,8 @@ fn a_second_account_of_the_computer_cannot_read_a_file_of_a_home_during_a_run() 
     make_home(&home).expect("made");
     fresh_in_home(&home, &home.join("before"), b"words for the agent").expect("written");
     hand_to(&home, AGENT);
-    fresh_in_home(&home, &home.join("after"), b"words for the agent").expect("written");
+    let after = home.join("after");
+    fresh_in_running_home(&home, AGENT, &after, b"words for the agent").expect("written");
     let asks = [
         "@echo off",
         "whoami > said.txt 2>&1",
@@ -634,7 +750,7 @@ fn a_second_account_of_the_computer_cannot_read_a_file_of_a_home_during_a_run() 
     assert!(said.contains("words for everybody"), "{said}");
     assert!(!said.contains("words for the agent"), "{said}");
     for file in ["before", "after"] {
-        checked(&home, file).expect(file);
+        checked(&home, file, AGENT).expect(file);
         assert!(names(&home.join(file), AGENT), "{file}");
     }
 }

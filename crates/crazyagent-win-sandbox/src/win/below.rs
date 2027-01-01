@@ -8,7 +8,7 @@ use super::private::{
 use super::{Words, last_error};
 use crate::dacl::{explicit, label, list_from};
 use crate::name::{link_target, same_in_any_case};
-use crate::private::{judge_handed_down, judge_home, list, uninherited};
+use crate::private::{Facts, judge_handed_down, judge_home, list, uninherited};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
@@ -245,40 +245,71 @@ pub fn make_home_at(folder: &File, name: &OsStr) -> io::Result<File> {
         &own,
         SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ,
     )?;
-    check_home(&home)?;
+    passed_on_by(&home, None)?;
     Ok(home)
 }
 
-/// Refuses an open folder that is no agent's home as [`judge_home`] asks, or that takes changes
-/// from the folder it is in. Input: the handle, opened to read its list. Output: Ok, or
-/// `PermissionDenied` with the reason.
-pub fn check_home(home: &File) -> io::Result<()> {
+/// The lists an agent's home passes on to a file and to a folder, worked out from one reading of its
+/// own list that was judged.
+#[derive(Debug)]
+pub struct PassedOn {
+    file: Vec<u8>,
+    folder: Vec<u8>,
+    agent: Option<Vec<u8>>,
+}
+
+/// Reads the list of an open folder once, refuses the folder when that list is no agent's home as
+/// [`judge_home`] asks or takes changes from the folder it is in, and works out from the same reading
+/// what the home passes on. Inputs: the handle, opened to read its list, and the SID of the agent's
+/// container, or none before its start. Output: what it passes on, or `PermissionDenied` with the
+/// reason.
+pub fn passed_on_by(home: &File, agent: Option<&[u8]>) -> io::Result<PassedOn> {
     if !is_folder(home)? {
         return Err(refused("an agent's home is not a folder"));
     }
-    judge_home(&facts(home)?, &user_sid()?).map_err(refused)?;
-    if !is_protected(home)? {
+    let found = descriptor(home)?;
+    // SAFETY: `found` keeps the whole descriptor until the copy is taken.
+    let list = unsafe { list_in(found.0) }?;
+    let read = Facts {
+        list,
+        ..facts(home)?
+    };
+    judge_home(&read, agent, &user_sid()?).map_err(refused)?;
+    if !protects(&found)? {
         return Err(refused(
             "an agent's home takes rights from the folder it is in",
         ));
     }
-    Ok(())
+    Ok(PassedOn {
+        file: passed_on(&found, false)?,
+        folder: passed_on(&found, true)?,
+        agent: agent.map(<[u8]>::to_vec),
+    })
 }
 
-/// Gives a file from [`create_in_home_at`] the list the home passes on to a file, as it is now.
-/// Inputs: the home, opened to read its list, and the file. Output: Ok, or the error.
-pub fn hand_down(home: &File, file: &File) -> io::Result<()> {
-    let wanted = passed_on(home, false)?;
+/// Gives a file from [`create_in_home_at`] the list its home passes on to a file. Inputs: what the
+/// home passes on and the file. Output: Ok, or the error.
+pub fn hand_down(passed: &PassedOn, file: &File) -> io::Result<()> {
     let control = SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ;
-    set_list(file, &wanted, control)
+    set_list(file, &passed.file, control)
 }
 
-/// Refuses an open file or folder in an agent's home whose list is not what the home passes on now
-/// ([`judge_handed_down`]), or that takes no changes from it. Inputs: the home and the file or
-/// folder, both opened to read their lists. Output: Ok, or `PermissionDenied` with the reason.
-pub fn check_handed_down(home: &File, object: &File) -> io::Result<()> {
-    let passed = passed_on(home, is_folder(object)?)?;
-    judge_handed_down(&facts(object)?, &passed, &user_sid()?).map_err(refused)?;
+/// Refuses an open file or folder in an agent's home whose list is not what the home passes on
+/// ([`judge_handed_down`]), or that takes no changes from it. Inputs: what the home passes on and the
+/// file or folder, opened to read its list. Output: Ok, or `PermissionDenied` with the reason.
+pub fn check_handed_down(passed: &PassedOn, object: &File) -> io::Result<()> {
+    let wanted = if is_folder(object)? {
+        &passed.folder
+    } else {
+        &passed.file
+    };
+    judge_handed_down(
+        &facts(object)?,
+        wanted,
+        passed.agent.as_deref(),
+        &user_sid()?,
+    )
+    .map_err(refused)?;
     if is_protected(object)? {
         return Err(refused("a path in an agent's home takes no rights from it"));
     }
@@ -317,7 +348,7 @@ pub fn has_own_list(object: &File, above: &File) -> io::Result<bool> {
     if is_protected(object)? {
         return Ok(true);
     }
-    Ok(all != uninherited(&passed_on(above, true)?).map_err(refused)?)
+    Ok(all != uninherited(&passed_on(&descriptor(above)?, true)?).map_err(refused)?)
 }
 
 /// Deletes what a held handle names, never by a path, a read-only one too and without changing
@@ -370,7 +401,7 @@ pub fn list_again(folder: &File, name: &OsStr, id: (u64, [u8; 16])) -> io::Resul
         None,
     )?;
     let attributes = only_file(&rights, id)?;
-    let wanted = passed_on(folder, false)?;
+    let wanted = passed_on(&descriptor(folder)?, false)?;
     set_list(&rights, &list(&user_sid()?, false), SE_DACL_PROTECTED)?;
     let flushed = if attributes & FILE_ATTRIBUTE_READONLY == 0 {
         FILE_APPEND_DATA
@@ -502,7 +533,12 @@ fn descriptor(object: &File) -> io::Result<Local> {
 /// Whether an open object's list takes no changes from the folder it is in. Input: the handle,
 /// opened to read its list. Output: the answer, or the error.
 fn is_protected(object: &File) -> io::Result<bool> {
-    let found = descriptor(object)?;
+    protects(&descriptor(object)?)
+}
+
+/// Whether the list of a descriptor that was read takes no changes from the folder above. Input: the
+/// descriptor. Output: the answer, or the error.
+fn protects(found: &Local) -> io::Result<bool> {
     let (mut control, mut revision) = (0, 0);
     // SAFETY: `found` keeps the whole descriptor for the call, and both out places outlive it.
     if unsafe { GetSecurityDescriptorControl(found.0, &mut control, &mut revision) } == 0 {
@@ -511,11 +547,30 @@ fn is_protected(object: &File) -> io::Result<bool> {
     Ok(control & SE_DACL_PROTECTED != 0)
 }
 
-/// The list Windows gives a new file or folder in a held folder, worked out from the folder's own
-/// by the system and not by a path. Inputs: the folder, opened to read its list, and whether the
-/// new entry is a folder. Output: the list, or the error.
-fn passed_on(folder: &File, to_folder: bool) -> io::Result<Vec<u8>> {
-    let parent = descriptor(folder)?;
+/// A copy of the access list in a descriptor. Input: the descriptor. Output: the list, none when it
+/// has none, or the error.
+///
+/// # Safety
+///
+/// `descriptor` must be a whole one that stays as it is for the call.
+unsafe fn list_in(descriptor: PSECURITY_DESCRIPTOR) -> io::Result<Option<Vec<u8>>> {
+    let (mut present, mut defaulted) = (0, 0);
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    // SAFETY: the caller gives a whole descriptor, and each out place outlives the call.
+    let read =
+        unsafe { GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted) };
+    if read == 0 {
+        return Err(code(last_error()));
+    }
+    // SAFETY: the list lies in the descriptor, which the caller keeps until the copy is taken.
+    let list = unsafe { copied(dacl) };
+    Ok(list.filter(|_| present != 0))
+}
+
+/// The list Windows gives a new file or folder in a folder, worked out from the folder's own by the
+/// system and not by a path. Inputs: the folder's descriptor and whether the new entry is a folder.
+/// Output: the list, or the error.
+fn passed_on(parent: &Local, to_folder: bool) -> io::Result<Vec<u8>> {
     let mut token: HANDLE = std::ptr::null_mut();
     // SAFETY: `token` outlives the call, which writes one handle to it.
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
@@ -548,16 +603,9 @@ fn passed_on(folder: &File, to_folder: bool) -> io::Result<Vec<u8>> {
         return Err(code(last_error()));
     }
     let made = Worked(made);
-    let (mut present, mut defaulted) = (0, 0);
-    let mut dacl: *mut ACL = std::ptr::null_mut();
-    // SAFETY: the descriptor is the whole one made above, and each out place outlives the call.
-    if unsafe { GetSecurityDescriptorDacl(made.0, &mut present, &mut dacl, &mut defaulted) } == 0 {
-        return Err(code(last_error()));
-    }
-    // SAFETY: the list lies in the descriptor, which `made` keeps until the copy is taken.
-    let list = unsafe { copied(dacl) };
-    list.filter(|_| present != 0)
-        .ok_or_else(|| refused("a folder passes no access list on"))
+    // SAFETY: the descriptor is the whole one made above, which `made` keeps until the copy is taken.
+    let list = unsafe { list_in(made.0) }?;
+    list.ok_or_else(|| refused("a folder passes no access list on"))
 }
 
 /// A descriptor [`CreatePrivateObjectSecurityEx`] made, given back when dropped.

@@ -439,7 +439,7 @@ const MODIFY: u32 = 0x0013_01bf;
 const READ_EXECUTE: u32 = 0x0012_00a9;
 const WRITE_DAC: u32 = 0x0004_0000;
 
-/// An agent's home has the private list and, while the agent runs, the entries of one container.
+/// An agent's home has the private list and, while the agent runs, the entries of its container.
 #[test]
 fn an_agents_home_gives_rights_to_its_owner_and_one_agent_only() {
     let home = |extra: &[(u8, u8, u32, &[u8])]| facts(Some(private_list(extra)));
@@ -450,7 +450,11 @@ fn an_agents_home_gives_rights_to_its_owner_and_one_agent_only() {
     ];
     let reads = (ALLOW, INHERITABLE, READ_EXECUTE, &CONTAINER[..]);
     for sound in [&[][..], &[runs], &split, &[reads]] {
-        assert_eq!(judge_home(&home(sound), &USER), Ok(()), "{sound:?}");
+        assert_eq!(
+            judge_home(&home(sound), Some(&CONTAINER), &USER),
+            Ok(()),
+            "{sound:?}"
+        );
     }
     assert!(judge_folder(&home(&[runs]), &USER).is_err());
 
@@ -467,13 +471,16 @@ fn an_agents_home_gives_rights_to_its_owner_and_one_agent_only() {
         (DENY, INHERITABLE, READ_EXECUTE, &CONTAINER),
         (OBJECT_ALLOW, INHERITABLE, READ_EXECUTE, &CONTAINER),
     ] {
-        assert!(judge_home(&home(&[runs, more]), &USER).is_err(), "{more:?}");
+        assert!(
+            judge_home(&home(&[runs, more]), Some(&CONTAINER), &USER).is_err(),
+            "{more:?}"
+        );
     }
     let mut inherits = private_list(&[]);
     inherits[9] |= INHERITED;
-    assert!(judge_home(&facts(Some(inherits)), &USER).is_err());
-    assert!(judge_home(&facts(Some(list(&USER, false))), &USER).is_err());
-    assert!(judge_home(&facts(None), &USER).is_err());
+    assert!(judge_home(&facts(Some(inherits)), None, &USER).is_err());
+    assert!(judge_home(&facts(Some(list(&USER, false))), None, &USER).is_err());
+    assert!(judge_home(&facts(None), None, &USER).is_err());
     for wrong in [
         Facts {
             owner: OTHER_USER.to_vec(),
@@ -492,7 +499,30 @@ fn an_agents_home_gives_rights_to_its_owner_and_one_agent_only() {
             ..home(&[runs])
         },
     ] {
-        assert!(judge_home(&wrong, &USER).is_err(), "{wrong:?}");
+        assert!(
+            judge_home(&wrong, Some(&CONTAINER), &USER).is_err(),
+            "{wrong:?}"
+        );
+    }
+}
+
+/// A home takes the container of its own agent and no other one, even when that one is the only one
+/// there, and no container at all when its agent has not started.
+#[test]
+fn a_home_that_another_agents_container_is_on_is_refused() {
+    let held = |sid: &[u8]| {
+        let entries = [(ALLOW, INHERITABLE, MODIFY, sid)];
+        facts(Some(private_list(&entries)))
+    };
+    assert_eq!(
+        judge_home(&held(&CONTAINER), Some(&CONTAINER), &USER),
+        Ok(())
+    );
+    assert!(judge_home(&held(&TEAMMATE), Some(&CONTAINER), &USER).is_err());
+    assert!(judge_home(&held(&CONTAINER), None, &USER).is_err());
+    let idle = facts(Some(private_list(&[])));
+    for agent in [None, Some(&CONTAINER[..])] {
+        assert_eq!(judge_home(&idle, agent, &USER), Ok(()), "{agent:?}");
     }
 }
 
@@ -513,12 +543,17 @@ fn a_file_in_a_home_has_exactly_what_the_home_passes_on() {
     let teammate = (ALLOW, INHERITED, MODIFY, &TEAMMATE[..]);
     let (idle, running) = (handed(INHERITED, &[]), handed(INHERITED, &[agent]));
     let judged = |held: &Vec<u8>, passed: &Vec<u8>| {
-        judge_handed_down(&facts(Some(held.clone())), passed, &USER)
+        judge_handed_down(&facts(Some(held.clone())), passed, Some(&CONTAINER), &USER)
     };
     assert_eq!(judged(&idle, &idle), Ok(()));
     assert_eq!(judged(&running, &running), Ok(()));
     assert!(judged(&running, &idle).is_err(), "left by a run");
     assert!(judged(&idle, &running).is_err(), "the agent is shut out");
+
+    let others = handed(INHERITED, &[teammate]);
+    assert!(judged(&others, &others).is_err(), "another agent's");
+    let started = judge_handed_down(&facts(Some(running.clone())), &running, None, &USER);
+    assert!(started.is_err(), "its agent has not started");
 
     let own = (ALLOW, 0, MODIFY, &CONTAINER[..]);
     let both = handed(INHERITED, &[agent, teammate]);
@@ -558,7 +593,7 @@ fn a_file_in_a_home_has_exactly_what_the_home_passes_on() {
         },
     ] {
         assert!(
-            judge_handed_down(&wrong, &running, &USER).is_err(),
+            judge_handed_down(&wrong, &running, Some(&CONTAINER), &USER).is_err(),
             "{wrong:?}"
         );
     }

@@ -21,7 +21,7 @@ mod pty;
 mod record;
 mod system;
 mod tree;
-mod turn;
+pub(crate) mod turn;
 mod watch;
 mod ways;
 

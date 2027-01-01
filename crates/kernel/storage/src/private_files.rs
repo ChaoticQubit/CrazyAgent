@@ -49,6 +49,35 @@ fn below_home<'path>(home: &Path, file: &'path Path) -> &'path Path {
     below
 }
 
+/// Writes a new private file below the home of a running agent as [`fresh_in_home`] does below one
+/// that has not started. On Windows the one container that may be on the home is this agent's, and no
+/// start or end of an agent changes the home's list until the file has it. Inputs: the home, the name
+/// of the agent's container, which macOS and Linux have no use for, the file's path and the bytes.
+///
+/// # Errors
+///
+/// As [`fresh_in_home`]. On Windows also [`io::ErrorKind::TimedOut`] with nothing written when other
+/// agents are starting or ending for ten seconds, and [`io::ErrorKind::InvalidInput`] for a name no
+/// container has.
+///
+/// # Panics
+///
+/// For a path that is not below the home by plain names alone.
+pub fn fresh_in_running_home(
+    home: &Path,
+    container: &str,
+    file: &Path,
+    bytes: &[u8],
+) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let _ = container;
+        fresh_in_home(home, file, bytes)
+    }
+    #[cfg(windows)]
+    windows::fresh_while_it_runs(home, container, file, bytes)
+}
+
 /// Reads a private file whole. Input: its path. Output: its bytes.
 ///
 /// # Errors
