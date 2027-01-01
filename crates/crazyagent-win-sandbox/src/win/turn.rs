@@ -1,3 +1,4 @@
+use super::bounded::waits;
 use super::{BoundaryError, owner, private, windows};
 use crate::held::{DOOR, GATE, Held, Holds, Taken, place_of};
 use crate::private::Store;
@@ -9,7 +10,7 @@ use std::io;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES};
 
@@ -163,7 +164,7 @@ pub(super) struct Files {
 impl Files {
     /// Does a step on the list of one open file or folder while no other helper changes that list or
     /// has the turn, so nothing another one writes there is lost. The step changes no other list and
-    /// waits for no other helper. Inputs: the file and the step. Output: what the step gives, or
+    /// waits for no other helper. The time until it may begin counts as waited ([`waits`]). Inputs: the file and the step. Output: what the step gives, or
     /// `TimedOut`, from then on for every file at once, when the others take too long.
     ///
     /// # Panics
@@ -184,7 +185,10 @@ impl Files {
     }
 
     fn place(&self, wait: &Wait, at: u64, alone: bool) -> io::Result<Place<'_>> {
-        let locked = wait.answer(|| unless_busy(private::lock_at(&self.places, at, alone)))?;
+        let asked = Instant::now();
+        let locked = wait.answer(|| unless_busy(private::lock_at(&self.places, at, alone)));
+        waits(asked.elapsed());
+        let locked = locked?;
         if locked.is_none() {
             self.over.set(true);
             return Err(io::ErrorKind::TimedOut.into());
@@ -296,6 +300,7 @@ fn really(folder: &File) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::win::bounded::waited;
     use std::fs;
     use std::io::{BufRead, BufReader, Read};
     use std::process::{Command, Stdio};
@@ -398,6 +403,32 @@ mod tests {
         let again = queue().files().unwrap();
         again.alone(&one, || ()).unwrap();
         take(home.path()).unwrap();
+    }
+
+    /// A file another helper changes for a while is waited for, and that time counts.
+    #[test]
+    fn the_wait_for_another_helpers_file_is_counted() {
+        let home = account();
+        let queue = || Queue::below(home.path().to_owned(), SHORT * 20);
+        let file = File::create(home.path().join("one")).unwrap();
+        let (begun, begins) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let files = queue().files().unwrap();
+                files
+                    .alone(&file, || {
+                        begun.send(()).unwrap();
+                        std::thread::sleep(SHORT);
+                    })
+                    .unwrap();
+            });
+            begins.recv().unwrap();
+            let (asked, before) = (Instant::now(), waited());
+            queue().files().unwrap().alone(&file, || ()).unwrap();
+            let counted = waited() - before;
+            assert!(counted > Duration::ZERO && counted <= asked.elapsed());
+            assert!(counted >= SHORT / 2, "{counted:?}");
+        });
     }
 
     /// A folder that lets others in is refused by name, and so is one that cannot be made; nothing

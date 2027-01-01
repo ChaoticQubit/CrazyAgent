@@ -27,6 +27,25 @@ pub fn edited<S: PartialEq, W, E>(
     Ok(None)
 }
 
+/// Puts something where nothing is, beside others that may do the same: looks, writes and looks again,
+/// at most three times. Inputs: whether something is there, and the write, which says whether what is
+/// there after it is what was written. Output: whether that is so, no when what is there is another's,
+/// also one that came right after the write, or the first error.
+pub fn placed<E>(
+    there: impl Fn() -> Result<bool, E>,
+    write: impl Fn() -> Result<bool, E>,
+) -> Result<bool, E> {
+    for _ in 0..TRIES {
+        if there()? {
+            return Ok(false);
+        }
+        if write()? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,5 +113,27 @@ mod tests {
     fn a_list_that_needs_nothing_is_not_written() {
         let done = edited(|| Ok::<_, ()>(1), |_| Ok(None::<u8>), |_, _| unreachable!());
         assert_eq!(done, Ok(Some(false)));
+    }
+
+    /// Another program puts its own thing there, or takes ours away, right after some of the writes.
+    #[test]
+    fn what_another_program_puts_there_after_the_write_is_not_taken_for_ours() {
+        let raced = |after: &[Option<&'static str>]| {
+            let (held, writes) = (Cell::new(None), Cell::new(0));
+            let done = placed(
+                || Ok::<_, ()>(held.get().is_some()),
+                || {
+                    let after = after.get(writes.get()).copied().unwrap_or(Some(OURS));
+                    writes.set(writes.get() + 1);
+                    held.set(after);
+                    Ok(held.get() == Some(OURS))
+                },
+            );
+            (done.unwrap(), held.get(), writes.get())
+        };
+        assert_eq!(raced(&[]), (true, Some(OURS), 1));
+        assert_eq!(raced(&[Some("theirs")]), (false, Some("theirs"), 1));
+        assert_eq!(raced(&[None]), (true, Some(OURS), 2));
+        assert_eq!(raced(&[None; 3]), (false, None, 3));
     }
 }

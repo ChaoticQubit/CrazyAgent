@@ -1,7 +1,7 @@
 use super::bounded::bounded;
 use super::private::code;
 use super::{Words, last_error};
-use crate::edit::edited;
+use crate::edit::{edited, placed};
 use crate::places::same_entries;
 use std::fs::File;
 use std::io;
@@ -133,19 +133,19 @@ pub(super) fn change(
 /// last look before the write stays. Inputs: the object, opened to read and change its list, and the
 /// list. Output: nothing, or why it is not known to have it.
 pub(super) fn give(held: &File, list: &[u8]) -> Result<(), Fault> {
-    let given = edited(
-        || read(held),
-        |found: &Found| Ok(found.list.is_none().then_some(list)),
-        |before, wanted: &&[u8]| {
-            write(held, wanted, before.control)?;
+    let given = placed(
+        || Ok(read(held)?.list.is_some()),
+        || {
+            let before = read(held)?;
+            if before.list.is_some() {
+                return Ok(false);
+            }
+            write(held, list, before.control)?;
             let after = read(held)?.list;
-            Ok(after.is_some_and(|after| same_entries(&after, wanted)))
+            Ok(after.is_some_and(|after| same_entries(&after, list)))
         },
     )?;
-    given
-        .filter(|given| *given)
-        .map(drop)
-        .ok_or(Fault::ChangedMeanwhile)
+    given.then_some(()).ok_or(Fault::ChangedMeanwhile)
 }
 
 /// Writes a list to the opened object alone; this call, unlike those that take a path, passes
