@@ -45,7 +45,7 @@ impl Detached {
         Self { pid, unique }
     }
 
-    fn running(&self) -> bool {
+    pub(crate) fn running(&self) -> bool {
         crazyagent_macos_fs::process_ids(self.pid).is_some_and(|now| now.unique == self.unique)
     }
 
@@ -69,10 +69,7 @@ impl Drop for Detached {
 }
 
 fn detaching(then: &str) -> (Case, Agent) {
-    detaching_in(Case::new(), then)
-}
-
-fn detaching_in(case: Case, then: &str) -> (Case, Agent) {
+    let case = Case::new();
     let script = format!("#!/bin/sh\nread -r task\n{DETACH}\necho ready\n{then}\n");
     case.fake("claude", &script);
     let agent = case.start().expect("started");
@@ -89,18 +86,21 @@ fn stopping_an_agent_ends_a_process_it_detached() {
     assert!(!case.agent_homes().iter().any(|home| home.exists()));
 }
 
-/// A process another program detaches in the same moment leaves a stop unconfirmed, so the row asks
-/// again until one is confirmed.
-#[test]
-fn stopping_a_full_access_agent_ends_a_process_it_detached_or_says_it_cannot_tell() {
+/// Starts and stops a Full access agent whose harness detaches a process, which ends with it or its
+/// stop says it cannot tell. A process another program detaches in the same moment makes it say so,
+/// so the row asks again until one is confirmed. Input: how the harness is started, answering the
+/// agent's id.
+fn a_full_access_stop_ends_what_was_detached(start: fn(&Case) -> String) {
     let confirmed = (0..10).any(|_| {
         let (case, _) = super::policy::under(AgentPolicy {
             access: AgentAccess::Full,
             ..AgentPolicy::default()
         });
-        let (case, agent) = detaching_in(case, "while read -r line; do :; done");
-        let detached = Detached::written(&case.worktree(&agent));
-        let stopped = case.caps.stop(PLUGIN, agent.id.clone());
+        let script = format!("#!/bin/sh\n{DETACH}\nwhile read -r line; do :; done\n");
+        case.fake("claude", &script);
+        let id = start(&case);
+        let detached = Detached::written(&case.project.join(".crazyagent/worktrees").join(&id));
+        let stopped = case.caps.stop(PLUGIN, id);
         assert!(stopped.is_err() || !detached.running());
         let unsure = Refusal::Failed {
             code: "agents_stop_unconfirmed".into(),
@@ -109,6 +109,24 @@ fn stopping_a_full_access_agent_ends_a_process_it_detached_or_says_it_cannot_tel
         stopped.is_ok()
     });
     assert!(confirmed, "no stop was confirmed");
+}
+
+#[test]
+fn stopping_a_full_access_agent_ends_a_process_it_detached_or_says_it_cannot_tell() {
+    a_full_access_stop_ends_what_was_detached(|case| case.start().expect("started").id);
+}
+
+#[test]
+fn stopping_a_full_access_session_ends_a_process_it_detached_or_says_it_cannot_tell() {
+    a_full_access_stop_ends_what_was_detached(|case| {
+        let session = Action::Session {
+            project: "p1".into(),
+            harness: "claude-code".into(),
+            rows: 24,
+            cols: 80,
+        };
+        opened(case, session)
+    });
 }
 
 #[test]

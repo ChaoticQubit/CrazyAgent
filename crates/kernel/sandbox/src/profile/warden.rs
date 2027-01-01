@@ -62,23 +62,16 @@ pub enum Warden {}
 /// any other command, inside which a sandbox-wide kill could reach the owner's own processes.
 #[cfg(target_os = "macos")]
 pub fn spawn(command: &mut Command) -> io::Result<(Child, Option<Warden>)> {
+    use std::os::fd::{AsRawFd, OwnedFd};
+
     if !wardable(command)? {
         return kernel_processes::spawn_gate::spawn(command).map(|child| (child, None));
     }
-    warded(command).map(|(child, warden)| (child, Some(warden)))
-}
-
-/// Starts a command that [`wardable`] takes. Input: the command. Output: the child and its warden,
-/// or the spawn's error.
-#[cfg(target_os = "macos")]
-fn warded(command: &mut Command) -> io::Result<(Child, Warden)> {
-    use std::os::fd::{AsRawFd, OwnedFd};
-
     let (engine, warden) = kernel_processes::spawn_gate::unix_pair_std()?;
     let handed = OwnedFd::from(warden);
     command.env(WARDEN_FD, handed.as_raw_fd().to_string());
     let child = kernel_processes::spawn_gate::spawn_handing(command, handed)?;
-    Ok((child, Warden::reported(engine, ARM_TIME)))
+    Ok((child, Some(Warden::reported(engine, ARM_TIME))))
 }
 
 /// Starts an agent command where no warden exists. Input: the command. Output: the child
@@ -305,22 +298,8 @@ pub fn contained(
 }
 
 /// [`spawn`] as a process table's [`kernel_processes::exec::Spawn`]: ending the run then
-/// fires its warden, or ends what a run without one started ([`kernel_processes::exec::followed`]).
-/// Input: the command. Output: the child and what ends its run.
-#[cfg(target_os = "macos")]
-pub fn contained(
-    command: &mut Command,
-) -> io::Result<(Child, Option<Box<dyn kernel_processes::exec::Containment>>)> {
-    if !wardable(command)? {
-        return kernel_processes::exec::followed(command);
-    }
-    let (child, warden) = warded(command)?;
-    Ok((child, Some(Box::new(warden))))
-}
-
-/// [`spawn`] as a process table's [`kernel_processes::exec::Spawn`]. Input: the command. Output: the
-/// child and none, as the job of its table ends what it started.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+/// fires its warden. Input: the command. Output: the child and its warden, or none.
+#[cfg(not(target_os = "linux"))]
 pub fn contained(
     command: &mut Command,
 ) -> io::Result<(Child, Option<Box<dyn kernel_processes::exec::Containment>>)> {
@@ -328,6 +307,28 @@ pub fn contained(
     let held =
         warden.map(|warden| Box::new(warden) as Box<dyn kernel_processes::exec::Containment>);
     Ok((child, held))
+}
+
+/// [`contained`] for an agent: ending a run that has no warden ends what it started, also what left
+/// its group ([`kernel_processes::exec::followed`]). Never for what the owner starts, which may
+/// outlive its shell. Input: the command. Output: the child and what ends its run.
+#[cfg(target_os = "macos")]
+pub fn followed(
+    command: &mut Command,
+) -> io::Result<(Child, Option<Box<dyn kernel_processes::exec::Containment>>)> {
+    if wardable(command)? {
+        return contained(command);
+    }
+    kernel_processes::exec::followed(command)
+}
+
+/// [`contained`] for an agent, as nothing here follows what a run without a sandbox starts. Input:
+/// the command. Output: the child and what ends its run, or none.
+#[cfg(not(target_os = "macos"))]
+pub fn followed(
+    command: &mut Command,
+) -> io::Result<(Child, Option<Box<dyn kernel_processes::exec::Containment>>)> {
+    contained(command)
 }
 
 /// Fires a run's warden, when it has one, for up to [`FIRE_TIME`] and reports on stderr when

@@ -235,6 +235,7 @@ mod framed;
 mod memory;
 #[cfg(unix)]
 mod pty;
+mod start_by;
 #[cfg(unix)]
 pub use pty::TERMINAL_SHIM;
 
@@ -586,13 +587,7 @@ impl Runs {
         launcher: &Path,
         required: bool,
     ) -> Result<RunId, &'static str> {
-        assert!(launcher.is_absolute());
-        if required && command.get_program() != launcher.as_os_str() {
-            return Err(NOT_CONFINED);
-        }
-        self.started(owner, |threads| {
-            launch(command, &Streams::One, self.contain, threads)
-        })
+        self.start_by(self.contain, owner, command, launcher, required)
     }
 
     /// Starts a pipe run as [`Runs::start`] does, with the child's stderr kept apart: reads
@@ -641,18 +636,7 @@ impl Runs {
         required: bool,
         size: Size,
     ) -> Result<RunId, &'static str> {
-        assert!(launcher.is_absolute());
-        if required && command.get_program() != launcher.as_os_str() {
-            return Err(NOT_CONFINED);
-        }
-        let size = size.checked()?;
-        #[cfg(windows)]
-        let (command, streams) = (&mut framed::on_terminal(command, size)?, Streams::Framed);
-        #[cfg(unix)]
-        let streams = Streams::Terminal(size);
-        self.started(owner, |threads| {
-            launch(command, &streams, self.contain, threads)
-        })
+        self.start_terminal_by(self.contain, owner, command, launcher, required, size)
     }
 
     /// Keeps something alive until a run's processes ended, such as an open folder; it goes at

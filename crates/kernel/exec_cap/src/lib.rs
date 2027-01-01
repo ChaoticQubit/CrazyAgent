@@ -4,6 +4,7 @@ use kernel_processes::exec::{Apart, Owner, RunId, Runs, Size};
 use kernel_sandbox::net::SandboxRemote;
 use kernel_sandbox::profile::env::agent_variable_allowed;
 use kernel_sandbox::profile::installed::InstalledSandbox;
+use kernel_sandbox::profile::warden;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -168,6 +169,8 @@ pub struct Proxy {
 pub struct ConfinedLaunch {
     command: Command,
     launcher: PathBuf,
+    /// Whether its end ends what it started outside its group too, though no sandbox holds it.
+    followed: bool,
     /// Keeps the working folder in its place until the run ended.
     #[cfg(windows)]
     held: Option<kernel_cwd_hold::Held>,
@@ -185,6 +188,7 @@ impl ConfinedLaunch {
         Self {
             command,
             launcher,
+            followed: false,
             #[cfg(windows)]
             held: None,
         }
@@ -630,6 +634,7 @@ fn wrapped(
     Ok(ConfinedLaunch {
         command,
         launcher,
+        followed: installed.is_unconfined(),
         #[cfg(windows)]
         held: Some(held),
     })
@@ -656,9 +661,15 @@ pub fn start_terminal(
     size: Size,
 ) -> Result<RunId, &'static str> {
     let id = |run: &RunId| *run;
+    let follows = launch.followed;
     launch.begun(runs, owner, id, |command, launcher| {
         command.env("TERM", TERMINAL_TYPE);
-        runs.start_terminal(owner, command, launcher, true, size)
+        match follows {
+            true => {
+                runs.start_terminal_by(Some(warden::followed), owner, command, launcher, true, size)
+            }
+            false => runs.start_terminal(owner, command, launcher, true, size),
+        }
     })
 }
 
@@ -667,8 +678,10 @@ pub fn start_terminal(
 /// the launch. Output: the run's id, or the table's refusal code.
 pub fn start(runs: &Runs, owner: Owner, launch: ConfinedLaunch) -> Result<RunId, &'static str> {
     let id = |run: &RunId| *run;
-    launch.begun(runs, owner, id, |command, launcher| {
-        runs.start(owner, command, launcher, true)
+    let follows = launch.followed;
+    launch.begun(runs, owner, id, |command, launcher| match follows {
+        true => runs.start_by(Some(warden::followed), owner, command, launcher, true),
+        false => runs.start(owner, command, launcher, true),
     })
 }
 

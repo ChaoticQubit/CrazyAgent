@@ -67,7 +67,7 @@ fn started(runs: &Runs, script: &str) -> RunId {
 /// is confirmed.
 fn confirmed(end_of: impl Fn(&Runs, RunId) -> End) {
     let whole = (0..TRIES).any(|_| {
-        let runs = Runs::contained(contained);
+        let runs = Runs::contained(followed);
         let run = started(&runs, &format!("{DETACH}\nread -r go"));
         let detached = Detached::printed(&runs, run);
         let end = end_of(&runs, run);

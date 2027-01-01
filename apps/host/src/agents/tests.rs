@@ -53,6 +53,8 @@ mod home_caches;
 mod installed;
 mod keyed;
 mod message;
+#[cfg(target_os = "macos")]
+mod owners_own;
 pub(in crate::agents) mod policy;
 mod question_tasks;
 #[cfg(target_os = "macos")]

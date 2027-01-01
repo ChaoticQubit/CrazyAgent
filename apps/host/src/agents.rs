@@ -1308,8 +1308,7 @@ impl AgentCaps {
     /// network, or a toolchain, its project no longer allows, or whose project's saved access
     /// no longer launches, and every agent holding a shared folder or secret its project has
     /// since taken away or made read-only, and both for a folder hidden or a read folder
-    /// removed since. A process a
-    /// Full access agent started outside its terminal is not reached.
+    /// removed since. What a Full access shell detached is left alone.
     pub(crate) fn enforce_access(&self) {
         let mut held = self.held();
         let over = |project: &str, began: &Began, reads: fn(&LaunchPaths, &Path) -> Began| {
