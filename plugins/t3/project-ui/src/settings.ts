@@ -16,7 +16,7 @@ type Inputs = { readonly [key: string]: string };
  * actions do. */
 type Section = {
   readonly page: string;
-  readonly draw: (host: Host, project: string, mac: boolean) => Promise<Tree>;
+  readonly draw: (host: Host, project: string) => Promise<Tree>;
   readonly act: (host: Host, project: string, id: string, inputs: Inputs) => Promise<void>;
 };
 
@@ -54,11 +54,11 @@ let open: { readonly section: Section; readonly project: string } | null = null;
 export const isSettings = (page: string): boolean => SECTIONS.some((section) => section.page === page);
 
 /** One section of a project's Settings, General for a page that is none. Inputs: the host, the
- * page, the project id and whether the client is on macOS. Output: the section's tree. */
-export async function settingsPage(host: Host, page: string, project: string, mac: boolean): Promise<Tree> {
+ * page and the project id. Output: the section's tree. */
+export async function settingsPage(host: Host, page: string, project: string): Promise<Tree> {
   const section = SECTIONS.find((each) => each.page === page) ?? SECTIONS[0]!;
   open = { section, project };
-  return section.draw(host, project, mac);
+  return section.draw(host, project);
 }
 
 /** Carries out one action of the section last drawn. Inputs: the host, the action id and the

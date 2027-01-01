@@ -5001,10 +5001,10 @@ let open                                                                 = null;
 
 const isSettings = (page        )          => SECTIONS.some((section) => section.page === page);
 
-async function settingsPage(host      , page        , project        , mac         )                {
+async function settingsPage(host      , page        , project        )                {
   const section = SECTIONS.find((each) => each.page === page) ?? SECTIONS[0] ;
   open = { section, project };
-  return section.draw(host, project, mac);
+  return section.draw(host, project);
 }
 
 async function settingsAct(host      , id        , inputs        )                {
@@ -5028,7 +5028,7 @@ async function render(host      , input             )                       {
   page = input.page;
   if (page === "head") return reply(await headPage(host, input.target.id), HEAD_KINDS);
   if (isSettings(page)) {
-    return reply(underSections(input, page, await settingsPage(host, page, input.target.id, input.modifier === "Cmd")), KINDS);
+    return reply(underSections(input, page, await settingsPage(host, page, input.target.id)), KINDS);
   }
   const drawn = await overviewPage(host, input.target.id, input.client === "desktop", input.keep);
   return reply(drawn, KINDS, { keep: pickedTab() });

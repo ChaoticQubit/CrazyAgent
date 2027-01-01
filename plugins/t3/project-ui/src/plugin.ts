@@ -18,7 +18,7 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
   page = input.page;
   if (page === "head") return reply(await headPage(host, input.target.id), HEAD_KINDS);
   if (isSettings(page)) {
-    return reply(underSections(input, page, await settingsPage(host, page, input.target.id, input.modifier === "Cmd")), KINDS);
+    return reply(underSections(input, page, await settingsPage(host, page, input.target.id)), KINDS);
   }
   const drawn = await overviewPage(host, input.target.id, input.client === "desktop", input.keep);
   return reply(drawn, KINDS, { keep: pickedTab() });
