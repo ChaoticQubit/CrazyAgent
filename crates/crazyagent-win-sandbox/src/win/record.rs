@@ -678,7 +678,7 @@ impl Shared {
         let through: Vec<_> = here
             .iter()
             .map(|path| match wrote(path) {
-                false if read(path) => acl::granted(container, path),
+                false if read(path) => acl::granted(container, path, &granted),
                 wrote => Ok(wrote),
             })
             .collect();

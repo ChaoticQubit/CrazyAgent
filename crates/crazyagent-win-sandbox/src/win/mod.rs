@@ -65,7 +65,8 @@ use windows_sys::Win32::Foundation::GetLastError;
 /// that could not be read or changed, with the path it belongs to (V244-WIN-NPM), or a read
 /// root the grant around it does not reach, with its path (V244-WIN-NESTED-READ-ROOT), or a
 /// protected path that is a link or lies behind one the agent could go around by, with its path, or a
-/// folder above the agent's own that could not be opened for it to pass, with its path, or the
+/// link above the agent's folders that an agent may have put there, with its path, or a folder above the agent's
+/// own that could not be opened for it to pass, with its path, or the
 /// folder of the lock all helpers of this user share, when it cannot be used. `Running` refuses a
 /// release while a helper runs the agent. `Stays` says how many files and folders still let in an
 /// agent that ended, the first of them, whether all of them are on drives that are not there and where
@@ -87,6 +88,7 @@ pub enum BoundaryError {
     },
     Unreached(String),
     Linked(String),
+    Astray(String),
     Way {
         path: String,
         why: Blocked,
@@ -136,6 +138,12 @@ impl fmt::Display for BoundaryError {
                 "agent not started: the protected path {path} is a link or lies behind a link, so it \
                  cannot be protected; put the real file or folder there instead of the link, or take it out \
                  of the folders this agent may write in, and start the agent again"
+            ),
+            Self::Astray(link) => write!(
+                f,
+                "agent not started: {link}, on the way to this agent's folders, is a link that an agent \
+                 working there may have made; put the real folder there, or end the agents that may \
+                 write there, and start this agent again"
             ),
             Self::Way { path, why } => write!(
                 f,

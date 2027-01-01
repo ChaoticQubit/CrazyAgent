@@ -199,10 +199,14 @@ pub(super) fn withdraw(
 
 /// Whether a read root or something below it may hold an entry of the container: one it names is, and
 /// so is any other that some packaged program could not read already, since a grant that was stopped
-/// before its end is below the root before it is on it. Inputs: the container SID and the root.
-/// Output: the answer, no for a root that is gone, or the failed read.
-pub(super) fn granted(container: &Words, path: &str) -> Result<bool, BoundaryError> {
-    let Some(spot) = spot::at(path)?.spot() else {
+/// before its end is below the root before it is on it. Inputs: the container SID, the root and the ones the
+/// container was granted. Output: the answer, no for a root that is gone, or the failed read.
+pub(super) fn granted(
+    container: &Words,
+    path: &str,
+    roots: &[&str],
+) -> Result<bool, BoundaryError> {
+    let Some(spot) = spot::guarded(path, roots)?.spot() else {
         return Ok(false);
     };
     let (list, _) = spot.read(path)?;
@@ -238,7 +242,7 @@ pub(super) fn names(
 /// counts as reached. Inputs: the container SID and a plain drive path. Output: the answer, or the failed
 /// read naming it.
 pub(super) fn reached(container: &Words, path: &str) -> Result<bool, BoundaryError> {
-    let Some(spot) = spot::at(path)?.spot() else {
+    let Some(spot) = spot::looked_at(path)?.spot() else {
         return Ok(true);
     };
     let ((list, _), folder) = (spot.read(path)?, spot.folder());

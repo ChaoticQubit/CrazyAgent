@@ -1,7 +1,7 @@
 use super::below::{again, descriptor, passed_on_to};
 use super::list::{self, Fault, Found};
 use super::name::final_name;
-use super::private::{self, info};
+use super::private::{self, Opens, info};
 use super::walk::{self, Stopped};
 use super::{BoundaryError, Words, access_list, left};
 use crate::back::leads_elsewhere;
@@ -14,7 +14,9 @@ use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
-use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_DIRECTORY, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_READ_ATTRIBUTES, FileAttributeTagInfo, READ_CONTROL,
@@ -56,13 +58,34 @@ pub(super) enum Wanted {
     Own(Vec<u8>),
 }
 
-/// Opens one path as itself. What is above it is followed as Windows does. Input: a plain drive path.
-/// Output: what is there, or the failed step.
+/// Opens one path as itself. What is above it is followed but for a link an agent may have made there
+/// ([`walk::above`]). Input: a plain drive path. Output: what is there, or the failed step.
 pub(super) fn at(path: &str) -> Result<Place, BoundaryError> {
-    let Some((above, name)) = walk::above(path).map_err(told(path))? else {
+    let Some((above, name)) = walk::above(path, None).map_err(told(path))? else {
         return Ok(Place::Missing);
     };
     opened(path, above, name, Vec::new())
+}
+
+/// Opens one path as itself only to look at its list: every link above it is followed, as the agent's own
+/// open of it does. Input: a plain drive path. Output: what is there, or the failed step.
+pub(super) fn looked_at(path: &str) -> Result<Place, BoundaryError> {
+    let (folder, name) = path.rsplit_once('\\').expect("a path has a folder");
+    let above = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(format!("{folder}\\"));
+    match above {
+        Ok(above) => opened(path, above, OsStr::new(name), Vec::new()),
+        Err(error) if gone(&error) => Ok(Place::Missing),
+        Err(error) => Err(failed(READS, path, &error)),
+    }
+}
+
+fn gone(error: &io::Error) -> bool {
+    const GONE: [u32; 3] = [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_DIRECTORY];
+    let code = error.raw_os_error().map(i32::cast_unsigned);
+    code.is_some_and(|code| GONE.contains(&code))
 }
 
 /// Opens a path in the outermost of some roots around it by one name after another from that root on, so
@@ -75,7 +98,7 @@ pub(super) fn guarded(path: &str, roots: &[&str]) -> Result<Place, BoundaryError
     let Some(root) = around.min_by_key(|root| root.split('\\').count()) else {
         return at(path);
     };
-    let Some((above, name)) = walk::above(root).map_err(told(path))? else {
+    let Some((above, name)) = walk::above(root, None).map_err(told(path))? else {
         return Ok(Place::Missing);
     };
     let mut names: Vec<&OsStr> = path
@@ -88,7 +111,7 @@ pub(super) fn guarded(path: &str, roots: &[&str]) -> Result<Place, BoundaryError
     let mut way = vec![above];
     for name in names {
         let folder = way.last().expect("the walk began somewhere");
-        let next = walk::entry(folder, name, FILE_READ_ATTRIBUTES);
+        let next = walk::entry(folder, name, FILE_READ_ATTRIBUTES, Opens::ItselfLocked);
         let Some(next) = next.map_err(told(path))? else {
             return Ok(Place::Missing);
         };
@@ -332,6 +355,7 @@ fn told(path: &str) -> impl Fn(Stopped) -> BoundaryError + '_ {
             count: 1,
             first: path.to_owned(),
         },
+        Stopped::Linked(link) => BoundaryError::Astray(link),
         _ => BoundaryError::Refused("a granted folder cannot be read"),
     }
 }

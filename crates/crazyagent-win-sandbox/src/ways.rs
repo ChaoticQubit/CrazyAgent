@@ -3,6 +3,7 @@ use crate::dacl::{
     OWNER_RIGHTS, SYSTEM, TRUSTED_INSTALLER, entries, holds_allow, list_from, package, spans,
     specific, with_allow, without_allow,
 };
+use crate::plan::READ_EXECUTE;
 
 /// The rights a container needs on a folder it only passes through: seeing that the folder is
 /// there and its dates, and waiting on it. No names in it, no contents, no change.
@@ -12,6 +13,19 @@ const APP_CONTAINER: u32 = 2;
 const WELL_KNOWN_PARTS: u8 = 2;
 const APPLIES_BELOW_ONLY: u8 = 0x08;
 const WRITE_DAC: u32 = 0x0004_0000;
+
+/// Whether an agent may change a file, folder or link, or, in a folder, make, delete and rename what lies in
+/// it, by any entry for a packaged program or a capability. A list that is missing or broken lets it. Input:
+/// the list, none when it has none.
+pub fn open_to_agents(list: Option<&[u8]>) -> bool {
+    let Some(Ok(found)) = list.map(entries) else {
+        return true;
+    };
+    found.iter().any(|entry| {
+        let here = entry.flags & APPLIES_BELOW_ONLY == 0;
+        entry.allows && here && package(entry.sid) && specific(entry.mask) & !READ_EXECUTE != 0
+    })
+}
 
 /// Whether every packaged program passes a folder already, so no container needs an entry of its own
 /// there. Input: the folder's list.
@@ -193,5 +207,29 @@ mod tests {
         let below = list(&[(&USER, 0x0B, FULL)]);
         assert_eq!(left_to_administrators(&SYSTEM, &below), Ok(true));
         assert!(left_to_administrators(&SYSTEM, &[0; 4]).is_err());
+    }
+
+    /// A link counts as an agent's own where one may make it, and not in folders agents only read or pass.
+    #[test]
+    fn what_an_agent_may_change_is_told_from_what_it_reads() {
+        const MODIFY: u32 = 0x0013_01bf;
+        const GENERIC_WRITE: u32 = 0x4000_0000;
+        const INTERNET: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 15, 3, 0, 0, 0, 1, 0, 0, 0];
+        for (sid, flags, mask, open) in [
+            (&USER[..], 0x03, FULL, false),
+            (&AGENT[..], 0x03, READ, false),
+            (&AGENT[..], 0, WAY_RIGHTS, false),
+            (&ALL_APPLICATION_PACKAGES[..], INHERITED, READ, false),
+            (&AGENT[..], 0x0b, MODIFY, false),
+            (&AGENT[..], INHERITED, MODIFY, true),
+            (&AGENT[..], 0, 0x2, true),
+            (&ALL_APPLICATION_PACKAGES[..], 0, GENERIC_WRITE, true),
+            (&INTERNET[..], 0, MODIFY, true),
+        ] {
+            let list = list(&[(&USER, 0, FULL), (sid, flags, mask)]);
+            assert_eq!(open_to_agents(Some(&list)), open, "{sid:?} {mask:x}");
+        }
+        assert!(open_to_agents(None));
+        assert!(open_to_agents(Some(&folder()[..9])));
     }
 }

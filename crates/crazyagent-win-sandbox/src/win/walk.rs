@@ -2,10 +2,12 @@ use super::acl::away;
 use super::below::{Listed, Listing};
 use super::bounded::{ANSWER_WAIT, BETWEEN, waited, waits};
 use super::failing;
-use super::list::Fault;
-use super::private::{Call, info, nt_create, nt_tried, same, segment, there};
-use crate::back::{Ahead, Root};
+use super::list::{self, Fault};
+use super::private::{Call, Opens, info, nt_create, nt_tried, same, segment, there};
+use crate::back::{Ahead, Root, leads_elsewhere};
 use crate::limit::{Limit, WAITS_MAX};
+use crate::plan::{same as path_same, within};
+use crate::ways::open_to_agents;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{File, OpenOptions};
@@ -15,13 +17,12 @@ use std::time::Instant;
 use windows_sys::Wdk::Storage::FileSystem::{
     FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_NO_RECALL, FILE_SYNCHRONOUS_IO_NONALERT,
 };
-use windows_sys::Win32::Foundation::{
-    ERROR_DIRECTORY, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, STATUS_DELETE_PENDING,
-};
+use windows_sys::Win32::Foundation::STATUS_DELETE_PENDING;
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
-    FileStandardInfo, READ_CONTROL, SYNCHRONIZE, WRITE_DAC,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_STANDARD_INFO, FileAttributeTagInfo, FileStandardInfo, READ_CONTROL,
+    SYNCHRONIZE, WRITE_DAC,
 };
 
 const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
@@ -68,6 +69,8 @@ pub(super) enum Stopped {
     Open,
     /// A program is deleting it, and may still take that back.
     Going,
+    /// The folder told is a link on the way to it that an agent may have put there.
+    Linked(String),
 }
 
 impl fmt::Display for Stopped {
@@ -84,6 +87,12 @@ impl fmt::Display for Stopped {
             Self::Moved => write!(f, "another folder came in its place meanwhile"),
             Self::Open => write!(f, "it lets this agent do more than it may"),
             Self::Going => write!(f, "a program is deleting it and has not finished"),
+            Self::Linked(link) => {
+                write!(
+                    f,
+                    "{link}, on the way to it, is a link an agent may have made"
+                )
+            }
         }
     }
 }
@@ -171,10 +180,11 @@ impl<'a> Inside<'a> {
     }
 }
 
-/// Visits some roots and all that lies below them. The folder the first root is in is opened by its
-/// path; from there on each thing is opened by one name in the folder it is in, so neither a link an
+/// Visits some roots and all that lies below them. The folder the first root is in is opened as [`above`]
+/// does; from there on each thing is opened by one name in the folder it is in, so neither a link an
 /// agent made nor the length of a path leads elsewhere. A root the walk does not come to, as one
-/// behind a junction, is walked by its own path afterwards. What fails is counted and the rest goes
+/// behind a junction, is walked by its own path afterwards, but not through a link below a root the agent
+/// wrote in: what was there is done with where the agent moved it. What fails is counted and the rest goes
 /// on, but for [`Stopped::Busy`] and the limit, which end the walk and count for each of its roots; a
 /// folder is read piece by piece. The limit takes note of the folder that holds the most. Inputs: the
 /// roots, the first one around the others, what the pass may still do and the visit. Output: what is left
@@ -195,10 +205,15 @@ pub(super) fn walked<'a>(
         }
         visit(seen)
     };
-    let (mut left, met) = walked_once(roots, &mut most, &mut visit);
+    let (mut left, met) = walked_once(roots, None, &mut most, &mut visit);
     assert!(left.len() == roots.len() && met.len() == roots.len());
     for (index, root) in roots.iter().enumerate().filter(|(index, _)| !met[*index]) {
-        let (alone, _) = walked_once(std::slice::from_ref(root), &mut most, &mut visit);
+        let around = |one: &&Root<'a>| {
+            one.wrote && within(root.path, one.path) && !path_same(root.path, one.path)
+        };
+        let wrote = roots.iter().find(around).map(|one| one.path);
+        let root = std::slice::from_ref(root);
+        let (alone, _) = walked_once(root, wrote, &mut most, &mut visit);
         left[index] = alone.into_iter().next().expect("one root");
     }
     let (path, entries) = most;
@@ -206,10 +221,12 @@ pub(super) fn walked<'a>(
     left
 }
 
-/// One walk of [`walked`]. Inputs: the roots, the folder that held the most so far and the visit.
+/// One walk of [`walked`]. Inputs: the roots, the path no link below is followed to them, if any, the folder
+/// that held the most so far and the visit.
 /// Output: what is left in each root and which ones the walk came to.
 fn walked_once<'a>(
     roots: &[Root<'a>],
+    wrote: Option<&str>,
     most: &mut (String, u64),
     visit: &mut Visit<'_, 'a>,
 ) -> (Vec<Left>, Vec<bool>) {
@@ -217,7 +234,7 @@ fn walked_once<'a>(
     let mut left: Vec<Left> = roots.iter().map(|_| Left::default()).collect();
     let mut met = vec![false; roots.len()];
     met[0] = true;
-    let (above, name) = match above(top.path) {
+    let (above, name) = match above(top.path, wrote) {
         Ok(Some(found)) => found,
         Ok(None) => return (left, met),
         Err(stopped) => {
@@ -338,30 +355,78 @@ fn ended(roots: &[Root<'_>], why: fn() -> Stopped) -> (Vec<Left>, Vec<bool>) {
     (left.collect(), vec![true; roots.len()])
 }
 
-/// Opens the folder a path is in, which the agent cannot change, by its path. Input: the path.
-/// Output: that folder and the last name of the path, none when the folder is gone, or why it cannot
-/// be told.
-pub(super) fn above(path: &str) -> Result<Option<(File, &OsStr)>, Stopped> {
-    const GONE: [u32; 3] = [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_DIRECTORY];
+/// Opens the folder a path is in, from the top of its drive on by one name after another in the folder held
+/// before, so none of them is exchanged meanwhile. A link or junction on the way is followed, as the owner's
+/// own ones are to be, a mounted drive or a folder kept elsewhere, unless an agent may have put it there
+/// ([`open_to_agents`]), or below a folder the agent wrote in, where it counts as nothing. A folder whose
+/// list this account may not read is gone through, and a link whose list it may not read is not followed.
+/// Inputs: the path and the folder the agent wrote in, if any is around it. Output: the folder and the last
+/// name of the path, none when the folder is gone, or why it cannot be told.
+pub(super) fn above<'p>(
+    path: &'p str,
+    wrote: Option<&str>,
+) -> Result<Option<(File, &'p OsStr)>, Stopped> {
     let (folder, name) = path.rsplit_once('\\').expect("a path has a folder");
     if away(folder) {
         return Err(Stopped::Away);
     }
-    let opened = OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(format!("{folder}\\"));
-    match opened {
-        Ok(above) => Ok(Some((above, OsStr::new(name)))),
-        Err(error) => {
-            let code = error.raw_os_error().map(i32::cast_unsigned);
-            if code.is_some_and(|code| GONE.contains(&code)) {
-                Ok(None)
-            } else {
-                Err(error.into())
+    let mut names = folder.split('\\');
+    let mut so_far = names.next().expect("a path has a drive").to_owned();
+    let top = |access: u32| {
+        OpenOptions::new()
+            .access_mode(access)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(format!("{so_far}\\"))
+    };
+    let mut held = match top(LOOKS) {
+        Err(error) if denied(&error) => top(FILE_READ_ATTRIBUTES)?,
+        opened => opened?,
+    };
+    for name in names {
+        let Some(next) = stepped(&held, OsStr::new(name), Opens::ItselfLocked)? else {
+            return Ok(None);
+        };
+        let below = wrote.is_some_and(|wrote| within(&so_far, wrote));
+        so_far = format!("{so_far}\\{name}");
+        let tag: FILE_ATTRIBUTE_TAG_INFO = info(&next, FileAttributeTagInfo)?;
+        let next = if !leads_elsewhere(tag.FileAttributes, tag.ReparseTag) {
+            next
+        } else if below {
+            return Ok(None);
+        } else if [&held, &next].into_iter().any(agents_may_change) {
+            return Err(Stopped::Linked(so_far));
+        } else {
+            match stepped(&held, OsStr::new(name), Opens::WhereItLeads)? {
+                Some(next) => next,
+                None => return Ok(None),
             }
+        };
+        let found: FILE_ATTRIBUTE_TAG_INFO = info(&next, FileAttributeTagInfo)?;
+        if found.FileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+            return Ok(None);
         }
+        held = next;
     }
+    Ok(Some((held, OsStr::new(name))))
+}
+
+/// Opens one folder on the way of [`above`], to read its list where this account may. Inputs: the folder it is
+/// in, its name and whether a link is followed. Output: the handle, none when nothing is there, or the error.
+fn stepped(above: &File, name: &OsStr, opens: Opens) -> Result<Option<File>, Stopped> {
+    match entry(above, name, LOOKS, opens) {
+        Err(Stopped::Windows(error)) if denied(&error) => {
+            entry(above, name, FILE_READ_ATTRIBUTES, opens)
+        }
+        opened => opened,
+    }
+}
+
+fn agents_may_change(held: &File) -> bool {
+    list::read(held).map_or(true, |found| open_to_agents(found.list.as_deref()))
+}
+
+fn denied(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::PermissionDenied
 }
 
 impl Left {
@@ -391,9 +456,15 @@ pub(super) fn gone(above: &File, name: &OsStr, held: &File) -> bool {
 
 /// Opens one entry of a held folder as itself, to read or change its access list alone. What another program
 /// keeps a lock on is opened, too: such a lock is on the content, which the handle does not reach. Inputs: the
-/// folder, the name and the access, to the list and the attributes only. Output: the handle, none when nothing
+/// folder, the name, the access, to the list and the attributes only, and whether a link is followed. Output: the handle, none when nothing
 /// is there, or why it cannot be looked at, as one that is being deleted.
-pub(super) fn entry(above: &File, name: &OsStr, access: u32) -> Result<Option<File>, Stopped> {
+pub(super) fn entry(
+    above: &File,
+    name: &OsStr,
+    access: u32,
+    opens: Opens,
+) -> Result<Option<File>, Stopped> {
+    assert!(opens != Opens::Itself, "no lock is waited for");
     assert!(access & !(LOOKS | WRITE_DAC) == 0, "no content is reached");
     let call = Call {
         access,
@@ -401,7 +472,7 @@ pub(super) fn entry(above: &File, name: &OsStr, access: u32) -> Result<Option<Fi
         disposition: FILE_OPEN,
         options: FILE_OPEN_NO_RECALL,
     };
-    match nt_tried(above, &segment(name)?, &call, None, true) {
+    match nt_tried(above, &segment(name)?, &call, None, opens) {
         Err(STATUS_DELETE_PENDING) => Err(Stopped::Going),
         asked => Ok(there(asked)?),
     }
@@ -412,12 +483,11 @@ pub(super) fn entry(above: &File, name: &OsStr, access: u32) -> Result<Option<Fi
 /// Output: the handle and whether the list may be changed through it, none for an entry that is gone, or
 /// why it cannot be looked at.
 pub(super) fn opened(above: &File, name: &OsStr) -> Result<Option<(File, bool)>, Stopped> {
-    let denied = |error: &io::Error| error.kind() == io::ErrorKind::PermissionDenied;
-    match entry(above, name, LOOKS | WRITE_DAC) {
+    match entry(above, name, LOOKS | WRITE_DAC, Opens::ItselfLocked) {
         Err(Stopped::Windows(error)) if denied(&error) => {}
         opened => return Ok(opened?.map(|held| (held, true))),
     }
-    match entry(above, name, LOOKS) {
+    match entry(above, name, LOOKS, Opens::ItselfLocked) {
         Err(Stopped::Windows(error)) if denied(&error) => Err(Stopped::Unread(error)),
         opened => Ok(opened?.map(|held| (held, false))),
     }

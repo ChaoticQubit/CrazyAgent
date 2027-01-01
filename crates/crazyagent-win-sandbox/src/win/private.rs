@@ -739,17 +739,25 @@ pub(super) fn nt_asked(
     call: &Call,
     planned: Option<&Planned>,
 ) -> Result<File, NTSTATUS> {
-    nt_tried(folder, units, call, planned, false)
+    nt_tried(folder, units, call, planned, Opens::Itself)
 }
 
-/// The work of [`nt_asked`]. Inputs: its own and whether a handle to what another program keeps a lock on
-/// may be used, as it may to reach no content. Output: as [`nt_asked`].
+/// What an open of a name opens and whether a lock another program keeps on that is waited for. It need not
+/// be where no content is reached.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Opens {
+    Itself,
+    ItselfLocked,
+    WhereItLeads,
+}
+
+/// The work of [`nt_asked`]. Inputs: its own and what is opened. Output: as [`nt_asked`].
 pub(super) fn nt_tried(
     folder: &File,
     units: &[u16],
     call: &Call,
     planned: Option<&Planned>,
-    locked: bool,
+    opens: Opens,
 ) -> Result<File, NTSTATUS> {
     let length = u16::try_from(size_of_val(units)).expect("a checked name fits");
     let name = UNICODE_STRING {
@@ -767,11 +775,16 @@ pub(super) fn nt_tried(
         }),
         SecurityQualityOfService: std::ptr::null(),
     };
+    let as_itself = if opens == Opens::WhereItLeads {
+        0
+    } else {
+        FILE_OPEN_REPARSE_POINT
+    };
     let began = Instant::now();
     loop {
         // SAFETY: the name, the root folder and the descriptor in the attributes outlive the loop.
-        let (opened, answered) = unsafe { nt_create_once(&attributes, call) }?;
-        if answered || locked {
+        let (opened, answered) = unsafe { nt_create_once(&attributes, call, as_itself) }?;
+        if answered || opens != Opens::Itself {
             return Ok(opened);
         }
         drop(opened);
@@ -783,8 +796,8 @@ pub(super) fn nt_tried(
     }
 }
 
-/// One try of [`nt_create`], which never waits for another program. Inputs: the attributes and
-/// what is asked for. Output: the handle and whether it may be used, which one to an entry
+/// One try of [`nt_create`], which never waits for another program. Inputs: the attributes,
+/// what is asked for and the option that opens a link as itself, if that is wanted. Output: the handle and whether it may be used, which one to an entry
 /// another program still has a lock on may not, or the status. An entry made by this call may,
 /// since a lock is on the folder it is in then.
 ///
@@ -794,6 +807,7 @@ pub(super) fn nt_tried(
 unsafe fn nt_create_once(
     attributes: &OBJECT_ATTRIBUTES,
     call: &Call,
+    as_itself: u32,
 ) -> Result<(File, bool), NTSTATUS> {
     const MADE: usize = 2;
     let mut handle = std::ptr::null_mut();
@@ -810,10 +824,7 @@ unsafe fn nt_create_once(
             FILE_ATTRIBUTE_NORMAL,
             call.share,
             call.disposition,
-            call.options
-                | FILE_OPEN_REPARSE_POINT
-                | FILE_OPEN_FOR_BACKUP_INTENT
-                | FILE_COMPLETE_IF_OPLOCKED,
+            call.options | as_itself | FILE_OPEN_FOR_BACKUP_INTENT | FILE_COMPLETE_IF_OPLOCKED,
             std::ptr::null(),
             0,
         )

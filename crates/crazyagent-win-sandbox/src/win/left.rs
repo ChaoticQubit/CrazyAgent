@@ -57,7 +57,7 @@ pub(super) fn clear(
 /// there, which takes the entry for every agent off, too. Output: Ok, also for a folder that is gone,
 /// or why it may name the container still.
 pub(super) fn alone(path: &str, container: &Words, wrote: bool) -> Result<(), Stopped> {
-    let Some((above, name)) = above(path)? else {
+    let Some((above, name)) = above(path, None)? else {
         return Ok(());
     };
     match opened(&above, name)? {
