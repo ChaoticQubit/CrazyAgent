@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::time::Duration;
 
 /// How soon a view that owes a frame is looked at, so that what comes at once costs one frame.
@@ -129,6 +130,45 @@ impl Blink {
     }
 }
 
+/// Which view of a window waits to take its keyboard once it shows. The views over one window
+/// share it, so it holds for the latest of them that asked, and only until its owner acts
+/// elsewhere in that window.
+#[derive(Default)]
+pub struct Wish(Cell<Option<usize>>);
+
+impl Wish {
+    /// Notes that a view waits for the keyboard, in the place of any other. Input: the view.
+    pub fn ask(&self, view: usize) {
+        self.0.set(Some(view));
+    }
+
+    /// Notes that the owner pressed a key or a button in the window, or that a view takes the
+    /// keyboard now: no view waits for it any more.
+    pub fn acted(&self) {
+        self.0.set(None);
+    }
+
+    /// Ends a view's own wait and leaves another's. Input: the view.
+    pub fn withdraw(&self, view: usize) {
+        if self.waits(view) {
+            self.0.set(None);
+        }
+    }
+
+    /// Whether a view waits for the keyboard. Input: the view. Output: the answer.
+    pub fn waits(&self, view: usize) -> bool {
+        self.0.get() == Some(view)
+    }
+
+    /// Whether a view that shows now takes the keyboard it waited for, which ends its wait.
+    /// Input: the view. Output: the answer.
+    pub fn take(&self, view: usize) -> bool {
+        let waited = self.waits(view);
+        self.withdraw(view);
+        waited
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,5 +256,35 @@ mod tests {
         blink.beat();
         blink.beat();
         assert!(blink.lit());
+    }
+
+    #[test]
+    fn a_wish_for_the_keyboard_holds_until_its_view_shows() {
+        let wish = Wish::default();
+        assert!(!wish.take(1), "nothing was asked");
+        wish.ask(1);
+        assert!(wish.waits(1) && !wish.waits(2));
+        assert!(!wish.take(2), "another view's wish");
+        assert!(wish.take(1));
+        assert!(!wish.waits(1) && !wish.take(1), "it is taken once");
+        wish.ask(1);
+        wish.withdraw(2);
+        wish.ask(2);
+        wish.withdraw(1);
+        assert!(!wish.take(1), "the latest ask is the one that holds");
+        assert!(wish.take(2), "only its own view ends it");
+        wish.ask(1);
+        wish.withdraw(1);
+        assert!(!wish.take(1), "the page asked for the keyboard back");
+    }
+
+    #[test]
+    fn a_wish_for_the_keyboard_ends_once_the_owner_acts_elsewhere() {
+        let wish = Wish::default();
+        wish.ask(1);
+        wish.acted();
+        assert!(!wish.take(1));
+        wish.ask(1);
+        assert!(wish.take(1), "an act before the ask is none after it");
     }
 }
