@@ -283,7 +283,7 @@ impl<'a> Pass<'_, '_, 'a> {
         let mut left: Vec<Left> = roots.iter().map(|_| Left::default()).collect();
         let mut met = vec![false; roots.len()];
         met[0] = true;
-        let (above, name) = match above(top.path, wrote) {
+        let (above, name) = match above(top.path, wrote, None) {
             Ok(Some((above, name))) => (Rc::new(above), name),
             Ok(None) => return (left, met),
             Err(stopped) => {
@@ -526,17 +526,28 @@ const LINKS_MAX: u32 = 63;
 /// The folders held on a way that was gone, each by the path it was reached by, from the top of a volume on.
 type Way = Vec<(String, File)>;
 
+/// Which links a way goes through: none in the project, whoever made it, where one is told, and none below a
+/// folder the agent wrote in, where it counts as nothing; and how many it went through yet.
+struct Links<'a> {
+    project: Option<&'a str>,
+    wrote: Option<&'a str>,
+    followed: u32,
+}
+
 /// Opens the folder a path is in, from the top of its drive on by one name after another in the folder held
 /// before, so none of them is exchanged meanwhile. A link or junction on the way is followed, as the owner's
 /// own ones are to be, a mounted drive or a folder kept elsewhere, unless an agent may have put it there
 /// ([`open_to_agents`]), or below a folder the agent wrote in, where it counts as nothing. What it leads to is
-/// gone to in the same way, with the same held for each link there. A folder whose
+/// gone to in the same way, with the same held for each link there. No link in the project is followed, nor the
+/// project's folder when it is one: an agent that ended may have left it. A folder whose
 /// list this account may not read is gone through, and a link whose list it may not read is not followed.
-/// Inputs: the path and the folder the agent wrote in, if any is around it. Output: the folder and the last
-/// name of the path, none when the folder is gone, or why it cannot be told.
+/// Inputs: the path, the folder the agent wrote in, if any is around it, and the project's folder where that
+/// counts. Output: the folder and the last name of the path, none when the folder is gone, or why it cannot be
+/// told.
 pub(super) fn above<'p>(
     path: &'p str,
     wrote: Option<&str>,
+    project: Option<&str>,
 ) -> Result<Option<(File, &'p OsStr)>, Stopped> {
     let (folder, name) = path.rsplit_once('\\').expect("a path has a folder");
     if away(folder) {
@@ -546,7 +557,12 @@ pub(super) fn above<'p>(
     let drive = names.next().expect("a path has a drive");
     let way = vec![(drive.to_owned(), top(drive)?)];
     let names = names.map(OsString::from).collect();
-    let way = gone_to(way, names, wrote, &mut 0)?;
+    let mut links = Links {
+        project,
+        wrote,
+        followed: 0,
+    };
+    let way = gone_to(way, names, &mut links)?;
     Ok(way.map(|way| (last(way), OsStr::new(name))))
 }
 
@@ -570,13 +586,12 @@ fn last(mut way: Way) -> File {
 }
 
 /// Goes on from a held folder by names, as [`above`] says. Inputs: the way to that folder, the names, of which
-/// `..` goes back, the folder the agent wrote in and how many links were followed yet. Output: the way to the
-/// last name, none when a folder is gone, or why it cannot be told.
+/// `..` goes back, and the links it may go through. Output: the way to the last name, none when a folder is gone,
+/// or why it cannot be told.
 fn gone_to(
     mut way: Way,
     names: Vec<OsString>,
-    wrote: Option<&str>,
-    links: &mut u32,
+    links: &mut Links<'_>,
 ) -> Result<Option<Way>, Stopped> {
     let at = |way: &Way| {
         way.last()
@@ -598,7 +613,7 @@ fn gone_to(
         let Some(next) = stepped(held, &name, Opens::ItselfLocked)? else {
             return Ok(None);
         };
-        let below = wrote.is_some_and(|wrote| within(&so_far, wrote));
+        let below = links.wrote.is_some_and(|wrote| within(&so_far, wrote));
         so_far = format!("{so_far}\\{}", name.to_string_lossy());
         let tag: FILE_ATTRIBUTE_TAG_INFO = info(&next, FileAttributeTagInfo)?;
         if !leads_elsewhere(tag.FileAttributes, tag.ReparseTag) {
@@ -611,16 +626,19 @@ fn gone_to(
         if below {
             return Ok(None);
         }
-        if [held, &next].into_iter().any(agents_may_change) {
+        let in_project = links
+            .project
+            .is_some_and(|project| within(&so_far, project));
+        if in_project || [held, &next].into_iter().any(agents_may_change) {
             return Err(Stopped::Linked(so_far));
         }
-        *links += 1;
-        if *links > LINKS_MAX {
+        links.followed += 1;
+        if links.followed > LINKS_MAX {
             let code = ERROR_CANT_RESOLVE_FILENAME.cast_signed();
             return Err(Stopped::Windows(io::Error::from_raw_os_error(code)));
         }
         let held = held.try_clone()?;
-        let Some(led) = led_to(way, &next, &so_far, wrote, links)? else {
+        let Some(led) = led_to(way, &next, &so_far, links)? else {
             return Ok(None);
         };
         let Some(theirs) = stepped(&held, &name, Opens::WhereItLeads)? else {
@@ -635,16 +653,14 @@ fn gone_to(
     Ok(Some(way))
 }
 
-/// Goes where a held link leads ([`gone_to`]). Inputs: the way to the folder it is in, the link and its path,
-/// the folder the agent wrote in and how many links were followed yet. Output: the way from which the next name
-/// goes on, none when nothing is there, or why it cannot be told, as for a link that is none Windows follows
-/// by names.
+/// Goes where a held link leads ([`gone_to`]). Inputs: the way to the folder it is in, the link and its path and
+/// the links it may go through. Output: the way from which the next name goes on, none when nothing is there, or
+/// why it cannot be told, as for a link that is none Windows follows by names.
 fn led_to(
     mut way: Way,
     link: &File,
     path: &str,
-    wrote: Option<&str>,
-    links: &mut u32,
+    links: &mut Links<'_>,
 ) -> Result<Option<Way>, Stopped> {
     let named = |names: Vec<Vec<u16>>| -> Vec<OsString> {
         names.iter().map(|name| OsString::from_wide(name)).collect()
@@ -655,7 +671,7 @@ fn led_to(
             if from_top {
                 way.truncate(1);
             }
-            gone_to(way, named(names), wrote, links)
+            gone_to(way, named(names), links)
         }
         Some(Leads::Whole {
             top: volume,
@@ -666,7 +682,7 @@ fn led_to(
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
                 opened => opened?,
             };
-            let led = gone_to(vec![(volume, begins)], named(names), wrote, links)?;
+            let led = gone_to(vec![(volume, begins)], named(names), links)?;
             Ok(led.map(|led| {
                 if !junction {
                     return led;
@@ -950,7 +966,7 @@ mod tests {
         let folder = top.path().join("folder");
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("file.txt"), "x").unwrap();
-        let (around, _) = above(folder.join("file.txt").to_str().unwrap(), None)
+        let (around, _) = above(folder.join("file.txt").to_str().unwrap(), None, None)
             .unwrap()
             .unwrap();
         let held = to_list(&around, 0).unwrap();

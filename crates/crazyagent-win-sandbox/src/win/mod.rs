@@ -257,7 +257,8 @@ pub fn run(request: &Request) -> Result<u32, BoundaryError> {
     let record = record::Record::open(&profile.grants, &profile.container, &queue)?;
     let container = container::open(&profile.container)?;
     let run = record.begin()?;
-    if let Err(refusal) = record.reconcile(&container, &planned, (&aces, &ways), &run, &queue) {
+    let (plans, project) = ((&aces[..], &ways[..]), profile.project.as_deref());
+    if let Err(refusal) = record.reconcile(&container, &planned, plans, project, &run, &queue) {
         run.end(&container, &queue);
         return Err(refusal);
     }

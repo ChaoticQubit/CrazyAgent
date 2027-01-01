@@ -60,9 +60,10 @@ pub(super) enum Wanted {
 }
 
 /// Opens one path as itself. What is above it is followed but for a link an agent may have made there
-/// ([`walk::above`]). Input: a plain drive path. Output: what is there, or the failed step.
-pub(super) fn at(path: &str) -> Result<Place, BoundaryError> {
-    let Some((above, name)) = walk::above(path, None).map_err(told(path))? else {
+/// ([`walk::above`]), and for a start any link in its project. Inputs: a plain drive path and the project's
+/// folder, if a start tells it. Output: what is there, or the failed step.
+pub(super) fn at(path: &str, project: Option<&str>) -> Result<Place, BoundaryError> {
+    let Some((above, name)) = walk::above(path, None, project).map_err(told(path))? else {
         return Ok(Place::Missing);
     };
     opened(path, above, name, Vec::new())
@@ -97,9 +98,9 @@ pub(super) fn guarded(path: &str, roots: &[&str]) -> Result<Place, BoundaryError
         .iter()
         .filter(|root| within(path, root) && !same(path, root));
     let Some(root) = around.min_by_key(|root| root.split('\\').count()) else {
-        return at(path);
+        return at(path, None);
     };
-    let Some((above, name)) = walk::above(root, None).map_err(told(path))? else {
+    let Some((above, name)) = walk::above(root, None, None).map_err(told(path))? else {
         return Ok(Place::Missing);
     };
     let mut names: Vec<&OsStr> = path

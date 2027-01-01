@@ -175,14 +175,16 @@ impl Record {
     /// for all that is done on its list ([`Spot`]), and once they are open the plan is made again: one
     /// that differs then is refused. A path with a file below it whose list is still to be changed stays
     /// marked, so the next launch tries again, and so does a guarded one that stands as it should and only lacks
-    /// this container's entry while another program keeps a lock on it ([`acl::stands`]). Inputs: the container SID, what makes the plan, that plan as it was
-    /// made and the folders on the way, this run and the queue. Output: Ok, or the refusal or failed step,
-    /// with the record kept for the next launch.
+    /// this container's entry while another program keeps a lock on it ([`acl::stands`]). A root behind a link in
+    /// the project is refused. Inputs: the container SID, what makes the plan, that plan as it was made and the
+    /// folders on the way, the project's folder, this run and the queue. Output: Ok, or the refusal or failed
+    /// step, with the record kept for the next launch.
     pub(super) fn reconcile(
         mut self,
         container: &Words,
         plans: &dyn Fn() -> Result<Vec<Ace>, BoundaryError>,
         (aces, ways): (&[Ace], &[Ace]),
+        project: Option<&str>,
         run: &Run,
         queue: &Queue,
     ) -> Result<(), BoundaryError> {
@@ -245,7 +247,7 @@ impl Record {
             let spot = if ace.access.cuts() {
                 spot::guarded(&ace.path, &granted)?.spot()
             } else {
-                Some(spot::at(&ace.path)?.granted()?)
+                Some(spot::at(&ace.path, project)?.granted()?)
             };
             let needs = spot.as_ref().map(|spot| acl::needs(container, ace, spot));
             opened.push((ace, needs.transpose()?.unwrap_or_default(), spot));

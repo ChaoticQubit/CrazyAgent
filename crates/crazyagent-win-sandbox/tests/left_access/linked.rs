@@ -247,3 +247,106 @@ fn a_folder_behind_several_links_of_its_owner_is_the_agents() {
     let refused = output(starting(&case.profile, &case.home, None), &ENDS);
     assert!(!refused.status.success(), "{}", ran(&refused));
 }
+
+/// An agent leaves a junction in the project, on the way to a worktree, and is released, so that nothing there
+/// names an agent any more. The next agent's start is refused with the path of the junction and nothing changes
+/// where it leads; with the real folder back it starts.
+#[test]
+fn a_link_an_agent_that_ended_left_in_the_project_is_followed_to_no_root() {
+    const CONTAINER: &str = "crazyagent.test.linked.next";
+    const ENDED: &str = "crazyagent.test.linked.ended";
+    let case = case(CONTAINER);
+    let worktrees = case.project.join("worktrees");
+    let (own, elsewhere) = (worktrees.join("one"), case.outside.join("elsewhere"));
+    fs::create_dir_all(elsewhere.join("one")).unwrap();
+    fs::write(elsewhere.join("one").join("file.txt"), "x").unwrap();
+    writes_in(&case, &plain(&own));
+    let ended = mate(&case, ENDED, &[]);
+    succeeds(starting(&ended, &case.project, None));
+    fs::create_dir(&worktrees).unwrap();
+    to_junction(&worktrees, &plain(&elsewhere)).unwrap();
+    release(&ended, ENDED).unwrap();
+    let theirs = [
+        elsewhere.join("one").join("file.txt"),
+        elsewhere.join("one"),
+        elsewhere.clone(),
+    ];
+    let before = lists(&theirs);
+
+    let refused = output(starting(&case.profile, &case.home, None), &ENDS);
+    let told = ran(&refused);
+    say(&format!("behind a junction an ended agent left: {told}"));
+    assert_eq!(lists(&theirs), before);
+    let code = Some(i32::from(REFUSED_EXIT));
+    assert_eq!(refused.status.code(), code, "{told}");
+    assert!(
+        told.contains("is a link") && names(&told, &plain(&worktrees)),
+        "{told}"
+    );
+
+    fs::remove_dir(&worktrees).unwrap();
+    fs::create_dir_all(&own).unwrap();
+    fs::write(own.join("file.txt"), "x").unwrap();
+    succeeds(starting(&case.profile, &own, None));
+    let (file, sid) = (own.join("file.txt"), sid_of(CONTAINER));
+    assert_eq!(naming(&[&file], &sid), [&file]);
+    release(&case.profile, CONTAINER).unwrap();
+}
+
+/// A project as a package manager leaves it, full of junctions to packages in its own store, which is reached by
+/// its owner's junction itself: an agent that works in it starts, has its entry on the real files and is
+/// released from them, and so is one that works in a folder of it.
+#[test]
+fn a_project_full_of_junctions_starts_as_before() {
+    const CONTAINER: &str = "crazyagent.test.linked.packages";
+    const PACKAGES: usize = 40;
+    let case = case(CONTAINER);
+    let real = case.outside.join("real");
+    let app = real.join("app");
+    let store = app.join("node_modules").join(".store");
+    let mut files = vec![app.join("src").join("main.js")];
+    fs::create_dir_all(app.join("src")).unwrap();
+    for package in 0..PACKAGES {
+        let folder = store.join(format!("p{package}@1")).join("node_modules");
+        fs::create_dir_all(folder.join(format!("p{package}"))).unwrap();
+        files.push(folder.join(format!("p{package}")).join("index.js"));
+    }
+    for file in &files {
+        fs::write(file, "x").unwrap();
+    }
+    for package in 0..PACKAGES {
+        let next = (package + 1) % PACKAGES;
+        let links = [
+            (app.join("node_modules"), package),
+            (
+                store.join(format!("p{package}@1")).join("node_modules"),
+                next,
+            ),
+        ];
+        for (folder, to) in links {
+            let link = folder.join(format!("p{to}"));
+            let target = store.join(format!("p{to}@1")).join("node_modules");
+            fs::create_dir(&link).unwrap();
+            to_junction(&link, &plain(&target.join(format!("p{to}")))).unwrap();
+        }
+    }
+    let way = case.outside.join("way");
+    fs::create_dir(&way).unwrap();
+    to_junction(&way, &plain(&real)).unwrap();
+    let before = lists(&files);
+    let sid = sid_of(CONTAINER);
+    for project in [app.clone(), way.join("app")] {
+        for (root, named) in [(project.clone(), files.len()), (project.join("src"), 1)] {
+            let mut profile = case.base.clone();
+            profile.guarded.clear();
+            profile.project = Some(plain(&project));
+            profile.write_roots[0] = plain(&root);
+            install(&case, &profile);
+            succeeds(starting(&case.profile, &case.home, None));
+            let paths: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+            assert_eq!(naming(&paths, &sid).len(), named, "{root:?}");
+            release(&case.profile, CONTAINER).unwrap();
+            assert_eq!(lists(&files), before, "{root:?}");
+        }
+    }
+}
