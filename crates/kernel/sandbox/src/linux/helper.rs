@@ -1,6 +1,7 @@
 use crate::hidden_paths::HIDDEN_MAX;
 use crate::lines::HELD_NOT_PUT_BACK_EXIT;
 use crate::linux::cgroup::{AGAIN_TIME, Group, LAST_TIME, RUN_GROUP, WATCHING};
+use crate::linux::nest_life::{self, RUN_LIFE};
 use crate::linux::places::{BOUND, Bound, bound_entry};
 use crate::paths::clean_absolute;
 use crate::ports::{
@@ -687,7 +688,8 @@ fn die_with_parent(parent: u32) -> Result<(), String> {
 /// filter to itself, moves into a session of its own and then replaces itself with the
 /// harness, or with a guard stays as its parent and ends with its exit code ([`supervise`]);
 /// a nest becomes bubblewrap, which starts a run inside its namespaces ([`nest`]). A helper given
-/// a control group joins it before all of that ([`joined`]).
+/// a control group joins it before all of that ([`joined`]), and a nested one hands the engine the
+/// first process of its namespace ([`nest_life::hand_over`]).
 /// Route and bridge flags may lead a nest, and bridge flags the run or probe inside it
 /// ([`read_request`]). No mode runs while the environment holds a variable that loads code
 /// ([`LOADER_REFUSED`]), or before it closed the descriptors it inherited unnamed
@@ -713,7 +715,15 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let life = match nest_life::socket() {
+        Ok(life) => life.filter(|_| nests(&request)),
+        Err(reason) => {
+            eprintln!("crazyagent-landlock: {reason}");
+            return ExitCode::from(3);
+        }
+    };
     let named: Vec<RawFd> = [
+        life,
         bridge.as_ref().and_then(|bridge| bridge.fd),
         started,
         named_descriptor(&request),
@@ -727,6 +737,12 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
     }
     if let Err(reason) = joined() {
         eprintln!("crazyagent-landlock: control group: {reason}");
+        return ExitCode::from(3);
+    }
+    if let (Some(life), HelperRequest::Run { .. }) = (life, &request)
+        && let Err(reason) = nest_life::hand_over(life)
+    {
+        eprintln!("crazyagent-landlock: {reason}");
         return ExitCode::from(3);
     }
     let (policy, launch) = match request {
@@ -770,6 +786,16 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         } => (*policy, Some((program, args))),
     };
     hold(&policy, launch, bridge.as_ref(), started)
+}
+
+/// Whether a request is one of the two that start a nested run, outside bubblewrap and inside it.
+/// Input: the request. Output: the answer.
+fn nests(request: &HelperRequest) -> bool {
+    match request {
+        HelperRequest::Nest { .. } => true,
+        HelperRequest::Run { policy, .. } => policy.nested,
+        _ => false,
+    }
 }
 
 /// Moves the helper into the control group the engine made for its run ([`RUN_GROUP`]), before it
@@ -974,6 +1000,7 @@ fn hold(
     let error = Command::new(&program)
         .args(args)
         .env_remove(RUN_GROUP)
+        .env_remove(RUN_LIFE)
         .exec();
     eprintln!(
         "crazyagent-landlock: cannot start {}: {error}",
@@ -1003,7 +1030,10 @@ fn supervise(
 ) -> ExitCode {
     assert!(policy.guard != Guard::default());
     let mut harness = Command::new(program);
-    harness.args(args).env_remove(RUN_GROUP);
+    harness
+        .args(args)
+        .env_remove(RUN_GROUP)
+        .env_remove(RUN_LIFE);
     let held = Supervised {
         writes: Some(writes),
         ..policy.guard.supervised(&policy.connect)

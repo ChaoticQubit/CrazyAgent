@@ -101,6 +101,26 @@ pub(crate) fn populated(text: &str) -> Option<bool> {
     }
 }
 
+/// Whether a process handle is of the first process of a process namespace below the reader's own,
+/// the process whose exit says that the namespace holds none any more. Input: the text of the
+/// handle's `/proc/self/fdinfo` file. Output: the answer, which is also yes for a process that is
+/// gone, as the first process of the reader's own namespace never is while the reader runs.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn leads_namespace(told: &str) -> bool {
+    let Some(numbers) = told.lines().find_map(|line| line.strip_prefix("NSpid:")) else {
+        return false;
+    };
+    let numbers: Option<Vec<i32>> = numbers
+        .split_whitespace()
+        .map(|number| number.parse().ok())
+        .collect();
+    match numbers.as_deref() {
+        Some([-1]) => true,
+        Some([outer, .., 1]) => *outer > 1,
+        _ => false,
+    }
+}
+
 /// The file of a group that takes the processes moved into it.
 pub(crate) const MEMBERS: &str = "cgroup.procs";
 
@@ -236,5 +256,27 @@ mod tests {
         assert_eq!(on_terminal(&[HELPER, "--nest", "--", "/b"]), Start::Nested);
         assert_eq!(on_terminal(&["/bin/zsh"]), Start::Bare);
         assert_eq!(on_terminal(&[]), Start::Bare);
+    }
+
+    #[test]
+    fn only_the_first_process_of_a_namespace_below_stands_for_all_of_it() {
+        let told = |numbers: &str| format!("pos:\t0\nflags:\t02000002\nPid:\t7\nNSpid:{numbers}\n");
+        for first in ["\t4242\t1", "\t4242\t17\t1", "\t-1"] {
+            assert!(leads_namespace(&told(first)), "{first:?}");
+        }
+        for other in [
+            "",
+            "\t1",
+            "\t4242",
+            "\t0",
+            "\t4242\t2",
+            "\t4242\t1\t2",
+            "\t1\t1",
+            "\t-1\t1",
+            "\tx\t1",
+        ] {
+            assert!(!leads_namespace(&told(other)), "{other:?}");
+        }
+        assert!(!leads_namespace("pos:\t0\nPid:\t4242\n"));
     }
 }

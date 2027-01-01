@@ -32,6 +32,7 @@ rustix = { version = "=1.1.5", features = ["event", "fs", "process", "thread"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 crazyagent-linux-supervisor = { path = "../../crazyagent-linux-supervisor" }
 landlock = "=0.4.2"
+rustix = { version = "=1.1.5", features = ["net"] }
 seccompiler = { version = "=0.5.0", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
