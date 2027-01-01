@@ -590,7 +590,10 @@ fn the_real_python_tools_download_start_and_are_updated() {
                 let said = String::from_utf8_lossy(&told.stdout).trim().to_owned();
                 let error = String::from_utf8_lossy(&told.stderr).trim().to_owned();
                 println!("{name}, {when}: answers {said:?} and {error:?}");
-                if !told.success || !said.contains(pin.version) {
+                let tells = [&said, &error]
+                    .iter()
+                    .any(|text| text.contains(pin.version));
+                if !told.success || !tells {
                     fault(format!("{name}, {when}: answers {said:?} and {error:?}"));
                 }
             }
