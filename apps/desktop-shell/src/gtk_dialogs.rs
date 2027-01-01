@@ -218,7 +218,10 @@ mod tests {
         let button = button
             .expect("the button that answers")
             .downcast::<gtk::Button>();
-        button.expect("a button").clicked();
+        let button = button.expect("a button");
+        assert!(button.is_sensitive(), "the button takes a press");
+        button.grab_focus();
+        button.clicked();
     }
 
     /// Types into the dialog's own field letter by letter and, a while after, goes on. Inputs:
