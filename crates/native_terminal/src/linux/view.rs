@@ -406,7 +406,7 @@ impl View {
 
     /// Whether the view has its window's keyboard, or takes it once it shows. Output: the answer.
     pub fn keyboard(&self) -> bool {
-        self.signals.keyboard() || self.wish.waits(self.id())
+        self.signals.keyboard() || self.wish.held_by(self.id())
     }
 
     /// What the input method composes. Output: the marked text a frame shows at the cursor, or none.
