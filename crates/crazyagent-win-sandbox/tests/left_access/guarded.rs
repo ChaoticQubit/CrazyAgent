@@ -11,13 +11,13 @@ use std::fs::{self, File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, WAIT_OBJECT_0};
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_OVERLAPPED, FileDispositionInfo,
-    SetFileInformationByHandle,
+    DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED,
+    FileDispositionInfo, SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::IO::{
     CancelIoEx, DeviceIoControl, GetOverlappedResult, OVERLAPPED,
@@ -54,7 +54,7 @@ impl Locked {
         const ASKS: u32 = 1;
         let file = OpenOptions::new()
             .read(true)
-            .custom_flags(FILE_FLAG_OVERLAPPED)
+            .custom_flags(FILE_FLAG_OVERLAPPED | FILE_FLAG_BACKUP_SEMANTICS)
             .open(path)
             .unwrap();
         // SAFETY: the call takes no pointer that is not null.
@@ -175,10 +175,48 @@ pub(super) fn lists(paths: &[PathBuf]) -> Vec<String> {
     paths.iter().map(|path| read_sddl(path)).collect()
 }
 
+/// What a start or a release says that it could not change beside a program that keeps a lock.
+fn names_one(told: &str, paths: &[PathBuf]) -> bool {
+    paths.iter().any(|path| told.contains(&plain(path)))
+}
+
+/// Starts an agent beside locks, which it may do or refuse in time with one of the paths named. Output: whether
+/// it started.
+fn starts_or_says(case: &Case, paths: &[PathBuf], what: &str) -> bool {
+    let started = in_time(starting(&case.profile, &case.project, None));
+    say(&format!("beside locks, {what}: {started:?}"));
+    match started {
+        Ok(_) => true,
+        Err(Some(told)) => {
+            assert!(names_one(&told, paths), "{told}");
+            assert!(!told.contains("Windows error"), "{told}");
+            false
+        }
+        Err(None) => panic!("{what}: a start waits for the program that keeps the locks"),
+    }
+}
+
+/// Releases an agent beside locks, which it is or tells in time with one of the paths named.
+fn releases_or_says(profile: &Path, container: &'static str, paths: &[PathBuf]) {
+    let (done, ended) = mpsc::channel();
+    let profile = profile.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = done.send(release(&profile, container));
+    });
+    let released = ended.recv_timeout(SOON);
+    say(&format!("beside locks, a release: {released:?}"));
+    match released.expect("a release waits for the program that keeps the locks") {
+        Ok(()) => {}
+        Err(BoundaryError::Stays { first, .. }) => assert!(names_one(&first, paths), "{first}"),
+        Err(other) => panic!("{other:?}"),
+    }
+}
+
 /// A program keeps locks on a file in a guarded folder, on a guarded file and on one the agent may write,
-/// and never gives them back. The agent starts and is released in the time it takes without them, and so is
-/// another one that guards nothing there; an agent of another project starts beside them, and each list is
-/// what it would be.
+/// and never gives them back. Where the guards of a teammate stand, another agent of the project starts
+/// beside them, with no more on those files than it may have; where none does, it starts or is refused in time
+/// by name. An agent of another project starts as ever. Once the locks are gone each list is what it would be,
+/// and a release beside them is done or tells what is left for the next one.
 #[test]
 fn a_lock_on_a_file_stops_no_start_and_no_release() {
     const CONTAINER: &str = "crazyagent.test.guarded.locked";
@@ -189,66 +227,151 @@ fn a_lock_on_a_file_stops_no_start_and_no_release() {
     let readme = case.project.join("readme.txt");
     let own = case.project.join("own.txt");
     fs::write(&own, "own\r\n").unwrap();
-    guards(
-        &case,
-        &[(&context, Guard::ReadOnly), (&readme, Guard::ReadOnly)],
-    );
+    let both = [
+        (context.as_path(), Guard::ReadOnly),
+        (readme.as_path(), Guard::ReadOnly),
+    ];
+    guards(&case, &both);
     let apart = case.outside.join("project");
     fs::create_dir(&apart).unwrap();
     let other = beside(&case, APART, &[], &apart);
-    let paths = [context.join("brief.md"), readme, own];
-    let before = lists(&paths);
-    succeeds(starting(&case.profile, &case.project, None));
-    let given = lists(&paths);
-    release(&case.profile, CONTAINER).unwrap();
-    assert_eq!(lists(&paths), before);
-    assert!(
-        given
-            .iter()
-            .zip(&before)
-            .all(|(given, before)| given != before)
-    );
-
+    let paths = [context.join("brief.md"), readme.clone(), own];
     let locks = || {
         paths
             .each_ref()
             .map(|path| Locked::on(path, READS | HANDLES | WRITES))
     };
+    let before = lists(&paths);
+
     let held = locks();
-    let started = in_time(starting(&case.profile, &case.project, None));
+    starts_or_says(&case, &paths, "no guard stands");
     let apart_started = in_time(starting(&other, &apart, None));
     let turn = private::between_changes(Duration::from_secs(10), || Ok(()));
     drop(held);
-    say(&format!(
-        "beside locks: {started:?}, another project {apart_started:?}"
-    ));
+    say(&format!("another project beside locks: {apart_started:?}"));
+    assert!(apart_started.is_ok() && turn.is_ok(), "{turn:?}");
+    succeeds(starting(&case.profile, &case.project, None));
+    let alone = lists(&paths);
+    release(&case.profile, CONTAINER).unwrap();
+    assert_eq!(lists(&paths), before);
     assert!(
-        started.is_ok() && apart_started.is_ok() && turn.is_ok(),
-        "{turn:?}"
+        alone
+            .iter()
+            .zip(&before)
+            .all(|(alone, before)| alone != before)
     );
-    assert_eq!(lists(&paths), given);
-    let mate = beside(&case, MATE, &[], &case.project);
+
+    let mate = mate(&case, MATE, &both);
     succeeds(starting(&mate, &case.project, None));
+    let held = locks();
+    assert!(starts_or_says(&case, &paths, "the guards stand"));
+    drop(held);
+    let sid = sid_of(CONTAINER);
+    for list in &lists(&paths)[..2] {
+        assert!(!list.contains(&format!("0x1301bf;;;{sid}")), "{list}");
+    }
+    succeeds(starting(&case.profile, &case.project, None));
+    assert!(lists(&paths).iter().all(|list| list.contains(&sid)));
 
     let held = locks();
-    let (done, ended) = mpsc::channel();
-    let (released, late) = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let both = release(&mate, MATE).and_then(|()| release(&case.profile, CONTAINER));
-            done.send(both).unwrap();
-        });
-        let released = ended.recv_timeout(SOON);
-        let late = matches!(released, Err(RecvTimeoutError::Timeout));
-        drop(held);
-        (released, late)
-    });
-    assert!(
-        !late,
-        "a release waits for the program that keeps the locks"
-    );
-    released.unwrap().unwrap();
+    releases_or_says(&mate, MATE, &paths);
+    releases_or_says(&case.profile, CONTAINER, &paths);
+    drop(held);
+    release(&mate, MATE).unwrap();
+    release(&case.profile, CONTAINER).unwrap();
     assert_eq!(lists(&paths), before);
     release(&other, APART).unwrap();
+}
+
+/// A program keeps a lock on a guarded folder and on one in it, as far as Windows grants one on a folder. The
+/// agent starts, or is refused in time by name, and another project is not held up; once the locks are gone the
+/// lists are what they would be and come back.
+#[test]
+fn a_lock_on_a_folder_stops_no_start_and_no_release() {
+    const CONTAINER: &str = "crazyagent.test.guarded.folder-lock";
+    const MATE: &str = "crazyagent.test.guarded.folder-mate";
+    let case = case(CONTAINER);
+    let context = case.project.join("context");
+    let notes = context.join("notes");
+    fs::create_dir(&notes).unwrap();
+    let paths = [context.clone(), notes, context.join("brief.md")];
+    let both = [(context.as_path(), Guard::ReadOnly)];
+    guards(&case, &both);
+    let before = lists(&paths);
+    for level in [READS, READS | HANDLES] {
+        let locks = || [&paths[0], &paths[1]].map(|path| Locked::on(path, level));
+        let held = locks();
+        starts_or_says(&case, &paths, "no guard stands on the folder");
+        let turn = private::between_changes(Duration::from_secs(10), || Ok(()));
+        drop(held);
+        turn.unwrap();
+        succeeds(starting(&case.profile, &case.project, None));
+        assert_ne!(lists(&paths), before);
+        let held = locks();
+        releases_or_says(&case.profile, CONTAINER, &paths);
+        drop(held);
+        release(&case.profile, CONTAINER).unwrap();
+        assert_eq!(lists(&paths), before, "level {level}");
+    }
+    let mate = mate(&case, MATE, &both);
+    succeeds(starting(&mate, &case.project, None));
+    let held = [&paths[0], &paths[1]].map(|path| Locked::on(path, READS | HANDLES));
+    assert!(starts_or_says(
+        &case,
+        &paths,
+        "the guard of the folder stands"
+    ));
+    drop(held);
+    release(&mate, MATE).unwrap();
+    release(&case.profile, CONTAINER).unwrap();
+    assert_eq!(lists(&paths), before);
+}
+
+/// What Windows does with a change of a list that any program asks for while another one keeps a lock on the
+/// file or folder, for each kind of lock. A file whose writes are kept back under the lock has its change held
+/// until the lock is given back, however long that takes, and it is made right after.
+#[test]
+fn a_list_changes_beside_a_lock_as_windows_lets_it() {
+    const HELD: Duration = Duration::from_secs(2);
+    let top = tempfile::tempdir().unwrap();
+    for (name, level) in [
+        ("read", READS),
+        ("read-handle", READS | HANDLES),
+        ("read-write", READS | WRITES),
+        ("read-write-handle", READS | HANDLES | WRITES),
+        ("folder-read", READS),
+        ("folder-read-handle", READS | HANDLES),
+    ] {
+        let path = top.path().join(name);
+        if name.starts_with("folder") {
+            fs::create_dir(&path).unwrap();
+        } else {
+            fs::write(&path, "x").unwrap();
+        }
+        let before = read_sddl(&path);
+        let held = Locked::on(&path, level);
+        let mut asking = Command::new("icacls.exe")
+            .arg(&path)
+            .args(["/grant", "*S-1-5-32-546:(RA)", "/Q"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let ended = |asking: &mut Child, time| {
+            let wait = Wait::lasting(time);
+            wait.answer(|| asking.try_wait()).unwrap().is_some()
+        };
+        let in_time = ended(&mut asking, HELD);
+        drop(held);
+        let after = in_time || ended(&mut asking, SOON);
+        say(&format!(
+            "a list beside a lock on {name}: changed while it was kept: {in_time}"
+        ));
+        assert!(after, "{name}: the change waits after the lock is gone");
+        assert_ne!(read_sddl(&path), before, "{name}");
+        if level & WRITES != 0 {
+            assert!(!in_time, "{name}");
+        }
+    }
 }
 
 /// Right after a start looked at a guarded path, and before it writes, a folder on the way to it is moved

@@ -1,6 +1,7 @@
 use super::acl::Local;
 use super::below::{descriptor, passed_on, passed_on_to};
 use super::list::{self, Fault, Found};
+use super::name::dos_name;
 use super::private::info;
 use super::spot::Spot;
 use super::turn::Files;
@@ -14,7 +15,7 @@ use crate::plan::same;
 use crate::say::say;
 use std::fs::File;
 use std::io;
-use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SHARING_VIOLATION};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_TAG_INFO, FileAttributeTagInfo, READ_CONTROL,
 };
@@ -30,6 +31,13 @@ pub(super) struct Below<'a> {
     pub(super) strict: bool,
 }
 
+/// A path with something below it whose list is to be changed still.
+pub(super) struct Lacking<'a> {
+    pub(super) path: &'a str,
+    /// The first file or folder below it that only has to wait for a program that keeps a lock on it.
+    pub(super) locked: Option<String>,
+}
+
 /// Gives all that lies below some paths what the paths pass on, as Windows does for a list that is set by
 /// its path, but beside other helpers that do the same: each file or folder gets what the list of the
 /// folder it is in passes on right then, while nobody else changes its list. That is for the container
@@ -39,15 +47,14 @@ pub(super) struct Below<'a> {
 /// and ends this. What this account may not change stays as it is and is counted in the helper's log, or
 /// ends this below a path that is `strict`. Below a `whole` one that is so for what a program is deleting and is
 /// not done with in time, too; the container alone gets nothing there. Inputs: the container SID, the paths, the places of single
-/// files and what this pass may still do. Output: the paths with something below that has a list to be
-/// changed still, or the refusal, also when other agents were in the way all the time or the limit is
+/// files and what this pass may still do. Output: the paths with something below that lacks what it gets, or the refusal, also when other agents were in the way all the time or the limit is
 /// reached.
 pub(super) fn hand_on<'a>(
     container: &Words,
     below: &[Below<'a>],
     files: &Files,
     limit: &mut Limit,
-) -> Result<Vec<&'a str>, BoundaryError> {
+) -> Result<Vec<Lacking<'a>>, BoundaryError> {
     let roots: Vec<Root<'a>> = below.iter().map(|one| one.root).collect();
     let mut lacking = Vec::new();
     for walk in walks(&roots, &[]) {
@@ -69,7 +76,7 @@ fn walk_on<'a>(
     below: Vec<Vec<&Below<'_>>>,
     files: &Files,
     limit: &mut Limit,
-) -> Result<Vec<&'a str>, BoundaryError> {
+) -> Result<Vec<Lacking<'a>>, BoundaryError> {
     assert!(below.len() == roots.len() && below.iter().all(|one| !one.is_empty()));
     let modes: Vec<(bool, bool)> = below
         .iter()
@@ -85,6 +92,8 @@ fn walk_on<'a>(
         files,
         below,
         lacking: vec![false; roots.len()],
+        waits: false,
+        locked: vec![None; roots.len()],
         last: None,
     };
     let left = walked(roots, limit, &mut |seen| giving.visited(seen));
@@ -123,10 +132,14 @@ fn walk_on<'a>(
             )),
         }
     }
-    let lacking = roots.iter().zip(giving.lacking);
-    Ok(lacking
-        .filter_map(|(root, lacks)| lacks.then_some(root.path))
-        .collect())
+    let lacking = roots.iter().zip(giving.lacking).zip(giving.locked);
+    let lacking = lacking.filter_map(|((root, lacks), locked)| {
+        lacks.then_some(Lacking {
+            path: root.path,
+            locked,
+        })
+    });
+    Ok(lacking.collect())
 }
 
 /// How often a folder's list is read while others change it.
@@ -144,6 +157,10 @@ struct Giving<'f> {
     files: &'f Files,
     below: Vec<Vec<&'f Below<'f>>>,
     lacking: Vec<bool>,
+    /// Whether the file visited last lacks the container's entry for now and may stay so.
+    waits: bool,
+    /// For each root the first file or folder another program keeps a lock on.
+    locked: Vec<Option<String>>,
     last: Option<PassedOn>,
 }
 
@@ -196,8 +213,20 @@ impl Giving<'_> {
             }
         }
         let stopped = stopped.filter(|_| !gone(seen.above, seen.name, &held));
-        if matches!(stopped, Some(Stopped::Fixed | Stopped::List(_))) {
+        let waits = std::mem::take(&mut self.waits);
+        if waits || matches!(stopped, Some(Stopped::Fixed | Stopped::List(_))) {
             self.lacking[seen.place.root] = true;
+        }
+        let locked = &mut self.locked[seen.place.root];
+        if locked.is_none() && (waits || stopped.as_ref().is_some_and(by_a_lock)) {
+            let name = dos_name(&held).map(|name| String::from_utf16_lossy(&name));
+            let name = name.unwrap_or_else(|_| seen.name.display().to_string());
+            let name = name.strip_prefix(r"\\?\").unwrap_or(&name).to_owned();
+            say(format_args!(
+                "crazyagent-win-boundary: not all in {} follows it yet: another program keeps a lock on {name}",
+                self.below[seen.place.root][0].root.path
+            ));
+            *locked = Some(name);
         }
         let entered = entered.map(|folder| (folder, seen.place));
         (entered, stopped)
@@ -209,7 +238,8 @@ impl Giving<'_> {
     /// agent off the folder meanwhile comes to the file after the folder, so either it or this one sees the
     /// other's change. Inputs: the folder it is in, itself, whether its list may be changed through the handle,
     /// whether it is a folder, whether all follows that the folder it is in passes on or the container's
-    /// entries alone, and whether it may not let the agent do more than that. Output: whether it takes anything
+    /// entries alone, and whether it may not let the agent do more than that. One that may not and that only
+    /// lacks the container's entry stays so while another program keeps a lock on it. Output: whether it takes anything
     /// from above, or why it may lack something or let the agent do more.
     fn given(
         &mut self,
@@ -232,6 +262,14 @@ impl Giving<'_> {
             Some(list) if !found.cut() && whole => renewed(list, passed, found.marked()),
             Some(list) if !found.cut() => handed(list, passed, &sid),
             _ => Ok(None),
+        };
+        let lacks_its_own = |found: &Found, passed: &[u8]| {
+            let Some(list) = found.list.as_deref().filter(|_| !found.cut()) else {
+                return Ok(false);
+            };
+            let given = handed(list, passed, &sid)?;
+            let rest = renewed(given.as_deref().unwrap_or(list), passed, found.marked())?;
+            Ok::<_, &'static str>(rest.is_none())
         };
         let found = list::read(held)?;
         if !strict && (found.cut() || found.list.is_none()) {
@@ -256,9 +294,18 @@ impl Giving<'_> {
                 },
             )
         });
-        let passed = written
-            .map_err(busy)??
-            .ok_or(Stopped::List(Fault::ChangedMeanwhile))?;
+        let passed = match written.map_err(busy)? {
+            Err(stopped) if strict && by_a_lock(&stopped) => {
+                let passed = self.passed_to(above, held, folder, whole)?;
+                let now = list::read(held)?;
+                if !lacks_its_own(&now, &passed).map_err(Fault::Unreadable)? {
+                    return Err(stopped);
+                }
+                self.waits = true;
+                passed
+            }
+            written => written?.ok_or(Stopped::List(Fault::ChangedMeanwhile))?,
+        };
         let found = list::read(held)?;
         bounded(&found, &passed).map(|()| !found.cut())
     }
@@ -312,6 +359,17 @@ impl Giving<'_> {
         let last = last.ok_or(Stopped::List(Fault::ChangedMeanwhile))?;
         Ok(if folder { &last.folder } else { &last.file })
     }
+}
+
+/// Whether a list could not be changed since another program keeps a lock on the file or folder.
+const fn by_a_lock(stopped: &Stopped) -> bool {
+    matches!(
+        stopped,
+        Stopped::List(Fault::Windows {
+            code: ERROR_SHARING_VIOLATION,
+            ..
+        })
+    )
 }
 
 /// Whether a list was not read because it grew between the look at its size and the reading.

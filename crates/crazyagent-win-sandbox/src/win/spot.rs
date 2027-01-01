@@ -16,6 +16,7 @@ use std::io;
 use std::os::windows::fs::OpenOptionsExt;
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_DIRECTORY, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND,
+    ERROR_SHARING_VIOLATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
@@ -340,6 +341,10 @@ fn failed(step: &'static str, path: &str, error: &io::Error) -> BoundaryError {
 
 fn blamed(step: &'static str, path: &str, fault: Fault) -> BoundaryError {
     match fault {
+        Fault::Windows {
+            code: ERROR_SHARING_VIOLATION,
+            ..
+        } if step == CHANGES => BoundaryError::Locked(path.to_owned()),
         Fault::Windows { code, .. } => access_list(step, path)(code),
         Fault::Unreadable(why) => BoundaryError::Refused(why),
         Fault::ChangedMeanwhile => KEPT_CHANGING,

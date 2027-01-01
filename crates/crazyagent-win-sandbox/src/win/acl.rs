@@ -2,6 +2,7 @@ use super::spot::{self, Spot, Wanted};
 use super::{BoundaryError, Words, owner, windows};
 use crate::back::Reach;
 use crate::dacl::{ALL_APPLICATION_PACKAGES, converge, explicit, reads_root, without, without_any};
+use crate::handed::beyond;
 use crate::places::same_entries;
 use crate::plan::{ANCHOR, Access, Ace, KEEP_ENTRIES, MODIFY, READ_EXECUTE};
 use crate::snapshot::{self, Gone, Snapshot};
@@ -106,6 +107,24 @@ pub(super) fn cut(
         kept = Some(snapshot);
         Ok(rewrite.then_some(Wanted::Cut(target)))
     })
+}
+
+/// Whether a guarded path is as the role wants it but for the container's own entry, which it may lack: it takes
+/// nothing from above, and neither this container nor any other program can do more there than the role lets
+/// it. Inputs: the container SID, the role and the path. Output: the answer, or the failed step.
+pub(super) fn stands(container: &Words, ace: &Ace, spot: &Spot) -> Result<bool, BoundaryError> {
+    let (list, cut) = spot.read(&ace.path)?;
+    let sid = container.bytes();
+    let refused = BoundaryError::Refused;
+    let Some(target) = converge(&list, &sid, ace.access, spot.folder()).map_err(refused)? else {
+        return Ok(cut);
+    };
+    let others = |list: &[u8]| {
+        let others = without(list, &sid).map_err(refused)?;
+        Ok::<_, BoundaryError>(others.unwrap_or_else(|| list.to_vec()))
+    };
+    let same = same_entries(&others(&list)?, &others(&target)?);
+    Ok(cut && same && !beyond(&list, &target, &sid, true).map_err(refused)?)
 }
 
 /// The snapshot of a path that only other containers guard, without what some leave there

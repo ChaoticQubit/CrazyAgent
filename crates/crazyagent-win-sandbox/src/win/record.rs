@@ -29,6 +29,9 @@ pub(super) const STOPPED_EXIT: i32 = 86;
 const CHANGED: BoundaryError = BoundaryError::Refused(
     "the folders of this agent changed while it was starting; start it again",
 );
+/// How many protected paths another program may keep a lock on before a start that waits for each of them in
+/// its turn is refused.
+const LOCKED_MAX: usize = 4;
 const AT_ONCE: Duration = Duration::ZERO;
 const STARTING: &str = "another launch of this agent is still setting its access";
 pub(super) const RUN_ENDS: Duration = Duration::from_millis(200);
@@ -171,7 +174,8 @@ impl Record {
     /// ([`grants::ended`]). So a launch after a stop hands each of them on again. Every path is opened once
     /// for all that is done on its list ([`Spot`]), and once they are open the plan is made again: one
     /// that differs then is refused. A path with a file below it whose list is still to be changed stays
-    /// marked, so the next launch tries again. Inputs: the container SID, what makes the plan, that plan as it was
+    /// marked, so the next launch tries again, and so does a guarded one that stands as it should and only lacks
+    /// this container's entry while another program keeps a lock on it ([`acl::stands`]). Inputs: the container SID, what makes the plan, that plan as it was
     /// made and the folders on the way, this run and the queue. Output: Ok, or the refusal or failed step,
     /// with the record kept for the next launch.
     pub(super) fn reconcile(
@@ -267,11 +271,25 @@ impl Record {
         let marked = giving.iter().filter(|(.., follows)| *follows);
         let marked: Vec<&str> = marked.map(|(ace, ..)| ace.path.as_str()).collect();
         self.save(grants::begun(&self.entries, &marked))?;
+        let mut locked = Vec::new();
         for (ace, needs, at, _) in &giving {
             let spot = &handed[*at].spot;
             if ace.access.cuts() {
-                if shared.cut(container, ace, spot)? && !needs.change {
-                    return Err(CHANGED);
+                let saved = shared.find(&ace.path).cloned();
+                match shared.cut(container, ace, spot) {
+                    Ok(true) if !needs.change => return Err(CHANGED),
+                    Ok(_) => {}
+                    Err(BoundaryError::Locked(path))
+                        if locked.len() < LOCKED_MAX && acl::stands(container, ace, spot)? =>
+                    {
+                        shared.keep(&ace.path, saved)?;
+                        say(format_args!(
+                            "crazyagent-win-boundary: this agent cannot read {path}: another program \
+                             keeps a lock on it"
+                        ));
+                        locked.push(ace.path.as_str());
+                    }
+                    Err(error) => return Err(error),
                 }
             } else if needs.change {
                 acl::give(container, ace, spot)?;
@@ -291,14 +309,22 @@ impl Record {
                 handed.remove(*at);
             }
         }
-        let mut lacking = Vec::new();
+        let (mut lacking, mut behind) = (Vec::new(), Vec::new());
         if !handed.is_empty() {
-            lacking = given::hand_on(container, &handed, &queue.files()?, &mut limit())?;
-            lacking.retain(|path| aces.iter().any(|ace| same(&ace.path, path)));
+            for one in given::hand_on(container, &handed, &queue.files()?, &mut limit())? {
+                if aces.iter().any(|ace| same(&ace.path, one.path)) {
+                    lacking.push(one.path);
+                }
+                if one.locked.is_some() && back.ended.iter().any(|path| same(path, one.path)) {
+                    behind.push(one.path);
+                }
+            }
         }
+        lacking.extend(locked);
         planned.extend(left);
         let done = grants::union(&planned, &grants::undone(&before, &back.away));
-        self.save(grants::begun(&done, &lacking))?;
+        let done = grants::ended(&grants::begun(&done, &lacking), &behind);
+        self.save(grants::with_roots(&before, done))?;
         assert!(self.entries.len() >= aces.len() + opening.len());
         Ok(())
     }
@@ -356,7 +382,15 @@ impl Record {
         let followed = follow(&behind, &granting(&recorded))
             .and_then(|below| given::hand_on(container, &below, &files, &mut limit));
         match followed {
-            Ok(_) => behind.clear(),
+            Ok(lacking) => {
+                behind.clear();
+                for one in lacking {
+                    if let Some(locked) = one.locked {
+                        left.add(1, &locked, false);
+                        behind.push(one.path);
+                    }
+                }
+            }
             Err(why) => {
                 for path in &behind {
                     say(format_args!(

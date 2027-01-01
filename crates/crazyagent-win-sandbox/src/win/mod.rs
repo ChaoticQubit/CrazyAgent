@@ -64,7 +64,7 @@ use windows_sys::Win32::Foundation::GetLastError;
 /// reason, a Windows call that failed at a named step with its error code, an access list
 /// that could not be read or changed, with the path it belongs to (V244-WIN-NPM), or a read
 /// root the grant around it does not reach, with its path (V244-WIN-NESTED-READ-ROOT), or a
-/// protected path that is a link or lies behind one the agent could go around by, with its path, or a
+/// path another program keeps a lock on, or a protected path that is a link or lies behind one the agent could go around by, with its path, or a
 /// link above the agent's folders that an agent may have put there, with its path, or a folder above the agent's
 /// own that could not be opened for it to pass, with its path, or the
 /// folder of the lock all helpers of this user share, when it cannot be used. `Running` refuses a
@@ -87,6 +87,7 @@ pub enum BoundaryError {
         code: u32,
     },
     Unreached(String),
+    Locked(String),
     Linked(String),
     Astray(String),
     Way {
@@ -132,6 +133,11 @@ impl fmt::Display for BoundaryError {
             Self::Unreached(path) => write!(
                 f,
                 "agent not started: app containers cannot read the read root {path}, and the grant on the folder around it does not reach it"
+            ),
+            Self::Locked(path) => write!(
+                f,
+                "agent not started: another program keeps a lock on {path} and does not give it back, so its \
+                 access list cannot be changed; close that program and start this agent again"
             ),
             Self::Linked(path) => write!(
                 f,
