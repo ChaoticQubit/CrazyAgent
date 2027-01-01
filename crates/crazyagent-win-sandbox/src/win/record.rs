@@ -167,8 +167,8 @@ impl Record {
     /// one file at a time beside other launches ([`Files::alone`]). A root is marked in the record
     /// before its list changes and until all below it has its entry ([`grants::begun`]), so a launch
     /// after a stop hands it on again. Inputs: the container SID, the plan, the folders on the way, this
-    /// run and the queue. Output: Ok, or the refusal or failed step, with the record
-    /// kept for the next launch.
+    /// run and the queue. Output: Ok, or the refusal or failed step, with the record kept for the next
+    /// launch.
     pub(super) fn reconcile(
         mut self,
         container: &Words,
@@ -202,6 +202,7 @@ impl Record {
             }
             left.answer()?;
             shared = Shared::open(&self.folder, queue)?;
+            shared.unnamed(container, &back.walked(), &back.failed);
         }
         let left = if run.beside {
             grants::left_to_others(&before, &planned)
@@ -296,6 +297,15 @@ impl Record {
             let done = cleared(container, &walk, &files, &mut left);
             undone.retain(|path| !done.iter().any(|root| same(root, path)));
             self.save(grants::undone(&recorded, &undone))?;
+        }
+        let walked = back.walked();
+        if !walked.is_empty() {
+            match Shared::open(&self.folder, queue) {
+                Ok(mut shared) => shared.unnamed(container, &walked, &back.failed),
+                Err(error) => say(format_args!(
+                    "crazyagent-win-boundary: saved lists may still name this agent ({error:?})"
+                )),
+            }
         }
         left.answer()?;
         assert!(undone.is_empty(), "what is left is told");
@@ -520,6 +530,12 @@ impl<'a> Back<'a> {
         walks(&self.roots, &self.failed)
     }
 
+    /// The roots of those walks.
+    fn walked(&self) -> Vec<&'a str> {
+        let walks = self.walks();
+        walks.iter().flatten().map(|root| root.path).collect()
+    }
+
     /// Every path that is not done yet.
     fn undone(&self) -> Vec<&'a str> {
         let roots = self.roots.iter().map(|root| root.path);
@@ -713,9 +729,11 @@ impl Shared {
 
     /// Takes the container off the paths in some roots that only other containers guard, and saves
     /// their snapshots without it, so the release of such a container does not take that for the
-    /// owner's change ([`snapshot::without_container`]). One that fails is named in the helper's log:
-    /// its entry goes later with all others in the root, and its snapshot stays as it is. Inputs: the
-    /// container SID, the roots and the paths this container guards.
+    /// owner's change ([`snapshot::without_container`]). It is done before the roots are gone through
+    /// and again after that, since another launch may have cut a path meanwhile that still had what it
+    /// inherited of this container. One that fails is named in the helper's log: its entry goes later
+    /// with all others in the root, and its snapshot stays as it is. Inputs: the container SID, the
+    /// roots and the paths left out.
     fn unnamed(&mut self, container: &Words, roots: &[&str], guards: &[&str]) {
         let theirs = |path: &str| {
             roots.iter().any(|root| within(path, root))
