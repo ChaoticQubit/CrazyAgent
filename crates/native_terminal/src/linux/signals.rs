@@ -601,8 +601,9 @@ impl Inner {
         })
     }
 
-    /// A pointer event of the page, ahead of the page. Input: the event. Output: whether GTK goes
-    /// on with it, as it does with any that is not the view's.
+    /// A pointer event of the page, ahead of the page and of the input method, which may commit
+    /// what it composes at a left press beside the view too. Input: the event. Output: whether GTK
+    /// goes on with it, as it does with any that is not the view's.
     fn pointer(self: &Rc<Self>, event: &gdk::Event) -> Propagation {
         let kind = event.event_type();
         if kind == EventType::GrabBroken {
@@ -643,7 +644,12 @@ impl Inner {
             }
         };
         match route {
-            Route::Page => return Propagation::Proceed,
+            Route::Page => {
+                if kind == EventType::ButtonPress && button == LEFT {
+                    self.drop_marked();
+                }
+                return Propagation::Proceed;
+            }
             Route::Held => {}
             Route::Tell(event) => self.pass(event),
             Route::Select(release) => {

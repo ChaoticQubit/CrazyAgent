@@ -1209,6 +1209,40 @@ fn what_a_method_commits_in_answer_to_a_press_in_the_view_is_not_typed() {
 }
 
 #[test]
+fn what_a_method_commits_at_a_press_on_the_page_is_not_typed() {
+    let row = "what_a_method_commits_at_a_press_on_the_page_is_not_typed";
+    let Some(stage) = Stage::set(row, &[System::X11]) else {
+        return;
+    };
+    let clip = Rc::new(Clip::new());
+    let (signals, seen) = open(&stage, &clip, BOX);
+    sit(&stage, &signals);
+    let hands = Hands::new();
+    let presses = Rc::new(Cell::new(0));
+    let (count, method) = (Rc::clone(&presses), signals.inner.method.clone());
+    stage.page.set_can_focus(true);
+    stage.page.connect_button_press_event(move |page, _| {
+        method.emit_by_name::<()>("commit", &[&"u20"]);
+        count.set(count.get() + 1);
+        if count.get() == 2 {
+            page.grab_focus();
+        }
+        Propagation::Proceed
+    });
+    for (press, keyed) in [(1, true), (2, false)] {
+        composes(&hands, &signals);
+        hands.click(1, (50, 50));
+        pump_until("press on the page", || presses.get() == press);
+        assert_eq!(signals.marked(), None);
+        seen.gets_nothing("the press ended what was composed");
+        assert_eq!(signals.keyboard(), keyed);
+        signals.focus(true);
+        hands.tap(&[], hands.code("a"));
+        seen.gets(b"a");
+    }
+}
+
+#[test]
 fn a_view_that_goes_leaves_no_handler_and_the_page_its_keyboard() {
     let row = "a_view_that_goes_leaves_no_handler_and_the_page_its_keyboard";
     let Some(stage) = Stage::set(row, &SCREENS) else {

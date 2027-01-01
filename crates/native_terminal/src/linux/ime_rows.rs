@@ -285,14 +285,19 @@ fn a_press_ends_the_syllable_an_engine_composes_and_the_next_is_typed_once() {
     desk.drawn();
     sits(&stage, &desk);
     let scale = stage.window.scale_factor();
-    syllable(&stage, &desk);
-    Hands::new().click(1, (300 * scale, 200 * scale));
-    pump_until("end of the syllable", || marked(&desk).is_none());
-    gets_nothing(&desk, "a press in the view");
-    syllable(&stage, &desk);
-    strikes(&stage, &[(&[], "space")]);
-    gets(&desk, "한 ");
-    gets_nothing(&desk, "one syllable, once");
+    for (at, why) in [
+        ((300, 200), "a press in the view"),
+        ((50, 50), "a press on the page beside it"),
+    ] {
+        syllable(&stage, &desk);
+        Hands::new().click(1, (at.0 * scale, at.1 * scale));
+        pump_until("end of the syllable", || marked(&desk).is_none());
+        gets_nothing(&desk, why);
+        syllable(&stage, &desk);
+        strikes(&stage, &[(&[], "space")]);
+        gets(&desk, "한 ");
+        gets_nothing(&desk, "one syllable, once");
+    }
 }
 
 /// The desktop's IBus, stopped in the middle of its work until it is dropped.
