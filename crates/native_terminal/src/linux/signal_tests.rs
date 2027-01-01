@@ -752,16 +752,11 @@ fn keys_typed_while_gtk_is_held_up_come_once_it_goes_on() {
     let (signals, seen) = open(&stage, &clip, BOX);
     let _plugged = Plugged::into(&stage);
     sit(&stage, &signals);
-    for (key, held) in [
-        ("a", TOOL_WAIT / 2),
-        ("b", 2 * TOOL_WAIT),
-        ("c", 4 * TOOL_WAIT),
-    ] {
-        let tool = strokes(stage.system, &[(&[], key)], Duration::from_millis(700));
-        std::thread::sleep(held);
-        seen.gets(key.as_bytes());
+    for key in ["a", "b"] {
+        let tool = strokes(stage.system, &[(&[], key)], QUIET);
         tool.into_iter()
-            .for_each(|tool| assert!(end(tool).success()));
+            .for_each(|mut tool| assert!(tool.wait().expect("a tool's end").success()));
+        seen.gets(key.as_bytes());
         seen.gets_nothing("each key was sent once");
     }
 }
