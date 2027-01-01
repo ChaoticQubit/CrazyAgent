@@ -10,7 +10,9 @@ use super::super::ignored::Ignored;
 use super::super::removal::tests::in_the_midst;
 use super::super::settle_tests::leftovers;
 use super::super::steps::{acting, listing_runs};
-use super::tests::{ALL, NOT_KEPT, READING, SOON, changed, code, read, sparse, unkept};
+use super::tests::{
+    ALL, ENDLESS, LOOK, NOT_KEPT, READING, SOON, changed, code, read, sparse, unkept,
+};
 use super::{beside, large};
 use crate::agents::AgentCaps;
 use crate::agents::tests::{Case, PLUGIN, finished, git, shown};
@@ -89,6 +91,7 @@ fn work_that_is_written_in_the_middle_of_a_press_is_not_deleted() {
     sparse(&copy.join("sub/endless.bin"), 1 << 40);
     assert_eq!(code(press(&case, &agent, None)), NOT_KEPT);
     let files = unkept(&case, &agent);
+    assert_eq!(files, [ENDLESS]);
     let late = copy.join("late.txt");
     let late_too = late.clone();
     let act = move |point: &str| {
@@ -101,13 +104,14 @@ fn work_that_is_written_in_the_middle_of_a_press_is_not_deleted() {
     assert_eq!(read(&late), "late\n");
     assert_eq!(leftovers(&case), Vec::<PathBuf>::new());
     let files = unkept(&case, &agent);
+    assert_eq!(files, [ENDLESS]);
     press(&case, &agent, Some(&files)).expect("discarded");
 }
 
 /// A project that tracks small files in a folder, and a stopped agent that made each endless.
 fn many(count: usize) -> (Case, Agent, PathBuf) {
     let mut case = Case::new();
-    case.caps.git_limits.copy_within = Duration::from_secs(3);
+    case.caps.git_limits.copy_within = LOOK;
     let data = case.project.join("data");
     fs::create_dir(&data).expect("a folder");
     for at in 0..count {
@@ -209,13 +213,15 @@ fn waited(long: Duration) {
 #[test]
 fn the_check_before_a_discard_and_the_files_beside_it_share_one_limit() {
     for readable in [true, false] {
-        let (case, agent, tree, copy) = changed();
+        let (mut case, agent, tree, copy) = changed();
         let mut files = Vec::new();
         if !readable {
             sparse(&copy.join("sub/endless.bin"), 1 << 40);
             assert_eq!(code(press(&case, &agent, None)), NOT_KEPT);
             files = unkept(&case, &agent);
+            assert_eq!(files, [ENDLESS]);
         }
+        case.caps.git_limits.copy_within = Duration::from_secs(3);
         let within = case.caps.git_limits.copy_within;
         let act = move |point: &str| {
             if point == "copy checked" {

@@ -84,6 +84,7 @@ fn ignored_files_far_down_do_not_make_other_agents_wait() {
     assert_eq!(code(refused), NOT_KEPT);
     let files = unkept(&case, &agent);
     assert_eq!(files.len(), 1, "{files:?}");
+    assert!(files[0].starts_with("logs/large.log ("), "{files:?}");
     let (id, shown) = (agent.id.clone(), tree.clone());
     let done = few("without", || {
         case.caps.discard_without(PLUGIN, id, shown, files)
