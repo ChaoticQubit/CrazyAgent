@@ -21,7 +21,9 @@ pub const ANCHOR: u32 = MODIFY & !DELETE;
 pub const KEEP_ENTRIES: u32 = ANCHOR & !ADD_ENTRIES;
 
 /// The role the boundary gives the agent's container on one path. Granted roots: read and
-/// run, modify, or modify with the root itself anchored or kept when it holds a guarded path.
+/// run; or modify, which lets the agent do all but delete, rename or replace the root itself, so an
+/// empty root cannot make room for another folder or a link; anchored or kept, which also narrows
+/// other containers, when the root holds a guarded path.
 /// Guarded paths: read only, or hidden. Folders between a writable root and a guarded path:
 /// anchored, or kept above a missing one. Folders above a granted root: passed through, which
 /// gives nothing below them ([`crate::ways::WAY_RIGHTS`]). No role ever denies: what a container is not
@@ -53,9 +55,8 @@ impl Access {
     pub fn rights(self) -> Rights {
         let (this, below) = match self {
             Self::ReadExecute | Self::ReadOnly => (READ_EXECUTE, READ_EXECUTE),
-            Self::Modify => (MODIFY, MODIFY),
+            Self::Modify | Self::Anchor | Self::RootAnchor => (ANCHOR, MODIFY),
             Self::Hidden => (0, 0),
-            Self::Anchor | Self::RootAnchor => (ANCHOR, MODIFY),
             Self::KeepEntries | Self::RootKeep => (KEEP_ENTRIES, MODIFY),
             Self::Pass => (WAY_RIGHTS, 0),
         };
@@ -576,7 +577,7 @@ mod tests {
                 below: READ_EXECUTE
             }
         );
-        for access in [Access::Anchor, Access::RootAnchor] {
+        for access in [Access::Modify, Access::Anchor, Access::RootAnchor] {
             assert_eq!(
                 access.rights(),
                 Rights {

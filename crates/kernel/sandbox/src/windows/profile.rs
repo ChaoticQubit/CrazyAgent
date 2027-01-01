@@ -43,9 +43,11 @@ const PINNED_VARIABLES: &[&str] = &[
 ];
 
 /// The Windows boundary for one project agent. The helper runs the agent in an AppContainer
-/// of its own with read and execute on its read roots, modify on its writable roots, read and
-/// execute only on the protected paths and nothing on secret paths inside a granted root,
-/// inside a job that kills the agent's whole tree when the helper ends.
+/// of its own with read and execute on its read roots, modify on its writable roots, none of which
+/// it may delete, rename or replace, read and execute only on the protected paths and nothing on
+/// secret paths inside a granted root, inside a job that kills the agent's whole tree when the
+/// helper ends. A program that removes its own temp folder empties it and gets access denied
+/// (error 5) for the folder itself, and already exists (error 183) when it makes it again.
 #[derive(Debug)]
 pub struct WindowsSandbox {
     sandbox: ProjectSandbox,

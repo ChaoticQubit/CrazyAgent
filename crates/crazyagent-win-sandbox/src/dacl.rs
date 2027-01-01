@@ -1724,7 +1724,8 @@ mod tests {
                 ace(ACCESS_ALLOWED, OICI, FULL, &OWNER),
                 object_ace,
                 ace(ACCESS_ALLOWED, OICI, MODIFY, &TEAMMATE),
-                ace(ACCESS_ALLOWED, OICI, MODIFY, &CONTAINER),
+                ace(ACCESS_ALLOWED, 0, ANCHOR, &CONTAINER),
+                ace(ACCESS_ALLOWED, OICI | INHERIT_ONLY, MODIFY, &CONTAINER),
                 ace(ACCESS_ALLOWED, OICI | INHERITED, FULL, &SYSTEM),
                 ace(ACCESS_ALLOWED, OICI | INHERITED, MODIFY, &CONTAINER),
             ]),
@@ -1735,7 +1736,8 @@ mod tests {
             Ok(None)
         );
         let first = acl(&[
-            ace(ACCESS_ALLOWED, OICI, MODIFY, &CONTAINER),
+            ace(ACCESS_ALLOWED, 0, ANCHOR, &CONTAINER),
+            ace(ACCESS_ALLOWED, OICI | INHERIT_ONLY, MODIFY, &CONTAINER),
             ace(ACCESS_ALLOWED, OICI, FULL, &OWNER),
         ]);
         assert_eq!(
