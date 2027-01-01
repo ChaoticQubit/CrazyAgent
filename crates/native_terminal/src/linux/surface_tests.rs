@@ -64,7 +64,7 @@ pub(super) enum System {
 }
 
 /// The system the environment names. Output: it, or none when unset.
-fn named() -> Option<System> {
+pub(super) fn named() -> Option<System> {
     let name = std::env::var(DISPLAY).ok()?;
     Some(match name.as_str() {
         "x11" => System::X11,
@@ -391,6 +391,13 @@ impl Stage {
             self.draws.last()
         );
         run_for(Duration::from_millis(50));
+    }
+}
+
+impl Drop for Stage {
+    /// Ends what the host holds, however the row ends, so a row that fails shows its own words.
+    fn drop(&mut self) {
+        crate::host::trial_end();
     }
 }
 
@@ -730,7 +737,7 @@ fn a_window_that_can_hold_no_child_is_refused_in_plain_words() {
 
 /// This program once more, to run one row in. Input: the row, by its whole path. Output: the
 /// command.
-fn again(row: &str) -> Command {
+pub(super) fn again(row: &str) -> Command {
     let program = std::env::current_exe().expect("this program");
     let mut command = Command::new(program);
     command.args(["--exact", "--nocapture"]);
