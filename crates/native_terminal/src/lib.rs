@@ -128,4 +128,24 @@ mod tests {
         }
         assert!(read >= 2, "read {read} files");
     }
+
+    #[test]
+    fn only_the_page_paste_command_reads_a_linux_board_with_no_user_event() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let read = |file: &str| std::fs::read_to_string(root.join(file)).expect("source file");
+        for (file, call) in [
+            ("linux/signals.rs", ".read_command("),
+            ("linux/view.rs", ".paste_command("),
+            ("host/linux.rs", ".paste("),
+            ("host.rs", "platform::paste("),
+        ] {
+            assert_eq!(read(file).matches(call).count(), 1, "{call} in {file}");
+        }
+        let host = read("host.rs");
+        let (_, arm) = host
+            .split_once("Command::PasteClipboard => {")
+            .expect("the page's Paste arm on Linux");
+        let arm = arm.split_once('}').expect("the arm's end").0;
+        assert!(arm.contains("platform::paste("), "the page's Paste command");
+    }
 }

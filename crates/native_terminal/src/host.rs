@@ -45,6 +45,8 @@ mod linux;
 use linux as platform;
 
 use platform::View;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use platform::main;
 #[cfg(all(target_os = "macos", feature = "native-webdriver"))]
 pub use platform::{Look, look, trial_scale};
 
@@ -502,6 +504,27 @@ pub fn window_gone(app: &AppHandle, window: &str) {
     later(app, LATER_TRIES, move |native| {
         native.forget_window(&window)
     });
+}
+
+/// Test builds only: loses every device the views draw with, as a GPU reset would.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn trial_lose() {
+    let lost = with_native(|native| {
+        let held = native.shared.values();
+        let held = held.filter(|shared| shared.adapter().is_some());
+        held.map(Shared::trial_lose).count()
+    });
+    assert!(matches!(lost, Ok(1..)), "a device to lose");
+}
+
+/// Test builds only: what the views draw with. Output: the adapters, one for each device.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn trial_adapter() -> String {
+    let named = with_native(|native| {
+        let held = native.shared.values();
+        held.filter_map(Shared::adapter).collect::<Vec<_>>()
+    });
+    named.unwrap_or_default().join(", ")
 }
 
 /// Leaves every native view as it is for the ending process to reclaim: dropped later, while
