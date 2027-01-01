@@ -39,6 +39,11 @@ impl Detached {
             .trim()
             .parse()
             .expect("a pid");
+        Self::of(pid)
+    }
+
+    /// A running process of the row's own, by its number.
+    pub(crate) fn of(pid: i32) -> Self {
         let unique = crazyagent_macos_fs::process_ids(pid)
             .expect("the detached process is running")
             .unique;

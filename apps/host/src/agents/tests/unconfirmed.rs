@@ -103,14 +103,32 @@ fn a_lowered_access_whose_stops_are_confirmed_tells_of_no_unknown_end() {
 }
 
 #[cfg(target_os = "macos")]
+static STARTED: std::sync::Mutex<Option<super::detached::Detached>> = std::sync::Mutex::new(None);
+
+/// [`unconfirming`], and keeps the last process it started that is not the host's own git.
+#[cfg(target_os = "macos")]
+fn kept_unconfirming(
+    command: &mut Command,
+) -> std::io::Result<(std::process::Child, Option<Box<dyn Containment>>)> {
+    let (child, containment) = unconfirming(command)?;
+    if containment.is_some() {
+        let pid = child.id().try_into().expect("a process number");
+        *STARTED.lock().expect("the last start") = Some(super::detached::Detached::of(pid));
+    }
+    Ok((child, containment))
+}
+
+#[cfg(target_os = "macos")]
 #[test]
 fn a_start_that_fails_with_its_end_not_known_is_not_answered_as_a_stop() {
     let (mut case, _) = super::raise::at(AgentAccess::OwnBranch);
-    case.caps.runs = Arc::new(Runs::contained(unconfirming));
+    case.caps.runs = Arc::new(Runs::contained(kept_unconfirming));
     case.fake("claude", "#!/bin/sh\nexec /bin/sleep 600\n");
     let unread = "\u{1}".repeat(TASK_BYTES_MAX);
     let harness = "claude-code".into();
     let refused = case.caps.start(PLUGIN, "p1".into(), harness, unread);
     let code = "agents_start_unconfirmed".into();
     assert_eq!(refused.map(drop), Err(Refusal::Failed { code }));
+    let started = STARTED.lock().expect("the last start").take();
+    started.expect("the harness started").assert_ends();
 }
