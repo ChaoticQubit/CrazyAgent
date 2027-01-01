@@ -112,9 +112,10 @@ pub enum End {
     /// The run ended, and every process it started is confirmed to have ended with it.
     Whole,
     /// The run ended where nothing tells whether a process that left its group ended too, as
-    /// with a command nothing contains, or its leader was not seen to end.
+    /// with a command nothing contains off Windows, or its leader was not seen to end.
     Untold,
-    /// The run ended, and its [`Containment`] did not confirm that every process of it did.
+    /// The run ended, and its [`Containment`], or its job on Windows, did not confirm that every
+    /// process of it did.
     Unconfirmed,
 }
 
@@ -495,8 +496,6 @@ struct Life {
     unfound: Option<Instant>,
     #[cfg(windows)]
     tree: Option<crazyagent_win_sandbox::ProcessTree>,
-    #[cfg(windows)]
-    framed: bool,
     /// What [`Runs::keep_while_running`] was given.
     #[cfg(any(windows, test))]
     kept: Option<Box<dyn Send>>,
@@ -974,8 +973,12 @@ fn noted(life: &mut Life) {
 /// recording whether that confirmed them ended. Then kills every process of the run's group, or ends its
 /// job, while the leader is not reaped, so a group number is never signalled once it may
 /// lead another group; on macOS it first kills the leader's descendants that left the
-/// group. Input: the run's process hold. Output: none.
+/// group. A job, which no other run can be taken for, is given time to empty, and one that did
+/// not is kept and looked at again each time the run is ended. Input: the run's process hold.
+/// Output: none.
 fn end_group(life: &mut Life) {
+    #[cfg(windows)]
+    let again = life.end != End::Open;
     #[cfg(target_os = "macos")]
     if life.containment.is_some() {
         life.ended_first = life.reason.is_empty();
@@ -990,6 +993,16 @@ fn end_group(life: &mut Life) {
             None => End::Untold,
         };
     }
+    #[cfg(windows)]
+    if let Some(tree) = life.tree.take() {
+        if !framed::emptied(|| tree.ended(), framed::EMPTY_WITHIN) {
+            life.end = End::Unconfirmed;
+            life.tree = Some(tree);
+        } else if again || life.end == End::Untold {
+            life.end = End::Whole;
+        }
+    }
+    #[cfg(unix)]
     if life.reaped {
         return;
     }
@@ -999,22 +1012,6 @@ fn end_group(life: &mut Life) {
     }
     #[cfg(unix)]
     crate::run::signal_group(life.group, rustix::process::Signal::KILL);
-    #[cfg(windows)]
-    if let Some(tree) = life.tree.take() {
-        let within = if life.framed {
-            framed::EMPTY_WITHIN
-        } else {
-            Duration::ZERO
-        };
-        if !framed::emptied(|| tree.ended(), within) {
-            if life.framed {
-                life.end = End::Unconfirmed;
-                life.tree = Some(tree);
-            }
-        } else if life.end == End::Untold {
-            life.end = End::Whole;
-        }
-    }
 }
 
 /// Spawns the command with its output pipes and input, and starts the run's readers, writer
@@ -1099,8 +1096,6 @@ fn launch(
                 return Err(SPAWN_FAILED);
             }
         },
-        #[cfg(windows)]
-        framed: streams.framed(),
         #[cfg(any(windows, test))]
         kept: None,
         containment,

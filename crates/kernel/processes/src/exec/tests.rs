@@ -1022,28 +1022,24 @@ fn confirming(
 
 #[test]
 fn a_run_says_what_is_known_of_its_processes_however_it_ended() {
-    let alone = if cfg!(unix) {
-        &[End::Untold][..]
-    } else {
-        &[End::Untold, End::Whole]
-    };
+    let alone = if cfg!(unix) { End::Untold } else { End::Whole };
     for (runs, known) in [
-        (Runs::contained(confirming), &[End::Whole][..]),
-        (Runs::contained(unconfirming), &[End::Unconfirmed]),
+        (Runs::contained(confirming), End::Whole),
+        (Runs::contained(unconfirming), End::Unconfirmed),
         (Runs::default(), alone),
     ] {
         let owner = Owner(1);
         let killed = started(&runs, owner, "echo");
         assert_eq!(runs.end(owner, killed), Ok(End::Open));
         let end = runs.kill(owner, killed).expect("a run");
-        assert!(known.contains(&end), "{end:?}");
+        assert_eq!(end, known);
         assert!(runs.read(owner, killed, 0).is_ok(), "it stays readable");
         assert_eq!(runs.end(owner, killed), Ok(end));
         assert_eq!(runs.kill(owner, killed), Ok(end));
         let ended = started(&runs, owner, "say");
         drained(&runs, owner, ended);
         let end = runs.end(owner, ended).expect("a run");
-        assert!(known.contains(&end), "{end:?}");
+        assert_eq!(end, known);
         assert_eq!(runs.end(Owner(2), ended), Err(RUN_UNKNOWN));
         assert_eq!(runs.kill(Owner(2), ended), Err(RUN_UNKNOWN));
     }
