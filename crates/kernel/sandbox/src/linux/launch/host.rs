@@ -436,6 +436,14 @@ pub(crate) fn restricts(setting: Option<&str>) -> bool {
     setting.is_some_and(|text| text.strip_suffix('\n').unwrap_or(text) == "1")
 }
 
+/// Whether agents here start under Landlock rules, which alone give a folder file by file: where the
+/// helper holds them with the network limit every launch asks for ([`LinuxSandbox::detect`]). Without
+/// a helper no agent starts at all, so it counts as held. Output: the answer.
+pub fn grants_by_file() -> bool {
+    let helper = helper_beside_engine().ok().filter(|path| path.is_file());
+    helper.is_none_or(|helper| passes(Command::new(helper).arg(PROBE).arg(LIMIT_NETWORK)))
+}
+
 /// Reads what this machine holds for an agent beyond its Landlock rules: whether the
 /// kernel scopes signals (the helper's `--scoped`), whether a launch gives the agent a
 /// process namespace ([`nest_held`], the answer every launch reads, or the plain probe

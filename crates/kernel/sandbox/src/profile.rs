@@ -25,6 +25,8 @@ pub mod warden;
 /// after [`ProjectSandbox::new`], its read-only accessors and its Linux network checks.
 /// Each grant checks its input and returns `Invalid` for one the profile cannot hold.
 mod allows;
+#[cfg(unix)]
+pub(crate) use self::allows::system_read_roots;
 
 /// The rule writer that keeps a project's hidden folders closed in every copy of the project.
 mod hidden_copies;

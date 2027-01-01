@@ -383,7 +383,7 @@ fn add_files(created: &mut RulesetCreated, path: &Path, others: &[PathBuf]) -> R
             .map_err(|error| error.to_string())
     };
     let most = 2 * ENTRIES_MAX;
-    tool_tree::each(folder, path, others, most, &mut |found| match found {
+    let gone_through = tool_tree::each(folder, path, others, most, &mut |found| match found {
         Found::Listed(folder) => add(folder, AccessFs::ReadDir.into()),
         Found::File(folder, name) => {
             let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -398,7 +398,8 @@ fn add_files(created: &mut RulesetCreated, path: &Path, others: &[PathBuf]) -> R
                 Ok(())
             }
         }
-    })
+    });
+    gone_through.map(drop).map_err(|reason| reason.to_string())
 }
 
 /// Makes the empty ruleset of a policy. Input: the policy. Output: the ruleset, which refuses every

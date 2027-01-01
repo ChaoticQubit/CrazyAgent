@@ -1,5 +1,13 @@
 use super::*;
 
+/// The system folders every agent here reads whole. Output: their paths.
+pub(crate) fn system_read_roots() -> &'static [&'static str] {
+    #[cfg(target_os = "linux")]
+    return crate::linux::launch::SYSTEM_READ_ROOTS;
+    #[cfg(not(target_os = "linux"))]
+    return SYSTEM_READ_ROOTS;
+}
+
 impl ProjectSandbox {
     /// Adds one extra read-only root, such as a harness install directory. Input: a
     /// canonical existing folder that neither holds nor sits inside a path from
@@ -154,11 +162,7 @@ impl ProjectSandbox {
         } else {
             &[]
         };
-        #[cfg(target_os = "linux")]
-        let system = crate::linux::launch::SYSTEM_READ_ROOTS;
-        #[cfg(not(target_os = "linux"))]
-        let system = SYSTEM_READ_ROOTS;
-        system
+        system_read_roots()
             .iter()
             .map(Path::new)
             .chain(self.read_roots.iter().map(PathBuf::as_path))

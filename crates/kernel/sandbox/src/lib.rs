@@ -100,7 +100,7 @@ pub mod shared_folders;
 #[cfg(target_os = "macos")]
 pub mod tool_cache;
 /// The files of a folder the sandbox reads that hold no credentials, found one by one.
-#[cfg(any(target_os = "linux", all(test, unix)))]
+#[cfg(unix)]
 mod tool_tree;
 /// The owner's toolchains an agent reads: the tool homes, the toolchain families and the
 /// read-only grants a project's choice gives.

@@ -2,6 +2,7 @@ use crate::profile::consts::CREDENTIAL_NAMES;
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
 use rustix::io::Errno;
 use std::ffi::{CStr, OsStr};
+use std::fmt;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
@@ -15,25 +16,51 @@ const DEPTH_MAX: usize = 64;
 
 /// What a granted folder holds that a launch may give: a file, by its open folder and its name
 /// there, and a folder that may be listed with all below it.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) enum Found<'a> {
     File(BorrowedFd<'a>, &'a CStr),
     Listed(BorrowedFd<'a>),
 }
 
+/// Why a folder is not read file by file: it holds more entries than a launch goes through, or
+/// folders further down, or something of it could not be read or given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unfit {
+    Many(PathBuf, usize),
+    Deep(PathBuf),
+    Failed(String),
+}
+
+impl fmt::Display for Unfit {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Many(top, most) => {
+                write!(out, "{} holds more than {most} entries", top.display())
+            }
+            Self::Deep(top) => {
+                let top = top.display();
+                write!(out, "{top} holds folders more than {DEPTH_MAX} deep")
+            }
+            Self::Failed(reason) => out.write_str(reason),
+        }
+    }
+}
+
 /// Goes through a folder the sandbox reads file by file and hands out each file whose path ends with
 /// none of [`CREDENTIAL_NAMES`] and lies below none, and each folder that holds no folder of such a
-/// name, as a right to list one is a right to list all below it. A link, a folder of `others` and
+/// name, as a right to list one is a right to list all below it. What is mounted below the folder is
+/// gone through with it. A grant is of the file itself, so one with more names is read by each of
+/// them, a credential's name and one outside the folder included. A link, a folder of `others` and
 /// what this user cannot open are passed over. A file made later is in no grant, whatever its name.
 /// Inputs: the folder, its path, the folders that have grants of their own, the most entries to go
-/// through and what takes each. Output: done, or the reason, as for a folder with too many entries
-/// or too deep ones.
+/// through and what takes each. Output: whether the folder itself may be listed, or the reason.
 pub(crate) fn each(
     folder: OwnedFd,
     path: &Path,
     others: &[PathBuf],
     most: usize,
     take: &mut dyn FnMut(Found<'_>) -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<bool, Unfit> {
     assert!(path.is_absolute());
     let mut walk = Walk {
         top: path,
@@ -42,7 +69,7 @@ pub(crate) fn each(
         left: most,
         take,
     };
-    walk.below(folder, path, DEPTH_MAX).map(drop)
+    walk.below(folder, path, DEPTH_MAX)
 }
 
 struct Walk<'a> {
@@ -56,8 +83,8 @@ struct Walk<'a> {
 impl Walk<'_> {
     /// Goes through one folder. Inputs: it, open for reading, its path and how much deeper the walk
     /// may go. Output: whether it and all below it may be listed, or the reason the walk ends.
-    fn below(&mut self, folder: OwnedFd, path: &Path, deeper: usize) -> Result<bool, String> {
-        let unread = |error: Errno| format!("{}: {error}", path.display());
+    fn below(&mut self, folder: OwnedFd, path: &Path, deeper: usize) -> Result<bool, Unfit> {
+        let unread = |error: Errno| Unfit::Failed(format!("{}: {error}", path.display()));
         let mut listed = true;
         for entry in Dir::read_from(&folder).map_err(unread)? {
             let entry = entry.map_err(unread)?;
@@ -66,11 +93,7 @@ impl Walk<'_> {
                 continue;
             }
             let Some(left) = self.left.checked_sub(1) else {
-                return Err(format!(
-                    "{} holds more than {} entries",
-                    self.top.display(),
-                    self.most
-                ));
+                return Err(Unfit::Many(self.top.to_path_buf(), self.most));
             };
             self.left = left;
             let at = path.join(OsStr::from_bytes(name.to_bytes()));
@@ -86,14 +109,11 @@ impl Walk<'_> {
             match kind {
                 FileType::Directory if credential(&at) => listed = false,
                 FileType::RegularFile if !credential(&at) => {
-                    (self.take)(Found::File(folder.as_fd(), name))?;
+                    (self.take)(Found::File(folder.as_fd(), name)).map_err(Unfit::Failed)?;
                 }
                 FileType::Directory if !self.others.contains(&at) => {
                     let Some(deeper) = deeper.checked_sub(1) else {
-                        return Err(format!(
-                            "{} holds folders more than {DEPTH_MAX} deep",
-                            self.top.display()
-                        ));
+                        return Err(Unfit::Deep(self.top.to_path_buf()));
                     };
                     match rustix::fs::openat(&folder, name, READING, Mode::empty()) {
                         Ok(next) => listed &= self.below(next, &at, deeper)?,
@@ -104,14 +124,16 @@ impl Walk<'_> {
                             | Errno::NOTDIR
                             | Errno::LOOP,
                         ) => {}
-                        Err(error) => return Err(format!("{}: {error}", at.display())),
+                        Err(error) => {
+                            return Err(Unfit::Failed(format!("{}: {error}", at.display())));
+                        }
                     }
                 }
                 _ => {}
             }
         }
         if listed {
-            (self.take)(Found::Listed(folder.as_fd()))?;
+            (self.take)(Found::Listed(folder.as_fd())).map_err(Unfit::Failed)?;
         }
         Ok(listed)
     }
@@ -135,11 +157,10 @@ fn credential(path: &Path) -> bool {
 }
 
 /// Whether a launch can read a folder file by file ([`each`]). Inputs: the folder and the folders
-/// that have grants of their own. Output: Ok, or the reason.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub(crate) fn fits(path: &Path, others: &[PathBuf]) -> Result<(), String> {
+/// that have grants of their own. Output: whether the folder itself may be listed, or the reason.
+pub(crate) fn fits(path: &Path, others: &[PathBuf]) -> Result<bool, Unfit> {
     let folder = rustix::fs::open(path, READING, Mode::empty())
-        .map_err(|error| format!("{}: {error}", path.display()))?;
+        .map_err(|error| Unfit::Failed(format!("{}: {error}", path.display())))?;
     each(folder, path, others, ENTRIES_MAX, &mut |_| Ok(()))
 }
 
@@ -157,7 +178,7 @@ mod tests {
         top: &Path,
         others: &[PathBuf],
         most: usize,
-    ) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
+    ) -> Result<(BTreeSet<String>, BTreeSet<String>), Unfit> {
         let mut inodes = Vec::new();
         let mut left = vec![top.to_path_buf()];
         while let Some(path) = left.pop() {
@@ -192,7 +213,10 @@ mod tests {
             assert!(fresh, "one grant for each");
             Ok(())
         })
-        .map(|()| (files, listed))
+        .map(|top| {
+            assert_eq!(top, listed.contains(""));
+            (files, listed)
+        })
     }
 
     fn made(names: &[&str]) -> (tempfile::TempDir, PathBuf) {
@@ -247,22 +271,24 @@ mod tests {
         let (files, listed) = gone_through(&top, &[], ENTRIES_MAX).unwrap();
         assert_eq!(files, set(&["tool", "lib/a"]));
         assert_eq!(listed, set(&["", "lib"]));
-        fits(&top, &[]).unwrap();
+        assert_eq!(fits(&top, &[]), Ok(true));
+        fs::create_dir(top.join("lib/.ssh")).unwrap();
+        assert_eq!(fits(&top, &[]), Ok(false));
     }
 
     #[test]
     fn a_folder_with_more_entries_or_deeper_ones_than_the_bounds_is_refused() {
         let (_temp, top) = made(&["a", "b", "c/d"]);
         gone_through(&top, &[], 4).unwrap();
-        let refused = gone_through(&top, &[], 3).unwrap_err();
+        let refused = gone_through(&top, &[], 3).unwrap_err().to_string();
         assert!(refused.ends_with("holds more than 3 entries"), "{refused}");
         let deepest: PathBuf = std::iter::repeat_n("d", DEPTH_MAX).collect();
         fs::create_dir_all(top.join(&deepest)).unwrap();
         fits(&top, &[]).unwrap();
         fs::create_dir(top.join(&deepest).join("d")).unwrap();
-        let refused = fits(&top, &[]).unwrap_err();
+        let refused = fits(&top, &[]).unwrap_err().to_string();
         assert!(refused.contains("folders more than"), "{refused}");
-        let missing = fits(&top.join("none"), &[]).unwrap_err();
+        let missing = fits(&top.join("none"), &[]).unwrap_err().to_string();
         assert!(missing.contains("none"), "{missing}");
     }
 }
