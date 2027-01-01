@@ -625,8 +625,8 @@ glib::wrapper! {
         @extends gtk::Widget;
 }
 
-/// A view that shows, in the tree until it is dropped. The view goes before the widget, so its
-/// object has nothing left to read when GTK says that it is gone.
+/// A view that shows, in the tree until it is dropped. The widget goes before the view, so its object
+/// can still be read while GTK says that it is gone, and answers nothing once the view went too.
 struct Shown {
     inner: Rc<Inner>,
     place: Place,
