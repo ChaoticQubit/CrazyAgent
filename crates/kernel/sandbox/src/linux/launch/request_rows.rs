@@ -86,6 +86,36 @@ const ALL: [&str; 3] = [
     "an agent with no supervisor",
 ];
 
+/// The flags of a file are read in every launch and set in none, through a descriptor open for
+/// reading, of a name the launch may write as of one it may not.
+#[test]
+fn no_launch_sets_the_flags_of_a_file() {
+    let error = "Inappropriate ioctl";
+    for file in ["$P/.git/config", "$W/made"] {
+        let act = format!(
+            "lsattr \"{file}\" >/dev/null || {{ echo unread; exit 0; }}; chattr +d \"{file}\""
+        );
+        refused_in_each("echo x > \"$W/made\"", &act, error, &ALL);
+    }
+}
+
+/// The call that sets the flags of a file by its path is missing in every launch, whatever the kernel.
+#[test]
+fn no_launch_sets_the_flags_of_a_file_by_its_path() {
+    let call = Calls::host().unwrap().number(Call::FileSetattr).unwrap();
+    let act = format!(
+        "perl -e 'my $set = pack(\"Q L4\", 0x80, 0, 0, 0, 0); \
+         exit 0 if syscall({call}, -100, $ARGV[0], $set, 24, 0) == 0; print \"errno \", $! + 0; exit 1' \
+         \"$P/.git/config\""
+    );
+    let site = Site::new();
+    for (name, launch, work) in &launches(&site) {
+        let (worked, printed, said) = site.run(launch, work, &act);
+        assert!(!worked && printed == "errno 38", "{name}: {printed}{said}");
+    }
+    println!("where nothing is held: {:?}", unheld(&site, &act));
+}
+
 /// On btrfs a folder is made, copied whole under another name and removed by a request on a descriptor
 /// open for reading, which neither Landlock nor a trapped call sees. No launch does any of it, in both
 /// forms the requests have, so none puts a folder under a held name.
