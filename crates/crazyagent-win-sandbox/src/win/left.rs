@@ -131,6 +131,25 @@ pub(super) fn clear(roots: &[Root<'_>], container: &Words) -> Vec<Left> {
     left
 }
 
+/// Takes the container off one folder alone: what is below keeps what it inherited from it. Inputs:
+/// the folder's path and the container SID. Output: Ok, also for a folder that is gone, or why it may
+/// name the container still.
+pub(super) fn alone(path: &str, container: &Words) -> Result<(), Stopped> {
+    let (folder, name) = path.rsplit_once('\\').expect("a path has a folder");
+    let Some(above) = above(folder)? else {
+        return Ok(());
+    };
+    let Some((held, changeable)) = opened(&above, OsStr::new(name))? else {
+        return Ok(());
+    };
+    let reach = Reach {
+        container: &container.bytes(),
+        wrote: false,
+        own: false,
+    };
+    taken_off(&held, changeable, true, &reach).map(|_| ())
+}
+
 /// One walk of [`clear`]. Output: what is left in each root and which ones the walk came to.
 fn walked(roots: &[Root<'_>], sid: &[u8]) -> (Vec<Left>, Vec<bool>) {
     let top = roots[0];

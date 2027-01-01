@@ -3,7 +3,8 @@ use super::ways::Walk;
 use super::{BoundaryError, Words, acl, container, failing, left};
 use crate::back::{Root, walks};
 use crate::grants::{self, RECORD_BYTES_MAX};
-use crate::plan::{Access, Ace, same};
+use crate::order::{Step, steps};
+use crate::plan::{Access, Ace, same, within};
 use crate::profile::check_container;
 use crate::say::say;
 use crate::snapshot::{self, Snapshot};
@@ -569,11 +570,13 @@ impl Shared {
         Ok(())
     }
 
-    /// Takes the container off every recorded guarded path the plan does not keep, and looks that it is
-    /// gone, going on past one that fails. The roots are only named: taking an entry off one of them
-    /// here would have Windows go through all that is below it while every other launch waits. Inputs:
-    /// the container SID, the recorded entries, the plan and the other records. Output: what is left
-    /// to do; of a release, which plans nothing, a path on a drive that is not there counts as left.
+    /// Takes the container off every recorded guarded path the plan does not keep, in the order of
+    /// [`steps`], and looks right after that it is gone, going on past one that fails; below a folder
+    /// the plan keeps, which passes its own entry on, only the path's own entries count. The roots are
+    /// only named: taking an entry off one of them with all that is below it would have every other
+    /// launch wait. Inputs: the container SID, the recorded entries, the plan and the other records.
+    /// Output: what is left to do; of a release, which plans nothing, a path on a drive that is not
+    /// there counts as left.
     fn withdraw_all<'a>(
         &mut self,
         container: &Words,
@@ -582,35 +585,62 @@ impl Shared {
         others: &Others,
     ) -> Back<'a> {
         let mut back = Back::default();
-        for path in grants::withdrawn(recorded, planned) {
-            if acl::away(path) {
-                if planned.is_empty() {
-                    kept(path, &BoundaryError::Refused(AWAY));
-                    back.left.add(1, path, true);
+        let (away, here): (Vec<&str>, Vec<&str>) = grants::withdrawn(recorded, planned)
+            .into_iter()
+            .partition(|path| acl::away(path));
+        if planned.is_empty() {
+            for path in &away {
+                kept(path, &BoundaryError::Refused(AWAY));
+                back.left.add(1, path, true);
+            }
+        }
+        back.away = away;
+        let had = |path: &str, wanted: fn(Access) -> bool| {
+            let mut roles = recorded.iter().filter(|entry| same(&entry.path, path));
+            roles.any(|entry| wanted(entry.access))
+        };
+        let wrote = |path: &str| had(path, |access| access.writes_below());
+        let read = |path: &str| had(path, |access| access == Access::ReadExecute);
+        let guards: Vec<&str> = here
+            .iter()
+            .copied()
+            .filter(|path| had(path, |access| access.cuts()) || self.find(path).is_some())
+            .collect();
+        let roots: Vec<&str> = here
+            .iter()
+            .copied()
+            .filter(|path| wrote(path) || read(path))
+            .collect();
+        let through: Vec<_> = here
+            .iter()
+            .map(|path| match wrote(path) {
+                false if read(path) => acl::granted(container, path),
+                wrote => Ok(wrote),
+            })
+            .collect();
+        for step in steps(&roots, &guards) {
+            let (path, done) = match step {
+                Step::Folder(path) => {
+                    if let Err(why) = left::alone(path, container) {
+                        say(format_args!(
+                            "crazyagent-win-boundary: {path} may still name this agent ({why})"
+                        ));
+                    }
+                    continue;
                 }
-                back.away.push(path);
+                Step::Guard(path) => (path, self.guard_back(container, path, planned, others)),
+            };
+            if let Err(error) = done {
+                kept(path, &error);
+                back.left.add(1, path, false);
+                back.failed.push(path);
+            }
+        }
+        for (path, through) in here.into_iter().zip(through) {
+            if back.failed.iter().any(|failed| same(failed, path)) {
                 continue;
             }
-            let had = |wanted: &dyn Fn(Access) -> bool| {
-                let roles = recorded.iter().filter(|entry| same(&entry.path, path));
-                roles.into_iter().any(|entry| wanted(entry.access))
-            };
-            let taken = if had(&Access::cuts) || self.find(path).is_some() {
-                let guarded = others.guard(path);
-                self.withdraw(container, path, guarded).and_then(|()| {
-                    match acl::names(container, path)? {
-                        true => Err(BoundaryError::Refused(STAYS)),
-                        false => Ok(()),
-                    }
-                })
-            } else {
-                Ok(())
-            };
-            let wrote = had(&Access::writes_below);
-            let through = taken.and_then(|()| {
-                let reads = had(&|access| access == Access::ReadExecute);
-                Ok(wrote || (reads && acl::granted(container, path)?))
-            });
+            let wrote = wrote(path);
             match through {
                 Ok(true) => back.roots.push(Root { path, wrote }),
                 Ok(false) => {}
@@ -622,6 +652,26 @@ impl Shared {
             }
         }
         back
+    }
+
+    /// One guarded path of [`Self::withdraw_all`]. Output: Ok once the path no longer names the
+    /// container, or why it may.
+    fn guard_back(
+        &mut self,
+        container: &Words,
+        path: &str,
+        planned: &[Ace],
+        others: &Others,
+    ) -> Result<(), BoundaryError> {
+        self.withdraw(container, path, others.guard(path))?;
+        let passed_on = planned.iter().any(|ace| {
+            let above = within(path, &ace.path) && !same(path, &ace.path);
+            above && ace.access != Access::Pass
+        });
+        if acl::names(container, path, !passed_on)? {
+            return Err(BoundaryError::Refused(STAYS));
+        }
+        Ok(())
     }
 
     /// Takes the container off one path, then updates the path's snapshot, so a launch stopped

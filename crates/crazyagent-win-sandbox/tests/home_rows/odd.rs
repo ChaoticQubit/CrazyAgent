@@ -45,20 +45,18 @@ fn stays(released: Result<(), BoundaryError>) -> (usize, String, bool) {
     }
 }
 
-/// Files of the administrators in the project that their owner here may only change, not their
-/// lists. One that never named the agent stops no release. One that does is the one thing a release
-/// leaves and its record still names, and once its list is free the next release ends it.
+/// Files in the project that this account may change, and not their lists, as one of the
+/// administrators can be. One that never named the agent stops no release. One that does is the one
+/// thing a release leaves and its record still names, and once it is gone the next release ends it.
 #[test]
 fn a_file_whose_list_the_owner_may_not_change_counts_only_when_it_names_the_agent() {
     const CONTAINER: &str = "crazyagent.test.home.theirs";
-    const SYSTEM: &str = "*S-1-5-18";
     let case = case(CONTAINER);
     let (sid, agent) = named(CONTAINER);
-    let modify = format!("D:P(A;;FA;;;SY)(A;;0x1301bf;;;{})", owner());
+    let modify = format!("D:P(A;;FA;;;SY)(A;;0x1301bf;;;{})(A;;RC;;;OW)", owner());
     let theirs = case.project.join("theirs.txt");
     fs::write(&theirs, "theirs\r\n").unwrap();
     write_raw(&theirs, &modify);
-    icacls(&theirs, &["/setowner", SYSTEM]);
     let done = run(&case, &["/C", "exit", "0"]);
     assert!(done.status.success(), "{}", ran(&done));
     release(&case.profile, CONTAINER).unwrap();
@@ -71,7 +69,6 @@ fn a_file_whose_list_the_owner_may_not_change_counts_only_when_it_names_the_agen
     let held = case.project.join("held.txt");
     fs::write(&held, "held\r\n").unwrap();
     write_raw(&held, &format!("{modify}(A;;FR;;;{agent})"));
-    icacls(&held, &["/setowner", SYSTEM]);
     for _ in 0..2 {
         let left = stays(release(&case.profile, CONTAINER));
         assert_eq!(left, (1, plain(&held), false));

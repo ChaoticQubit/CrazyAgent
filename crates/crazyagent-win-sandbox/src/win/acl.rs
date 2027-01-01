@@ -1,5 +1,5 @@
 use super::{BoundaryError, Words, access_list, last_error, wide};
-use crate::dacl::{ALL_APPLICATION_PACKAGES, converge, reads_root, without, without_any};
+use crate::dacl::{ALL_APPLICATION_PACKAGES, converge, explicit, reads_root, without, without_any};
 use crate::plan::{ANCHOR, Access, Ace, KEEP_ENTRIES, MODIFY, READ_EXECUTE};
 use crate::snapshot::{self, Snapshot};
 use std::io::ErrorKind;
@@ -187,13 +187,18 @@ pub(super) fn away(path: &str) -> bool {
     std::fs::symlink_metadata(format!("{drive}\\")).is_err()
 }
 
-/// Whether the list of a path names the container in any way. Inputs: the container SID and the
-/// path. Output: the answer, no for a path that is gone or is a link, or the failed read.
-pub(super) fn names(container: &Words, path: &str) -> Result<bool, BoundaryError> {
+/// Whether the list of a path names the container in any way. Inputs: the container SID, the path
+/// and whether what it inherits counts, too. Output: the answer, no for a path that is gone or is a
+/// link, or the failed read.
+pub(super) fn names(container: &Words, path: &str, inherited: bool) -> Result<bool, BoundaryError> {
     if kind(path, true)?.is_none() {
         return Ok(false);
     }
-    let left = without_any(&read(path)?.list, &container.bytes());
+    let mut list = read(path)?.list;
+    if !inherited {
+        list = explicit(&list).map_err(BoundaryError::Refused)?;
+    }
+    let left = without_any(&list, &container.bytes());
     Ok(left.map_err(BoundaryError::Refused)?.is_some())
 }
 
