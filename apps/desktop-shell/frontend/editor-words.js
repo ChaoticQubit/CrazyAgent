@@ -1,6 +1,8 @@
 const NO_RETRY = false;
 
 const SENTENCES = Object.freeze({
+  curl_missing: "CrazyAgent needs curl and this computer doesn't have it, so install curl and try again.",
+  tar_missing: "CrazyAgent needs tar and this computer doesn't have it, so install tar and try again.",
   editor_build_download_failed: "The editor could not be downloaded. Check your connection.",
   editor_build_hash_mismatch: "The download did not match the published editor, so it was deleted unused.",
   editor_build_too_large: "The download was bigger than the editor should be, so it was stopped and deleted.",
