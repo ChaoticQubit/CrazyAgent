@@ -44,6 +44,10 @@ fn every_installer() -> Vec<InstallRecipe> {
         download(Installer::UvRelease),
         download(Installer::NodeArchive),
         InstallRecipe {
+            target: some("x86_64-pc-windows-msvc"),
+            ..download(Installer::PowershellArchive)
+        },
+        InstallRecipe {
             name: "graphifyy".to_owned(),
             version: some("0.9.9"),
             ..empty(Installer::UvTool)

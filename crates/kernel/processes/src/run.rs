@@ -1,26 +1,22 @@
 use serde::{Deserialize, Serialize};
-#[cfg(unix)]
 use sha2::{Digest, Sha256};
-#[cfg(unix)]
 use std::ffi::OsString;
 use std::io::Read;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 #[cfg(unix)]
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const VERSION_BYTES_MAX: usize = 32;
 /// The most standard output [`run_command`] keeps from one program.
-#[cfg(unix)]
 pub const OUTPUT_BYTES_MAX: usize = 64 * 1024;
 const BOUNDED_BYTES_MAX: u64 = 4096;
-#[cfg(unix)]
 const POLL: Duration = Duration::from_millis(50);
-#[cfg(unix)]
 const PAUSE_MIN: Duration = Duration::from_millis(1);
 #[cfg(target_os = "windows")]
 pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -108,27 +104,11 @@ pub fn run_bounded(
         } else {
             Stdio::null()
         });
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
-    }
     #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    let mut child =
-        crate::spawn_gate::spawn(command).map_err(|_| InstallError("setup_install_failed"))?;
-    #[cfg(target_os = "windows")]
-    let _tree = match crazyagent_win_sandbox::ProcessTree::hold(&child) {
-        Ok(tree) => tree,
-        Err(_) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(InstallError("setup_install_failed"));
-        }
-    };
+    let mut child = crate::spawn_gate::spawn(command.process_group(0))
+        .map_err(|_| InstallError("setup_install_failed"))?;
+    #[cfg(windows)]
+    let (mut child, _tree) = held(command)?;
     #[cfg(unix)]
     let pid = child.id();
     let deadline = Instant::now() + limit;
@@ -188,6 +168,27 @@ pub fn run_bounded(
     };
     assert!(output.len() as u64 <= BOUNDED_BYTES_MAX);
     Ok(output)
+}
+
+/// Starts a command with no window, suspended until it is in a kill-on-close job of its own, so
+/// that nothing it starts ever runs outside the job. Input: the command. Output: the running
+/// child and its job, or `setup_install_failed` with no process left.
+#[cfg(windows)]
+fn held(
+    command: &mut Command,
+) -> Result<(std::process::Child, crazyagent_win_sandbox::ProcessTree), InstallError> {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
+    let failed = InstallError("setup_install_failed");
+    let mut child = crate::spawn_gate::spawn(command).map_err(|_| failed)?;
+    match crazyagent_win_sandbox::ProcessTree::hold(&child) {
+        Ok(tree) => Ok((child, tree)),
+        Err(_) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(failed)
+        }
+    }
 }
 
 /// Reads a command's report on its own thread while the command runs: the first
@@ -338,16 +339,12 @@ pub(crate) fn signal_group(pid: u32, signal: rustix::process::Signal) {
 const STOP_GRACE: Duration = Duration::from_secs(2);
 /// The longest a run waits for a stream's end once the program is gone, so a descendant
 /// that left the group and still holds the pipe cannot hold the run.
-#[cfg(unix)]
 const DRAIN_TIME: Duration = Duration::from_secs(2);
-#[cfg(unix)]
 const CHUNK_BYTES: usize = 8192;
-#[cfg(unix)]
 const _: () = assert!(CHUNK_BYTES <= OUTPUT_BYTES_MAX);
 
-/// How one program run ended: whether it exited with success, and the last
-/// [`OUTPUT_BYTES_MAX`] bytes of its standard output and of its standard error.
-#[cfg(unix)]
+/// How one program run ended: whether it exited with success, and the last bytes of its
+/// standard output and of its standard error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tails {
     pub success: bool,
@@ -355,20 +352,22 @@ pub struct Tails {
     pub stderr: Vec<u8>,
 }
 
-#[cfg(unix)]
-/// Runs one program like [`run`], keeping the last bytes of both its streams. Past its bound
-/// its whole group is asked to stop with TERM and given [`STOP_GRACE`] for every member to
-/// end, even after the program itself ended, then killed; on every return the group is
-/// killed, so nothing the program started outlives the run.
-/// Inputs: the absolute program, its arguments, the environment pairs, the working folder
-/// and the bound. Output: the exit and both tails, or `setup_timeout` or
-/// `setup_install_failed`.
+/// Runs one program with only the given environment and no input, keeping the last bytes of
+/// both its streams. On Unix, past its bound, its whole group is asked to stop with TERM and
+/// given two seconds for every member to end, even after the program itself ended, then
+/// killed; on every return the group is killed. On Windows it runs with no window in a
+/// kill-on-close job of its own, which ends at the bound and on every return. So nothing the
+/// program started outlives the run.
+/// Inputs: the absolute program, its arguments, the environment pairs, the working folder,
+/// the bound and how many bytes of each stream are kept. Output: the exit and both tails, or
+/// `setup_timeout` or `setup_install_failed`.
 pub fn run_tails(
     program: &Path,
     args: &[OsString],
     env: &[(&str, OsString)],
     cwd: &Path,
     limit: Duration,
+    most: usize,
 ) -> Result<Tails, InstallError> {
     assert!(program.is_absolute());
     let mut command = Command::new(program);
@@ -378,32 +377,36 @@ pub fn run_tails(
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
+        .stderr(Stdio::piped());
     for (name, value) in env {
         command.env(name, value);
     }
-    let mut child =
-        crate::spawn_gate::spawn(&mut command).map_err(|_| InstallError("setup_install_failed"))?;
-    let pid = child.id();
-    let stdout = Tail::start(child.stdout.take());
-    let stderr = Tail::start(child.stderr.take());
-    let success = match waited(&mut child, limit) {
-        Some(status) => Some(status.success()),
-        None => {
+    #[cfg(unix)]
+    let mut child = crate::spawn_gate::spawn(command.process_group(0))
+        .map_err(|_| InstallError("setup_install_failed"))?;
+    #[cfg(windows)]
+    let (mut child, tree) = held(&mut command)?;
+    let stdout = Tail::start(child.stdout.take(), most);
+    let stderr = Tail::start(child.stderr.take(), most);
+    let success = waited(&mut child, limit).map(|status| status.success());
+    #[cfg(unix)]
+    {
+        let pid = child.id();
+        if success.is_none() {
             let deadline = Instant::now() + STOP_GRACE;
             signal_group(pid, rustix::process::Signal::TERM);
             let _ = waited(&mut child, STOP_GRACE);
             group_ended(pid, deadline);
-            None
         }
-    };
-    stop(pid);
+        stop(pid);
+    }
+    #[cfg(windows)]
+    drop(tree);
     let _ = child.kill();
     let _ = child.wait();
     let (stdout, stderr) = (stdout.taken(), stderr.taken());
-    assert!(stdout.len() <= OUTPUT_BYTES_MAX);
-    assert!(stderr.len() <= OUTPUT_BYTES_MAX);
+    assert!(stdout.len() <= most);
+    assert!(stderr.len() <= most);
     let success = success.ok_or(InstallError("setup_timeout"))?;
     Ok(Tails {
         success,
@@ -437,7 +440,6 @@ fn group_ended(pid: u32, deadline: Instant) {
 /// Waits for a child to end, polling from a short pause up to [`POLL`], for at most a time
 /// limit. Inputs: the child and the limit. Output: its exit, none when it still runs or
 /// cannot be asked.
-#[cfg(unix)]
 fn waited(child: &mut std::process::Child, limit: Duration) -> Option<std::process::ExitStatus> {
     let deadline = Instant::now() + limit;
     let mut pause = PAUSE_MIN;
@@ -459,28 +461,28 @@ fn waited(child: &mut std::process::Child, limit: Duration) -> Option<std::proce
 
 /// The last bytes of one output pipe, read on its own thread so a chatty program never
 /// blocks on a full pipe. `done` answers when the pipe reached its end.
-#[cfg(unix)]
 struct Tail {
     kept: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
     done: std::sync::mpsc::Receiver<()>,
+    most: usize,
 }
 
-#[cfg(unix)]
 impl Tail {
-    /// Starts reading a pipe to its end, keeping its last [`OUTPUT_BYTES_MAX`] bytes.
-    /// Input: the pipe, present for a piped stream. Output: the handle to what is kept.
-    fn start(pipe: Option<impl Read + Send + 'static>) -> Self {
+    /// Starts reading a pipe to its end, keeping its last bytes. Inputs: the pipe, present for
+    /// a piped stream, and how many bytes are kept. Output: the handle to what is kept.
+    fn start(pipe: Option<impl Read + Send + 'static>, most: usize) -> Self {
+        assert!(CHUNK_BYTES <= most);
         let kept = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let (sender, done) = std::sync::mpsc::channel();
         if let Some(pipe) = pipe {
             let into = kept.clone();
             let reader = std::thread::Builder::new().name("crazyagent-install-output".into());
             let _ = reader.spawn(move || {
-                follow(pipe, &into);
+                follow(pipe, &into, most);
                 let _ = sender.send(());
             });
         }
-        Self { kept, done }
+        Self { kept, done, most }
     }
 
     /// Waits at most [`DRAIN_TIME`] for the pipe's end, then takes what was kept so far.
@@ -492,18 +494,17 @@ impl Tail {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut bytes = std::mem::take(&mut *kept);
-        if bytes.len() > OUTPUT_BYTES_MAX {
-            bytes.drain(..bytes.len() - OUTPUT_BYTES_MAX);
+        if bytes.len() > self.most {
+            bytes.drain(..bytes.len() - self.most);
         }
-        assert!(bytes.len() <= OUTPUT_BYTES_MAX);
+        assert!(bytes.len() <= self.most);
         bytes
     }
 }
 
 /// Reads a pipe to its end into a shared buffer that never holds more than twice the kept
-/// size. Inputs: the pipe and the buffer.
-#[cfg(unix)]
-fn follow(mut pipe: impl Read, into: &std::sync::Mutex<Vec<u8>>) {
+/// size. Inputs: the pipe, the buffer and the kept size.
+fn follow(mut pipe: impl Read, into: &std::sync::Mutex<Vec<u8>>, most: usize) {
     let mut chunk = [0_u8; CHUNK_BYTES];
     loop {
         let read = match pipe.read(&mut chunk) {
@@ -516,11 +517,11 @@ fn follow(mut pipe: impl Read, into: &std::sync::Mutex<Vec<u8>>) {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         kept.extend_from_slice(&chunk[..read]);
-        if kept.len() > OUTPUT_BYTES_MAX * 2 {
-            let extra = kept.len() - OUTPUT_BYTES_MAX;
+        if kept.len() > most * 2 {
+            let extra = kept.len() - most;
             kept.drain(..extra);
         }
-        assert!(kept.len() <= OUTPUT_BYTES_MAX * 2);
+        assert!(kept.len() <= most * 2);
     }
 }
 
@@ -537,7 +538,6 @@ pub fn version_from(output: &[u8]) -> Result<Version, InstallError> {
     Version::parse(word)
 }
 
-#[cfg(unix)]
 /// Returns the lowercase hex SHA-256 of one file, read as a stream.
 /// Input: the file path. Output: 64 hex characters, or `setup_store_unavailable`.
 pub fn file_sha256(path: &Path) -> Result<String, InstallError> {

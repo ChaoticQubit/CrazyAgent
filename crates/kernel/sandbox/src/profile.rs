@@ -927,9 +927,11 @@ impl ProjectSandbox {
         Ok(self)
     }
 
-    /// Confines the agent's writes to its own worktree, its `.git/worktrees` admin folder
-    /// except its HEAD, which only the engine moves, and the object store, beside its home,
-    /// temp dir and extra worktrees; the project stays readable. Makes the admin folder's
+    /// Confines the agent's writes to its own worktree, its `.git/worktrees` admin folder and
+    /// the object store, beside its home, temp dir and extra worktrees; the project stays
+    /// readable. In the admin folder, macOS and Linux keep HEAD, which only the engine moves,
+    /// `config.worktree`, `commondir`, `gitdir` and the
+    /// [`ADMIN_STATE`](consts::ADMIN_STATE) folders from the agent. Makes the admin folder's
     /// `modules` store so every platform guards a real folder there. Input: a canonical
     /// worktree in `worktrees/` whose `.git` link and admin folder name each other.
     /// Output: the confined sandbox, `Invalid` or the disk error.

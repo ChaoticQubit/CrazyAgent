@@ -686,20 +686,27 @@ mod rows {
 #[cfg(windows)]
 mod windows {
     use crate::layout::{HostLayout, LayoutScope};
-    use crate::sdk_install::pinned::pinned;
+    use crate::sdk_install::HOST_TARGET;
+    use crate::sdk_install::pinned::{PrefixLock, pinned, removed};
     use kernel_processes::install::{InstallRecipe as Recipe, Verb};
     use std::ffi::OsString;
 
-    #[test]
-    fn rn6_every_recipe_is_unavailable_on_windows() {
-        let dir = tempfile::tempdir().expect("a temp folder");
-        let base = dir.path().to_path_buf();
+    fn layout(base: &std::path::Path) -> HostLayout {
+        let base = kernel_sandbox::paths::canonical(base).expect("the temp folder");
         let env = move |name: &str| -> Option<OsString> {
             (name == "LOCALAPPDATA").then(|| base.clone().into_os_string())
         };
-        let layout = HostLayout::from_env(&env).expect("the fixture layout");
+        HostLayout::from_env(&env).expect("the fixture layout")
+    }
+
+    /// The two CLIs, the Python tools and context-mode are not installed on Windows, and neither
+    /// is a download that is not the pin's. Nothing is made for either.
+    #[test]
+    fn what_has_no_pin_on_windows_is_refused() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let layout = layout(dir.path());
         let _scope = LayoutScope::enter(&layout);
-        for package in ["@anthropic-ai/claude-code", "@openai/codex"] {
+        for package in ["@anthropic-ai/claude-code", "@openai/codex", "context-mode"] {
             for verb in [Verb::Install, Verb::Update] {
                 let recipe = Recipe::NpmGlobal {
                     package: package.to_owned(),
@@ -710,6 +717,38 @@ mod windows {
                 assert_eq!(pinned(&recipe).map(|_| ()), Err("installer_unavailable"));
             }
         }
+        let other = Recipe::PowershellArchive {
+            version: installers::POWERSHELL_VERSION.to_owned(),
+            target: HOST_TARGET.to_owned(),
+            sha256: "0".repeat(64),
+        };
+        assert_eq!(pinned(&other).map(|_| ()), Err("installer_unpinned"));
+        assert_eq!(
+            removed("graphifyy").map(|_| ()),
+            Err("installer_unavailable")
+        );
+        assert!(!layout.setup().setup.exists());
+    }
+
+    /// PowerShell is removed under the setup lock, which one holder has at a time, and removing
+    /// it when it is not there is done too.
+    #[test]
+    fn powershell_is_removed_under_the_lock_on_windows() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let layout = layout(dir.path());
+        let _scope = LayoutScope::enter(&layout);
+        layout.prepare().expect("the host folders");
+        assert_eq!(removed("powershell").map(|ran| ran.code), Ok(0));
+        let setup = layout.setup();
+        let held = PrefixLock::take(&setup.prefix_lock).expect("the lock");
+        let second = PrefixLock::try_take(&setup.prefix_lock).expect("asked");
+        assert!(second.is_none());
+        drop(held);
+        let own = setup.setup.join("powershell");
+        std::fs::create_dir(&own).expect("a folder");
+        std::fs::write(own.join("pwsh.exe"), b"one").expect("a file");
+        assert_eq!(removed("powershell").map(|ran| ran.code), Ok(0));
+        assert!(!own.exists());
     }
 }
 

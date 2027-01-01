@@ -1,4 +1,4 @@
-use super::{InstallRecipe, SystemManager, TEMPLATE_MISMATCH, Verb};
+use super::{InstallRecipe, SystemManager, TEMPLATE_MISMATCH, Verb, for_windows};
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -7,6 +7,8 @@ use std::process::Command;
 pub const ARCHIVE_BYTES_MAX: u64 = 128 * 1024 * 1024;
 /// The seconds curl may spend on one download.
 pub const DOWNLOAD_SECS: u64 = 300;
+/// The seconds curl may spend on a download of over 100 MB.
+pub const LARGE_DOWNLOAD_SECS: u64 = 900;
 /// The most bytes of a download source.
 pub const SOURCE_BYTES_MAX: usize = 2048;
 /// The most bytes of an archive member.
@@ -17,7 +19,9 @@ const UV: &str = if cfg!(windows) { "uv.exe" } else { "uv" };
 /// `npm` elsewhere. Every npm command the engine builds names npm by it, so the engine and
 /// this template never disagree.
 pub const NPM: &str = if cfg!(windows) { "npm.cmd" } else { "npm" };
-const UV_RELEASE_PROGRAM: &str = "uv";
+/// The most bytes of names one archive's listing may print.
+#[cfg(any(windows, all(test, not(target_os = "linux"))))]
+const LISTING_BYTES_MAX: usize = 4 * 1024 * 1024;
 const WINGET: &str = "winget.exe";
 
 /// The curl of this system: `/usr/bin/curl`.
@@ -32,22 +36,11 @@ pub fn tar_path() -> PathBuf {
     PathBuf::from("/usr/bin/tar")
 }
 
-/// This system's curl in an empty environment but for `PATH`. Output: the command, with no
-/// argument.
+/// The whole environment a program of this system is started with: the system folders as
+/// `PATH`. Output: the pairs.
 #[cfg(not(windows))]
-pub fn system_curl() -> Command {
-    let mut command = Command::new(curl_path());
-    command.env_clear().env("PATH", "/usr/bin:/bin");
-    command
-}
-
-/// This system's tar in an empty environment but for `PATH`. Output: the command, with no
-/// argument.
-#[cfg(not(windows))]
-pub fn system_tar() -> Command {
-    let mut command = Command::new(tar_path());
-    command.env_clear().env("PATH", "/usr/bin:/bin");
-    command
+pub fn system_env() -> Vec<(&'static str, OsString)> {
+    vec![("PATH", OsString::from("/usr/bin:/bin"))]
 }
 
 /// The folder Windows ships its own programs in, named by the system and never by a variable
@@ -81,41 +74,47 @@ pub fn tar_path() -> PathBuf {
     system_folder().join("tar.exe")
 }
 
-/// The curl that Windows ships, in an empty environment but for the Windows folder Winsock
-/// reads and the system folder as `PATH`. Output: the command, with no argument.
+/// The whole environment a program is started with on Windows: the Windows folder, which
+/// Winsock and .NET read, and the system folder as `PATH`. Output: the pairs.
 ///
 /// # Panics
 ///
 /// Panics when Windows does not name its system folder.
 #[cfg(windows)]
-pub fn system_curl() -> Command {
-    in_system_folder_only(curl_path())
-}
-
-/// The tar that Windows ships, in an empty environment but for the Windows folder and the
-/// system folder as `PATH`. Output: the command, with no argument.
-///
-/// # Panics
-///
-/// Panics when Windows does not name its system folder.
-#[cfg(windows)]
-pub fn system_tar() -> Command {
-    in_system_folder_only(tar_path())
-}
-
-/// A program in an empty environment but for the Windows folder and the system folder as
-/// `PATH`. Input: the program. Output: the command, with no argument.
-#[cfg(windows)]
-fn in_system_folder_only(program: PathBuf) -> Command {
+pub fn system_env() -> Vec<(&'static str, OsString)> {
     let system = system_folder();
     let windows = system
         .parent()
         .expect("the system folder is inside Windows");
+    vec![
+        ("SystemRoot", windows.into()),
+        ("PATH", system.into_os_string()),
+    ]
+}
+
+/// This system's curl with [`system_env`] as its whole environment. Output: the command, with
+/// no argument.
+///
+/// # Panics
+///
+/// Panics when Windows does not name its system folder.
+pub fn system_curl() -> Command {
+    in_system_env(curl_path())
+}
+
+/// This system's tar with [`system_env`] as its whole environment. Output: the command, with
+/// no argument.
+///
+/// # Panics
+///
+/// Panics when Windows does not name its system folder.
+pub fn system_tar() -> Command {
+    in_system_env(tar_path())
+}
+
+fn in_system_env(program: PathBuf) -> Command {
     let mut command = Command::new(program);
-    command
-        .env_clear()
-        .env("SystemRoot", windows)
-        .env("PATH", &system);
+    command.env_clear().envs(system_env());
     command
 }
 
@@ -167,14 +166,17 @@ pub fn steps(recipe: &InstallRecipe, paths: &InstallPaths) -> Result<Vec<Step>, 
         return Err(TEMPLATE_MISMATCH);
     }
     let built = match recipe {
-        InstallRecipe::UvRelease { .. } => {
+        InstallRecipe::UvRelease { target, .. } => {
             let member = paths.member.as_deref().unwrap_or_default();
-            if !plain_member(member) {
+            if !plain_member(member, target) {
                 return Err(TEMPLATE_MISMATCH);
             }
-            fetched(paths, Some(member))?
+            fetched(paths, target, DOWNLOAD_SECS, Some(member))?
         }
-        InstallRecipe::NodeArchive { .. } => fetched(paths, None)?,
+        InstallRecipe::NodeArchive { target, .. } => fetched(paths, target, DOWNLOAD_SECS, None)?,
+        InstallRecipe::PowershellArchive { target, .. } => {
+            fetched(paths, target, LARGE_DOWNLOAD_SECS, None)?
+        }
         InstallRecipe::UvTool { python, .. } => {
             let uv = installer(paths, UV)?;
             let venv = paths.venv.as_deref().unwrap_or(Path::new(""));
@@ -281,25 +283,34 @@ pub fn steps(recipe: &InstallRecipe, paths: &InstallPaths) -> Result<Vec<Step>, 
             args.iter().map(OsString::from).collect(),
         )],
     };
-    assert!(!built.is_empty() && built.len() <= 2);
+    assert!(!built.is_empty() && built.len() <= 3);
     assert!(built.iter().all(|step| step.program.is_absolute()));
     assert!(built.iter().all(|step| step.args.len() <= 14));
     Ok(built)
 }
 
 /// Runs one step outside the sandbox through the spawn gate with no input, only the base
-/// and step environment, and a time bound ([`crate::run::run_tails`]): past the bound its
-/// whole process group gets TERM, a grace, then KILL, and on every return the group is
-/// killed. Inputs: the step, the caller's base environment, the absolute working folder and
-/// the bound. Output: 0 for a success exit and 1 for any other, with the last
-/// `run::OUTPUT_BYTES_MAX` bytes of standard output and of standard error, or the run's code
-/// (`setup_timeout`, `setup_install_failed`).
-#[cfg(unix)]
+/// and step environment, and a time bound ([`crate::run::run_tails`]), past which everything it
+/// started is ended, as it is on every return. Inputs: the step, the caller's base environment,
+/// the absolute working folder and the bound. Output: 0 for a success exit and 1 for any other,
+/// with the last `run::OUTPUT_BYTES_MAX` bytes of standard output and of standard error, or the
+/// run's code (`setup_timeout`, `setup_install_failed`).
 pub fn run(
     step: &Step,
     base: &[(&str, OsString)],
     cwd: &Path,
     limit: std::time::Duration,
+) -> Result<super::InstallResult, &'static str> {
+    run_up_to(step, base, cwd, limit, crate::run::OUTPUT_BYTES_MAX)
+}
+
+/// As [`run`], keeping the last `most` bytes of each stream.
+fn run_up_to(
+    step: &Step,
+    base: &[(&str, OsString)],
+    cwd: &Path,
+    limit: std::time::Duration,
+    most: usize,
 ) -> Result<super::InstallResult, &'static str> {
     assert!(step.program.is_absolute());
     assert!(cwd.is_absolute());
@@ -309,15 +320,48 @@ pub fn run(
         .cloned()
         .chain(step.env.iter().cloned())
         .collect();
-    let ran = crate::run::run_tails(&step.program, &step.args, &env, cwd, limit)
+    let ran = crate::run::run_tails(&step.program, &step.args, &env, cwd, limit, most)
         .map_err(|crate::run::InstallError(code)| code)?;
-    assert!(ran.stdout.len() <= crate::run::OUTPUT_BYTES_MAX);
-    assert!(ran.stderr.len() <= crate::run::OUTPUT_BYTES_MAX);
+    assert!(ran.stdout.len() <= most);
+    assert!(ran.stderr.len() <= most);
     Ok(super::InstallResult {
         code: u32::from(!ran.success),
         output: ran.stdout,
         stderr: ran.stderr,
     })
+}
+
+/// Runs the step that lists a zip archive, as [`run`] does, and refuses the archive when it
+/// holds nothing, or a name that leads out of the folder it is unpacked in or that Windows
+/// cannot hold as it is written. Inputs: as [`run`]. Output: nothing, the run's code, or
+/// `install_template_mismatch` for such an archive or one that cannot be listed whole.
+#[cfg(any(windows, all(test, not(target_os = "linux"))))]
+pub fn check_names(
+    step: &Step,
+    base: &[(&str, OsString)],
+    cwd: &Path,
+    limit: std::time::Duration,
+) -> Result<(), &'static str> {
+    let listed = run_up_to(step, base, cwd, limit, LISTING_BYTES_MAX)?;
+    let whole = listed.code == 0 && listed.output.len() < LISTING_BYTES_MAX;
+    (whole && held_names(&listed.output))
+        .then_some(())
+        .ok_or(TEMPLATE_MISMATCH)
+}
+
+/// Whether every line of an archive's listing is a path of plain names below its folder that
+/// Windows can hold, a folder with one `/` after it. Input: the listing. Output: the answer,
+/// false for an empty one.
+#[cfg(any(windows, all(test, not(target_os = "linux"))))]
+fn held_names(listing: &[u8]) -> bool {
+    let Ok(listing) = str::from_utf8(listing) else {
+        return false;
+    };
+    let held = |path: &str| {
+        let path = path.strip_suffix('/').unwrap_or(path);
+        !path.split('/').any(crazyagent_win_sandbox::name::refused)
+    };
+    !listing.is_empty() && listing.lines().all(held)
 }
 
 fn step(program: PathBuf, args: Vec<OsString>) -> Step {
@@ -365,7 +409,7 @@ fn given(paths: &InstallPaths) -> u16 {
 fn needed(recipe: &InstallRecipe) -> u16 {
     match recipe {
         InstallRecipe::UvRelease { .. } => DOWNLOAD | MEMBER,
-        InstallRecipe::NodeArchive { .. } => DOWNLOAD,
+        InstallRecipe::NodeArchive { .. } | InstallRecipe::PowershellArchive { .. } => DOWNLOAD,
         InstallRecipe::UvTool { .. } => PROGRAM | VENV | VENV_PYTHON | REQUIREMENTS,
         InstallRecipe::NpmGlobal { .. } => PROGRAM | NPM_PREFIX,
         InstallRecipe::BrewFormula { .. }
@@ -402,48 +446,60 @@ fn brew(
     )])
 }
 
-/// The curl download into the archive file, then the tar unpack into the out folder, with
-/// the member last when one is named. No download is run on Windows yet, so there it is
-/// refused. Inputs: the paths and the member. Output: the two steps, or
-/// `install_template_mismatch` on Windows or for a source that fails today's pin check.
-fn fetched(paths: &InstallPaths, member: Option<&str>) -> Result<Vec<Step>, &'static str> {
-    if cfg!(windows) {
-        return Err(TEMPLATE_MISMATCH);
-    }
+/// The curl download into the archive file over the source's own protocol alone, for a Windows
+/// target the listing of the zip's names, then the tar unpack into the out folder, with the
+/// member last when one is named. Inputs: the paths, the target triple, the seconds the
+/// download may take and the member. Output: the steps, or `install_template_mismatch` for a
+/// source that fails the pin check.
+fn fetched(
+    paths: &InstallPaths,
+    target: &str,
+    seconds: u64,
+    member: Option<&str>,
+) -> Result<Vec<Step>, &'static str> {
     let source = paths.source.as_deref().unwrap_or_default();
     if !plain_source(source) {
         return Err(TEMPLATE_MISMATCH);
     }
+    let protocol = if source.starts_with("https:") {
+        "=https"
+    } else {
+        "=file"
+    };
+    let zip = for_windows(target);
     let archive = paths.archive.as_deref().unwrap_or(Path::new(""));
     let out = paths.out.as_deref().unwrap_or(Path::new(""));
     let mut unpack: Vec<OsString> = vec![
         "--no-same-owner".into(),
         "--no-same-permissions".into(),
-        "-xzf".into(),
+        if zip { "-xf" } else { "-xzf" }.into(),
         archive.into(),
         "-C".into(),
         out.into(),
     ];
     unpack.extend(member.map(OsString::from));
-    Ok(vec![
-        step(
-            curl_path(),
-            vec![
-                "-q".into(),
-                "-fsSL".into(),
-                "--proto".into(),
-                "=https,file".into(),
-                "--max-filesize".into(),
-                ARCHIVE_BYTES_MAX.to_string().into(),
-                "--max-time".into(),
-                DOWNLOAD_SECS.to_string().into(),
-                "-o".into(),
-                archive.into(),
-                source.into(),
-            ],
-        ),
-        step(tar_path(), unpack),
-    ])
+    let fetch = step(
+        curl_path(),
+        vec![
+            "-q".into(),
+            "-fsSL".into(),
+            "--proto".into(),
+            protocol.into(),
+            "--max-filesize".into(),
+            ARCHIVE_BYTES_MAX.to_string().into(),
+            "--max-time".into(),
+            seconds.to_string().into(),
+            "-o".into(),
+            archive.into(),
+            source.into(),
+        ],
+    );
+    let list = zip.then(|| step(tar_path(), vec!["-tPf".into(), archive.into()]));
+    let unpack = step(tar_path(), unpack);
+    Ok([Some(fetch), list, Some(unpack)]
+        .into_iter()
+        .flatten()
+        .collect())
 }
 
 /// Whether a download source is an https or local file address of at most
@@ -456,16 +512,17 @@ fn plain_source(source: &str) -> bool {
 }
 
 /// Whether a uv archive member is a relative path of plain parts, at most
-/// [`MEMBER_BYTES_MAX`] bytes, not starting with `-`, whose file name is `uv`. Input: the
-/// member. Output: the answer.
-fn plain_member(member: &str) -> bool {
+/// [`MEMBER_BYTES_MAX`] bytes, not starting with `-`, whose file name is the target's uv.
+/// Inputs: the member and the target triple. Output: the answer.
+fn plain_member(member: &str, target: &str) -> bool {
+    let program = if for_windows(target) { "uv.exe" } else { "uv" };
     let path = Path::new(member);
     member.len() <= MEMBER_BYTES_MAX
         && !member.starts_with('-')
         && path
             .components()
             .all(|part| matches!(part, Component::Normal(_)))
-        && path.file_name() == Some(std::ffi::OsStr::new(UV_RELEASE_PROGRAM))
+        && path.file_name() == Some(std::ffi::OsStr::new(program))
 }
 
 #[cfg(all(test, unix))]

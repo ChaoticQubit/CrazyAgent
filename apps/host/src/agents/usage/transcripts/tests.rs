@@ -1,5 +1,4 @@
-use super::{ENTRIES_MAX, FOLDER, list};
-use rustix::fs::Mode;
+use super::{Below, ENTRIES_MAX, list};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::symlink;
@@ -93,14 +92,18 @@ fn an_overlong_line_is_passed_over_and_a_small_budget_reaches_the_end() {
 }
 
 fn listed(home: &Path) -> (Vec<String>, usize) {
-    let folder = rustix::fs::openat(rustix::fs::CWD, home, FOLDER, Mode::empty()).expect("opened");
+    let folder = Below::open(home).expect("opened");
     let (mut path, mut examined, mut found) = (Vec::new(), 0, Vec::new());
     list(&folder, &mut path, &mut examined, &mut found);
     assert!(path.is_empty());
     let mut names: Vec<String> = found
         .iter()
         .map(|one| {
-            let parts: Vec<_> = one.path.iter().map(|part| part.to_string_lossy()).collect();
+            let parts: Vec<_> = one
+                .path
+                .iter()
+                .map(|part| String::from_utf8_lossy(part))
+                .collect();
             assert_eq!(
                 one.size,
                 fs::metadata(home.join(parts.join("/")))

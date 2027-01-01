@@ -126,6 +126,27 @@ fn held(file: &Path, share: u32) -> File {
     options.open(file).expect("held")
 }
 
+/// Requires a file held with nothing shared to be closed to this account, for an open with the flag
+/// that opens folders too and for one without. Input: the file.
+fn keeps_this_account_out(file: &Path) {
+    let another = |flags| {
+        let mut options = OpenOptions::new();
+        options.read(true).share_mode(SHARE_ALL).custom_flags(flags);
+        options
+            .open(file)
+            .err()
+            .and_then(|error| error.raw_os_error())
+    };
+    let kept_out = [another(0), another(FOLDERS_TOO)];
+    assert_eq!(
+        kept_out,
+        [Some(32); 2],
+        "the hold itself keeps nobody out; when only the second open passes, this process has the \
+         right to back files up switched on, as an administrator's from Git's shell has, and the \
+         row belongs to an ordinary user"
+    );
+}
+
 fn stopped_at<T: std::fmt::Debug>(done: io::Result<T>, path: &str, open: bool) {
     let error = done.expect_err(path);
     let stopped = Stopped::of(&error).unwrap_or_else(|| panic!("{path}: {error:?}"));
@@ -405,16 +426,7 @@ fn a_file_kept_from_every_reader_is_named_and_can_still_be_looked_at() {
     let case = Case::new();
     let file = case.write("alone.txt", "alone");
     let handle = held(&file, 0);
-    let another = |flags| {
-        let mut options = OpenOptions::new();
-        options.read(true).share_mode(SHARE_ALL).custom_flags(flags);
-        options
-            .open(&file)
-            .err()
-            .and_then(|error| error.raw_os_error())
-    };
-    let kept_out = [another(0), another(FOLDERS_TOO)];
-    assert_eq!(kept_out, [Some(32); 2], "the hold itself keeps nobody out");
+    keeps_this_account_out(&file);
     stopped_at(case.below.file(b"alone.txt"), "alone.txt", true);
     assert_eq!(case.mark("alone.txt").size(), 5);
     drop(handle);
@@ -921,4 +933,225 @@ fn a_network_drive_is_refused_with_nothing_changed() {
     ));
     filled(&far);
     changes_nothing(&Below::open(&far).expect("opened"), &far);
+}
+
+#[test]
+fn a_junction_or_a_link_is_never_taken_for_what_is_absent() {
+    let case = Case::new();
+    let outside = tempfile::tempdir().expect("a folder");
+    fs::write(outside.path().join("far.txt"), "far").expect("written");
+    let file = case.write("file.txt", "text");
+    let junction = case.at("jump");
+    ran(
+        "cmd",
+        &["/c", "mklink", "/J", text(&junction), text(outside.path())],
+    );
+    let far = outside.path().join("far.txt");
+    ran(
+        "cmd",
+        &["/c", "mklink", text(&case.at("to file")), text(&far)],
+    );
+    let below = &case.below;
+    let entries = below.entries().expect("listed");
+    for name in ["jump", "to file"] {
+        let name = name.as_bytes();
+        assert_eq!(kind(below.inside(name).map(drop)), ErrorKind::NotADirectory);
+        assert_eq!(kind(below.plain(name)), ErrorKind::InvalidData);
+        assert_eq!(
+            kind(below.make_new(name).map(drop)),
+            ErrorKind::AlreadyExists
+        );
+        assert!(
+            entries.contains(&(name.to_vec(), Kind::Other)),
+            "{entries:?}"
+        );
+        let found = below.look(name).expect("looked at").expect("there");
+        assert_eq!((found.kind, found.is_own_file()), (Kind::Other, false));
+    }
+    let itself = look(&junction).expect("looked at").expect("there");
+    assert_eq!(itself.kind, Kind::Other);
+    for at in [&junction, &case.at("to file")] {
+        assert_eq!(kind(plain(at)), ErrorKind::InvalidData);
+    }
+    assert_eq!(kind(linked(&junction)), ErrorKind::InvalidData);
+    linked(&case.at("to file")).expect("led to the file");
+    linked(&junction.join("far.txt")).expect("through a folder that is a junction");
+    let mut left = 100;
+    let mut seen = Vec::new();
+    let _ = below.walk(&mut left, &|| false, |path, entries| {
+        seen.push(path.to_vec());
+        let entries = entries.expect("listed");
+        std::ops::ControlFlow::<(), _>::Continue(entries.iter().map(|it| it.0.clone()).collect())
+    });
+    assert_eq!(
+        seen,
+        [b"".to_vec()],
+        "nothing but the folder itself is entered"
+    );
+    assert!(file.exists());
+    let far = fs::read_dir(outside.path()).expect("listed").count();
+    assert_eq!(far, 1);
+}
+
+#[test]
+fn a_file_another_program_keeps_to_itself_is_looked_at_and_not_taken_for_absent() {
+    let case = Case::new();
+    let file = case.write("alone.txt", "alone");
+    let handle = held(&file, 0);
+    keeps_this_account_out(&file);
+    stopped_at(case.below.plain(b"alone.txt"), "alone.txt", true);
+    for by_path in [plain(&file), linked(&file)] {
+        let told = by_path.as_ref().err().and_then(io::Error::raw_os_error);
+        assert_eq!(told, Some(32), "{by_path:?}");
+    }
+    let found = case
+        .below
+        .look(b"alone.txt")
+        .expect("looked at")
+        .expect("there");
+    assert_eq!((found.size, found.names), (5, 1));
+    let by_path = look(&file).expect("looked at");
+    assert_eq!(by_path, Some(found));
+    drop(handle);
+    assert!(case.below.plain(b"alone.txt").expect("opened").is_some());
+}
+
+#[test]
+fn a_name_in_other_letters_is_the_same_entry_and_a_read_only_mark_shows() {
+    let case = Case::new();
+    let file = case.write("Docs/ReadMe.md", "one");
+    let docs = case.below.inside(b"docs").expect("opened").expect("there");
+    assert!(docs.plain(b"README.md").expect("opened").is_some());
+    let taken = case.below.make_new(b"DOCS").map(drop);
+    assert_eq!(kind(taken), ErrorKind::AlreadyExists);
+    let of = || docs.look(b"readme.md").expect("looked at").expect("there");
+    let before = of();
+    let later = (0..100_000).find_map(|turn| {
+        let mut rights = fs::metadata(&file).expect("there").permissions();
+        rights.set_readonly(turn % 2 == 0);
+        fs::set_permissions(&file, rights).expect("set");
+        let after = of();
+        (after.rights != before.rights && after.changed > before.changed).then_some(after)
+    });
+    let after = later.expect("a later time");
+    assert_eq!(after.written, before.written);
+    assert!(docs.plain(b"ReadMe.md").expect("opened").is_some());
+}
+
+#[test]
+fn a_name_windows_would_respell_is_refused_by_every_step_in_a_held_folder() {
+    let case = Case::new();
+    let long = case.write("a long folder/a long name.txt", "long");
+    let (file, folder) = (short(&long), short(&case.at("a long folder")));
+    let below = &case.below;
+    let inner = below
+        .inside(b"a long folder")
+        .expect("opened")
+        .expect("there");
+    for refused in [
+        below.inside(folder.as_bytes()).map(drop),
+        inner.plain(file.as_bytes()).map(drop),
+        inner.look(file.as_bytes()).map(drop),
+    ] {
+        assert_eq!(kind(refused), ErrorKind::InvalidInput);
+    }
+    for name in ["a.", "a ", "nul", "COM1.log", "a:stream", "a\\b", "a?"] {
+        let name = name.as_bytes();
+        let name_shown = name.escape_ascii();
+        refused_for_its_name(
+            below.inside(name).map(drop),
+            &format!("inside {name_shown}"),
+        );
+        refused_for_its_name(below.plain(name), &format!("plain {name_shown}"));
+        refused_for_its_name(below.look(name), &format!("look {name_shown}"));
+        refused_for_its_name(
+            below.make_new(name).map(drop),
+            &format!("make {name_shown}"),
+        );
+        refused_for_its_name(path_of(name), &format!("path of {name_shown}"));
+    }
+    assert_eq!(below.entries().expect("listed").len(), 1);
+}
+
+/// Requires a step to be refused before Windows was asked. Inputs: what it gave and its name.
+fn refused_for_its_name<T: std::fmt::Debug>(done: io::Result<T>, step: &str) {
+    let own =
+        |error: &io::Error| (error.kind(), error.raw_os_error()) == (ErrorKind::InvalidInput, None);
+    assert!(done.as_ref().is_err_and(own), "{step}: {done:?}");
+}
+
+fn no_open_by_path(path: &Path) {
+    refused_for_its_name(plain(path), &format!("plain {path:?}"));
+    refused_for_its_name(linked(path), &format!("linked {path:?}"));
+    refused_for_its_name(look(path), &format!("look {path:?}"));
+    refused_for_its_name(Below::open(path).map(drop), &format!("open {path:?}"));
+}
+
+#[test]
+fn a_path_that_ends_in_a_name_windows_would_respell_opens_nothing() {
+    let case = Case::new();
+    let file = case.write("a", "whole");
+    case.write("d/in.txt", "in");
+    let at = |name: &str| PathBuf::from(format!("{}\\{name}", text(case.top.path())));
+    fs::write(at("a:stream"), "hidden").expect("a stream");
+    for (name, read) in [
+        ("a.", "whole"),
+        ("a ", "whole"),
+        ("a::$DATA", "whole"),
+        ("a:stream", "hidden"),
+    ] {
+        let found = fs::read_to_string(at(name));
+        let found = found.unwrap_or_else(|error| panic!("Windows opens no {name:?}: {error:?}"));
+        assert_eq!(found, read, "{name:?}");
+        no_open_by_path(&at(name));
+    }
+    let folder = fs::metadata(at("d.")).expect("Windows reads it as the folder");
+    assert!(folder.is_dir());
+    for name in ["d.", "d::$INDEX_ALLOCATION", "nul", "COM1.log", "a?"] {
+        no_open_by_path(&at(name));
+    }
+    plain(&file).expect("its own name");
+    linked(&file).expect("its own name");
+    assert_eq!(look(&file).expect("looked at").expect("there").size, 5);
+    Below::open(&at("d")).expect("its own name");
+}
+
+#[test]
+fn a_name_with_a_drive_letter_joined_to_a_folder_opens_nothing_on_that_drive() {
+    let case = Case::new();
+    let joined = case.top.path().join("a:stream");
+    assert_eq!(joined, Path::new("a:stream"), "the folder is gone from it");
+    no_open_by_path(&joined);
+    let root = case.top.path().ancestors().last().expect("a root");
+    let drive = text(root).trim_end_matches('\\');
+    no_open_by_path(Path::new(drive));
+    let top = look(root).expect("looked at").expect("there");
+    assert_eq!(top.kind, Kind::Folder, "{root:?}");
+    Below::open(root).expect("the root of a drive");
+}
+
+#[test]
+fn two_folders_are_not_exchanged_and_both_stay() {
+    let case = Case::new();
+    case.write("one/git/first", "first");
+    case.write("two/git/second", "second");
+    let inside = |name: &[u8]| case.below.inside(name).expect("opened").expect("there");
+    let done = inside(b"one").exchange(b"git", &inside(b"two"), b"git");
+    assert_eq!(kind(done), ErrorKind::Unsupported);
+    assert_eq!(case.text("one/git/first"), "first");
+    assert_eq!(case.text("two/git/second"), "second");
+}
+
+#[test]
+fn a_folder_that_is_written_out_can_be_moved_at_once() {
+    let case = Case::new();
+    let made = case.below.make_new(b"new").expect("made");
+    made.create(b"file").expect("made");
+    made.flush().expect("its names");
+    made.flush_through().expect("past the cache");
+    case.below.flush().expect("its own name");
+    case.below
+        .rename(b"new", &case.below, b"moved")
+        .expect("moved");
+    assert_eq!(case.text("moved/file"), "");
 }

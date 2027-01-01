@@ -5,11 +5,11 @@ use super::activity::{self, Told};
 use super::{AgentCaps, aside, discarded_git, now_ms};
 use crate::plain_file;
 use kernel_common::names::CRAZYAGENT_DIRECTORY;
+use kernel_storage::folder::moved;
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 /// The most bytes of one git link file that is rewritten.
@@ -132,7 +132,8 @@ fn plain_below(root: &Path, path: &Path) -> io::Result<Option<u64>> {
 
 /// Rewrites the paths inside `from` that the lines of one git link file name, after `prefix`,
 /// to the same places inside `to`. Only a plain file of the folder is read, and the new text
-/// replaces it by a rename, so nothing is written through a link. Output: whether the file
+/// replaces it by a rename, so nothing is written through a link. A file with a path this system
+/// cannot hold is an error and stays as it is. Output: whether the file
 /// names no place inside `from` any more, no for one that is too large to be read.
 fn rewrite(root: &Path, file: &Path, prefix: &[u8], from: &Path, to: &Path) -> io::Result<bool> {
     let Some(size) = plain_below(root, file)? else {
@@ -149,14 +150,12 @@ fn rewrite(root: &Path, file: &Path, prefix: &[u8], from: &Path, to: &Path) -> i
     let mut next = Vec::with_capacity(text.len());
     for line in text.split_inclusive(|byte| *byte == b'\n') {
         let body = line.strip_suffix(b"\n").unwrap_or(line);
-        let below = body
-            .strip_prefix(prefix)
-            .and_then(|path| Path::new(OsStr::from_bytes(path)).strip_prefix(from).ok());
-        match below {
-            Some(below) => {
+        let there = body.strip_prefix(prefix).map(|path| moved(path, from, to));
+        match there.transpose()?.flatten() {
+            Some(there) => {
                 changed = true;
                 next.extend_from_slice(prefix);
-                next.extend_from_slice(to.join(below).as_os_str().as_bytes());
+                next.extend_from_slice(&there);
                 next.extend_from_slice(&line[body.len()..]);
             }
             None => next.extend_from_slice(line),
@@ -205,7 +204,7 @@ pub(crate) fn relink(from: &Path, to: &Path) -> Result<BTreeSet<OsString>, &'sta
             Ok(true) => return,
             Ok(false) => eprintln!("projects_move_link_skipped too large"),
             Err(error) if unwritable(&error) => {
-                eprintln!("projects_move_link_skipped {}", error.kind());
+                eprintln!("projects_move_link_skipped {error}");
             }
             Err(error) => {
                 eprintln!("projects_move_link_failed {}", error.kind());
@@ -238,6 +237,7 @@ fn unwritable(error: &io::Error) -> bool {
         io::ErrorKind::PermissionDenied
             | io::ErrorKind::ReadOnlyFilesystem
             | io::ErrorKind::IsADirectory
+            | io::ErrorKind::InvalidInput
     )
 }
 

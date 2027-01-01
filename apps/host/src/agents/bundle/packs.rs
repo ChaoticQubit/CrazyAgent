@@ -392,6 +392,10 @@ fn copy(
     budget: &mut Budget,
     skipped: &dyn Fn(&str) -> bool,
 ) -> io::Result<()> {
+    for entry in from.entries().iter().filter(|entry| !skipped(&entry.path)) {
+        kernel_storage::folder::holds(entry.path.as_bytes())
+            .inspect_err(|error| eprintln!("agents_pack_name_unheld {error}"))?;
+    }
     fs::create_dir_all(to)?;
     for entry in from.entries() {
         budget.files = budget

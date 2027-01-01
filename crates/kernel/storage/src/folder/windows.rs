@@ -4,14 +4,18 @@ use std::io::{self, ErrorKind};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsHandle, BorrowedHandle};
-use std::path::Path;
+use std::path::{Component, Path};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use crazyagent_win_sandbox::dacl::trusted_owner;
+use crazyagent_win_sandbox::file_id;
 use crazyagent_win_sandbox::name::{refused, same_in_any_case};
 use crazyagent_win_sandbox::private::{self, Kind, Listed, Mode, Stat};
 
-use super::{Mark, Step, Stood, Stopped, Told, folders_of, lacks, split};
+use super::{
+    About, Kind as What, Listing, Mark, Step, Stood, Stopped, Told, folders_of, lacks, one, split,
+};
 
 const LIST_OR_READ: u32 = 0x0000_0001;
 const ADD_FILE: u32 = 0x0000_0002;
@@ -26,7 +30,8 @@ const FOLDER: u32 = LIST_OR_READ | TRAVERSE | READ_ATTRIBUTES | READ_CONTROL;
 const EVERY_RIGHT: u32 = FOLDER | ADD_FILE | ADD_FOLDER | DELETE_CHILD | DELETE;
 
 const SHARE_ALL: u32 = 0x7;
-const OPEN_FOLDER_AS_ITSELF: u32 = 0x0200_0000 | 0x0020_0000;
+const OPEN_FOLDER_TOO: u32 = 0x0200_0000;
+const OPEN_FOLDER_AS_ITSELF: u32 = OPEN_FOLDER_TOO | 0x0020_0000;
 
 const IS_FOLDER: u32 = 0x0000_0010;
 const IS_LINK: u32 = 0x0000_0400;
@@ -70,6 +75,146 @@ pub fn told(file: &File) -> io::Result<Told> {
         number: number(&private::stat(file)?)?,
         names: u64::from(private::facts(file)?.links),
         private: private::has_private_list(file)?,
+    })
+}
+
+/// What the disk says of an open file. Input: the file, as [`Below`] opens or makes one.
+///
+/// # Errors
+///
+/// The disk's own.
+pub fn about(file: &File) -> io::Result<About> {
+    let own = trusted_owner(&private::facts(file)?.owner, &private::user_sid()?);
+    said(&private::stat(file)?, Some(own))
+}
+
+/// What stands at a path of the disk, a link or junction at its end as itself. Input: the path,
+/// whose folders may be reached through links. Output: what the disk says of it, or none when
+/// nothing is there.
+///
+/// # Errors
+///
+/// [`ErrorKind::InvalidInput`] as [`plain`] gives it, but not for the root of a drive,
+/// [`ErrorKind::Unsupported`] on a disk that tells files by longer numbers than NTFS, or the disk's
+/// own.
+pub fn look(path: &Path) -> io::Result<Option<About>> {
+    match itself(path, READ_ATTRIBUTES) {
+        Ok(opened) => said(&private::stat(&opened)?, None).map(Some),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Writes out an open file the host wrote, past the disk's own cache. Input: the file, open to
+/// write.
+///
+/// # Errors
+///
+/// The disk's own.
+pub fn flush(file: &File) -> io::Result<()> {
+    file.sync_all()
+}
+
+/// Opens the plain file at a path of the disk to read it, never through a link or junction at its
+/// end. Input: the path, whose folders may be reached through links.
+///
+/// # Errors
+///
+/// [`ErrorKind::InvalidData`] for a link or anything else that is no plain file,
+/// [`ErrorKind::InvalidInput`] for a path with no last name, with one Windows would respell or take
+/// for a device or a stream, or with a drive but not its root, as in `a:name`,
+/// [`ErrorKind::PermissionDenied`] for a file still in the cloud, or the disk's own.
+pub fn plain(path: &Path) -> io::Result<File> {
+    path.file_name().ok_or(ErrorKind::InvalidInput)?;
+    let file = itself(path, LIST_OR_READ | READ_ATTRIBUTES | READ_CONTROL)?;
+    let found = private::stat(&file)?;
+    if !is_plain(&found) {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    on_this_computer(&found)?;
+    Ok(file)
+}
+
+/// Opens the plain file a path of the disk leads to, through links too, to read it. Input: the
+/// path.
+///
+/// # Errors
+///
+/// [`ErrorKind::InvalidData`] for anything but a plain file, [`ErrorKind::InvalidInput`] as
+/// [`plain`] gives it, or the disk's own.
+pub fn linked(path: &Path) -> io::Result<File> {
+    path.file_name().ok_or(ErrorKind::InvalidInput)?;
+    let access = LIST_OR_READ | READ_ATTRIBUTES | READ_CONTROL;
+    let file = at(path, access, OPEN_FOLDER_TOO)?;
+    match is_plain(&private::stat(&file)?) {
+        true => Ok(file),
+        false => Err(ErrorKind::InvalidData.into()),
+    }
+}
+
+/// Refuses a file whose bytes an open would fetch.
+fn on_this_computer(found: &Stat) -> io::Result<()> {
+    if found.attributes & IN_THE_CLOUD == 0 {
+        return Ok(());
+    }
+    let why = "a file is still in the cloud and not on this computer";
+    Err(io::Error::new(ErrorKind::PermissionDenied, why))
+}
+
+/// Opens what stands at a path as itself, without waiting for another program's lock on it.
+fn itself(path: &Path, access: u32) -> io::Result<File> {
+    at(path, access, OPEN_FOLDER_AS_ITSELF)
+}
+
+/// Opens what a path leads to, without waiting for another program's lock on it. Every open by a
+/// path goes through here. Inputs: the path, the access and the flags. Output: the handle,
+/// [`ErrorKind::InvalidInput`] with nothing opened for a path [`names_one_entry`] refuses, or the
+/// disk's own error.
+fn at(path: &Path, access: u32, flags: u32) -> io::Result<File> {
+    names_one_entry(path)?;
+    private::bounded(|| {
+        OpenOptions::new()
+            .access_mode(access)
+            .share_mode(SHARE_ALL)
+            .custom_flags(flags)
+            .open(path)
+    })
+}
+
+/// Refuses a path whose last name Windows would respell or take for a device or a stream, and one
+/// with a drive but not its root. Windows reads that one from wherever the process is on the drive,
+/// and a folder joined with a name like `a:b` becomes one. The root of a drive has no last name and
+/// passes. Input: the path.
+fn names_one_entry(path: &Path) -> io::Result<()> {
+    let on_a_drive = matches!(path.components().next(), Some(Component::Prefix(_)));
+    if on_a_drive && !path.has_root() {
+        let why = format!("the path {path:?} has a drive but does not start at its root");
+        return Err(io::Error::new(ErrorKind::InvalidInput, why));
+    }
+    match path.file_name() {
+        Some(name) => one_part(name.as_encoded_bytes()).map(drop),
+        None => Ok(()),
+    }
+}
+
+fn said(found: &Stat, own: Option<bool>) -> io::Result<About> {
+    let kind = if is_link(found) {
+        What::Other
+    } else if is_folder(found) {
+        What::Folder
+    } else {
+        What::File
+    };
+    Ok(About {
+        kind,
+        disk: found.volume,
+        number: number(found)?,
+        size: found.len,
+        written: since_1970(found.written),
+        changed: since_1970(found.changed),
+        rights: found.attributes,
+        names: u64::from(found.links),
+        own,
     })
 }
 
@@ -125,7 +270,7 @@ fn absent(error: &io::Error) -> bool {
 
 /// The parts of a path, or the error for one that holds a name Windows would respell, take for
 /// a device or a stream, or not hold.
-fn parts(path: &[u8]) -> io::Result<Vec<&OsStr>> {
+pub(super) fn parts(path: &[u8]) -> io::Result<Vec<&OsStr>> {
     let mut parts = Vec::new();
     for part in path
         .split(|byte| *byte == b'/')
@@ -152,6 +297,15 @@ fn entry_parts(path: &[u8]) -> io::Result<(Vec<&OsStr>, &OsStr)> {
     let mut parts = parts(path)?;
     let leaf = parts.pop().ok_or(ErrorKind::InvalidInput)?;
     Ok((parts, leaf))
+}
+
+/// The one name a step right in a held folder takes, or the error for anything else.
+fn one_part(name: &[u8]) -> io::Result<&OsStr> {
+    Ok(entry_parts(one(name)?)?.1)
+}
+
+fn is_plain(found: &Stat) -> bool {
+    !is_link(found) && !is_folder(found)
 }
 
 /// One folder of a removal: its handle, what is still to look at in it, and its name.
@@ -191,16 +345,10 @@ impl Below {
     ///
     /// # Errors
     ///
-    /// [`ErrorKind::NotADirectory`] for a link or anything else that is no folder, or the disk's
-    /// own.
+    /// [`ErrorKind::NotADirectory`] for a link or anything else that is no folder,
+    /// [`ErrorKind::InvalidInput`] as [`look`] gives it, or the disk's own.
     pub fn open(folder: &Path) -> io::Result<Self> {
-        let opened = private::bounded(|| {
-            OpenOptions::new()
-                .access_mode(FOLDER)
-                .share_mode(SHARE_ALL)
-                .custom_flags(OPEN_FOLDER_AS_ITSELF)
-                .open(folder)
-        })?;
+        let opened = itself(folder, FOLDER)?;
         if !is_real_folder(&opened)? {
             return Err(ErrorKind::NotADirectory.into());
         }
@@ -221,6 +369,16 @@ impl Below {
     /// changes anything fails with [`ErrorKind::Unsupported`].
     pub fn tells_apart(&self) -> bool {
         self.suits
+    }
+
+    /// Whether this folder and another held one are one folder of the disk, whatever names they
+    /// were reached by. Input: the other.
+    ///
+    /// # Errors
+    ///
+    /// The disk's own.
+    pub fn same_folder(&self, other: &Self) -> io::Result<bool> {
+        Ok(file_id(&self.folder)? == file_id(&other.folder)?)
     }
 
     /// Refuses a disk files cannot be changed on.
@@ -255,7 +413,7 @@ impl Below {
 
     /// Opens each part from the one before. Output: the last one, or none when a part is absent
     /// or is no folder, a link included. Its name is not checked yet.
-    fn walk(&self, parts: &[&OsStr]) -> io::Result<Option<File>> {
+    fn reached(&self, parts: &[&OsStr]) -> io::Result<Option<File>> {
         let mut at = private::again(&self.folder, FOLDER)?;
         for part in parts {
             at = match private::open_at(&at, part, FOLDER, Kind::Folder) {
@@ -271,7 +429,7 @@ impl Below {
     }
 
     fn folder(&self, parts: &[&OsStr]) -> io::Result<Option<File>> {
-        let folder = self.walk(parts)?;
+        let folder = self.reached(parts)?;
         if let Some(folder) = &folder {
             self.by_its_name(folder, parts)?;
         }
@@ -282,10 +440,17 @@ impl Below {
     /// when nothing does.
     fn entry(&self, path: &[u8], access: u32) -> io::Result<Option<(File, Stat)>> {
         let (mut parts, leaf) = entry_parts(path)?;
-        let Some(parent) = self.walk(&parts)? else {
-            return Ok(None);
+        let below;
+        let parent = if parts.is_empty() {
+            &self.folder
+        } else {
+            match self.reached(&parts)? {
+                Some(parent) => below = parent,
+                None => return Ok(None),
+            }
+            &below
         };
-        let opened = match private::open_at(&parent, leaf, access | READ_ATTRIBUTES, Kind::Any) {
+        let opened = match private::open_at(parent, leaf, access | READ_ATTRIBUTES, Kind::Any) {
             Ok(opened) => opened,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
@@ -336,15 +501,152 @@ impl Below {
         Duration::from_millis(self.waited.load(Ordering::Relaxed)) >= WAIT_IN_ALL
     }
 
-    /// The folder at a path as one everything is reached below, none when there is none.
+    /// The folder at a path, this one for an empty path, as one everything is reached below, none
+    /// when there is none.
     ///
     /// # Errors
     ///
     /// [`ErrorKind::InvalidInput`] for a path that could name anything but an entry below or
     /// holds a name Windows would respell, or the disk's own.
     pub fn below(&self, path: &[u8]) -> io::Result<Option<Self>> {
-        split(path)?;
+        if !path.is_empty() {
+            split(path)?;
+        }
         self.folder(&parts(path)?)?.map(Self::held).transpose()
+    }
+
+    /// This folder opened once more for an empty path, or the one at a path, none when there is
+    /// none.
+    pub(super) fn down(&self, path: &[u8]) -> io::Result<Option<Self>> {
+        self.below(path)
+    }
+
+    /// The first `most` entries of this folder. Output: them, and whether they are all of them.
+    pub(super) fn listing(
+        &self,
+        most: usize,
+        _over: &dyn Fn() -> bool,
+    ) -> io::Result<(Listing, bool)> {
+        let listed = private::listed(&self.folder)?;
+        let whole = listed.len() <= most;
+        let listing = listed.into_iter().take(most).map(|entry| {
+            let kind = match entry.attributes & (IS_FOLDER | IS_LINK) {
+                0 => What::File,
+                IS_FOLDER => What::Folder,
+                _ => What::Other,
+            };
+            (entry.name.as_encoded_bytes().to_vec(), kind)
+        });
+        Ok((listing.collect(), whole))
+    }
+
+    /// The folder by a name in this one, none only when nothing has the name.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::NotADirectory`] for a link, a junction or a file, [`ErrorKind::InvalidInput`]
+    /// for anything but one name or a name Windows would respell, or the disk's own.
+    pub fn inside(&self, name: &[u8]) -> io::Result<Option<Self>> {
+        let name = one_part(name)?;
+        let folder = match private::open_at(&self.folder, name, FOLDER, Kind::Folder) {
+            Ok(folder) => folder,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if !is_real_folder(&folder)? {
+            return Err(ErrorKind::NotADirectory.into());
+        }
+        self.by_its_name(&folder, &[name])?;
+        Ok(Some(Self {
+            folder,
+            suits: self.suits,
+            waited: AtomicU64::new(0),
+        }))
+    }
+
+    /// The plain file by a name in this folder, open to read, none only when nothing has the name.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidData`] for a link or anything else that is no plain file,
+    /// [`ErrorKind::InvalidInput`] for anything but one name, or as [`Self::file`].
+    pub fn plain(&self, name: &[u8]) -> io::Result<Option<File>> {
+        match self.to_read(one(name)?)? {
+            None => Ok(None),
+            Some((file, found)) if is_plain(&found) => Ok(Some(file)),
+            Some(_) => Err(ErrorKind::InvalidData.into()),
+        }
+    }
+
+    /// Makes a new folder by a name in this one, with the rights this one gives. Output: it.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::AlreadyExists`] when anything has the name, [`ErrorKind::InvalidInput`] for
+    /// anything but one name, or as [`Self::create_private`].
+    pub fn make_new(&self, name: &[u8]) -> io::Result<Self> {
+        let leaf = one_part(name)?;
+        self.may_change()?;
+        drop(private::create_at(&self.folder, leaf, Kind::Folder)?);
+        self.inside(name)?.ok_or(ErrorKind::NotFound.into())
+    }
+
+    /// What the disk says of this folder.
+    ///
+    /// # Errors
+    ///
+    /// The disk's own.
+    pub fn about(&self) -> io::Result<About> {
+        about(&self.folder)
+    }
+
+    /// What the disk says of what stands at a path, a link as itself, none when nothing does. It is
+    /// told by the entry, not by the folder's listing, which can have older times and sizes.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::below`].
+    pub fn look(&self, path: &[u8]) -> io::Result<Option<About>> {
+        let found = self.entry(path, 0)?;
+        found.map(|(_, found)| said(&found, None)).transpose()
+    }
+
+    /// Whether a file could be reached by its name through the folder at a path, this folder for
+    /// an empty one, also when its names cannot be read. An account reaches one through every
+    /// folder here, so it says yes.
+    pub fn is_enterable(&self, _path: &[u8]) -> bool {
+        true
+    }
+
+    /// Writes out which names this folder has, past the disk's own cache.
+    ///
+    /// # Errors
+    ///
+    /// The disk's own.
+    pub fn flush(&self) -> io::Result<()> {
+        private::again(&self.folder, ADD_FILE)?.sync_all()
+    }
+
+    /// As [`Self::flush`], which leaves nothing in the disk's cache here.
+    ///
+    /// # Errors
+    ///
+    /// The disk's own.
+    pub fn flush_through(&self) -> io::Result<()> {
+        self.flush()
+    }
+
+    /// Windows exchanges no two names in one step, so nothing is moved.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidInput`] for anything but one name each, and [`ErrorKind::Unsupported`]
+    /// for every other call.
+    pub fn exchange(&self, name: &[u8], _other: &Self, theirs: &[u8]) -> io::Result<()> {
+        one_part(name)?;
+        one_part(theirs)?;
+        let why = "Windows exchanges no two names in one step";
+        Err(io::Error::new(ErrorKind::Unsupported, why))
     }
 
     /// What stands at a path, a link as itself.
@@ -415,19 +717,21 @@ impl Below {
     /// As [`Self::below`], [`Stopped`] while another program keeps the file to itself, or
     /// [`ErrorKind::PermissionDenied`] for a file still in the cloud.
     pub fn file(&self, path: &[u8]) -> io::Result<Option<File>> {
+        let found = self.to_read(path)?;
+        Ok(found.and_then(|(file, found)| is_plain(&found).then_some(file)))
+    }
+
+    /// Opens what stands at a path to read it. Output: it with what the disk says of it, none when
+    /// nothing does, or the error for a plain file still in the cloud.
+    fn to_read(&self, path: &[u8]) -> io::Result<Option<(File, Stat)>> {
         let access = LIST_OR_READ | READ_CONTROL;
-        let Some((file, found)) = self.patient(path, &[SHARED], || self.entry(path, access))?
-        else {
-            return Ok(None);
-        };
-        if is_link(&found) || is_folder(&found) {
-            return Ok(None);
+        let opened = self.patient(path, &[SHARED], || self.entry(path, access))?;
+        if let Some((_, found)) = &opened
+            && is_plain(found)
+        {
+            on_this_computer(found)?;
         }
-        if found.attributes & IN_THE_CLOUD != 0 {
-            let why = "a file is still in the cloud and not on this computer";
-            return Err(io::Error::new(ErrorKind::PermissionDenied, why));
-        }
-        Ok(Some(file))
+        Ok(opened)
     }
 
     /// What the link or junction at a path leads to, as the disk holds it, none when there is
@@ -516,7 +820,7 @@ impl Below {
         self.check_home()?;
         let (folders, _) = entry_parts(path)?;
         for depth in 1..=folders.len() {
-            let folder = self.walk(&folders[..depth])?;
+            let folder = self.reached(&folders[..depth])?;
             let folder = folder.ok_or(ErrorKind::NotADirectory)?;
             private::check_handed_down(&self.folder, &folder)?;
         }
@@ -532,6 +836,16 @@ impl Below {
         self.create_by(path, |parent, leaf| {
             private::create_at(parent, leaf, Kind::NotFolder)
         })
+    }
+
+    /// Would give the bytes of an open file a second file by a new name in this folder, which NTFS
+    /// cannot. Inputs: the file and the name.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::Unsupported`], always, with nothing made.
+    pub fn share(&self, _from: &File, _name: &[u8]) -> io::Result<()> {
+        Err(ErrorKind::Unsupported.into())
     }
 
     /// Makes a new empty file at a path that only its owner has rights to.
@@ -596,6 +910,15 @@ impl Below {
     ///
     /// [`ErrorKind::Unsupported`], always.
     pub fn set_mode(&self, _path: &[u8], _mode: u32) -> io::Result<()> {
+        Err(ErrorKind::Unsupported.into())
+    }
+
+    /// Windows has no modes, so no folder is given one and none is left to read as unchanged.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::Unsupported`], always.
+    pub fn touch(&self, _path: &[u8]) -> io::Result<()> {
         Err(ErrorKind::Unsupported.into())
     }
 

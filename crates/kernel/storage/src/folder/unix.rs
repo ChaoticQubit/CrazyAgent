@@ -1,14 +1,13 @@
 use std::fs::File;
 use std::io::{self, ErrorKind};
-use std::ops::ControlFlow;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, Stat};
+use rustix::fs::{Access, AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, Stat};
 use rustix::io::Errno;
 
-use super::{Mark, Step, Stood, Told, did, folders_of, lacks, split};
+use super::{About, Kind, Listing, Mark, Step, Stood, Told, did, folders_of, lacks, one, split};
 
 const FOLDER: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
@@ -18,12 +17,6 @@ const FILE: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::NONBLOCK)
     .union(OFlags::CLOEXEC);
-
-/// The most folders one walk holds open, one in the other.
-const DEEPEST: usize = 64;
-
-/// The names in a folder, each with whether it is a folder, a link not one.
-type Listing = Vec<(Vec<u8>, bool)>;
 
 /// The mode of a file only its owner has rights to, theirs to run included, which no git gives
 /// one.
@@ -86,9 +79,118 @@ fn listed(folder: &OwnedFd, most: usize, over: &dyn Fn() -> bool) -> io::Result<
             }
             kind => kind,
         };
-        entries.push((name.to_vec(), kind == FileType::Directory));
+        entries.push((name.to_vec(), kind.into()));
     }
     Ok((entries, true))
+}
+
+impl From<FileType> for Kind {
+    fn from(kind: FileType) -> Self {
+        match kind {
+            FileType::Directory => Self::Folder,
+            FileType::RegularFile => Self::File,
+            _ => Self::Other,
+        }
+    }
+}
+
+impl About {
+    #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
+    fn of(found: &Stat) -> Self {
+        Self {
+            kind: FileType::from_raw_mode(found.st_mode).into(),
+            disk: found.st_dev as u64,
+            number: found.st_ino as u64,
+            size: found.st_size as u64,
+            written: (found.st_mtime as i64, found.st_mtime_nsec as i64),
+            changed: (found.st_ctime as i64, found.st_ctime_nsec as i64),
+            rights: u32::from(found.st_mode),
+            names: found.st_nlink as u64,
+            own: Some(found.st_uid == rustix::process::geteuid().as_raw()),
+        }
+    }
+}
+
+/// What the disk says of an open file. Input: the file.
+///
+/// # Errors
+///
+/// The disk's own.
+pub fn about(file: &File) -> io::Result<About> {
+    Ok(About::of(&rustix::fs::fstat(file)?))
+}
+
+/// What stands at a path of the disk, a link at its end as itself. Input: the path, whose folders
+/// may be reached through links. Output: what the disk says of it, or none when nothing is there.
+///
+/// # Errors
+///
+/// The disk's own.
+pub fn look(path: &Path) -> io::Result<Option<About>> {
+    looked(rustix::fs::lstat(path))
+}
+
+fn judged(file: File) -> io::Result<File> {
+    match file.metadata()?.is_file() {
+        true => Ok(file),
+        false => Err(ErrorKind::InvalidData.into()),
+    }
+}
+
+/// Opens the plain file at a path of the disk to read it, never through a link at its end and never
+/// waiting for the other end of a pipe. Input: the path, whose folders may be reached through links.
+///
+/// # Errors
+///
+/// [`ErrorKind::InvalidData`] or the disk's own for a link or anything else that is no plain file.
+pub fn plain(path: &Path) -> io::Result<File> {
+    judged(rustix::fs::open(path, FILE, Mode::empty())?.into())
+}
+
+/// Opens the plain file a path of the disk leads to, through links too, to read it. It never waits
+/// for the other end of a pipe. Input: the path.
+///
+/// # Errors
+///
+/// [`ErrorKind::InvalidData`] for anything but a plain file, or the disk's own.
+pub fn linked(path: &Path) -> io::Result<File> {
+    const LEAD: OFlags = OFlags::RDONLY
+        .union(OFlags::NONBLOCK)
+        .union(OFlags::CLOEXEC);
+    judged(rustix::fs::open(path, LEAD, Mode::empty())?.into())
+}
+
+fn looked(found: rustix::io::Result<Stat>) -> io::Result<Option<About>> {
+    match found {
+        Ok(found) => Ok(Some(About::of(&found))),
+        Err(Errno::NOENT) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Writes out an open file the host wrote. The disk may still hold it in its own cache, which
+/// [`Below::flush_through`] empties. Input: the file, open to write.
+///
+/// # Errors
+///
+/// The disk's own.
+pub fn flush(file: &File) -> io::Result<()> {
+    Ok(rustix::fs::fsync(file)?)
+}
+
+/// The folder a step is done in: the held one, or one opened below it.
+enum At<'a> {
+    Held(BorrowedFd<'a>),
+    Below(OwnedFd),
+}
+
+impl AsFd for At<'_> {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        match self {
+            Self::Held(folder) => *folder,
+            Self::Below(folder) => folder.as_fd(),
+        }
+    }
 }
 
 impl Below {
@@ -136,6 +238,153 @@ impl Below {
             split(path)?;
         }
         Ok(self.folder(path)?.map(Self))
+    }
+
+    /// The folder a step at a path is done in, this one itself for an empty path, none when there is
+    /// none.
+    fn at(&self, path: &[u8]) -> io::Result<Option<At<'_>>> {
+        match path.is_empty() {
+            true => Ok(Some(At::Held(self.0.as_fd()))),
+            false => Ok(self.folder(path)?.map(At::Below)),
+        }
+    }
+
+    /// This folder opened once more for an empty path, or the one at a path, none when there is
+    /// none.
+    pub(super) fn down(&self, path: &[u8]) -> io::Result<Option<Self>> {
+        Ok(self.folder(path)?.map(Self))
+    }
+
+    /// The first `most` entries of this folder, fewer once the time is over. Output: them, and
+    /// whether they are all of them.
+    pub(super) fn listing(
+        &self,
+        most: usize,
+        over: &dyn Fn() -> bool,
+    ) -> io::Result<(Listing, bool)> {
+        listed(&self.0, most, over)
+    }
+
+    /// The folder by a name in this one, none only when nothing has the name.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidInput`] for anything but one name, and the disk's own for a link or
+    /// anything else that is no folder.
+    pub fn inside(&self, name: &[u8]) -> io::Result<Option<Self>> {
+        let name = one(name)?;
+        did("open");
+        match rustix::fs::openat(&self.0, name, FOLDER, Mode::empty()) {
+            Ok(found) => Ok(Some(Self(found))),
+            Err(Errno::NOENT) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// The plain file by a name in this folder, open to read, none only when nothing has the name.
+    /// The open waits for no other end of a pipe.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidInput`] for anything but one name, [`ErrorKind::InvalidData`] or the
+    /// disk's own for a link or anything else that is no plain file.
+    pub fn plain(&self, name: &[u8]) -> io::Result<Option<File>> {
+        let name = one(name)?;
+        did("open");
+        let file = match rustix::fs::openat(&self.0, name, FILE, Mode::empty()) {
+            Ok(found) => File::from(found),
+            Err(Errno::NOENT) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        judged(file).map(Some)
+    }
+
+    /// Makes a new folder by a name in this one, which others may look into where this one lets
+    /// them. Output: it.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::AlreadyExists`] when anything has the name, [`ErrorKind::InvalidInput`] for
+    /// anything but one name, or the disk's own.
+    pub fn make_new(&self, name: &[u8]) -> io::Result<Self> {
+        rustix::fs::mkdirat(&self.0, one(name)?, Mode::from_raw_mode(0o755))?;
+        self.inside(name)?.ok_or(ErrorKind::NotFound.into())
+    }
+
+    /// What the disk says of this folder.
+    ///
+    /// # Errors
+    ///
+    /// The disk's own.
+    pub fn about(&self) -> io::Result<About> {
+        Ok(About::of(&rustix::fs::fstat(&self.0)?))
+    }
+
+    /// What the disk says of what stands at a path, a link as itself, none when nothing does.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidInput`] for a path that could name anything but an entry below,
+    /// or the disk's own.
+    pub fn look(&self, path: &[u8]) -> io::Result<Option<About>> {
+        let (parent, leaf) = split(path)?;
+        let Some(parent) = self.at(parent)? else {
+            return Ok(None);
+        };
+        looked(rustix::fs::statat(&parent, leaf, AtFlags::SYMLINK_NOFOLLOW))
+    }
+
+    /// Whether a file could be reached by its name through the folder at a path, this folder for
+    /// an empty one, also when its names cannot be read. Where that cannot be told, it says yes.
+    pub fn is_enterable(&self, path: &[u8]) -> bool {
+        let path = if path.is_empty() { b"." } else { path };
+        let may = rustix::fs::accessat(&self.0, path, Access::EXEC_OK, AtFlags::EACCESS);
+        !matches!(may, Err(Errno::ACCESS | Errno::PERM | Errno::NOENT))
+    }
+
+    /// Writes out which names this folder has. The disk may still hold that in its own cache.
+    ///
+    /// # Errors
+    ///
+    /// The disk's own.
+    pub fn flush(&self) -> io::Result<()> {
+        Ok(rustix::fs::fsync(&self.0)?)
+    }
+
+    /// Writes out which names this folder has, and has the disk keep everything written out before,
+    /// past its own cache.
+    ///
+    /// # Errors
+    ///
+    /// The disk's own.
+    pub fn flush_through(&self) -> io::Result<()> {
+        File::from(self.0.try_clone()?).sync_all()
+    }
+
+    /// Exchanges what stands by a name in this folder with what stands by a name in another one,
+    /// in one step, so that a stop leaves each name with one of the two whole.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidInput`] for anything but one name each, or the disk's own, with nothing
+    /// moved.
+    pub fn exchange(&self, name: &[u8], other: &Self, theirs: &[u8]) -> io::Result<()> {
+        let (name, theirs) = (one(name)?, one(theirs)?);
+        let flags = RenameFlags::EXCHANGE;
+        Ok(rustix::fs::renameat_with(
+            &self.0, name, &other.0, theirs, flags,
+        )?)
+    }
+
+    /// Whether this folder and another held one are one folder of the disk, whatever names they
+    /// were reached by. Input: the other.
+    ///
+    /// # Errors
+    ///
+    /// The disk's own.
+    pub fn same_folder(&self, other: &Self) -> io::Result<bool> {
+        let (one, two) = (rustix::fs::fstat(&self.0)?, rustix::fs::fstat(&other.0)?);
+        Ok((one.st_dev, one.st_ino) == (two.st_dev, two.st_ino))
     }
 
     /// What stands at a path, a link as itself.
@@ -228,68 +477,6 @@ impl Below {
         Ok(names)
     }
 
-    /// Goes through this folder and those below it, each opened from the one it is in, so that
-    /// depth costs once. `look` is told each folder by its path with its listing, or why it has
-    /// none, and names the folders to go into. Inputs: the entries that may still be listed,
-    /// whether the time is over, and `look`. Output: whether all was listed, or what `look` ended with.
-    pub fn walk<T>(
-        &self,
-        left: &mut usize,
-        over: &dyn Fn() -> bool,
-        mut look: impl FnMut(&[u8], io::Result<&[(Vec<u8>, bool)]>) -> ControlFlow<T, Vec<Vec<u8>>>,
-    ) -> ControlFlow<T, bool> {
-        let (mut all, mut path) = (true, Vec::new());
-        let mut levels: Vec<(Self, Vec<Vec<u8>>, usize)> = Vec::new();
-        let mut next = self.folder(b"");
-        loop {
-            let found = next.and_then(|folder| {
-                let Some(folder) = folder else {
-                    return Ok(None);
-                };
-                if over() {
-                    return Ok(Some(None));
-                }
-                let (listing, whole) = listed(&folder, *left, over)?;
-                Ok(Some(Some((Self(folder), listing, whole))))
-            });
-            match found {
-                Ok(None) => {}
-                Ok(Some(None)) => return ControlFlow::Continue(false),
-                Ok(Some(Some((folder, listing, whole)))) => {
-                    *left = left.saturating_sub(listing.len());
-                    let into = look(&path, Ok(&listing))?;
-                    if !whole {
-                        return ControlFlow::Continue(false);
-                    }
-                    levels.push((folder, into, path.len()));
-                }
-                Err(error) => {
-                    look(&path, Err(error))?;
-                }
-            }
-            next = loop {
-                let depth = levels.len();
-                let Some((folder, names, length)) = levels.last_mut() else {
-                    return ControlFlow::Continue(all);
-                };
-                path.truncate(*length);
-                let Some(name) = names.pop() else {
-                    levels.pop();
-                    continue;
-                };
-                if depth == DEEPEST {
-                    all = false;
-                    continue;
-                }
-                if !path.is_empty() {
-                    path.push(b'/');
-                }
-                path.extend_from_slice(&name);
-                break folder.folder(&name);
-            };
-        }
-    }
-
     /// The plain file at a path, open to read, none when there is none.
     ///
     /// # Errors
@@ -338,6 +525,36 @@ impl Below {
         self.create_as(path, Mode::from_raw_mode(0o644))
     }
 
+    /// Gives the bytes of an open file a second file of their own, by a new name in this folder,
+    /// that takes no room until one of the two is written to. Inputs: the file and the name.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::Unsupported`] with nothing made on a disk or system that shares no bytes
+    /// between files, [`ErrorKind::AlreadyExists`] for a taken name, or the disk's own.
+    #[cfg(target_os = "macos")]
+    pub fn share(&self, from: &File, name: &[u8]) -> io::Result<()> {
+        use rustix::fs::CloneFlags;
+        let name = one(name)?;
+        Ok(rustix::fs::fclonefileat(
+            from,
+            &self.0,
+            name,
+            CloneFlags::NOFOLLOW,
+        )?)
+    }
+
+    /// Would give the bytes of an open file a second file by a new name in this folder, which this
+    /// system is not asked for. Inputs: the file and the name.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::Unsupported`], always, with nothing made.
+    #[cfg(not(target_os = "macos"))]
+    pub fn share(&self, _from: &File, _name: &[u8]) -> io::Result<()> {
+        Err(ErrorKind::Unsupported.into())
+    }
+
     /// Makes a new empty file at a path that only its owner has rights to.
     ///
     /// # Errors
@@ -354,7 +571,7 @@ impl Below {
             .union(OFlags::NOFOLLOW)
             .union(OFlags::CLOEXEC);
         let (parent, leaf) = split(path)?;
-        let parent = self.folder(parent)?.ok_or(ErrorKind::NotFound)?;
+        let parent = self.at(parent)?.ok_or(ErrorKind::NotFound)?;
         let made = rustix::fs::openat(&parent, leaf, NEW, mode)?;
         Ok(File::from(made))
     }

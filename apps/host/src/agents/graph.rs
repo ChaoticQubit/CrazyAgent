@@ -4,7 +4,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
-use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -12,7 +11,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use kernel_sandbox::python_tool::PythonTool;
-use kernel_storage::folder::{Below, Stood};
+use kernel_storage::folder::{Below, Mark, Stood};
 use landing::Verb;
 use sdk::Refusal;
 use sdk::generated::agents::{Graph, GraphState};
@@ -87,14 +86,11 @@ const TRACKED_WITHIN: Duration = Duration::from_secs(10);
 /// The point between the look at an agent's graph folder and the removal of what is in it.
 const LOOKED: &str = "graph looked at";
 
-/// What a file is told from its next version by: its number, its size and when it was written.
-type Mark = Option<(u64, u64, i64, i64)>;
-
 /// The branch agents start from as the last look found it.
 struct Looked {
     choice: Option<String>,
     branch: String,
-    marks: Vec<Mark>,
+    marks: Marks,
     tip: String,
 }
 
@@ -145,19 +141,27 @@ impl Graphs {
     }
 }
 
+/// The mark of each file that names a branch's commit, none for one that is not there.
+type Marks = [Option<Mark>; 4];
+
 /// The marks of the files that name a branch's commit. Inputs: the project and the branch,
-/// empty for a HEAD on none.
-fn marks(root: &Path, branch: &str) -> Vec<Mark> {
-    let git = root.join(".git");
-    let of = |name: &str| {
-        let found = fs::symlink_metadata(git.join(name)).ok()?;
-        Some((found.ino(), found.len(), found.mtime(), found.mtime_nsec()))
-    };
-    let own = format!("refs/heads/{branch}");
-    ["HEAD", "packed-refs", "reftable/tables.list", own.as_str()]
-        .into_iter()
-        .map(of)
-        .collect()
+/// empty for a HEAD on none. Output: them, or none when one of the files cannot be looked at, so
+/// that no branch reads as unchanged for it.
+fn marks(root: &Path, branch: &str) -> Option<Marks> {
+    let git = Below::open(&root.join(".git")).ok()?;
+    let own = (!branch.is_empty()).then(|| format!("refs/heads/{branch}"));
+    let usual = ["HEAD", "packed-refs", "reftable/tables.list"];
+    let mut marks = Marks::default();
+    for (mark, name) in marks
+        .iter_mut()
+        .zip(usual.into_iter().chain(own.as_deref()))
+    {
+        *mark = match git.stood(name.as_bytes()).ok()? {
+            Stood::Thing(found) => Some(found),
+            Stood::Nothing | Stood::Folder(_) => None,
+        };
+    }
+    Some(marks)
 }
 
 impl AgentCaps {
@@ -181,7 +185,7 @@ impl AgentCaps {
         let choice = Self::landing_of(&self.held(), project).ok()?.branch;
         if let Some(looked) = self.graphs.known().looked.get(project)
             && looked.choice == choice
-            && looked.marks == marks(root, &looked.branch)
+            && marks(root, &looked.branch) == Some(looked.marks)
         {
             return Some(looked.tip.clone());
         }
@@ -201,16 +205,18 @@ impl AgentCaps {
             None => git.id(&Verb::Head),
         }
         .ok()?;
-        let looked = Looked {
-            choice,
-            branch,
-            marks,
-            tip: tip.clone(),
-        };
-        self.graphs
-            .known()
-            .looked
-            .insert(project.to_owned(), looked);
+        if let Some(marks) = marks {
+            let looked = Looked {
+                choice,
+                branch,
+                marks,
+                tip: tip.clone(),
+            };
+            self.graphs
+                .known()
+                .looked
+                .insert(project.to_owned(), looked);
+        }
         Some(tip)
     }
 
@@ -545,9 +551,8 @@ impl AgentCaps {
 /// Whether the disk finds the graph's folder by its name in any letter case. Inputs: the
 /// worktree and that folder in it.
 fn in_any_case(worktree: &Below, copy: &Below) -> bool {
-    let id = |at: &Below| rustix::fs::fstat(at).map(|found| (found.st_dev, found.st_ino));
     let other = worktree.below(FOLDER.to_ascii_uppercase().as_bytes());
-    matches!(other, Ok(Some(other)) if id(&other).is_ok_and(|other| id(copy) == Ok(other)))
+    matches!(other, Ok(Some(other)) if copy.same_folder(&other).unwrap_or(false))
 }
 
 /// Builds the projects' graphs on a thread of its own until the host stops. Inputs: the agents

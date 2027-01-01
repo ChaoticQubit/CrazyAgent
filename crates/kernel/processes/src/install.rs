@@ -88,6 +88,11 @@ pub enum InstallRecipe {
         target: String,
         sha256: String,
     },
+    PowershellArchive {
+        version: String,
+        target: String,
+        sha256: String,
+    },
     BrewFormula {
         name: String,
         verb: Verb,
@@ -244,6 +249,12 @@ fn target(text: &str) -> bool {
     text.len() <= TARGET_BYTES_MAX && TARGETS.contains(&text)
 }
 
+/// Whether a target triple is a Windows one, whose downloads are zip archives. Input: the
+/// triple. Output: the answer.
+fn for_windows(text: &str) -> bool {
+    text.ends_with("-pc-windows-msvc")
+}
+
 /// Whether a text is a Python version of 1 to [`PYTHON_BYTES_MAX`] bytes of digits and
 /// dots. Input: the text. Output: the answer.
 fn python(text: &str) -> bool {
@@ -254,7 +265,7 @@ fn python(text: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || byte == b'.')
 }
 
-/// The download fields of a uv release or a Node archive. Inputs: the fields. Output:
+/// The download fields of a uv release, a Node or a PowerShell archive. Inputs: the fields. Output:
 /// nothing, or the refusal code.
 fn download(version_text: &str, target_text: &str, hash: &str) -> Result<(), &'static str> {
     if !version(version_text) {
@@ -284,6 +295,16 @@ pub fn validate(recipe: &InstallRecipe) -> Result<(), &'static str> {
             target,
             sha256,
         } => download(pinned, target, sha256),
+        InstallRecipe::PowershellArchive {
+            version: pinned,
+            target,
+            sha256,
+        } => {
+            if !for_windows(target) {
+                return Err(TARGET_INVALID);
+            }
+            download(pinned, target, sha256)
+        }
         InstallRecipe::UvTool {
             package,
             version: pinned,
@@ -368,11 +389,11 @@ pub fn validate(recipe: &InstallRecipe) -> Result<(), &'static str> {
 }
 
 mod steps;
-#[cfg(unix)]
-pub use steps::run;
+#[cfg(windows)]
+pub use steps::check_names;
 pub use steps::{
-    ARCHIVE_BYTES_MAX, DOWNLOAD_SECS, InstallPaths, MEMBER_BYTES_MAX, NPM, SOURCE_BYTES_MAX, Step,
-    curl_path, steps, system_curl, system_tar, tar_path,
+    ARCHIVE_BYTES_MAX, DOWNLOAD_SECS, InstallPaths, LARGE_DOWNLOAD_SECS, MEMBER_BYTES_MAX, NPM,
+    SOURCE_BYTES_MAX, Step, curl_path, run, steps, system_curl, system_env, system_tar, tar_path,
 };
 
 #[cfg(test)]

@@ -1,7 +1,8 @@
 use std::fs;
 use std::io::Read;
-use std::os::fd::{AsFd as _, BorrowedFd};
 use std::path::Path;
+
+use kernel_storage::folder::Below;
 
 use super::clone_git::{UNSAFE, files};
 use crate::plain_file;
@@ -27,8 +28,8 @@ pub(super) fn give(
     let git = worktree.join(".git");
     fs::remove_file(&git).map_err(failed)?;
     fs::create_dir(&git).map_err(failed)?;
-    let made = fs::File::open(&git).map_err(failed)?;
-    settings(made.as_fd(), root, base).map_err(|_| FAILED)?;
+    let made = files::folder(&git).map_err(|_| FAILED)?;
+    settings(&made, root, base).map_err(|_| FAILED)?;
     let head = git.join("refs/heads").join(branch);
     fs::create_dir_all(head.parent().ok_or(FAILED)?).map_err(failed)?;
     fs::write(head, format!("{base}\n")).map_err(failed)?;
@@ -42,19 +43,19 @@ pub(super) fn give(
 /// object folder, since the sandbox lets no agent make one. Inputs: the folder, the project
 /// root and the base commit, whose length says the object format. Output: done, or
 /// `agents_copy_unsafe`.
-pub(super) fn settings(git: BorrowedFd<'_>, root: &Path, base: &str) -> Result<(), &'static str> {
+pub(super) fn settings(git: &Below, root: &Path, base: &str) -> Result<(), &'static str> {
     let objects = files::made(git, "objects")?;
-    let info = files::made(objects.as_fd(), "info")?;
-    files::made(objects.as_fd(), "pack")?;
+    let info = files::made(&objects, "info")?;
+    files::made(&objects, "pack")?;
     for first in 0..=u8::MAX {
-        files::made(objects.as_fd(), format!("{first:02x}").as_str())?;
+        files::made(&objects, format!("{first:02x}"))?;
     }
     let refs = files::made(git, "refs")?;
-    files::made(refs.as_fd(), "heads")?;
+    files::made(&refs, "heads")?;
     let borrowed = root.join(".git/objects");
     let borrowed = borrowed.to_str().filter(|text| !text.contains('\n'));
     let line = format!("{}\n", borrowed.ok_or(UNSAFE)?);
-    files::write(info.as_fd(), "alternates", line.as_bytes())?;
+    files::write(&info, "alternates", line.as_bytes())?;
     let format = match base.len() {
         64 => "1\n[extensions]\n\tobjectformat = sha256",
         _ => "0",
@@ -63,11 +64,11 @@ pub(super) fn settings(git: BorrowedFd<'_>, root: &Path, base: &str) -> Result<(
         "[core]\n\trepositoryformatversion = {format}\n[core]\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n"
     );
     files::write(git, "config", config.as_bytes())?;
-    let project = files::below(files::folder(root)?.as_fd(), &[".git"])?;
-    if let Ok(Some(from)) = files::inside(project.as_fd(), "info")
-        && let Ok(Some(lines)) = files::read(from.as_fd(), c"exclude")
+    let project = files::below(&files::folder(root)?, &[".git"])?;
+    if let Ok(Some(from)) = files::inside(&project, "info")
+        && let Ok(Some(lines)) = files::read(&from, "exclude")
     {
-        files::write(files::made(git, "info")?.as_fd(), "exclude", &lines)?;
+        files::write(&files::made(git, "info")?, "exclude", &lines)?;
     }
     Ok(())
 }

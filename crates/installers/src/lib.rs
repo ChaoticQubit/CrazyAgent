@@ -14,10 +14,12 @@ pub const PATH_INVALID: &str = "installer_path_invalid";
 /// A program outside the 2.5 install root, read with every link followed.
 pub const OUTSIDE_ROOT: &str = "installer_outside_root";
 
-/// The uv release every macOS and Linux target downloads.
+/// The uv release every target downloads.
 pub const UV_VERSION: &str = "0.13.5";
-/// The Node release every macOS and Linux target downloads.
+/// The Node release every target downloads.
 pub const NODE_VERSION: &str = "26.13.1";
+/// The PowerShell release the Windows targets download.
+pub const POWERSHELL_VERSION: &str = "7.6.11";
 /// The npm flag both CLI installs carry, so npm runs no package install script of the CLI
 /// it fetches or of anything that CLI depends on.
 pub const IGNORE_SCRIPTS: &str = "--ignore-scripts";
@@ -89,8 +91,8 @@ pub const CONTEXT_MODE: NpmPin = NpmPin {
     program_integrity: "sha512-JtyjW26+UfYxCH3Dvw55p7ZQCVoFaM/p6yt8fw4crItrGS6OTnJOmw3vP5r1OEup9SR5cbJtJI262EHdMm5HUA==",
 };
 
-/// The published SHA-256 of each macOS and Linux uv release archive, by target.
-pub const UV_SHA256: [(&str, &str); 4] = [
+/// The published SHA-256 of each uv release archive, by target.
+pub const UV_SHA256: [(&str, &str); 6] = [
     (
         "aarch64-apple-darwin",
         "743f85035a1996ecb350659e01cd9faea9709829be09b1b4b03c73eaf3c9cd73",
@@ -107,10 +109,18 @@ pub const UV_SHA256: [(&str, &str); 4] = [
         "x86_64-unknown-linux-gnu",
         "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f",
     ),
+    (
+        "aarch64-pc-windows-msvc",
+        "09f47edf90726084a70f9426f6e3ca4f46e9bf7cbf23b1716ec64d60b055fae3",
+    ),
+    (
+        "x86_64-pc-windows-msvc",
+        "a38b8d1902b7cfbc76b423ba1bb456f623f42064cdc72628b6075b89afd1019a",
+    ),
 ];
 
-/// The published SHA-256 of each macOS and Linux Node archive, by target.
-pub const NODE_SHA256: [(&str, &str); 4] = [
+/// The published SHA-256 of each Node archive, by target.
+pub const NODE_SHA256: [(&str, &str); 6] = [
     (
         "aarch64-apple-darwin",
         "aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735",
@@ -127,6 +137,26 @@ pub const NODE_SHA256: [(&str, &str); 4] = [
         "x86_64-unknown-linux-gnu",
         "518674de2b621728a5e4486f5fb3b7d2900bb3cc4aa97969edaa463db99f9778",
     ),
+    (
+        "aarch64-pc-windows-msvc",
+        "181ebe431b90787113a9e4fc80d38ce86d37888a353a0386de44d2872e48cb97",
+    ),
+    (
+        "x86_64-pc-windows-msvc",
+        "e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7",
+    ),
+];
+
+/// The published SHA-256 of each PowerShell archive, by target.
+pub const POWERSHELL_SHA256: [(&str, &str); 2] = [
+    (
+        "aarch64-pc-windows-msvc",
+        "ae726960c8259f5423cae95a2043c45550320077f4f24df5d75affc5f4d1e268",
+    ),
+    (
+        "x86_64-pc-windows-msvc",
+        "6be9b24d7675e053209e4c7a388f01524d95c8eb083523b45ee40523d91a463a",
+    ),
 ];
 
 /// One program the 2.5 setup installs into its own folder.
@@ -139,10 +169,11 @@ pub enum Installer {
     Graphify,
     Headroom,
     ContextMode,
+    PowerShell,
 }
 
 /// Every installer, in id order.
-pub const INSTALLERS: [Installer; 7] = [
+pub const INSTALLERS: [Installer; 8] = [
     Installer::ClaudeCode,
     Installer::Codex,
     Installer::Uv,
@@ -150,6 +181,7 @@ pub const INSTALLERS: [Installer; 7] = [
     Installer::Graphify,
     Installer::Headroom,
     Installer::ContextMode,
+    Installer::PowerShell,
 ];
 
 /// The installer an id names. Input: the id. Output: the installer, or [`UNKNOWN`].
@@ -162,15 +194,16 @@ pub fn installer(id: &str) -> Result<Installer, &'static str> {
         "graphify" => Ok(Installer::Graphify),
         "headroom" => Ok(Installer::Headroom),
         "context-mode" => Ok(Installer::ContextMode),
+        "powershell" => Ok(Installer::PowerShell),
         _ => Err(UNKNOWN),
     }
 }
 
-/// The pinned recipe of one installer and verb on one target: uv and Node download their
-/// pinned archive for either verb, a Python tool installs its [`ToolPin`] where uv is
-/// pinned, and the two CLIs and context-mode run npm with their pinned version and
-/// [`IGNORE_SCRIPTS`] only where Node itself is pinned. Inputs:
-/// the installer, the verb and the target triple. Output: a recipe the kernel validates, or
+/// The pinned recipe of one installer and verb on one target: uv, Node and, on Windows,
+/// PowerShell download their pinned archive for either verb. On macOS and Linux a Python tool
+/// installs its [`ToolPin`], and the two CLIs and context-mode run npm with their pinned
+/// version and [`IGNORE_SCRIPTS`]; on Windows these are not offered. Inputs: the installer,
+/// the verb and the target triple. Output: a recipe the kernel validates, or
 /// [`TARGET_UNKNOWN`] or [`UNAVAILABLE`].
 pub fn recipe(
     installer: Installer,
@@ -180,7 +213,8 @@ pub fn recipe(
     if !TARGETS.contains(&target) {
         return Err(TARGET_UNKNOWN);
     }
-    let pinned = |table: &[(&str, &'static str); 4]| {
+    let windows = POWERSHELL_SHA256.iter().any(|(known, _)| *known == target);
+    let pinned = |table: &[(&str, &'static str)]| {
         table
             .iter()
             .find(|(known, _)| *known == target)
@@ -188,9 +222,7 @@ pub fn recipe(
             .ok_or(UNAVAILABLE)
     };
     let npm = |package: &str, version: &str| {
-        NODE_SHA256
-            .iter()
-            .any(|(known, _)| *known == target)
+        (!windows)
             .then(|| InstallRecipe::NpmGlobal {
                 package: package.to_owned(),
                 version: version.to_owned(),
@@ -200,12 +232,14 @@ pub fn recipe(
             .ok_or(UNAVAILABLE)
     };
     let tool = |pin: &ToolPin| {
-        pinned(&UV_SHA256).map(|_| InstallRecipe::UvTool {
-            package: pin.package.to_owned(),
-            version: pin.version.to_owned(),
-            python: pin.python.to_owned(),
-            lock: pin.lock.to_owned(),
-        })
+        (!windows)
+            .then(|| InstallRecipe::UvTool {
+                package: pin.package.to_owned(),
+                version: pin.version.to_owned(),
+                python: pin.python.to_owned(),
+                lock: pin.lock.to_owned(),
+            })
+            .ok_or(UNAVAILABLE)
     };
     let recipe = match installer {
         Installer::Uv => InstallRecipe::UvRelease {
@@ -217,6 +251,11 @@ pub fn recipe(
             version: NODE_VERSION.to_owned(),
             target: target.to_owned(),
             sha256: pinned(&NODE_SHA256)?,
+        },
+        Installer::PowerShell => InstallRecipe::PowershellArchive {
+            version: POWERSHELL_VERSION.to_owned(),
+            target: target.to_owned(),
+            sha256: pinned(&POWERSHELL_SHA256)?,
         },
         Installer::ClaudeCode => npm("@anthropic-ai/claude-code", CLAUDE_CODE_VERSION)?,
         Installer::Codex => npm("@openai/codex", CODEX_VERSION)?,

@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, ErrorKind, Write as _};
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use kernel_storage::folder::{Kind, look};
+use kernel_storage::private_files;
 use serde::{Deserialize, Serialize};
 
 use super::late::Since;
@@ -53,10 +54,10 @@ fn name_of(folder: &Path) -> Option<&str> {
 }
 
 fn number_of(folder: &Path) -> io::Result<u64> {
-    let found = fs::symlink_metadata(folder)?;
-    match found.is_dir() {
-        true => Ok(found.ino()),
-        false => Err(ErrorKind::NotADirectory.into()),
+    let found = look(folder)?.ok_or(ErrorKind::NotFound)?;
+    match found.kind {
+        Kind::Folder => Ok(found.number),
+        Kind::File | Kind::Other => Err(ErrorKind::NotADirectory.into()),
     }
 }
 
@@ -162,12 +163,7 @@ impl Notes {
 
     fn save(&self, held: &BTreeMap<String, Note>) -> io::Result<()> {
         let next = self.file.with_extension("next");
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&next)?;
+        let mut file = private_files::emptied(&next)?;
         file.write_all(&serde_json::to_vec(held)?)?;
         fs::rename(&next, &self.file)
     }

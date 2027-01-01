@@ -5,7 +5,7 @@ use crate::net::{SandboxNetwork, SandboxRemote};
 use crate::paths::{any_case, canonical, fold_case};
 use crate::policy::AccessGrant;
 use crate::ports::REMOTES_MAX;
-use crate::profile::consts::{KEPT_OUT_DENY, PROFILE_BYTES_MAX, SBPL_STRING_MAX};
+use crate::profile::consts::{ADMIN_STATE, KEPT_OUT_DENY, PROFILE_BYTES_MAX, SBPL_STRING_MAX};
 use crate::profile::seatbelt::{denies_follow_write_allows, regex_bodies, root_pin, sbpl_overlong};
 use crate::shared_folders::OPEN_TOPS_MAX;
 use crate::test_hooks::{ACCESS, STAND_IN};
@@ -1070,4 +1070,214 @@ fn a_run_narrowed_to_git_opens_no_pipe_and_no_device() {
     assert!(!text[at..].contains("(allow file-"));
     assert!(text[at..].contains("(deny file-write-data (vnode-type FIFO))\n"));
     assert!(!sandbox().profile().contains("(vnode-type FIFO)"));
+}
+
+const GIT: &str = "/Library/Developer/CommandLineTools/usr/bin/git";
+
+/// A real repository with one linked worktree and an agent's sandbox confined to it.
+struct Linked {
+    _scratch: tempfile::TempDir,
+    worktree: PathBuf,
+    admin: PathBuf,
+    profile: PathBuf,
+    sandbox: ProjectSandbox,
+}
+
+/// Runs one command with a fixed git identity and no owner or system config.
+/// Output: whether it succeeded, then everything it printed.
+fn said(mut command: std::process::Command, folder: &Path, words: &[&str]) -> (bool, String) {
+    command
+        .args(words)
+        .current_dir(folder)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "o")
+        .env("GIT_AUTHOR_EMAIL", "o@example.invalid")
+        .env("GIT_COMMITTER_NAME", "o")
+        .env("GIT_COMMITTER_EMAIL", "o@example.invalid")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let out = kernel_processes::spawn_gate::output(&mut command).unwrap();
+    let text = [out.stdout, out.stderr].concat();
+    (out.status.success(), String::from_utf8_lossy(&text).into())
+}
+
+/// Git outside every sandbox, with none of the caller's environment.
+fn plain_git() -> std::process::Command {
+    let mut git = std::process::Command::new(GIT);
+    git.env_clear();
+    git
+}
+
+impl Linked {
+    /// Makes the project on `main`, a branch `side` two commits ahead and the agent's worktree.
+    fn new() -> Self {
+        let (scratch, [project, home, tmp]) = folders();
+        let worktree = (STAND_IN.access.state_folder)(&project).join("worktrees/agent-1");
+        let place = worktree.to_str().unwrap();
+        let git = |words: &[&str]| {
+            let (ok, text) = said(plain_git(), &project, words);
+            assert!(ok, "{words:?}: {text}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        for file in ["base", "one", "two"] {
+            fs::write(project.join(file), file).unwrap();
+            git(&["add", file]);
+            git(&["commit", "-q", "-m", file]);
+            if file == "base" {
+                git(&["checkout", "-q", "-b", "side"]);
+            }
+        }
+        git(&["checkout", "-q", "main"]);
+        git(&["worktree", "add", "-q", "-b", "agent-1", place]);
+        let worktree = canonical(&worktree).unwrap();
+        let admin = project.join(".git/worktrees/agent-1");
+        let sandbox = ProjectSandbox::new(&STAND_IN, &project, &home, &tmp, SandboxNetwork::Open)
+            .unwrap()
+            .for_agent()
+            .confine_to_worktree(&worktree)
+            .unwrap();
+        let profile = project.with_file_name("profile.sb");
+        sandbox.install(&profile).unwrap();
+        Self {
+            _scratch: scratch,
+            worktree,
+            admin,
+            profile,
+            sandbox,
+        }
+    }
+
+    /// Runs a shell script in the worktree under the profile, with `git` on the PATH.
+    fn runs(&self, script: &str) -> (bool, String) {
+        let shell = self.sandbox.command(&self.profile, Path::new("/bin/sh"));
+        let tools = GIT.rsplit_once('/').unwrap().0;
+        let script = format!("PATH={tools}:$PATH\n{script}");
+        said(shell, &self.worktree, &["-c", &script])
+    }
+
+    /// Runs lines that each print `reached` when their write goes through, and checks that
+    /// none did.
+    fn reaches_nothing(&self, lines: &str) {
+        let (_, text) = self.runs(&format!("{lines}\necho tried"));
+        assert!(text.contains("tried"), "{text}");
+        assert!(!text.contains("reached"), "{text}");
+    }
+}
+
+/// An agent in a linked worktree makes no folder of a half done rebase or sequence in its admin
+/// folder.
+#[test]
+fn a_linked_worktree_agent_makes_no_rebase_or_sequence_folder() {
+    let case = Linked::new();
+    for name in ADMIN_STATE {
+        let at = case.admin.join(name);
+        case.reaches_nothing(&format!("mkdir '{}' && echo reached", at.display()));
+        assert!(!at.exists(), "{name}");
+    }
+}
+
+/// Nor does it rename a folder it filled elsewhere onto one of those names.
+#[test]
+fn a_linked_worktree_agent_renames_no_folder_onto_a_rebase_or_sequence_name() {
+    let case = Linked::new();
+    for name in ADMIN_STATE {
+        let at = case.admin.join(name);
+        case.reaches_nothing(&format!(
+            "mkdir -p own && echo x > own/todo && mv own '{}' && echo reached",
+            at.display()
+        ));
+        assert!(!at.exists(), "{name}");
+        assert!(case.worktree.join("own/todo").exists(), "{name}");
+    }
+}
+
+/// Such a folder that is there stays as it is: nothing in it is written, made, linked in or out,
+/// taken or removed, and neither is the folder.
+#[test]
+fn a_linked_worktree_agent_changes_no_rebase_or_sequence_folder() {
+    let case = Linked::new();
+    for name in ADMIN_STATE {
+        let folder = case.admin.join(name);
+        let todo = folder.join("todo");
+        fs::create_dir(&folder).unwrap();
+        fs::write(&todo, "as it was\n").unwrap();
+        let at = folder.display();
+        case.reaches_nothing(&format!(
+            "echo x >> '{at}/todo' && echo reached write
+             echo x > '{at}/added' && echo reached create
+             ln base '{at}/linked' && echo reached link in
+             ln '{at}/todo' out-{name} && echo reached link out
+             mv '{at}/todo' taken-{name} && echo reached take file
+             rm '{at}/todo' && echo reached remove file
+             mv '{at}' gone-{name} && echo reached take folder
+             rm -rf '{at}' && echo reached remove folder"
+        ));
+        assert_eq!(fs::read_to_string(&todo).unwrap(), "as it was\n", "{name}");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1, "{name}");
+    }
+}
+
+/// The names are held in every letter case the volume finds them by.
+#[test]
+fn a_linked_worktree_agent_reaches_no_rebase_or_sequence_folder_in_another_letter_case() {
+    let case = Linked::new();
+    for name in ADMIN_STATE {
+        for spelled in [name.to_uppercase(), name.replacen('s', "\u{17f}", 1)] {
+            let folder = case.admin.join(name);
+            let other = case.admin.join(&spelled);
+            let at = other.display();
+            case.reaches_nothing(&format!("mkdir '{at}' && echo reached mkdir"));
+            assert!(!folder.exists(), "{spelled}");
+            fs::create_dir(&folder).unwrap();
+            assert!(other.exists(), "the volume finds {name} as {spelled}");
+            case.reaches_nothing(&format!("echo x > '{at}/todo' && echo reached write"));
+            fs::remove_dir(&folder).unwrap();
+        }
+    }
+}
+
+/// The agent's usual git work goes on in its worktree: it reads, picks one commit without
+/// committing and stages a removal.
+#[test]
+fn a_linked_worktree_agent_still_does_its_own_git_work() {
+    let case = Linked::new();
+    let (ok, text) = case.runs(
+        "git status && git log -1 && echo x >> base && git diff --stat &&
+         git cherry-pick -n side~1 && git rm -q --cached base && git diff --cached --name-status",
+    );
+    assert!(ok, "{text}");
+    assert!(
+        text.contains("D\tbase") && text.contains("A\tone"),
+        "{text}"
+    );
+}
+
+/// A pick of more than one commit needs the sequencer folder, so it is refused and leaves
+/// nothing behind.
+#[test]
+fn a_linked_worktree_agent_picks_no_range_and_a_refused_pick_leaves_nothing() {
+    let case = Linked::new();
+    let state = || {
+        let mut names: Vec<_> = fs::read_dir(&case.admin)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        (
+            names,
+            said(plain_git(), &case.worktree, &["status", "--porcelain"]),
+        )
+    };
+    let before = state();
+    for range in ["main..side", "side~1 side"] {
+        let (ok, text) = case.runs(&format!("git cherry-pick -n {range}"));
+        assert!(!ok, "{range}: {text}");
+        assert!(
+            text.contains("could not create sequencer directory"),
+            "{range}: {text}"
+        );
+        assert_eq!(state(), before, "{range}");
+    }
 }

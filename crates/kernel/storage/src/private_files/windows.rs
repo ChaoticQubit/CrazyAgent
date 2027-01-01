@@ -136,6 +136,16 @@ pub fn fresh(file: &Path, bytes: &[u8]) -> io::Result<()> {
     made_anew(&folder_of(file)?, name_of(file)?)?.write_all(bytes)
 }
 
+/// Makes a new empty private file, open to write. Input: its path, whose folder is there.
+///
+/// # Errors
+///
+/// [`ErrorKind::AlreadyExists`] for a taken path, a link included, [`ErrorKind::Unsupported`] on a
+/// disk that is no local NTFS one, or the disk's own.
+pub fn new_file(file: &Path) -> io::Result<File> {
+    folder_of(file)?.create_private(name_of(file)?)
+}
+
 /// The path of a file below a home as [`Below`] takes one.
 fn way_below(home: &Path, file: &Path) -> io::Result<String> {
     let parts: Option<Vec<&str>> = below_home(home, file)
@@ -169,6 +179,45 @@ pub fn fresh_in_home(home: &Path, file: &Path, bytes: &[u8]) -> io::Result<()> {
         _ => {}
     }
     home.create_in_home(below.as_bytes())?.write_all(bytes)
+}
+
+/// Makes a new empty file below an agent's home, open to write, with the rights [`fresh_in_home`]
+/// gives one. Inputs: the home and the file's path, whose folders are there.
+///
+/// # Errors
+///
+/// [`ErrorKind::AlreadyExists`] for a taken path, a link included, or as [`fresh_in_home`].
+///
+/// # Panics
+///
+/// For a path that is not below the home by plain names alone.
+pub fn new_file_in_home(home: &Path, file: &Path) -> io::Result<File> {
+    let below = way_below(home, file)?;
+    let home = Below::open(home)?;
+    home.may_change()?;
+    home.check_home()?;
+    home.create_in_home(below.as_bytes())
+}
+
+/// Makes a folder below an agent's home and each one on the way that is missing, with the rights
+/// the home passes on, so that [`fresh_in_home`] can write in it. One that is there stays as it is.
+/// Inputs: the home and the folder's path.
+///
+/// # Errors
+///
+/// [`ErrorKind::PermissionDenied`] with nothing made when the home gives rights to anybody but its
+/// owner and one agent's container, [`ErrorKind::NotADirectory`] for a link, a junction or a file on
+/// the way, [`ErrorKind::Unsupported`] on a disk that is no local NTFS one, or the disk's own.
+///
+/// # Panics
+///
+/// For a path that is not below the home by plain names alone.
+pub fn make_folder_in_home(home: &Path, folder: &Path) -> io::Result<()> {
+    let below = way_below(home, folder)?;
+    let home = Below::open(home)?;
+    home.may_change()?;
+    home.check_home()?;
+    home.make(below.as_bytes(), |_| None)
 }
 
 /// Opens a file of a private folder to read it. Input: its path.

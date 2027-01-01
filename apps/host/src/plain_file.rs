@@ -1,37 +1,21 @@
 //! Opens files that an agent may swap at any moment. What a file is gets judged on the open
 //! handle, never on its path before, and no open waits for the other end of a pipe.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path};
 
-use rustix::fs::{Mode, OFlags};
-
-const FOLDER: OFlags = OFlags::RDONLY
-    .union(OFlags::DIRECTORY)
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::CLOEXEC);
-
-const FILE: OFlags = OFlags::RDONLY
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::NONBLOCK)
-    .union(OFlags::CLOEXEC);
+use kernel_storage::folder::{self, Below};
 
 /// The flags of an open that refuses a link as the last part of a path and never waits, in
 /// the form `OpenOptionsExt::custom_flags` takes.
+#[cfg(unix)]
 pub(crate) fn unfollowed() -> i32 {
+    use rustix::fs::OFlags;
     OFlags::NOFOLLOW
         .union(OFlags::NONBLOCK)
         .bits()
         .cast_signed()
-}
-
-fn judged(file: File) -> io::Result<File> {
-    match file.metadata()?.is_file() {
-        true => Ok(file),
-        false => Err(io::ErrorKind::InvalidData.into()),
-    }
 }
 
 /// Opens a plain file to read it. Input: its path, whose last part may not be a link.
@@ -40,8 +24,7 @@ fn judged(file: File) -> io::Result<File> {
 ///
 /// When it cannot be opened or is anything but a plain file.
 pub(crate) fn opened(file: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    judged(options.read(true).custom_flags(unfollowed()).open(file)?)
+    folder::plain(file)
 }
 
 /// [`opened`] for a file that git itself would reach through links.
@@ -50,9 +33,7 @@ pub(crate) fn opened(file: &Path) -> io::Result<File> {
 ///
 /// When it cannot be opened or leads to anything but a plain file.
 pub(crate) fn linked(file: &Path) -> io::Result<File> {
-    let unwaiting = OFlags::NONBLOCK.bits().cast_signed();
-    let mut options = OpenOptions::new();
-    judged(options.read(true).custom_flags(unwaiting).open(file)?)
+    folder::linked(file)
 }
 
 /// Opens a plain file with one name, one folder at a time, so that no part of its path below
@@ -64,18 +45,20 @@ pub(crate) fn linked(file: &Path) -> io::Result<File> {
 /// a plain one or has another name.
 pub(crate) fn below(folder: &Path, file: &Path) -> io::Result<File> {
     let refused = || io::Error::from(io::ErrorKind::InvalidData);
-    let mut held = rustix::fs::open(folder, FOLDER, Mode::empty())?;
+    let absent = || io::Error::from(io::ErrorKind::NotFound);
+    let mut held = Below::open(folder)?;
     let mut parts = file.components().peekable();
     while let Some(part) = parts.next() {
         let Component::Normal(name) = part else {
             return Err(refused());
         };
+        let name = name.as_encoded_bytes();
         if parts.peek().is_some() {
-            held = rustix::fs::openat(&held, name, FOLDER, Mode::empty())?;
+            held = held.inside(name)?.ok_or_else(absent)?;
             continue;
         }
-        let file = judged(rustix::fs::openat(&held, name, FILE, Mode::empty())?.into())?;
-        return match file.metadata()?.nlink() {
+        let file = held.plain(name)?.ok_or_else(absent)?;
+        return match folder::about(&file)?.names {
             1 => Ok(file),
             _ => Err(refused()),
         };
