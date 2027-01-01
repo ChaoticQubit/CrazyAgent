@@ -386,6 +386,30 @@ fn rect_pipeline(
     (pipeline, layout)
 }
 
+fn instance_of(backends: wgpu::Backends) -> wgpu::Instance {
+    wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        backends,
+        ..Default::default()
+    })
+}
+
+/// Makes the instance the native views draw with. Output: the instance.
+#[cfg(not(target_os = "linux"))]
+fn instance() -> wgpu::Instance {
+    instance_of(BACKENDS)
+}
+
+/// Makes the instance the native views draw with. wgpu 25 panics on a computer whose EGL gives
+/// no display, so there the instance is made again with Vulkan alone; with no Vulkan driver
+/// either, it has no backend and refuses every surface. Output: the instance.
+#[cfg(target_os = "linux")]
+fn instance() -> wgpu::Instance {
+    panic::catch_unwind(|| instance_of(BACKENDS)).unwrap_or_else(|_| {
+        eprintln!("native terminal: EGL gives no display, so only Vulkan is left to draw with");
+        instance_of(wgpu::Backends::VULKAN)
+    })
+}
+
 /// Makes a device for a surface when none is held (the first, or after a loss or a failed
 /// attempt): the low-power adapter that can present to it, with the adapter's own limits
 /// instead of wgpu's defaults (a 2D texture side of 8192), an error handler that logs a wgpu
@@ -457,12 +481,8 @@ impl Shared {
     /// or `native_terminal_style_invalid` when the style's font cannot be loaded.
     pub fn new(scale: f32, style: &Style) -> Result<Shared, &'static str> {
         assert!((1.0..=4.0).contains(&scale), "a display backing scale");
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: BACKENDS,
-            ..Default::default()
-        });
         let mut shared = Shared {
-            instance,
+            instance: instance(),
             device: None,
             attempts_left: None,
             fonts: load_fallbacks(&FALLBACKS),

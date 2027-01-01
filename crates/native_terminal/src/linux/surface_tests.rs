@@ -243,6 +243,10 @@ impl Stage {
             self.drawn = false;
         }
         child.fit(&mut self.shared).expect("a fitted surface");
+        if !self.drawn {
+            let adapter = self.shared.adapter().expect("an adapter");
+            eprintln!("{}: {:?} draws with {adapter}", self.row, self.system);
+        }
         let fitted = Instant::now();
         let frame = Frame {
             rows: Vec::new(),
@@ -359,8 +363,6 @@ impl Stage {
         child.show(true);
         self.child = Some(child);
         self.shows("placed", &Stage::around(css, GREEN));
-        let adapter = self.shared.adapter().expect("an adapter");
-        eprintln!("{}: {:?} draws with {adapter}", self.row, self.system);
     }
 
     /// Ends a row: its child goes and only the page is left, when the window still shows, and
@@ -752,7 +754,11 @@ fn a_computer_with_no_gpu_driver_is_refused_in_plain_words() {
     let mut stage = Stage::set(row, &SCREENS).expect("a display");
     let child = stage.make(BOX).expect("a child");
     child.show(true);
+    let asked = Instant::now();
     assert_eq!(child.fit(&mut stage.shared), Err(UNAVAILABLE));
+    let took = asked.elapsed();
+    assert!(took < DRAW_MAX, "a refusal held GTK for {took:?}");
+    eprintln!("{row}: {:?} refused in {took:?}", stage.system);
     assert!(child.ready(), "its frame is still owed");
     let bytes = Frame {
         rows: Vec::new(),
