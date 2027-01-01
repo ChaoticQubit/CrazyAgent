@@ -1,6 +1,7 @@
 #![cfg(windows)]
 
 mod container_sids;
+mod home_rows;
 mod left_access;
 
 use crazyagent_win_sandbox::private;
