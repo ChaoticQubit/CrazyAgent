@@ -145,6 +145,8 @@ const SENTENCES: Readonly<Record<string, string>> = {
     "The Linux call supervisor is off, so this project's Git hooks and settings cannot be kept safe. Nothing was changed. Turn it on in Settings, Sandbox, then try again.",
   agents_git_as_root:
     "CrazyAgent runs as root, so it cannot change this project's Git safely. Nothing was changed. Start CrazyAgent as your own user, then try again.",
+  agents_sandbox_refused:
+    "The agent didn't start: the sandbox that limits what agents can reach couldn't be set up. Try again. If this stays, restart this computer, then install CrazyAgent again.",
   agents_git_needs_landlock:
     "This project's Git can't be changed safely: Landlock, the part of Linux needed for that, is missing or turned off. Nothing was changed. It needs Linux 6.7 or newer with Landlock turned on. If your Linux is older, install your system's updates or move to a newer version of your system, such as Ubuntu 24.04. If it is new enough, add landlock to the lsm= list in Linux's startup settings to turn Landlock on. Then restart this computer.",
   agents_git_supervisor_unavailable:
