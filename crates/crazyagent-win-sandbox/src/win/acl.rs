@@ -1,22 +1,29 @@
-use super::{BoundaryError, Words, access_list, last_error, wide};
+use super::list::{self, Fault};
+use super::walk::{self, Stopped};
+use super::{
+    BoundaryError, Words, access_list, failing, last_error, owner, private, wide, windows,
+};
+use crate::back::Reach;
 use crate::dacl::{ALL_APPLICATION_PACKAGES, converge, explicit, reads_root, without, without_any};
+use crate::places::same_entries;
 use crate::plan::{ANCHOR, Access, Ace, KEEP_ENTRIES, MODIFY, READ_EXECUTE};
-use crate::snapshot::{self, Snapshot};
+use crate::snapshot::{self, Gone, Snapshot};
 use std::io::ErrorKind;
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
-use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HLOCAL, LocalFree};
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SUCCESS, HLOCAL, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     GetNamedSecurityInfoW, SE_FILE_OBJECT, SetNamedSecurityInfoW,
 };
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl, OBJECT_SECURITY_INFORMATION,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
-    UNPROTECTED_DACL_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SE_DACL_AUTO_INHERITED,
+    SE_DACL_PROTECTED, UNPROTECTED_DACL_SECURITY_INFORMATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD,
-    FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, WRITE_DAC, WRITE_OWNER,
+    DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE,
+    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FileAttributeTagInfo, WRITE_DAC, WRITE_OWNER,
 };
 
 const _: () = assert!(READ_EXECUTE == FILE_GENERIC_READ | FILE_GENERIC_EXECUTE);
@@ -27,11 +34,14 @@ const _: () = assert!(ANCHOR == MODIFY & !DELETE);
 const _: () = assert!(KEEP_ENTRIES == ANCHOR & !(FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY));
 
 pub(super) const ACL_BYTES_MAX: usize = 64 * 1024;
+const CHANGES: &str = "change an access list";
 
-/// A path's access list as Windows holds it, and whether its inheritance is cut.
+/// A path's access list as Windows holds it, whether its inheritance is cut, and whether what it
+/// inherited is marked as that.
 struct Dacl {
     list: Vec<u8>,
     protected: bool,
+    marked: bool,
 }
 
 /// One access list to write: the path, the list and the security information that says
@@ -42,10 +52,12 @@ pub(super) struct Change {
     info: OBJECT_SECURITY_INFORMATION,
 }
 
-/// What one planned role takes on its path: the list to write, if any, and for a role that
-/// cuts, the snapshot to save before that write.
+/// What one planned role takes on its path: the list to write, if any, whether that changes a root
+/// for this container alone, so that [`hand_on`](super::given::hand_on) can do the rest, and for a
+/// role that cuts, the snapshot to save before that write.
 pub(super) struct Step {
     pub(super) change: Option<Change>,
+    pub(super) alone: bool,
     pub(super) snapshot: Option<Snapshot>,
 }
 
@@ -70,6 +82,7 @@ pub(super) fn role(
 ) -> Result<Step, BoundaryError> {
     let none = || Step {
         change: None,
+        alone: false,
         snapshot: None,
     };
     let Some(folder) = kind(&ace.path, ace.access.cuts())? else {
@@ -104,6 +117,16 @@ pub(super) fn role(
     } else {
         None
     };
+    let others = |list: &[u8]| {
+        let others = without(list, &sid).map_err(BoundaryError::Refused)?;
+        Ok::<_, BoundaryError>(others.unwrap_or_else(|| list.to_vec()))
+    };
+    let alone = rewrite
+        && !cut
+        && folder
+        && current.marked
+        && !failing("windows")
+        && same_entries(&others(&current.list)?, &others(&list)?);
     let protect = cut || current.protected;
     let change = rewrite.then(|| Change {
         path: ace.path.clone(),
@@ -112,29 +135,98 @@ pub(super) fn role(
     });
     assert!(!cut || snapshot.is_some());
     assert!(change.as_ref().is_none_or(|change| change.path == ace.path));
-    Ok(Step { change, snapshot })
+    Ok(Step {
+        change,
+        alone,
+        snapshot,
+    })
+}
+
+/// Gives one root its own entries for a role that does not cut, and nothing below it. The list is read
+/// and changed through one handle. Inputs: the container SID and the role. Output: Ok, or the refusal
+/// or failed step.
+pub(super) fn give(container: &Words, ace: &Ace) -> Result<(), BoundaryError> {
+    const GONE: BoundaryError = BoundaryError::Refused("a granted folder cannot be read");
+    assert!(!ace.access.cuts());
+    let failed = |stopped| match stopped {
+        Stopped::Windows(error) | Stopped::Unread(error) => {
+            access_list(CHANGES, &ace.path)(error.raw_os_error().map_or(0, i32::cast_unsigned))
+        }
+        Stopped::List(Fault::Windows { code, .. }) => access_list(CHANGES, &ace.path)(code),
+        Stopped::List(Fault::Unreadable(why)) => BoundaryError::Refused(why),
+        Stopped::List(Fault::ChangedMeanwhile) => BoundaryError::Refused(
+            "the access list of a granted folder kept changing while CrazyAgent wrote it",
+        ),
+        Stopped::Fixed | Stopped::Elsewhere | Stopped::Away | Stopped::Busy | Stopped::Endless => {
+            GONE
+        }
+    };
+    let (above, name) = walk::above(&ace.path).map_err(failed)?.ok_or(GONE)?;
+    let (held, changeable) = walk::opened(&above, name).map_err(failed)?.ok_or(GONE)?;
+    let tag: FILE_ATTRIBUTE_TAG_INFO =
+        private::info(&held, FileAttributeTagInfo).map_err(|error| failed(error.into()))?;
+    if tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(BoundaryError::Refused(
+            "a granted folder is a link or junction",
+        ));
+    }
+    if !changeable {
+        return Err(access_list(CHANGES, &ace.path)(ERROR_ACCESS_DENIED));
+    }
+    let folder = tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+    let sid = container.bytes();
+    let given = list::change(&held, |list| converge(list, &sid, ace.access, folder));
+    given.map(drop).map_err(|fault| failed(fault.into()))
+}
+
+/// The snapshot of a path that only other containers guard, without what some leave there
+/// ([`snapshot::without_container`]). Inputs: the saved snapshot and what is taken off. Output: the
+/// snapshot to save, none when it stays as it is, or the refusal or failed step.
+pub(super) fn unnamed(
+    saved: &Snapshot,
+    reaches: &[Reach<'_>],
+) -> Result<Option<Snapshot>, BoundaryError> {
+    let folder = kind(&saved.path, true)?;
+    let current = folder.map(|_| read(&saved.path)).transpose()?;
+    let gone = Gone {
+        reaches,
+        private: &private_list(folder)?,
+    };
+    snapshot::without_container(saved, current.as_ref().map(|found| &found.list[..]), &gone)
+        .map_err(BoundaryError::Refused)
+}
+
+/// The private list of a path, as of a folder where it is not there to tell.
+fn private_list(folder: Option<bool>) -> Result<Vec<u8>, BoundaryError> {
+    let user = owner::user_sid().map_err(windows("read this account's own name"))?;
+    Ok(crate::private::list(&user, folder.unwrap_or(true)))
 }
 
 /// What taking the container off a path needs: its own entries go and every other entry
 /// stays; a path the shared record keeps a snapshot for is released through it, so the last
 /// container guarding it brings back the original list and protection unless the owner
 /// changed it. A path that is gone, or is now a link or junction, holds none of the
-/// boundary's entries. Inputs: the container SID, the path, its saved snapshot and whether
-/// another container still guards it. Output: the withdrawal, or the refusal or failed step.
+/// boundary's entries. Inputs: the container SID, the path, its saved snapshot, what is taken off that
+/// one, this container's among it, and whether another container still guards the path. Output: the
+/// withdrawal, or the refusal or failed step.
 pub(super) fn withdrawal(
     container: &Words,
     path: &str,
     saved: Option<&Snapshot>,
+    reaches: &[Reach<'_>],
     guarded_by_others: bool,
 ) -> Result<Withdrawal, BoundaryError> {
-    let kept = saved.filter(|_| guarded_by_others).cloned();
-    if kind(path, true)?.is_none() {
+    let Some(folder) = kind(path, true)? else {
+        let kept = match saved.filter(|_| guarded_by_others) {
+            Some(saved) => Some(unnamed(saved, reaches)?.unwrap_or_else(|| saved.clone())),
+            None => None,
+        };
         return Ok(Withdrawal {
             change: None,
             snapshot: kept,
             owner_changed: false,
         });
-    }
+    };
     let current = read(path)?;
     let sid = container.bytes();
     let Some(saved) = saved else {
@@ -150,7 +242,11 @@ pub(super) fn withdrawal(
             owner_changed: false,
         });
     };
-    let release = snapshot::release(saved, &current.list, &sid, guarded_by_others)
+    let gone = Gone {
+        reaches,
+        private: &private_list(Some(folder))?,
+    };
+    let release = snapshot::release(saved, &current.list, &sid, &gone, guarded_by_others)
         .map_err(BoundaryError::Refused)?;
     let protect = release.protected.unwrap_or(current.protected);
     let change = release.list.map(|list| Change {
@@ -206,8 +302,7 @@ pub(super) fn names(container: &Words, path: &str, inherited: bool) -> Result<bo
 pub(super) fn write(change: &Change) -> Result<(), BoundaryError> {
     let wide_path = wide(&change.path);
     let list = Words::from_bytes(&change.list);
-    write_dacl(&wide_path, &list, change.info)
-        .map_err(access_list("change an access list", &change.path))
+    write_dacl(&wide_path, &list, change.info).map_err(access_list(CHANGES, &change.path))
 }
 
 /// Whether a path is present as the boundary counts it for a plan: a real file or folder, not
@@ -293,6 +388,7 @@ fn read(path: &str) -> Result<Dacl, BoundaryError> {
     Ok(Dacl {
         list,
         protected: control & SE_DACL_PROTECTED != 0,
+        marked: control & SE_DACL_AUTO_INHERITED != 0,
     })
 }
 
