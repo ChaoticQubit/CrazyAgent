@@ -13,7 +13,6 @@ use crate::layout::{HOST_HOOKS, HostLayout, LayoutScope, host_finding_seed};
 use crate::poll_support::poll_until;
 use crate::project_policy::LaunchPaths;
 use bus_gateway::{AllOn, Gateway, Grants};
-use kernel_common::names::ENGINE_DATABASE;
 #[cfg(target_os = "macos")]
 use kernel_exec_cap::UNCONFINED_REFUSED;
 use kernel_exec_cap::{ENV_REFUSED, OUTSIDE_GRANT};
@@ -105,8 +104,7 @@ impl Case {
         layout
             .prepare()
             .expect("the fixture layout folders are made");
-        fs::write(layout.state_root().join(ENGINE_DATABASE), b"")
-            .expect("the fixture engine database");
+        drop(crate::store::open(layout.state_root()).expect("the fixture store"));
         let profiles = layout.profiles().to_path_buf();
         let agents = layout.agents().to_path_buf();
         let scope = LayoutScope::enter(&layout);
