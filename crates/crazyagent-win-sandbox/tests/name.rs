@@ -1,3 +1,6 @@
+#[path = "left_access/told.rs"]
+mod told;
+
 use crazyagent_win_sandbox::name;
 
 /// V244-N6-W1-SEC-L1 (#751, QUESTION-1510): the one name rule refuses, on every system, an

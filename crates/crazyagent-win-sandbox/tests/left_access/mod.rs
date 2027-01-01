@@ -4,6 +4,7 @@ mod guarded;
 mod linked;
 #[cfg(feature = "test-watch")]
 mod started;
+mod told;
 
 use super::{Case, case, entries, install, plain, ran, read_sddl, run, without, write_raw};
 use crazyagent_win_sandbox::{container_sid, release};

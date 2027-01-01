@@ -2,6 +2,7 @@ use super::super::home_rows::to_junction;
 use super::super::{Case, case, install, output, plain, ran, system};
 use super::guarded::{lists, mate};
 use super::started::{ENDS, say, starting, succeeds};
+use super::told::names;
 use super::{naming, sid_of};
 use crazyagent_win_sandbox::request::REFUSED_EXIT;
 use crazyagent_win_sandbox::{BoundaryError, release};
@@ -62,7 +63,7 @@ fn a_junction_another_agent_made_above_a_folder_leads_no_entry_elsewhere() {
         "{told}"
     );
     assert!(
-        told.contains("is a link") && told.contains(&plain(&runs)),
+        told.contains("is a link") && names(&told, &plain(&runs)),
         "{told}"
     );
     back();
@@ -175,7 +176,7 @@ fn an_owners_link_leads_no_entry_through_another_agents_junction() {
     let code = Some(i32::from(REFUSED_EXIT));
     assert_eq!(refused.status.code(), code, "{told}");
     assert!(
-        told.contains("is a link") && told.contains(&plain(&shop)),
+        told.contains("is a link") && names(&told, &plain(&shop)),
         "{told}"
     );
 

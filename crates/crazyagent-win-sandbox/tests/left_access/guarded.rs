@@ -3,6 +3,7 @@ use super::super::{Case, case, case_in, entries, icacls, install, output, plain,
 use super::super::{system, write_raw};
 use super::sid_of;
 use super::started::{ENDS, as_windows, beside, many, say, starting, succeeds};
+use super::told::names;
 use crazyagent_win_sandbox::profile::{BoundaryProfile, Guard, Guarded};
 use crazyagent_win_sandbox::request::REFUSED_EXIT;
 use crazyagent_win_sandbox::wait::Wait;
@@ -177,7 +178,7 @@ pub(super) fn lists(paths: &[PathBuf]) -> Vec<String> {
 
 /// What a start or a release says that it could not change beside a program that keeps a lock.
 fn names_one(told: &str, paths: &[PathBuf]) -> bool {
-    paths.iter().any(|path| told.contains(&plain(path)))
+    paths.iter().any(|path| names(told, &plain(path)))
 }
 
 /// Starts an agent beside locks, which it may do or refuse in time with one of the paths named. Output: whether
@@ -467,7 +468,7 @@ fn a_guard_behind_a_junction_changes_nothing_where_that_leads() {
                 "{told}"
             );
             assert!(
-                told.contains("behind a link") && told.contains(&plain(&kept)),
+                told.contains("behind a link") && names(&told, &plain(&kept)),
                 "{told}"
             );
             assert_eq!(places.each_ref().map(|place| lists(place)), before);
@@ -726,7 +727,7 @@ fn a_file_that_is_being_deleted_does_not_escape_a_guard_or_a_release() {
             began.elapsed()
         ));
         assert_eq!(done.status.code(), Some(i32::from(REFUSED_EXIT)), "{told}");
-        assert!(told.contains(&plain(named)), "{told}");
+        assert!(names(&told, &plain(named)), "{told}");
     };
     let both = [
         (context.as_path(), Guard::ReadOnly),
