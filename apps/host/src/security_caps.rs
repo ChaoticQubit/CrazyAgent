@@ -522,6 +522,14 @@ impl project_policy::Provide for Absent {
         Err(absent())
     }
 
+    fn read_folders(
+        &self,
+        _: &'static str,
+        _: String,
+    ) -> Result<Vec<project_policy::ReadFolder>, Refusal> {
+        Err(absent())
+    }
+
     fn instruction_file(
         &self,
         _: &'static str,

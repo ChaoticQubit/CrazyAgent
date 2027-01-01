@@ -1084,6 +1084,14 @@ impl project_policy::Provide for Unprovided {
     ) -> Result<core::option::Option<bool>, Refusal> {
         Err(unprovided())
     }
+
+    fn read_folders(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<alloc::vec::Vec<sdk::generated::project_policy::ReadFolder>, Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl project_rows::Provide for Unprovided {

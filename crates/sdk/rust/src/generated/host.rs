@@ -1729,6 +1729,12 @@ pub trait Host {
         folder: alloc::string::String,
     ) -> Result<core::option::Option<bool>, Refusal>;
 
+    /// Calls project_policy.read_folders (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_read_folders(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<alloc::vec::Vec<project_policy::ReadFolder>, Refusal>;
+
     /// Calls project_rows.page (project_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn project_rows_page(
         &self,

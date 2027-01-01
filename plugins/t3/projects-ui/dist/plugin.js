@@ -4445,7 +4445,17 @@ function folderHistory(
 )                                  {
   return call(host, FOLDER_HISTORY, { project, folder }, (value) => value                  );
 }
-return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, PLACED_OUTSIDE, placedOutside, MOVE_STATE, moveState, README, readme, FILES, files, FOLDER_HISTORY, folderHistory };
+
+const READ_FOLDERS             = {
+  name: "project_policy.read_folders",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function readFolders(host      , project        )                                         {
+  return call(host, READ_FOLDERS, { project }, (value) => value                         );
+}
+return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, PLACED_OUTSIDE, placedOutside, MOVE_STATE, moveState, README, readme, FILES, files, FOLDER_HISTORY, folderHistory, READ_FOLDERS, readFolders };
 })();
 
 const __m22 = (() => {

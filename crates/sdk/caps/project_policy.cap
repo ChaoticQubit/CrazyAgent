@@ -62,3 +62,10 @@ capability project_policy.folder_history(project: text, folder: text) -> option<
   needs: project_policy.read
   access: read
   words: "See whether Git ever tracked files in a folder of your project"
+enum FolderRead { whole, listed, unlisted, too_many, too_deep, unreadable, needs_landlock, missing, not_folder, credentials, refused }
+type ReadFolder { path: text, read: FolderRead }
+capability project_policy.read_folders(project: text) -> list<ReadFolder>
+  tier: kernel
+  needs: project_policy.read
+  access: read
+  words: "See which extra folders your project's agents can read"

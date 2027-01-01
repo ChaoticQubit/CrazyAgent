@@ -9408,6 +9408,25 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls project_policy.read_folders (project_policy.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_read_folders(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<alloc::vec::Vec<sdk::generated::project_policy::ReadFolder>, Refusal> {
+        self.caller.call(
+            &project_policy::READ_FOLDERS,
+            project,
+            |project| project_policy::check_read_folders_input(project),
+            |project| {
+                self.providers
+                    .project_policy
+                    .read_folders(self.caller.plugin(), project)
+            },
+            |output| project_policy::check_read_folders_output(output),
+        )
+    }
+
     /// Calls project_rows.page (project_rows.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn project_rows_page(
