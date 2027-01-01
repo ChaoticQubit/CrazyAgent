@@ -7,6 +7,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(all(test, unix))]
+use std::sync::mpsc;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::{PARTIAL, is_id};
@@ -35,6 +37,37 @@ pub(crate) fn halted() -> impl Sized {
     now()
 }
 
+/// A store the next copy into which waits, who is told once it does, and what it then waits for.
+#[cfg(all(test, unix))]
+type Stop = (PathBuf, mpsc::Sender<()>, mpsc::Receiver<()>);
+
+#[cfg(all(test, unix))]
+static STOPS: Mutex<Vec<Stop>> = Mutex::new(Vec::new());
+
+/// Has the next copy into a store wait once it has begun and before any of it is written. Input:
+/// the store. Output: what is told when it waits, and what lets it go on once it is dropped.
+#[cfg(all(test, unix))]
+pub(crate) fn stop_next(store: &Path) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (waits, told) = mpsc::channel();
+    let (held, goes_on) = mpsc::channel();
+    let mut stops = STOPS.lock().unwrap_or_else(PoisonError::into_inner);
+    stops.push((store.to_owned(), waits, goes_on));
+    (told, held)
+}
+
+/// Waits where [`stop_next`] asked for it. Input: the store.
+#[cfg(all(test, unix))]
+fn stop(store: &Path) {
+    let mut stops = STOPS.lock().unwrap_or_else(PoisonError::into_inner);
+    let asked = stops.iter().position(|(of, ..)| of == store);
+    let asked = asked.map(|at| stops.remove(at));
+    drop(stops);
+    if let Some((_, waits, goes_on)) = asked {
+        let _ = waits.send(());
+        let _ = goes_on.recv();
+    }
+}
+
 /// A folder of the store under a name of its own that no reader takes for a copy. No sweep
 /// touches it while this lives.
 pub(crate) struct Part(PathBuf);
@@ -49,7 +82,10 @@ impl Part {
     }
 
     pub(super) fn new(store: &Path) -> Self {
-        Self::named(store, &mut now())
+        let part = Self::named(store, &mut now());
+        #[cfg(all(test, unix))]
+        stop(store);
+        part
     }
 
     pub(super) fn path(&self) -> &Path {
