@@ -433,7 +433,7 @@ fn fill(system: System, board: Board, text: &str) {
 
 /// What another app pastes from a board. Inputs: the system and the board. Output: the text, or
 /// none from a board nobody holds.
-fn held(system: System, board: Board) -> Option<String> {
+pub(in crate::linux) fn held(system: System, board: Board) -> Option<String> {
     let folder = tempfile::tempdir().expect("a folder");
     let file = folder.path().join("text");
     let mut tool = if system == System::X11 {
@@ -456,7 +456,7 @@ fn held(system: System, board: Board) -> Option<String> {
 
 /// Waits until another app pastes a text from a board. Inputs: the system, the board and the
 /// text with no line break at its end.
-pub(in crate::linux) fn until_held(system: System, board: Board, text: &str) {
+fn until_held(system: System, board: Board, text: &str) {
     let started = Instant::now();
     loop {
         let found = held(system, board);

@@ -10,9 +10,10 @@ use gtk::glib::translate::ToGlibPtr;
 use gtk::glib::{self, ControlFlow, Priority};
 use gtk::prelude::*;
 
+use super::super::clip::desktop::Desktop;
 use super::super::clip::{Board, Clip};
 use super::super::rows::{Desk, Look, ROOM, looks, style};
-use super::super::signals::tests::{Hands, TOOL_WAIT, made, press, until_held};
+use super::super::signals::tests::{Hands, TOOL_WAIT, held, made, press};
 use super::super::surface_tests::{
     SCREENS, STEP_WAIT, Stage, System, bare, near, pixel, pump_until, rescale_x11, run_for, swaymsg,
 };
@@ -199,13 +200,76 @@ fn a_view_on_screen_is_drawn_while_the_clock_of_its_page_stands_still() {
     counted.remove();
 }
 
+/// What a row that waits for a copy saw by now: the events the view told, who has the window's
+/// keyboard and what the pane answers a copy.
+fn seen(stage: &Stage, desk: &Desk) -> String {
+    let window = (
+        stage.window.has_toplevel_focus(),
+        stage.window.focused_widget(),
+    );
+    desk.ask(|state| {
+        format!(
+            "events heard {:?}, copies {:?}, window has the keyboard and its focused widget \
+             {window:?}, the pane answers {:?}",
+            state.heard,
+            state.copies,
+            state.pane.copy(false)
+        )
+    })
+}
+
+/// Presses the copy key and waits for the view to ask for the copy, then for another app to paste
+/// the text from the clipboard. Inputs: the row, the stage, the desk and the text.
+fn copies(row: &str, stage: &Stage, desk: &Desk, text: &str) {
+    let before = desk.ask(|state| state.copies.len());
+    let asked = Instant::now();
+    press(stage.system, &["ctrl", "shift"], "c");
+    let told = || desk.ask(|state| state.copies.len() > before);
+    let late = Instant::now() + STEP_WAIT / 2;
+    pump_until("copy, or the end of the wait for it", || {
+        told() || Instant::now() >= late
+    });
+    assert!(
+        told(),
+        "no copy of {text:?} was asked for: {}",
+        seen(stage, desk)
+    );
+    let came = asked.elapsed();
+    let took = desk.ask(|state| state.copies[before].clone());
+    assert_eq!(
+        took,
+        (Ok(text.to_owned()), true),
+        "what the pane answered and whether the board took it: {}",
+        seen(stage, desk)
+    );
+    let late = Instant::now() + STEP_WAIT / 2;
+    loop {
+        let found = held(stage.system, Board::Clipboard);
+        if found.as_deref() == Some(text) {
+            break;
+        }
+        assert!(
+            Instant::now() < late,
+            "the view copied {text:?} and another app pastes {found:?}: {}",
+            seen(stage, desk)
+        );
+        run_for(Duration::from_millis(50));
+    }
+    eprintln!(
+        "{row}: {text:?} copied {came:?} and pasted by another app {:?} after it was asked for",
+        asked.elapsed()
+    );
+}
+
 #[test]
 fn a_copy_takes_the_text_as_the_last_frame_showed_it() {
     let row = "a_copy_takes_the_text_as_the_last_frame_showed_it";
     let Some(stage) = Stage::set(row, &[System::X11, System::Sway]) else {
         return;
     };
-    let desk = open(&stage);
+    let clip = Clip::over(Desktop);
+    let desk = Desk::open_over(&stage, style(false), ROOM, clip).expect("a view");
+    desk.drawn();
     if stage.system == System::X11 {
         Hands::new().focus(&stage.window);
     }
@@ -221,8 +285,7 @@ fn a_copy_takes_the_text_as_the_last_frame_showed_it() {
         assert_eq!(state.pane.apply(word), Action::Local);
     });
     desk.drawn();
-    press(stage.system, &["ctrl", "shift"], "c");
-    until_held(stage.system, Board::Clipboard, "first");
+    copies(row, &stage, &desk, "first");
     let copied = desk.with(|state| {
         assert!(state.pane.on_output(b"\rother"));
         state.pane.copy(false)
@@ -233,8 +296,7 @@ fn a_copy_takes_the_text_as_the_last_frame_showed_it() {
         "no frame shows the new text"
     );
     desk.drawn();
-    press(stage.system, &["ctrl", "shift"], "c");
-    until_held(stage.system, Board::Clipboard, "other");
+    copies(row, &stage, &desk, "other");
 }
 
 #[test]
