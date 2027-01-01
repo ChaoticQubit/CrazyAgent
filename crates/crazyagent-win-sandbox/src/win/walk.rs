@@ -838,6 +838,7 @@ mod tests {
     use crate::win::bounded::waits;
     use std::cell::{Cell, RefCell};
     use std::fs;
+    use std::io::Write;
     use std::path::Path;
     use std::time::Duration;
 
@@ -945,10 +946,8 @@ mod tests {
                 (folder.map(|folder| (folder, seen.place)), None)
             });
             let took = began.elapsed();
-            eprintln!(
-                "{FILES} files in deletion, stay {stays}: {took:?}, {} looks",
-                looks.get()
-            );
+            let said = format!("{FILES} files in deletion, stay {stays}: {took:?}");
+            writeln!(io::stderr(), "{said}, {} looks", looks.get()).unwrap();
             let wanted = if stays { FILES } else { 0 };
             assert_eq!((left[0].count, left[0].going), (wanted, stays));
             let came = came.borrow();

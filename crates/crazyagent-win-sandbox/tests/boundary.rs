@@ -497,10 +497,8 @@ fn an_agent_writes_and_reads_a_root_made_under_the_data_root() {
     let made = data.join("setup");
     drop(private::dir(&made).unwrap());
     let check = data.join("check");
-    fs::create_dir(&check).unwrap();
-    let grants = temp.path().join("grants");
-    let profiles = temp.path().join("profiles");
-    for folder in [&grants, &profiles] {
+    let [grants, profiles] = ["grants", "profiles"].map(|name| temp.path().join(name));
+    for folder in [&check, &grants, &profiles] {
         fs::create_dir(folder).unwrap();
     }
     let profile = BoundaryProfile {
