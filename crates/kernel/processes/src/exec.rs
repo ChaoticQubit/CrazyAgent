@@ -240,9 +240,11 @@ mod framed;
 mod memory;
 #[cfg(unix)]
 mod pty;
+mod ring;
 mod start_by;
 #[cfg(unix)]
 pub use pty::TERMINAL_SHIM;
+use ring::Ring;
 
 /// The most rows or columns of a terminal.
 pub const SIZE_MAX: u16 = 1000;
@@ -342,30 +344,6 @@ struct Kept {
     closed: bool,
     exit: Option<Ending>,
     followed: Option<(u64, Instant)>,
-}
-
-/// The newest bytes of one pipe, of which the first sits at absolute position `start`, and
-/// whether the pipe was read to its end.
-#[derive(Default)]
-struct Ring {
-    bytes: VecDeque<u8>,
-    start: u64,
-    ended: bool,
-}
-
-impl Ring {
-    /// Adds bytes, dropping the oldest past a bound. Inputs: the bytes and the bound.
-    fn keep(&mut self, chunk: &[u8], most: usize) {
-        self.bytes.extend(chunk);
-        let over = self.bytes.len().saturating_sub(most);
-        self.bytes.drain(..over);
-        self.start += over as u64;
-        assert!(self.bytes.len() <= most);
-    }
-
-    fn held(&self) -> Vec<u8> {
-        self.bytes.iter().copied().collect()
-    }
 }
 
 /// What a run's child gets to write to.
