@@ -7,6 +7,7 @@ use crate::profile::ProjectSandbox;
 /// lies in it, and does besides each act the shared table gives it and no other.
 #[test]
 fn an_agent_in_its_copy_changes_no_git_folder_of_another_repository() {
+    let mut found = Vec::new();
     for (kind, made) in [
         ("worktree", "git worktree add -q -b own \"$W\""),
         ("clone", "git clone -q . \"$W\""),
@@ -34,6 +35,7 @@ fn an_agent_in_its_copy_changes_no_git_folder_of_another_repository() {
             command.args(words).current_dir(&ground.copy);
             command
         });
-        assert!(surprises.is_empty(), "{kind}:\n{}", surprises.join("\n"));
+        found.extend(surprises.iter().map(|line| format!("{kind}: {line}")));
     }
+    assert!(found.is_empty(), "{}", found.join("\n"));
 }

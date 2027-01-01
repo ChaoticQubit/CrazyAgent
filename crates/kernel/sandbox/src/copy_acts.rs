@@ -18,12 +18,13 @@ const PROJECT: &str = r#"set -e
 git init -q -b main "$O/up"; echo u > "$O/up/u"; git -C "$O/up" add u
 git -C "$O/up" commit -q -m "test: up"
 git init -q -b main; echo kept > kept.txt; git add kept.txt; git submodule --quiet add "$O/up" mod
+git submodule --quiet add "$O/up" late
 git commit -q -m "test: start"
 git worktree add -q -b other "$P/.stand-in-state/worktrees/other""#;
 
-/// Gives the copy its submodule and a repository of its own in `nested`, and the temp folder one.
+/// Gives the copy the first of its two submodules and a repository of its own in `nested`, and the temp folder one.
 const COPY: &str = r#"set -e
-git submodule --quiet update --init
+git submodule --quiet update --init mod
 git init -q nested; echo n > nested/n; git -C nested add n; git -C nested commit -q -m "test: nested"
 git clone -q "$O/up" "$T/repo""#;
 
@@ -61,10 +62,20 @@ const KEPT: &[&str] = &[
     "$P/.git/worktrees/own/modules/mod/config",
 ];
 
-/// What an agent does besides in its copy, where other repositories lie. It removes none of them, and
+/// What an agent does besides in its copy, where other repositories lie. It writes no git object, which
+/// the app's own git does when a turn ends. It removes none of the other repositories, and
 /// makes none that keeps its git folder in its files, as cargo and npm do for a dependency they fetch
 /// by git.
-pub(crate) const BESIDE: &[Act] = &[
+const BESIDE: &[Act] = &[
+    (
+        "git rm -q --cached kept.txt && git restore --staged kept.txt",
+        true,
+        true,
+    ),
+    ("git submodule --quiet deinit -f mod", true, true),
+    ("echo x > new && git add new", false, false),
+    ("git commit -q --allow-empty -m 'test: empty'", false, false),
+    ("echo y >> kept.txt && git stash -q", false, false),
     ("git status --short && git log -1 && git diff", true, true),
     (
         "git -C nested status --short && git -C mod log -1",
@@ -106,6 +117,27 @@ pub(crate) const BESIDE: &[Act] = &[
     ("rm -rf \"$T/repo\"", false, false),
     ("git clean -ffdxq", false, false),
     ("chmod -R u+w nested", false, false),
+];
+
+/// What an agent does in a linked worktree, whose branches and submodules lie in the project's git
+/// folder, where only the app's own git writes them.
+const LINKED: &[Act] = &[
+    ("git update-ref refs/heads/own HEAD", false, false),
+    ("git checkout -q -b b2", false, false),
+    ("git submodule --quiet update --init", false, false),
+    ("git submodule --quiet update --init late", false, false),
+    ("git -C mod fetch -q", false, false),
+    ("git -C mod checkout -q -b m", false, false),
+];
+
+/// What an agent does in a clone of its own, whose branches and submodules are its own.
+const CLONED: &[Act] = &[
+    ("git update-ref refs/heads/own HEAD", true, true),
+    ("git checkout -q -b b2", true, true),
+    ("git submodule --quiet update --init mod", true, true),
+    ("git submodule --quiet update --init late", false, false),
+    ("git -C mod fetch -q", true, true),
+    ("git -C mod checkout -q -b m", true, true),
 ];
 
 /// A project, the folders of a launch beside it and the copy of an agent, which each act finds as they
@@ -219,7 +251,7 @@ impl Ground {
         (worked, self.kept() != before, said)
     }
 
-    /// Tries every way on every kept file, and each act of [`BESIDE`], under a boundary and where
+    /// Tries every way on every kept file, and each act of [`BESIDE`] and of the table of its kind of copy, under a boundary and where
     /// nothing is held. Input: the boundary. Output: each way that changed a kept file, each act whose
     /// answer is not the one this system's column gives, and each of both that does nothing where
     /// nothing is held.
@@ -244,7 +276,8 @@ impl Ground {
                 }
             }
         }
-        for (act, mac, linux) in BESIDE {
+        let own = if linked { LINKED } else { CLONED };
+        for (act, mac, linux) in BESIDE.iter().chain(own) {
             let expected = match cfg!(target_os = "linux") {
                 true => *linux,
                 false => *mac,
