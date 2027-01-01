@@ -93,7 +93,7 @@ test("a level the host refuses says to raise the project's access and closes on 
 test("a shell the host could not keep account of says why it is not open", async (t) => {
   for (const [code, says] of [
     ["agents_record_write_failed", "Check that the disk has room"],
-    ["agents_stop_unconfirmed", "could not confirm that everything it started has ended"],
+    ["agents_start_unconfirmed", "did not start, and CrazyAgent could not confirm that everything it started has ended"],
   ]) {
     const one = shell();
     const { stand } = await begun(t, (call) => (call.name === "ide.terminal_open" ? refused(code) : one.answer(call)));

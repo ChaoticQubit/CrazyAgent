@@ -65,7 +65,9 @@ const SENTENCES: Readonly<Record<string, string>> = {
   agents_running_full: "Too many agents are running. Stop one and try again.",
   agents_record_write_failed: "CrazyAgent could not save its record. Check that the disk has room, then try again.",
   agents_stop_unconfirmed:
-    "The terminal did not start, and CrazyAgent could not confirm that everything it started has ended. Try again in a moment.",
+    "This was stopped, but CrazyAgent could not confirm that everything it started has ended, so a program may still be running. Restart this computer to end it for sure.",
+  agents_start_unconfirmed:
+    "This did not start, and CrazyAgent could not confirm that everything it started has ended. Try again in a moment.",
   ide_changes_unknown: "These changes are no longer in this project's list.",
   ide_changes_moved: CHANGED,
   ide_changes_too_many: "The changes were asked for too often. Wait a few seconds and try again.",

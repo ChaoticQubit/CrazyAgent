@@ -822,6 +822,8 @@ const WORDS                                      = {
   agents_own_branch_failed: "The agent's own branch couldn't be set up.",
   agents_stop_unconfirmed:
     "The app stopped this but can't tell whether everything it started has ended, so a program it started may still be running. Restart this computer to end it for sure.",
+  agents_start_unconfirmed:
+    "This didn't start, and the app can't tell whether everything it started on the way has ended, so a program it started may still be running. Restart this computer to end it for sure, then try again.",
   agents_graph_copy_stays:
     "The agent's copy of the code graph couldn't be removed and may list a folder that's now hidden, so the agent didn't start. Delete the graphify-out folder in the agent's copy, then start the agent again.",
   agents_copy_end_unknown:
