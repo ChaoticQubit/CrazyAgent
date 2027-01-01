@@ -801,7 +801,7 @@ fn a_release_waits_for_the_end_of_the_run_and_a_start_after_it_grants_again() {
             matches!(refused, Err(BoundaryError::Running)),
             "{refused:?}"
         );
-        assert_eq!(release_left(&agent.grants, LONG).expect("looked"), 0);
+        assert_eq!(release_left(&agent.grants, LONG).expect("looked").len(), 0);
         assert!(names(&agent.home, &agent.container), "the agent runs on");
         assert_eq!(reader.reads(), "words");
         assert_eq!(reader.reads(), "words");
@@ -855,11 +855,11 @@ fn a_run_nobody_released_is_released_from_its_record() {
     fs::remove_file(&agent.profile).expect("removed");
 
     let late = private::between_changes(LONG, || Ok(release_left(&agent.grants, Duration::ZERO)));
-    assert_eq!(late.expect("the turn").expect("looked"), 1);
+    assert_eq!(late.expect("the turn").expect("looked").len(), 1);
     assert!(names(&agent.home, &agent.container));
     assert!(!agent.records().is_empty());
 
-    assert_eq!(release_left(&agent.grants, LONG).expect("looked"), 0);
+    assert_eq!(release_left(&agent.grants, LONG).expect("looked").len(), 0);
     assert_eq!(list_of(&agent.home), owners(true));
     assert_eq!(agent.records(), Vec::<String>::new());
 }

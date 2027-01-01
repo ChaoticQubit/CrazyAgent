@@ -167,17 +167,24 @@ pub(super) fn withdrawal(
     })
 }
 
-/// Whether paths below a read root may hold an entry of the container that the root itself does
-/// not, as a grant that was stopped before its end can leave it. A root every package already reads
-/// was never granted. Inputs: the container SID and the root. Output: the answer, no for a root that
-/// is gone, or the failed read.
-pub(super) fn part_done(container: &Words, path: &str) -> Result<bool, BoundaryError> {
+/// Whether a read root or something below it may hold an entry of the container: one it names is, and
+/// so is any other that some packaged program could not read already, since a grant that was stopped
+/// before its end is below the root before it is on it. Inputs: the container SID and the root.
+/// Output: the answer, no for a root that is gone, or the failed read.
+pub(super) fn granted(container: &Words, path: &str) -> Result<bool, BoundaryError> {
     let Some(folder) = kind(path, true)? else {
         return Ok(false);
     };
     let list = read(path)?.list;
-    let own = without(&list, &container.bytes()).map_err(BoundaryError::Refused)?;
-    Ok(folder && own.is_none() && !reads_root(&list, &ALL_APPLICATION_PACKAGES, folder))
+    let named = without_any(&list, &container.bytes()).map_err(BoundaryError::Refused)?;
+    Ok(named.is_some() || !reads_root(&list, &ALL_APPLICATION_PACKAGES, folder))
+}
+
+/// Whether the drive a path is on is not there, so nothing can be told about the path. Input: a
+/// plain drive path. Output: the answer.
+pub(super) fn away(path: &str) -> bool {
+    let drive = path.get(..2).expect("a path begins with its drive");
+    std::fs::symlink_metadata(format!("{drive}\\")).is_err()
 }
 
 /// Whether the list of a path names the container in any way. Inputs: the container SID and the

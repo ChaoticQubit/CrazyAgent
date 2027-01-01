@@ -61,8 +61,8 @@ pub(super) fn left(layout: &HostLayout, longest: Duration) {
         .state_root()
         .join(kernel_sandbox::windows::GRANTS_FOLDER);
     match crazyagent_win_sandbox::release_left(&grants, longest) {
-        Ok(0) => {}
-        Ok(count) => eprintln!("exec_runs_not_released count={count}"),
+        Ok(kept) if kept.is_empty() => {}
+        Ok(kept) => eprintln!("exec_runs_not_released count={}", kept.len()),
         Err(error) => eprintln!("exec_runs_not_released cause={error:?}"),
     }
 }

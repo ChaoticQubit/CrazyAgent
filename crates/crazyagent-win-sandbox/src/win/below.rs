@@ -34,12 +34,12 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_DISPOSITION_FLAG_DELETE,
     FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
     FILE_DISPOSITION_INFO_EX, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-    FILE_ID_BOTH_DIR_INFO, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
-    FileAttributeTagInfo, FileDispositionInfoEx, FileIdBothDirectoryInfo,
-    FileIdBothDirectoryRestartInfo, FileStandardInfo, GetFileInformationByHandleEx,
-    GetVolumeInformationByHandleW, READ_CONTROL, SYNCHRONIZE, SetFileInformationByHandle,
-    WRITE_DAC, WRITE_OWNER,
+    FILE_ID_BOTH_DIR_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_READ_ATTRIBUTES, FILE_READ_DATA,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
+    FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FileAttributeTagInfo, FileDispositionInfoEx,
+    FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileStandardInfo,
+    GetFileInformationByHandleEx, GetVolumeInformationByHandleW, READ_CONTROL, SYNCHRONIZE,
+    SetFileInformationByHandle, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::SystemServices::SECURITY_DESCRIPTOR_REVISION;
@@ -111,6 +111,44 @@ pub fn local_ntfs(object: &File) -> io::Result<bool> {
 /// attributes. Input: the folder, opened to be listed. Output: the entries, `InvalidData` for
 /// more than one listing takes, or the Windows error.
 pub fn listed(folder: &File) -> io::Result<Vec<Listed>> {
+    let mut all = Vec::new();
+    let mut listing = Listing::default();
+    while let Some(piece) = listing.piece(folder)? {
+        if all.len() + piece.len() > ENTRIES_MAX {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "a folder holds more entries than one listing takes",
+            ));
+        }
+        all.extend(piece);
+    }
+    Ok(all)
+}
+
+/// The listing of one held folder, read piece by piece from its start, so a folder of any size takes
+/// no more room than a piece.
+#[derive(Default)]
+pub(super) struct Listing {
+    begun: bool,
+}
+
+impl Listing {
+    /// The next entries, `.` and `..` left out: what fits in 64 KiB, which may be none. Input: the
+    /// folder, opened to be listed, the same one at each call. Output: the entries, none after the
+    /// last one, or the Windows error.
+    pub(super) fn piece(&mut self, folder: &File) -> io::Result<Option<Vec<Listed>>> {
+        let class = if self.begun {
+            FileIdBothDirectoryInfo
+        } else {
+            FileIdBothDirectoryRestartInfo
+        };
+        self.begun = true;
+        listed_once(folder, class)
+    }
+}
+
+/// One call of [`Listing::piece`]. Inputs: the folder and whether the call begins or goes on.
+fn listed_once(folder: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> io::Result<Option<Vec<Listed>>> {
     const DOT: u16 = b'.' as u16;
     let mut buffer = vec![0_u64; 8192];
     let bytes = buffer.len() * size_of::<u64>();
@@ -119,52 +157,42 @@ pub fn listed(folder: &File) -> io::Result<Vec<Listed>> {
     let length_at = std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileNameLength);
     let number_at = std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileId);
     let name_at = std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
-    let mut all = Vec::new();
-    let mut class = FileIdBothDirectoryRestartInfo;
-    loop {
-        // SAFETY: the handle stays open for the call and `buffer` is writable for the bytes told.
-        let read = unsafe {
-            GetFileInformationByHandleEx(
-                folder.as_raw_handle(),
-                class,
-                buffer.as_mut_ptr().cast(),
-                bytes as u32,
-            )
+    // SAFETY: the handle stays open for the call and `buffer` is writable for the bytes told.
+    let read = unsafe {
+        GetFileInformationByHandleEx(
+            folder.as_raw_handle(),
+            class,
+            buffer.as_mut_ptr().cast(),
+            bytes as u32,
+        )
+    };
+    if read == 0 {
+        return match last_error() {
+            ERROR_NO_MORE_FILES => Ok(None),
+            error => Err(code(error)),
         };
-        if read == 0 {
-            return match last_error() {
-                ERROR_NO_MORE_FILES => Ok(all),
-                error => Err(code(error)),
-            };
+    }
+    // SAFETY: the vector owns that many initialized bytes, any bytes are valid ones, and nothing
+    // writes them while this borrow lives.
+    let filled = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), bytes) };
+    let word = |at: usize| u32::from_ne_bytes(filled[at..at + 4].try_into().expect("four"));
+    let mut found = Vec::new();
+    let mut at = 0;
+    loop {
+        let length = word(at + length_at) as usize;
+        let (units, _) = filled[at + name_at..at + name_at + length].as_chunks::<2>();
+        let name: Vec<u16> = units.iter().copied().map(u16::from_ne_bytes).collect();
+        if name != [DOT] && name != [DOT, DOT] {
+            let number = &filled[at + number_at..at + number_at + 8];
+            found.push(Listed {
+                name: OsString::from_wide(&name),
+                number: u64::from_ne_bytes(number.try_into().expect("eight")),
+                attributes: word(at + attributes_at),
+            });
         }
-        class = FileIdBothDirectoryInfo;
-        // SAFETY: the vector owns that many initialized bytes, any bytes are valid ones, and
-        // nothing writes them while this borrow lives.
-        let filled = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), bytes) };
-        let word = |at: usize| u32::from_ne_bytes(filled[at..at + 4].try_into().expect("four"));
-        let mut at = 0;
-        loop {
-            let length = word(at + length_at) as usize;
-            let (units, _) = filled[at + name_at..at + name_at + length].as_chunks::<2>();
-            let name: Vec<u16> = units.iter().copied().map(u16::from_ne_bytes).collect();
-            if name != [DOT] && name != [DOT, DOT] {
-                if all.len() == ENTRIES_MAX {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "a folder holds more entries than one listing takes",
-                    ));
-                }
-                let number = &filled[at + number_at..at + number_at + 8];
-                all.push(Listed {
-                    name: OsString::from_wide(&name),
-                    number: u64::from_ne_bytes(number.try_into().expect("eight")),
-                    attributes: word(at + attributes_at),
-                });
-            }
-            match word(at + next_at) as usize {
-                0 => break,
-                next => at += next,
-            }
+        match word(at + next_at) as usize {
+            0 => return Ok(Some(found)),
+            next => at += next,
         }
     }
 }

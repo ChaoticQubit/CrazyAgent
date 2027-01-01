@@ -59,7 +59,8 @@ use windows_sys::Win32::Foundation::GetLastError;
 /// root the grant around it does not reach, with its path (V244-WIN-NESTED-READ-ROOT), or a
 /// folder above the agent's own that could not be opened for it to pass, with its path, or the
 /// folder of the lock all helpers of this user share, when it cannot be used. `Running` refuses a
-/// release while a helper runs the agent. `Ended` alone means the agent ran: the boundary ended it
+/// release while a helper runs the agent. `Stays` says how many files and folders still let in an
+/// agent that ended, the first of them, and whether all of them are on drives that are not there. `Ended` alone means the agent ran: the boundary ended it
 /// for a plain reason.
 #[derive(Debug)]
 pub enum BoundaryError {
@@ -84,6 +85,11 @@ pub enum BoundaryError {
         why: io::Error,
     },
     Running,
+    Stays {
+        count: usize,
+        first: String,
+        away: bool,
+    },
     Ended(Cow<'static, str>),
 }
 
@@ -128,6 +134,10 @@ impl fmt::Display for BoundaryError {
                 }
             }
             Self::Running => write!(f, "agent not released: it still runs"),
+            Self::Stays { count, first, .. } => write!(
+                f,
+                "{count} files or folders still let in an agent that ended, the first is {first}"
+            ),
             Self::Ended(reason) => write!(f, "agent ended: {reason}"),
         }
     }
@@ -244,8 +254,9 @@ pub fn release(profile: &Path, container: &str) -> Result<(), BoundaryError> {
 /// The agent's own lock orders it with a start of the same agent: one that began has this
 /// refused as [`BoundaryError::Running`] and keeps its access, one that comes after is granted afresh. Inputs: the
 /// profile file and the longest wait for other helpers in all, to which a helper of this agent that
-/// was killed right now adds two seconds at most. Output: Ok, also when nothing was
-/// granted, or why it stopped, with the record kept for [`release_left`].
+/// was killed right now adds two seconds at most. Going through the agent's folders adds the time
+/// that takes, during which no other agent waits. Output: Ok, also when nothing was granted, or why
+/// it stopped, with what is left kept in the record for [`release_left`].
 pub fn release_run(profile: &Path, longest: Duration) -> Result<(), BoundaryError> {
     let profile = BoundaryProfile::load(profile).map_err(BoundaryError::Profile)?;
     given_back(
@@ -267,10 +278,13 @@ fn given_back(
 }
 
 /// Releases every container a grants folder has a record of, but for those an agent runs or starts
-/// in right now. Inputs: the grants folder and the longest wait for other helpers in all. Output: how
-/// many could not be released, each with its record kept and its reason in the log, or why the folder
-/// cannot be listed.
-pub fn release_left(grants: &Path, longest: Duration) -> Result<usize, BoundaryError> {
+/// in right now. Inputs: the grants folder and the longest wait for other helpers in all. Output: the
+/// containers that could not be released and why, each with its record kept, or why the folder cannot
+/// be listed.
+pub fn release_left(
+    grants: &Path,
+    longest: Duration,
+) -> Result<Vec<(String, BoundaryError)>, BoundaryError> {
     record::release_left(grants, &turn::Queue::within(longest)?)
 }
 
