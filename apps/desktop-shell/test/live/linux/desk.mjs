@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { waitUntil } from "../wait.mjs";
 
 /** The screen, the keys and the pointer of the desk a run sits at, as a person has them: real key
@@ -7,7 +9,7 @@ import { waitUntil } from "../wait.mjs";
  * into the app. `desk.sh` makes the desk. */
 export const sway = process.env.CA_DESK === "sway";
 const SHOT_BYTES_MAX = 64 * 1024 * 1024;
-const BUTTONS = ["button1", "button2", "button3"];
+const BUTTONS = [272, 274, 273];
 const NEAR = 24;
 const DESK_MS = 15_000;
 
@@ -15,14 +17,32 @@ const run = (program, args, more = {}) => execFileSync(program, args, { maxBuffe
 const words = (program, args) => run(program, args, { encoding: "utf8" });
 const swaymsg = (...args) => run("swaymsg", ["--", ...args], { stdio: ["ignore", "ignore", "inherit"] });
 
-/** sway has no keyboard until one is plugged in, and gives no window the keys without one. */
+/** sway has no keyboard and no pointer until they are plugged in, and gives a window neither keys
+ * nor presses without them. `hand.c` is the pointer. */
 let keyboard = null;
+let hand = null;
+const taken = [];
+async function point(command) {
+  const before = taken.length;
+  if (command !== null) hand.stdin.write(`${command}\n`);
+  await waitUntil(`the pointer's ${command ?? "start"}`, () => {
+    assert.equal(hand.exitCode, null, "the pointer is plugged in");
+    return taken.length > before;
+  }, Boolean, DESK_MS);
+}
 export async function plug() {
   if (!sway) return;
   keyboard = spawn("wtype", ["-s", "300", "-k", "Shift_L", "-s", "86400000"], { stdio: "ignore" });
-  await waitUntil("a keyboard at the desk", () => words("swaymsg", ["-t", "get_inputs", "-r"]).includes('"type": "keyboard"'), Boolean, DESK_MS);
+  hand = spawn(join(process.env.CA_TOOLS, "hand"), [], { stdio: ["pipe", "pipe", "inherit"] });
+  createInterface({ input: hand.stdout }).on("line", (line) => taken.push(line));
+  await point(null);
+  const has = () => JSON.parse(words("swaymsg", ["-t", "get_seats", "-r"]))[0].devices.map(({ type: kind }) => kind);
+  await waitUntil("a keyboard and a pointer at the desk", has, (kinds) => kinds.includes("keyboard") && kinds.includes("pointer"), DESK_MS);
 }
-export const unplug = () => keyboard?.kill();
+export function unplug() {
+  keyboard?.kill();
+  hand?.kill();
+}
 
 /** Every window under a node of sway's tree. */
 const below = (node) => [...(node.pid === undefined ? [] : [node]), ...[...(node.nodes ?? []), ...(node.floating_nodes ?? [])].flatMap(below)];
@@ -52,23 +72,20 @@ export function corner(pid, place) {
 }
 
 /** Moves the pointer. Input: a point of the screen. */
-export function move([x, y]) {
-  if (sway) swaymsg("seat", "-", "cursor", "set", String(Math.round(x)), String(Math.round(y)));
-  else run("xdotool", ["mousemove", "--sync", String(Math.round(x)), String(Math.round(y))]);
-}
-
-/** Presses or lets go of a button. Inputs: 1 for left or 3 for right, and whether it goes down. */
-export function button(number, down) {
-  if (sway) swaymsg("seat", "-", "cursor", down ? "press" : "release", BUTTONS[number - 1]);
-  else run("xdotool", [down ? "mousedown" : "mouseup", String(number)]);
+export async function move(at) {
+  const [x, y] = at.map(Math.round);
+  if (!sway) return run("xdotool", ["mousemove", "--sync", String(x), String(y)]);
+  const { width, height } = JSON.parse(words("swaymsg", ["-t", "get_outputs", "-r"]))[0].rect;
+  return point(`move ${x} ${y} ${width} ${height}`);
 }
 
 /** Presses a button at a point of the screen and lets go of it there. Inputs: the point and the
- * button. */
-export function click(at, number = 1) {
-  move(at);
-  button(number, true);
-  button(number, false);
+ * button, 1 for left or 3 for right. */
+export async function click(at, number = 1) {
+  await move(at);
+  if (!sway) return run("xdotool", ["click", String(number)]);
+  await point(`down ${BUTTONS[number - 1]}`);
+  return point(`up ${BUTTONS[number - 1]}`);
 }
 
 /** Presses one key. Inputs: its XKB name and the modifiers held, by their short names. */
@@ -92,7 +109,7 @@ export const picture = (file) => run(sway ? "grim" : "import", sway ? [file] : [
 
 /** Reads the whole screen. Output: its size and its pixels, three bytes each. */
 export function screen() {
-  return parsed(sway ? run("grim", ["-t", "ppm", "-"]) : run("import", ["-window", "root", "-depth", "8", "ppm:-"]));
+  return parsed(sway ? run("grim", ["-t", "ppm", "-"]) : run(join(process.env.CA_TOOLS, "eyes"), ["picture"]));
 }
 
 /** A binary portable pixmap's size and pixels. Input: its bytes. */
@@ -162,6 +179,22 @@ export async function copy(text) {
       return "";
     }
   }, (found) => found === text, DESK_MS);
+}
+
+/** Starts a program that mixes the windows, as every desktop has one, and with which alone GTK draws
+ * a title bar of its own on X11. Output: what ends it. */
+export async function mixWindows() {
+  if (sway) return () => {};
+  const mixer = spawn("xcompmgr", ["-n"], { stdio: "ignore" });
+  await waitUntil("a program that mixes the windows", () => {
+    try {
+      run(join(process.env.CA_TOOLS, "eyes"), ["composited"]);
+      return true;
+    } catch {
+      return false;
+    }
+  }, Boolean, DESK_MS);
+  return () => mixer.kill();
 }
 
 /** Asks the desk to close the app's window: the key for it on X11, its own command on sway. */

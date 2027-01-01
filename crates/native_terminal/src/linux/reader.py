@@ -1,10 +1,11 @@
 """Reads one app from outside, as a screen reader does: over the desktop's accessibility bus.
 
 Input: the app's process id, then one question a line on standard input. Output: one line of JSON for
-each. "find" gives the terminals in the app's tree, "heard" the events since the last time, "line N"
-the line at an offset of the last terminal found, "old" the text of that terminal by the handle
-already held, "grab" whether it was given the keyboard, "change" whether it let itself be changed,
-and "ranges" how many parts of its text it gives for the area it covers.
+each. "find" gives the terminals in the app's tree, "terminals" those alone, with no look into a web
+page, "heard" the events since the last time, "line N" the line at an offset of the last terminal
+found, "old" the text of that terminal by the handle already held, "grab" whether it was given the
+keyboard, "change" whether it let itself be changed, and "ranges" how many parts of its text it gives
+for the area it covers.
 """
 
 import json
@@ -74,30 +75,31 @@ def described(node, path):
     }
 
 
-def walk(node, path, tree, found):
-    """Goes down a tree. Inputs: a node, the roles above it, and what to add to: a line for each
-    node, and each terminal with the roles above it."""
+def walk(node, path, tree, found, pages=True):
+    """Goes down a tree. Inputs: a node, the roles above it, what to add to: a line for each
+    node, and each terminal with the roles above it, and whether to go into web pages."""
     role = node.get_role_name()
     tree.append("  " * len(path) + f"{role} {node.get_name()!r}")
     if node.get_role() == Atspi.Role.TERMINAL:
         found.append((node, path))
-    if len(path) >= DEPTH_MAX:
+    if len(path) >= DEPTH_MAX or (role == "document web" and not pages):
         return
     for at in range(min(node.get_child_count(), CHILDREN_MAX)):
         child = node.get_child_at_index(at)
         if child:
-            walk(child, path + [role], tree, found)
+            walk(child, path + [role], tree, found, pages)
 
 
-def find(pid):
-    """Finds the app's terminals. Input: its process id. Output: them and the whole tree."""
+def find(pid, pages=True):
+    """Finds the app's terminals. Inputs: its process id and whether to look into its web pages.
+    Output: them and the whole tree."""
     desktop = Atspi.get_desktop(0)
     desktop.clear_cache()
     tree, found = [], []
     for at in range(desktop.get_child_count()):
         app = desktop.get_child_at_index(at)
         if app and app.get_process_id() == pid:
-            walk(app, [], tree, found)
+            walk(app, [], tree, found, pages)
     if found:
         held[:] = [found[0][0]]
     return {"terminals": [described(node, path) for node, path in found], "tree": tree}
@@ -124,6 +126,8 @@ def answer(question, pid):
     word, _, rest = question.partition(" ")
     if word == "find":
         return find(pid)
+    if word == "terminals":
+        return find(pid, False)["terminals"]
     if word == "heard":
         told = heard[:]
         heard.clear()

@@ -3,8 +3,8 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { standIn } from "../stand-in.mjs";
 import { settled, until } from "../steps.mjs";
-import { click, copy, differs, key, move, picture, plug, screen, still, sway, type, unplug } from "./desk.mjs";
-import { close, installStandIn, kept, logged, processes, start } from "./harness.mjs";
+import { click, copy, differs, key, mixWindows, move, picture, plug, screen, still, sway, type, unplug } from "./desk.mjs";
+import { close, installStandIn, keepMessages, kept, logged, processes, start } from "./harness.mjs";
 import { holding } from "./record.mjs";
 import { LEAST, addAccount, addProject, agreeIfAsked, band, box, connected, firstQuestions, folders, intoTerminal, openAgent, pressOn, startAgent } from "./way.mjs";
 
@@ -23,6 +23,7 @@ const said = (words) => [...words].reverse().join("").toUpperCase();
 const results = [];
 let app = null;
 let project = null;
+let endMix = () => {};
 
 /** Tries one step, keeps a picture of its end and, when it failed, all that tells why. Inputs: its
  * name, which names its files, and its work. */
@@ -62,13 +63,13 @@ const buttons = async () => JSON.parse(await app.page(`return JSON.stringify([..
  * whether a menu must come. Output: the part that changed once the box stands still, which is the
  * menu, or null. */
 async function rightPress(at, area, comes) {
-  move(at);
+  await move(at);
   const before = await still(area);
   const changed = () => {
     const found = differs(before, screen(), area);
     return found === null || found.count < LEAST ? null : found;
   };
-  click(at, 3);
+  await click(at, 3);
   if (comes) await until("a menu", changed);
   await still(area, comes ? 2 : 8);
   return changed();
@@ -147,7 +148,7 @@ await step("the terminal's menu opens at the pointer and its Paste works", async
   await menu("menu-over-terminal");
   key("Escape");
   const again = await menu("menu-over-terminal-again");
-  click([again.left + again.width / 2, again.top + ((PASTE + 0.5) * again.height) / MENU_ENTRIES]);
+  await click([again.left + again.width / 2, again.top + ((PASTE + 0.5) * again.height) / MENU_ENTRIES]);
   await app.terminalSays(PASTED);
   await intoTerminal(app);
   const before = await band(app);
@@ -185,6 +186,7 @@ await step("a refused sandbox says why and what to do", async () => {
 });
 await step("the sandbox setting put back", () => supervise("On (recommended)"));
 await step("no byte of a terminal in the page's messages", async () => {
+  keepMessages(app);
   const messages = app.messages();
   const counts = {};
   for (const { way, kind } of messages) counts[`${way} ${kind}`] = (counts[`${way} ${kind}`] ?? 0) + 1;
@@ -218,6 +220,7 @@ await step("the window opens again with the terminal still there", async () => {
 });
 await step("the menu's place under a title bar the app draws", async () => {
   await close(app);
+  endMix = await mixWindows();
   app = await start({ env: { GTK_CSD: "1" } });
   await connected(app);
   const { left, top } = await app.place();
@@ -250,6 +253,7 @@ await step("the app quits and the host ends, with nothing left", async () => {
 }).finally(() => console.log(`left: ${JSON.stringify(processes())}`));
 
 app?.forget();
+endMix();
 model.close();
 unplug();
 writeFileSync(join(kept, "host.log"), logged());

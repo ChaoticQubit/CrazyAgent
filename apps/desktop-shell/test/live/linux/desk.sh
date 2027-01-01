@@ -8,6 +8,15 @@ system=$1 kept=$2
 shift 2
 mkdir -p "$kept"
 
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+tools=$(mktemp -d)
+flags=(-std=gnu11 -D_GNU_SOURCE -O2)
+if [ "$system" = x11 ]; then
+  gcc "${flags[@]}" -o "$tools/eyes" "$here/eyes.c" -lXtst -lX11
+else
+  gcc "${flags[@]}" -o "$tools/hand" "$here/hand.c" -lwayland-client
+fi
+
 group=/sys/fs/cgroup/ca-live-$$
 sudo mkdir "$group"
 sudo chown "$(id -u):$(id -g)" "$group" "$group/cgroup.procs" "$group/cgroup.subtree_control"
@@ -18,7 +27,7 @@ runtime=/run/user/$(id -u)
 [ -d "$runtime" ] || sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" "$runtime"
 home=$(mktemp -d "$HOME/ca-XXXXXX")
 export HOME="$home" XDG_RUNTIME_DIR="$runtime" LANG=C.UTF-8 GSETTINGS_BACKEND=memory
-export CA_DESK="$system" CA_KEPT="$kept" CA_GROUP="$group/app"
+export CA_DESK="$system" CA_KEPT="$kept" CA_GROUP="$group/app" CA_TOOLS="$tools"
 mkdir -p "$home/.config/gtk-3.0"
 printf '%s\n' '[Settings]' gtk-cursor-blink=false gtk-enable-animations=false >"$home/.config/gtk-3.0/settings.ini"
 unset DISPLAY WAYLAND_DISPLAY SWAYSOCK XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME NO_AT_BRIDGE

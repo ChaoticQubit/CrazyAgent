@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { on } from "node:events";
-import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, watch, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 import { controls, settled, until } from "../steps.mjs";
 import { waitUntil } from "../wait.mjs";
 import { click, closeWindow, corner, key, picture, still, type, windows } from "./desk.mjs";
@@ -64,7 +65,7 @@ export function processes() {
 }
 
 /** What a screen reader is told by the app. Input: the app's process id. Output: `ask`, which
- * gives one answer of `reader.py`, and `close`. */
+ * gives one answer of `reader.py` or fails with the reason it gave, and `close`. */
 function reader(pid) {
   const child = spawn("python3", [READER, String(pid)], { stdio: ["pipe", "pipe", "inherit"] });
   const answers = [];
@@ -74,9 +75,14 @@ function reader(pid) {
     async ask(question) {
       child.stdin.write(`${question}\n`);
       const from = answered;
-      await waitUntil(`the screen reader's answer to ${question}`, () => answers.length > from, Boolean, ANSWER_MS);
+      await waitUntil(`the screen reader's answer to ${question}`, () => {
+        assert.equal(child.exitCode, null, "the screen reader runs");
+        return answers.length > from;
+      }, Boolean, ANSWER_MS);
       answered += 1;
-      return JSON.parse(answers[from]);
+      const { answer, error } = JSON.parse(answers[from]);
+      if (error !== undefined) throw new Error(`the screen reader: ${error}`);
+      return answer;
     },
     close: () => child.kill(),
   };
@@ -126,7 +132,10 @@ export async function start({ messages = false, env = {} } = {}) {
     async mouse(text) {
       const [x, y, held = 0, ...end] = text.split(" ").map(Number);
       assert.ok(held === 0 && end.length === 0, "no step of this run holds the button or drags");
-      click(await onScreen([x, y]));
+      const at = await onScreen([x, y]);
+      const under = await page(`const found = document.elementFromPoint(${x}, ${y}); return found === null ? null : (found.closest("button, a, [role]") ?? found).outerHTML.slice(0, 200)`);
+      appendFileSync(join(kept, "presses.log"), `${new Date().toISOString()} page ${x},${y} screen ${at.map(Math.round)} on ${under}\n`);
+      await click(at);
     },
     key: (text) => type(text),
     stroke: (text) => {
@@ -135,8 +144,15 @@ export async function start({ messages = false, env = {} } = {}) {
     },
   };
   const send = async (kind, text) => does[kind](text);
+  const { text, shows, tap, card } = controls(page, send);
+  /** The page takes no press for a moment after it drew what the press before asked for, so no one
+   * hits what came under the pointer unseen. A person looks first, and so does this. */
+  const looked = (press) => async (...what) => {
+    await settled(app);
+    await press(...what);
+  };
   const app = {
-    ...controls(page, send), shell, page, send, place, onScreen, began, ended, drive,
+    text, shows, tap: looked(tap), card: looked(card), shell, page, send, place, onScreen, began, ended, drive,
     picture: (name) => picture(join(kept, `${name}.png`)),
     windows: () => windows(shell.pid),
     async go(hash) {
@@ -172,13 +188,30 @@ export async function start({ messages = false, env = {} } = {}) {
   }
   let heard = null;
   app.reader = () => (heard ??= reader(shell.pid));
-  app.terminal = async () => (await app.reader().ask("find")).terminals.find((each) => each.showing) ?? null;
+  app.terminal = async () => {
+    try {
+      return (await app.reader().ask("terminals")).find((each) => each.showing) ?? null;
+    } catch (error) {
+      unread = error.message;
+      return null;
+    }
+  };
+  let last = null;
+  let unread = "no terminal";
   app.terminalSays = (words) => until(`"${words}" in the terminal`, async () => {
-    const shown = await app.terminal();
-    return shown !== null && shown.text.includes(words) ? shown : null;
+    last = await app.terminal();
+    return last !== null && last.text.includes(words) ? last : null;
+  }).catch((error) => {
+    throw new Error(`${error.message}, which says ${last === null ? unread : JSON.stringify(last)}`, { cause: error });
   });
   app.forget = () => heard?.close();
   return app;
+}
+
+/** Keeps the copy of what passed between an app and its page, pressed small. Input: the app. */
+export function keepMessages(app) {
+  const copy = join(app.drive, "messages");
+  if (existsSync(copy)) writeFileSync(join(kept, "messages.gz"), gzipSync(readFileSync(copy)));
 }
 
 /** Closes the app's window as a person does and waits for the app to end. Input: the app. */

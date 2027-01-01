@@ -13,7 +13,9 @@
  * "key NAME X Y MS" presses a key, after a time of up to 40 ms that differs each time so that the
  * presses fall anywhere in a picture's turn, and waits for another colour at the point, "click AX AY X Y R G
  * B MS" presses the left button at A and waits for that colour, "enter X Y R G B MS" does so with
- * the Return key, and "see X Y R G B MS" only waits. */
+ * the Return key, and "see X Y R G B MS" only waits. With the argument "picture" it writes the whole
+ * screen as a binary portable pixmap and ends; with "composited" it ends with 0 when a program
+ * mixes the windows and with 1 when none does. */
 
 #define NEAR 24
 
@@ -71,11 +73,33 @@ static long long press(Display *display, KeySym sym) {
   return at;
 }
 
-int main(void) {
+/** Writes the whole screen to standard output. Output: 0, or 1 when it could not. */
+static int picture(Display *display) {
+  int width = DisplayWidth(display, DefaultScreen(display)), height = DisplayHeight(display, DefaultScreen(display));
+  XImage *image = XGetImage(display, DefaultRootWindow(display), 0, 0, (unsigned)width, (unsigned)height, AllPlanes, ZPixmap);
+  if (image == NULL) return 1;
+  printf("P6\n%d %d\n255\n", width, height);
+  for (int y = 0; y < height; y += 1) {
+    for (int x = 0; x < width; x += 1) {
+      unsigned long seen = XGetPixel(image, x, y);
+      putchar_unlocked((int)((seen >> 16) & 255));
+      putchar_unlocked((int)((seen >> 8) & 255));
+      putchar_unlocked((int)(seen & 255));
+    }
+  }
+  XDestroyImage(image);
+  return fflush(stdout) == 0 ? 0 : 1;
+}
+
+int main(int count, char **words) {
   Display *display = XOpenDisplay(NULL);
   if (display == NULL) {
     fprintf(stderr, "eyes: no display\n");
     return 1;
+  }
+  if (count > 1 && strcmp(words[1], "picture") == 0) return picture(display);
+  if (count > 1 && strcmp(words[1], "composited") == 0) {
+    return XGetSelectionOwner(display, XInternAtom(display, "_NET_WM_CM_S0", False)) == None;
   }
   char line[256], name[64];
   int ax, ay, x, y, r, g, b;

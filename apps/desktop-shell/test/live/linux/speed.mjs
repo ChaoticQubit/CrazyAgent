@@ -1,15 +1,14 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
 import { once } from "node:events";
 import { standIn } from "../stand-in.mjs";
 import { settled, until } from "../steps.mjs";
-import { sway, type } from "./desk.mjs";
-import { close, home, installStandIn, kept, logged, processes, start } from "./harness.mjs";
+import { picture, sway, type } from "./desk.mjs";
+import { close, installStandIn, kept, logged, processes, start } from "./harness.mjs";
 import { addAccount, addProject, agreeIfAsked, bandAt, box, connected, firstQuestions, folders, intoTerminal, openAgent, startAgent } from "./way.mjs";
 
 /** How long the installed app takes, on the runner as it is and with every processor kept busy:
@@ -30,9 +29,7 @@ const LOAD_TICKS = 50;
 const NS_IN_MS = 1e6;
 assert.equal(sway, false, "the speed run sits at an X11 desk");
 
-const program = join(home, "eyes");
-execFileSync("gcc", ["-std=gnu11", "-D_GNU_SOURCE", "-O2", "-o", program, fileURLToPath(new URL("eyes.c", import.meta.url)), "-lXtst", "-lX11"], { stdio: "inherit" });
-const eyes = spawn(program, [], { stdio: ["pipe", "pipe", "inherit"] });
+const eyes = spawn(join(process.env.CA_TOOLS, "eyes"), [], { stdio: ["pipe", "pipe", "inherit"] });
 const replies = createInterface({ input: eyes.stdout })[Symbol.asyncIterator]();
 
 /** Asks `eyes.c` one question. Output: the time from the press to the sight in ms. */
@@ -107,10 +104,19 @@ async function fromNothing() {
 const model = await standIn();
 installStandIn();
 const folder = folders();
-let app = (await fromNothing()).app;
-await firstQuestions(app);
-const project = await addProject(app, folder);
-await addAccount(app, model.url);
+let app = null;
+let project = null;
+try {
+  app = (await fromNothing()).app;
+  await firstQuestions(app);
+  project = await addProject(app, folder);
+  await addAccount(app, model.url);
+} catch (error) {
+  picture(join(kept, "set-up-failed.png"));
+  writeFileSync(join(kept, "host.log"), logged());
+  console.error(error.stack);
+  process.exit(1);
+}
 await close(app);
 app = null;
 

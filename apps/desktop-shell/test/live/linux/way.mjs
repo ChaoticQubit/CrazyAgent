@@ -46,6 +46,7 @@ export async function firstQuestions(app) {
   await app.tap("Choose folder", ".frame-main");
   await app.pickFolder(join(home, "Projects"));
   await app.shows("Set up tools");
+  await app.press("Skip for now", ".frame-main", "Choose your harnesses");
   await app.press("Skip for now", ".frame-main", "Add an account");
 }
 
@@ -117,6 +118,6 @@ export const band = async (app) => (await bandAt(app)).name;
  * has the keyboard. */
 export async function intoTerminal(app) {
   const [left, top, width, height] = await box(app);
-  click([left + width / 2, top + height - 30]);
+  await click([left + width / 2, top + height - 30]);
   await until("the keyboard in the terminal", async () => (await app.terminal())?.focused);
 }
