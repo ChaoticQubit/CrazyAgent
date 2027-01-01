@@ -329,6 +329,7 @@ pub struct ProjectSandbox {
     owner_config: bool,
     job_folder: bool,
     agent: bool,
+    project_shell: bool,
     #[cfg(unix)]
     engine_home: Option<bool>,
 }
@@ -445,6 +446,7 @@ impl ProjectSandbox {
             owner_config: false,
             job_folder: false,
             agent: false,
+            project_shell: false,
             #[cfg(unix)]
             engine_home: None,
         })

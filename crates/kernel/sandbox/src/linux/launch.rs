@@ -18,6 +18,7 @@ use crate::profile::consts::{
 use crate::profile::env::{Handed, Routed, agent_process_env, agent_process_env_handing};
 use crate::profile::home_names::SKILLS;
 use crate::profile::{ProjectSandbox, command::Sandbox, linux_holds_fully};
+use crate::project_shell::{self, ShellHolds};
 use crate::settings::{LinuxSockets, LinuxSupervisor};
 use crate::toolchains::with_agent_git;
 use ::landlock::RulesetStatus;
@@ -622,7 +623,9 @@ impl LinuxSandbox {
                 "harness must start inside the project folder or its worktree",
             ));
         }
-        let confined = self.sandbox.checkout().is_some() || self.sandbox.clone_root().is_some();
+        let confined = self.sandbox.checkout().is_some()
+            || self.sandbox.clone_root().is_some()
+            || self.sandbox.is_project_shell();
         if confined && matches!(self.backend, LinuxBackend::Bubblewrap { .. }) {
             return Err(SandboxError::Unavailable(
                 AgentGap::NoLandlock.reason().into(),
@@ -764,7 +767,8 @@ impl Grants {
     /// existing entries; every other launch gets the same grants with a supervisor and without, but
     /// only a supervisor holds the names of the agent's home its next launch reads
     /// ([`ProjectSandbox::home_holds`]), a confined agent's `skills` folder made first when it is
-    /// not there. A run in an engine scratch writes that one folder whole, with nothing in it kept from it.
+    /// not there. A run in an engine scratch writes that one folder whole, with nothing in it kept from it,
+    /// and a supervised project shell writes the project whole, less what [`project_shell::holds`] names.
     /// Inputs: the policy and whether a supervisor holds the launch. Output: the grants, or the
     /// refusal.
     pub(crate) fn for_launch(
@@ -772,10 +776,10 @@ impl Grants {
         supervised: bool,
     ) -> Result<Self, SandboxError> {
         mounts_hold(sandbox)?;
-        let own = if supervised {
-            own_git::opened(sandbox)?
+        let (own, shell) = if supervised {
+            (own_git::opened(sandbox)?, project_shell::holds(sandbox)?)
         } else {
-            None
+            (None, None)
         };
         let project = sandbox.project_root();
         let git = project.join(".git");
@@ -809,7 +813,7 @@ impl Grants {
                 git_write.push(root.clone());
                 continue;
             }
-            if root != project || sandbox.writes_whole_root() {
+            if root != project || sandbox.writes_whole_root() || shell.is_some() {
                 write.push(root.clone());
                 continue;
             }
@@ -857,11 +861,6 @@ impl Grants {
                 .iter()
                 .all(|hidden| !hidden.starts_with(path))
         }));
-        assert!(
-            write
-                .iter()
-                .all(|path| !followed.contains(&path) && *path != objects_info)
-        );
         let mut read = vec![project.to_path_buf()];
         read.extend(
             sandbox
@@ -876,8 +875,9 @@ impl Grants {
         {
             return Err(too_many_entries());
         }
-        let covers =
-            |path: &PathBuf, item: &PathBuf| path.starts_with(item) || item.starts_with(path);
+        let covers = |path: &PathBuf, item: &PathBuf| {
+            path.starts_with(item) || (shell.is_none() && item.starts_with(path))
+        };
         let inside = |path: &PathBuf, item: &PathBuf| path.starts_with(item);
         if write
             .iter()
@@ -889,6 +889,7 @@ impl Grants {
             return Err(invalid("a writable root sits inside a protected path"));
         }
         let mut guarded = match own {
+            None if let Some(shell) = shell => held_by_shell(shell),
             Some(OwnGit {
                 entries,
                 mut trees,
@@ -918,6 +919,12 @@ impl Grants {
                 .all(|item| guarded.holds(item)),
             "a protected path in a git grant is held"
         );
+        if !sandbox.writes_whole_root() {
+            let kept = followed.into_iter().chain(&protected);
+            project_shell::kept_are_held(&write, kept.chain([&objects_info]), |path| {
+                guarded.holds(path)
+            });
+        }
         if let Some(checkout) = checkout {
             if git_write.contains(checkout.admin()) {
                 let held = ADMIN_WRITES.iter().chain(&ADMIN_LINKS).chain(&ADMIN_STATE);
@@ -1126,6 +1133,21 @@ pub(crate) fn guard(sandbox: &ProjectSandbox, supervision: Supervision) -> Guard
     held
 }
 
+/// What the call supervisor holds for a project shell. Input: what the shell may not do. Output:
+/// the same as the supervisor's held places.
+fn held_by_shell(shell: ShellHolds) -> Held {
+    Held {
+        entries: shell.entries,
+        trees: shell.trees,
+        stores: shell.stores,
+        openings: shell.openings,
+        begun: shell.begun,
+        freed: shell.freed,
+        fixed: shell.fixed,
+        fixed_in: shell.fixed_in,
+    }
+}
+
 /// Tells whether a launch policy's supervisor holds every guarded place, the rule that lets a
 /// confined launch past the tripwire. Inputs: the policy and the guarded places. Output: true when
 /// there are none, or the supervisor holds exactly them.
@@ -1194,7 +1216,7 @@ pub(crate) fn git_own(sandbox: &ProjectSandbox) -> GitOwn {
         trees: working.into_iter().map(Path::to_path_buf).collect(),
         kids,
         exact: common.into_iter().collect(),
-        whole: false,
+        whole: sandbox.is_project_shell(),
     };
     assert!(!own.trees.is_empty());
     assert!(
@@ -1456,5 +1478,7 @@ mod many_rows;
 pub(in crate::linux) mod own_git_rows;
 #[cfg(test)]
 mod scratch_rows;
+#[cfg(test)]
+mod shell_rows;
 #[cfg(test)]
 mod tests;

@@ -77,6 +77,9 @@ pub mod ports;
 /// The project sandbox profile: the limits, lists, notices and fixed agent variables every
 /// Seatbelt, Linux and Windows boundary is built from.
 pub mod profile;
+/// What the launch of a project's own shell holds in the project folder it writes whole on Linux.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod project_shell;
 /// One Python program in an environment of its own, such as uv makes: where it is and what an
 /// agent has to read to run it.
 pub mod python_tool;
@@ -118,6 +121,10 @@ pub mod marked;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[path = "../../../test_support/poll_support/mod.rs"]
 mod poll_support;
+/// What a project's own shell may do and may not, as scripts tried for real under the boundary of
+/// each system.
+#[cfg(all(test, target_os = "linux"))]
+mod shell_acts;
 #[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
 pub mod test_agent;
 /// The stand-in profile hooks test rows build sandboxes on, in place of a product's real

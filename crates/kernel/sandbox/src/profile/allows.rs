@@ -1038,6 +1038,25 @@ impl ProjectSandbox {
         self
     }
 
+    /// Marks the sandbox as one the owner's own shell of this project runs in. On Linux it then
+    /// writes the project folder whole, its top included, as it does on macOS, less what the call
+    /// supervisor holds there, and starts only where an agent in a worktree of its own would. Seatbelt
+    /// and Windows are unchanged. Input: a sandbox confined to nothing, for no agent, no job folder
+    /// and not adding worktrees. Output: it, marked.
+    pub fn for_project_shell(mut self) -> Self {
+        assert_eq!(self.confinements(), 0);
+        assert!(!self.agent && !self.job_folder && !self.adds_worktrees);
+        assert!(self.scratch_engine.is_none());
+        self.project_shell = true;
+        self
+    }
+
+    /// Whether [`Self::for_project_shell`] marked this sandbox. Output: the answer.
+    #[cfg(any(target_os = "linux", all(test, unix)))]
+    pub(crate) fn is_project_shell(&self) -> bool {
+        self.project_shell
+    }
+
     /// Whether an agent runs in this sandbox: true only once [`Self::for_agent`] marked it.
     /// Output: the answer.
     pub fn is_agents(&self) -> bool {

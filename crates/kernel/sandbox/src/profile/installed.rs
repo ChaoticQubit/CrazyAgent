@@ -39,7 +39,7 @@ impl InstalledSandbox {
     /// boundary profile with the engine's grants folder (see
     /// [`windows::WindowsSandbox::install`]). `calls` and `strict` are the owner's "Linux call
     /// supervisor" and [`LinuxStrict`] choices, which every launch must pass and only Linux
-    /// acts on. A sandbox confined to a linked worktree is installed on Linux only where nothing an
+    /// acts on. A sandbox confined to a linked worktree, or a project shell's, is installed on Linux only where nothing an
     /// agent needs is missing ([`InstalledSandbox::agent_gap`]). Output: the sandbox bound to that
     /// profile, the install refusal, or `Unavailable` where this system has no boundary. A `test-support` build runs no engine,
     /// so there the Linux supervisor is probed in this computer's temp folder.
@@ -94,7 +94,7 @@ impl InstalledSandbox {
                 return Err(SandboxError::Unavailable(LINUX_NOT_FULL_LINE.into()));
             }
             #[cfg(target_os = "linux")]
-            if sandbox.checkout().is_some()
+            if (sandbox.checkout().is_some() || sandbox.is_project_shell())
                 && let Some(gap) = linux.agent_gap(calls)
             {
                 return Err(SandboxError::Unavailable(gap.reason().into()));
