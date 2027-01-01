@@ -121,3 +121,92 @@ fn a_links_target_is_read_from_its_bytes_and_broken_bytes_give_none() {
         assert_eq!(name::link_target(data), None, "{data:?}");
     }
 }
+
+/// The parts a link leads to are told for every whole path Windows follows and for one from the link on; what
+/// could be read in another way leads nowhere.
+#[test]
+fn a_link_is_told_in_the_parts_it_leads_through() {
+    const JUNCTION: u32 = 0xa000_0003;
+    const LINK: u32 = 0xa000_000c;
+    let units = |names: &[&str]| -> Vec<Vec<u16>> {
+        names
+            .iter()
+            .map(|name| name.encode_utf16().collect())
+            .collect()
+    };
+    let bytes = |tag: u32, relative: bool, target: &str| {
+        let length = u16::try_from(2 * target.encode_utf16().count()).unwrap();
+        let mut data = reparse(tag, if tag == LINK { 4 } else { 0 }, target, length);
+        if relative {
+            data[16] = 1;
+        }
+        data
+    };
+    let volume = r"Volume{0b1c-22}";
+    for (target, top, names) in [
+        (r"\??\C:\a\b c", "C:", &["a", "b c"][..]),
+        (r"\??\d:\a\", "d:", &["a"]),
+        (r"\??\C:\", "C:", &[]),
+        (&format!(r"\??\{volume}\"), &format!(r"\\?\{volume}"), &[]),
+        (
+            &format!(r"\??\{volume}\x"),
+            &format!(r"\\?\{volume}"),
+            &["x"],
+        ),
+        (r"\??\UNC\host\share\a", r"\\?\UNC\host\share", &["a"]),
+        (r"\??\unc\host\share", r"\\?\unc\host\share", &[]),
+    ] {
+        for tag in [JUNCTION, LINK] {
+            let wanted = name::Leads::Whole {
+                top: top.into(),
+                names: units(names),
+                junction: tag == JUNCTION,
+            };
+            assert_eq!(
+                name::leads(&bytes(tag, false, target)),
+                Some(wanted),
+                "{target}"
+            );
+        }
+    }
+    for (target, from_top, names) in [
+        (r"..\b", false, &["..", "b"][..]),
+        (r".\a\..\b\", false, &["a", "..", "b"]),
+        (r"\a\b", true, &["a", "b"]),
+        (".", false, &[]),
+    ] {
+        let wanted = name::Leads::Beside {
+            from_top,
+            names: units(names),
+        };
+        assert_eq!(
+            name::leads(&bytes(LINK, true, target)),
+            Some(wanted),
+            "{target}"
+        );
+    }
+    for target in [
+        r"C:\a",
+        r"\??\C:",
+        r"\??\C:\a\..\b",
+        r"\??\C:\a\\b",
+        r"\??\C:\a/b",
+        r"\??\C:\a:b",
+        r"\??\GLOBALROOT\Device\x",
+        r"\??\UNC\host",
+        r"\??\UNC\..\share\a",
+        r"\??\Volume{1",
+        r"\Device\Mup\x",
+        r"\??\",
+    ] {
+        assert_eq!(
+            name::leads(&bytes(JUNCTION, false, target)),
+            None,
+            "{target}"
+        );
+    }
+    for target in [r"\\host\share", "C:a", r"a\\b", r"\..\a"] {
+        assert_eq!(name::leads(&bytes(LINK, true, target)), None, "{target}");
+    }
+    assert_eq!(name::leads(&bytes(0x9000_001a, false, r"\??\C:\a")), None);
+}

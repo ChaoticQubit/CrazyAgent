@@ -136,3 +136,113 @@ fn a_folder_behind_its_owners_own_junction_or_drive_is_the_agents() {
         assert_eq!(lists(&paths), before, "{around}");
     }
 }
+
+/// The owner's own link leads into a folder another agent writes in, and that agent puts a junction in the place
+/// of a folder there. A start through the link is refused with the path of that junction, nothing changes where
+/// it leads, and with the real folder back the agent starts.
+#[test]
+fn an_owners_link_leads_no_entry_through_another_agents_junction() {
+    const CONTAINER: &str = "crazyagent.test.linked.behind";
+    const MATE: &str = "crazyagent.test.linked.behind.mate";
+    let case = case(CONTAINER);
+    let [shop, aside] = ["shop", "aside"].map(|name| case.project.join(name));
+    let [private, work] = ["private", "work"].map(|name| case.outside.join(name));
+    for folder in [&shop, &private] {
+        fs::create_dir_all(folder.join("sub")).unwrap();
+        fs::write(folder.join("sub").join("file.txt"), "x").unwrap();
+    }
+    fs::create_dir(&work).unwrap();
+    to_junction(&work, &plain(&shop)).unwrap();
+    writes_in(&case, &plain(&work.join("sub")));
+    let other = mate(&case, MATE, &[]);
+    succeeds(starting(&other, &case.project, None));
+    let theirs = [
+        private.join("sub").join("file.txt"),
+        private.join("sub"),
+        private.clone(),
+    ];
+    let before = lists(&theirs);
+
+    fs::rename(&shop, &aside).unwrap();
+    fs::create_dir(&shop).unwrap();
+    to_junction(&shop, &plain(&private)).unwrap();
+    let refused = output(starting(&case.profile, &case.home, None), &ENDS);
+    let told = ran(&refused);
+    say(&format!(
+        "an owner's link with another agent's behind it: {told}"
+    ));
+    assert_eq!(lists(&theirs), before);
+    let code = Some(i32::from(REFUSED_EXIT));
+    assert_eq!(refused.status.code(), code, "{told}");
+    assert!(
+        told.contains("is a link") && told.contains(&plain(&shop)),
+        "{told}"
+    );
+
+    fs::remove_dir(&shop).unwrap();
+    fs::rename(&aside, &shop).unwrap();
+    succeeds(starting(&case.profile, &case.home, None));
+    let (file, sid) = (shop.join("sub").join("file.txt"), sid_of(CONTAINER));
+    assert_eq!(naming(&[&file], &sid), [&file]);
+    release(&case.profile, CONTAINER).unwrap();
+    assert!(naming(&[&file], &sid).is_empty());
+    release(&other, MATE).unwrap();
+}
+
+/// The owner's links lead through each other: a junction through a second one, and where this account may make
+/// them a link to a whole path and ones that go back from where they are, also through a junction. Each leads
+/// the agent to the real folder, and two that lead to each other lead to a refusal.
+#[test]
+fn a_folder_behind_several_links_of_its_owner_is_the_agents() {
+    const NOT_HELD: i32 = 1314;
+    const CONTAINER: &str = "crazyagent.test.linked.several";
+    let case = case(CONTAINER);
+    let real = case.outside.join("kept");
+    let own = real.join("deep").join("shop");
+    fs::create_dir_all(&own).unwrap();
+    fs::write(own.join("file.txt"), "x").unwrap();
+    let at = |name: &str| case.outside.join(name);
+    for (name, target) in [
+        ("first", at("kept")),
+        ("second", at("first").join("deep")),
+        ("one", at("other")),
+        ("other", at("one")),
+    ] {
+        fs::create_dir(at(name)).unwrap();
+        to_junction(&at(name), &plain(&target)).unwrap();
+    }
+    let mut ways = vec![at("second")];
+    for (link, target) in [
+        (at("whole"), at("second")),
+        (at("beside"), PathBuf::from(r"first\deep")),
+        (real.join("back"), PathBuf::from(r"..\kept\deep")),
+    ] {
+        match std::os::windows::fs::symlink_dir(&target, &link) {
+            Ok(()) => {
+                let behind = link.strip_prefix(&real).ok();
+                ways.extend(behind.map(|link| at("first").join(link)));
+                ways.push(link);
+            }
+            Err(error) if error.raw_os_error() == Some(NOT_HELD) => {
+                say(&format!("this account makes no links: {}", link.display()));
+            }
+            Err(error) => panic!("{error}"),
+        }
+    }
+    let paths = [own.join("file.txt"), own];
+    let before = lists(&paths);
+    let sid = sid_of(CONTAINER);
+    for around in &ways {
+        writes_in(&case, &plain(&around.join("shop")));
+        succeeds(starting(&case.profile, &case.home, None));
+        let named = naming(&paths.each_ref().map(PathBuf::as_path), &sid);
+        assert_eq!(named.len(), paths.len(), "{around:?}: {named:?}");
+        release(&case.profile, CONTAINER).unwrap();
+        assert_eq!(lists(&paths), before, "{around:?}");
+    }
+    say(&format!("followed links of the owner: {}", ways.len()));
+
+    writes_in(&case, &plain(&at("one").join("shop")));
+    let refused = output(starting(&case.profile, &case.home, None), &ENDS);
+    assert!(!refused.status.success(), "{}", ran(&refused));
+}

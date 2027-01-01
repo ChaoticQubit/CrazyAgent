@@ -1,23 +1,25 @@
 use super::acl::away;
-use super::below::{Listed, Listing};
+use super::below::{Listed, Listing, reparse_data};
 use super::bounded::{ANSWER_WAIT, BETWEEN, waited, waits};
 use super::failing;
 use super::list::{self, Fault};
 use super::private::{Call, Opens, info, nt_create, nt_tried, same, segment, there};
 use crate::back::{Ahead, Root, leads_elsewhere};
 use crate::limit::{Limit, WAITS_MAX};
+use crate::name::{Leads, leads};
 use crate::plan::{same as path_same, within};
 use crate::ways::open_to_agents;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io;
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::time::Instant;
 use windows_sys::Wdk::Storage::FileSystem::{
     FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_NO_RECALL, FILE_SYNCHRONOUS_IO_NONALERT,
 };
-use windows_sys::Win32::Foundation::STATUS_DELETE_PENDING;
+use windows_sys::Win32::Foundation::{ERROR_CANT_RESOLVE_FILENAME, STATUS_DELETE_PENDING};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
@@ -355,10 +357,17 @@ fn ended(roots: &[Root<'_>], why: fn() -> Stopped) -> (Vec<Left>, Vec<bool>) {
     (left.collect(), vec![true; roots.len()])
 }
 
+/// The most links one path may lead through, as many as Windows follows.
+const LINKS_MAX: u32 = 63;
+
+/// The folders held on a way that was gone, each by the path it was reached by, from the top of a volume on.
+type Way = Vec<(String, File)>;
+
 /// Opens the folder a path is in, from the top of its drive on by one name after another in the folder held
 /// before, so none of them is exchanged meanwhile. A link or junction on the way is followed, as the owner's
 /// own ones are to be, a mounted drive or a folder kept elsewhere, unless an agent may have put it there
-/// ([`open_to_agents`]), or below a folder the agent wrote in, where it counts as nothing. A folder whose
+/// ([`open_to_agents`]), or below a folder the agent wrote in, where it counts as nothing. What it leads to is
+/// gone to in the same way, with the same held for each link there. A folder whose
 /// list this account may not read is gone through, and a link whose list it may not read is not followed.
 /// Inputs: the path and the folder the agent wrote in, if any is around it. Output: the folder and the last
 /// name of the path, none when the folder is gone, or why it cannot be told.
@@ -371,43 +380,150 @@ pub(super) fn above<'p>(
         return Err(Stopped::Away);
     }
     let mut names = folder.split('\\');
-    let mut so_far = names.next().expect("a path has a drive").to_owned();
-    let top = |access: u32| {
+    let drive = names.next().expect("a path has a drive");
+    let way = vec![(drive.to_owned(), top(drive)?)];
+    let names = names.map(OsString::from).collect();
+    let way = gone_to(way, names, wrote, &mut 0)?;
+    Ok(way.map(|way| (last(way), OsStr::new(name))))
+}
+
+/// Opens the top of a volume, to read its list where this account may. Input: its path without the last
+/// backslash. Output: the handle, or the error.
+fn top(volume: &str) -> io::Result<File> {
+    let opened = |access: u32| {
         OpenOptions::new()
             .access_mode(access)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-            .open(format!("{so_far}\\"))
+            .open(format!("{volume}\\"))
     };
-    let mut held = match top(LOOKS) {
-        Err(error) if denied(&error) => top(FILE_READ_ATTRIBUTES)?,
-        opened => opened?,
+    match opened(LOOKS) {
+        Err(error) if denied(&error) => opened(FILE_READ_ATTRIBUTES),
+        opened => opened,
+    }
+}
+
+fn last(mut way: Way) -> File {
+    way.pop().expect("a way begins at the top of a volume").1
+}
+
+/// Goes on from a held folder by names, as [`above`] says. Inputs: the way to that folder, the names, of which
+/// `..` goes back, the folder the agent wrote in and how many links were followed yet. Output: the way to the
+/// last name, none when a folder is gone, or why it cannot be told.
+fn gone_to(
+    mut way: Way,
+    names: Vec<OsString>,
+    wrote: Option<&str>,
+    links: &mut u32,
+) -> Result<Option<Way>, Stopped> {
+    let at = |way: &Way| {
+        way.last()
+            .expect("a way begins at the top of a volume")
+            .0
+            .clone()
     };
+    let mut so_far = at(&way);
     for name in names {
-        let Some(next) = stepped(&held, OsStr::new(name), Opens::ItselfLocked)? else {
+        if name == ".." {
+            if way.len() == 1 {
+                return Ok(None);
+            }
+            way.pop();
+            so_far = at(&way);
+            continue;
+        }
+        let (_, held) = way.last().expect("a way begins at the top of a volume");
+        let Some(next) = stepped(held, &name, Opens::ItselfLocked)? else {
             return Ok(None);
         };
         let below = wrote.is_some_and(|wrote| within(&so_far, wrote));
-        so_far = format!("{so_far}\\{name}");
+        so_far = format!("{so_far}\\{}", name.to_string_lossy());
         let tag: FILE_ATTRIBUTE_TAG_INFO = info(&next, FileAttributeTagInfo)?;
-        let next = if !leads_elsewhere(tag.FileAttributes, tag.ReparseTag) {
-            next
-        } else if below {
-            return Ok(None);
-        } else if [&held, &next].into_iter().any(agents_may_change) {
-            return Err(Stopped::Linked(so_far));
-        } else {
-            match stepped(&held, OsStr::new(name), Opens::WhereItLeads)? {
-                Some(next) => next,
-                None => return Ok(None),
+        if !leads_elsewhere(tag.FileAttributes, tag.ReparseTag) {
+            if tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+                return Ok(None);
             }
-        };
-        let found: FILE_ATTRIBUTE_TAG_INFO = info(&next, FileAttributeTagInfo)?;
-        if found.FileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+            way.push((so_far.clone(), next));
+            continue;
+        }
+        if below {
             return Ok(None);
         }
-        held = next;
+        if [held, &next].into_iter().any(agents_may_change) {
+            return Err(Stopped::Linked(so_far));
+        }
+        *links += 1;
+        if *links > LINKS_MAX {
+            let code = ERROR_CANT_RESOLVE_FILENAME.cast_signed();
+            return Err(Stopped::Windows(io::Error::from_raw_os_error(code)));
+        }
+        let held = held.try_clone()?;
+        let Some(led) = led_to(way, &next, &so_far, wrote, links)? else {
+            return Ok(None);
+        };
+        let Some(theirs) = stepped(&held, &name, Opens::WhereItLeads)? else {
+            return Ok(None);
+        };
+        let (_, reached) = led.last().expect("a way begins at the top of a volume");
+        if !same(reached, &theirs)? {
+            return Err(Stopped::Moved);
+        }
+        way = led;
     }
-    Ok(Some((held, OsStr::new(name))))
+    Ok(Some(way))
+}
+
+/// Goes where a held link leads ([`gone_to`]). Inputs: the way to the folder it is in, the link and its path,
+/// the folder the agent wrote in and how many links were followed yet. Output: the way from which the next name
+/// goes on, none when nothing is there, or why it cannot be told, as for a link that is none Windows follows
+/// by names.
+fn led_to(
+    mut way: Way,
+    link: &File,
+    path: &str,
+    wrote: Option<&str>,
+    links: &mut u32,
+) -> Result<Option<Way>, Stopped> {
+    let named = |names: Vec<Vec<u16>>| -> Vec<OsString> {
+        names.iter().map(|name| OsString::from_wide(name)).collect()
+    };
+    match leads(&reparse_data(&to_ask(link)?)?) {
+        None => Err(Stopped::Linked(path.to_owned())),
+        Some(Leads::Beside { from_top, names }) => {
+            if from_top {
+                way.truncate(1);
+            }
+            gone_to(way, named(names), wrote, links)
+        }
+        Some(Leads::Whole {
+            top: volume,
+            names,
+            junction,
+        }) => {
+            let begins = match top(&volume) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                opened => opened?,
+            };
+            let led = gone_to(vec![(volume, begins)], named(names), wrote, links)?;
+            Ok(led.map(|led| {
+                if !junction {
+                    return led;
+                }
+                way.push((path.to_owned(), last(led)));
+                way
+            }))
+        }
+    }
+}
+
+/// Opens a held link once more as itself, to ask what it holds.
+fn to_ask(link: &File) -> io::Result<File> {
+    let call = Call {
+        access: FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        share: SHARE_ALL,
+        disposition: FILE_OPEN,
+        options: FILE_OPEN_NO_RECALL | FILE_SYNCHRONOUS_IO_NONALERT,
+    };
+    nt_create(link, &[], &call, None)
 }
 
 /// Opens one folder on the way of [`above`], to read its list where this account may. Inputs: the folder it is

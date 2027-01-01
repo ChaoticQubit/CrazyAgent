@@ -214,6 +214,12 @@ fn listed_once(folder: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> io::Result<Op
 /// handle, opened as the link itself. Output: the target in UTF-16 units, none for a reparse
 /// point that is neither, or the Windows error.
 pub fn link_of(link: &File) -> io::Result<Option<Vec<u16>>> {
+    Ok(link_target(&reparse_data(link)?))
+}
+
+/// The bytes the reparse point of an open file or folder holds. Input: the handle, opened as the link itself
+/// for synchronous use. Output: the bytes, or the Windows error.
+pub(super) fn reparse_data(link: &File) -> io::Result<Vec<u8>> {
     let mut data = vec![0_u8; REPARSE_BYTES_MAX];
     let mut length = 0_u32;
     // SAFETY: the handle stays open for the call, `data` is writable for the bytes told, and no
@@ -233,7 +239,8 @@ pub fn link_of(link: &File) -> io::Result<Option<Vec<u16>>> {
     if read == 0 {
         return Err(code(last_error()));
     }
-    Ok(link_target(&data[..length as usize]))
+    data.truncate(length as usize);
+    Ok(data)
 }
 
 /// Makes the new file `name` in a held folder with the user as owner and the private list from
