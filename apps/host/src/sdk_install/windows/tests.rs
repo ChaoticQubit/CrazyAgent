@@ -310,6 +310,47 @@ fn a_removal_takes_the_whole_tool() {
     assert_eq!(fs::read(case.setup.join("powershell")).unwrap(), b"mine");
 }
 
+/// A tool whose folder left its place is removed, also when a file of it cannot be deleted yet:
+/// it is found no more, and the next step that works there clears the rest.
+#[cfg(unix)]
+#[test]
+fn a_tool_out_of_its_place_is_removed_though_a_file_of_it_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let case = Case::new();
+    case.lay("powershell/closed", b"one");
+    let closed = |at: &str, mode| {
+        let at = case.setup.join(at).join("closed");
+        fs::set_permissions(at, fs::Permissions::from_mode(mode)).expect("its mode");
+    };
+    closed("powershell", 0o500);
+    assert_eq!(remove(&case.setup, "powershell"), Ok(()));
+    assert_eq!(case.names(), [STAGING]);
+    closed("download/gone", 0o700);
+    assert_eq!(remove(&case.setup, "powershell"), Ok(()));
+    assert!(case.names().is_empty());
+}
+
+/// A version file that is missing, too long, no text or more than one plain version tells none.
+#[test]
+fn only_a_plain_version_file_tells_a_version() {
+    let case = Case::new();
+    case.lay("codex", b"one");
+    let program = case.setup.join("codex/codex.exe");
+    assert_eq!(written_version(&program), None);
+    let long = format!("1.0.{}", "1".repeat(100));
+    for (text, told) in [
+        (&b"1.0.1"[..], Some("1.0.1")),
+        (b"", None),
+        (b"1.0.1\n", None),
+        (b"1.0.1 and more", None),
+        (b"1.0.\xff", None),
+        (long.as_bytes(), None),
+    ] {
+        fs::write(case.setup.join("codex").join(VERSION_FILE), text).expect("written");
+        assert_eq!(written_version(&program).as_deref(), told, "{text:?}");
+    }
+}
+
 /// PowerShell 7 is the app's own, then the one in the computer's folder for programs, which
 /// counts from 7.4 on; with no version or no such folder only the app's own is left.
 #[test]

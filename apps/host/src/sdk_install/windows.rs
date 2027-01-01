@@ -178,9 +178,10 @@ fn stayed(error: &io::Error) -> &'static str {
 }
 
 /// Takes a tool of the app's own away whole. The caller holds the setup lock. Inputs: the
-/// private setup folder and the leaf of the tool's folder. Output: nothing, also when there is
-/// none, `install_in_use` with the tool kept while a program of it runs, or
-/// `install_store_unavailable` when it or a file of it stayed.
+/// private setup folder and the leaf of the tool's folder. Output: nothing once the tool is out of
+/// its place, also when there was none and when a file of it cannot be deleted yet, which the next
+/// install or removal clears; `install_in_use` while a program of it runs or
+/// `install_store_unavailable`, each with the tool kept.
 pub(super) fn remove(setup: &Path, name: &str) -> Result<(), &'static str> {
     unused(setup, name)?;
     settled(setup, name)
@@ -188,8 +189,9 @@ pub(super) fn remove(setup: &Path, name: &str) -> Result<(), &'static str> {
             true => moved(setup, name, &format!("{STAGING}/gone")),
             false => Ok(()),
         })
-        .and_then(|()| cleared(setup))
-        .map_err(|error| stayed(&error))
+        .map_err(|error| stayed(&error))?;
+    let _ = cleared(setup);
+    Ok(())
 }
 
 /// The folder a tool of the app's own is in: its place, or beside it where an install that

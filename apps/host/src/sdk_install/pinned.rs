@@ -98,8 +98,8 @@ pub(crate) fn pinned(recipe: &Recipe) -> Result<Ran, &'static str> {
 ///
 /// `install_layout_unrecorded` with no recorded layout, `installer_unavailable` on Windows for
 /// anything but PowerShell and context-mode, `installer_unpinned` for any other package,
-/// `install_setup_unsafe`, `install_lock_failed`, `install_store_unavailable` when a file stayed,
-/// or on Windows `install_in_use` while a program of the tool runs.
+/// `install_setup_unsafe`, `install_lock_failed`, `install_store_unavailable` when the tool stayed
+/// or, but on Windows, a file of it, or on Windows `install_in_use` while a program of it runs.
 pub(crate) fn removed(package: &str) -> Result<Ran, &'static str> {
     let layout = layout::installed_layout().ok_or(LAYOUT_UNRECORDED)?;
     #[cfg(windows)]
