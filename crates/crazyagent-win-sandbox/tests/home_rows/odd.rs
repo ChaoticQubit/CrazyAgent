@@ -4,12 +4,15 @@ use super::*;
 use crazyagent_win_sandbox::dacl::{DENY_TYPES, entries, without_any};
 use crazyagent_win_sandbox::places::CAPABILITY;
 use crazyagent_win_sandbox::{BoundaryError, ProcessTree, release_left};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, ErrorKind};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 
 const LONG: Duration = Duration::from_secs(60);
+const TO_CHANGE: u32 = 0x0006_0080;
+const TO_LIST: u32 = 0x1;
+const FOLDER_TOO: u32 = 0x0200_0000;
 
 /// The two sides of a container's name in a row: its SID as bytes and as text.
 fn named(container: &str) -> (Vec<u8>, String) {
@@ -27,7 +30,28 @@ fn as_saved(case: &Case, list: &str) -> String {
     let file = case.outside.join("as-saved.txt");
     fs::write(&file, "").unwrap();
     write_raw(&file, list);
-    read_sddl(&file)
+    let saved = read_sddl(&file);
+    assert!(!saved.contains("S:"), "{saved}");
+    saved
+}
+
+/// The access list of a file or folder in SDDL, from `D:` up to the system part. That part holds the
+/// low label Windows puts on what a sandboxed program creates itself, and is left out.
+fn access_list(path: &Path) -> String {
+    let text = read_sddl(path);
+    assert!(text.starts_with("D:"), "{text}");
+    text.split("S:").next().unwrap().to_owned()
+}
+
+/// Whether this account may change a file's access list, as Windows answers an open that asks for it.
+fn may_change(file: &Path) -> bool {
+    match fs::OpenOptions::new().access_mode(TO_CHANGE).open(file) {
+        Ok(_) => true,
+        Err(error) => {
+            assert_eq!(error.kind(), ErrorKind::PermissionDenied, "{error}");
+            false
+        }
+    }
 }
 
 /// The lines of the record a release left.
@@ -45,9 +69,10 @@ fn stays(released: Result<(), BoundaryError>) -> (usize, String, bool) {
     }
 }
 
-/// Files in the project that this account may change, and not their lists, as one of the
-/// administrators can be. One that never named the agent stops no release. One that does is the one
-/// thing a release leaves and its record still names, and once it is gone the next release ends it.
+/// Files in the project whose lists give this account no right to change them. One that never named
+/// the agent stops no release. One that does is the one thing a release leaves and its record still
+/// names, and once it is gone the next release ends it. An account that Windows lets change such a
+/// list all the same, as it may an administrator, takes the agent off and leaves nothing.
 #[test]
 fn a_file_whose_list_the_owner_may_not_change_counts_only_when_it_names_the_agent() {
     const CONTAINER: &str = "crazyagent.test.home.theirs";
@@ -69,6 +94,14 @@ fn a_file_whose_list_the_owner_may_not_change_counts_only_when_it_names_the_agen
     let held = case.project.join("held.txt");
     fs::write(&held, "held\r\n").unwrap();
     write_raw(&held, &format!("{modify}(A;;FR;;;{agent})"));
+    if may_change(&held) {
+        say("this account may change that list: the agent is taken off and no file is left");
+        release(&case.profile, CONTAINER).unwrap();
+        assert!(recorded(&case, CONTAINER).is_empty());
+        assert_eq!(read_sddl(&held), as_saved(&case, &modify));
+        return;
+    }
+    say("this account may not change that list: the file is left and stays recorded");
     for _ in 0..2 {
         let left = stays(release(&case.profile, CONTAINER));
         assert_eq!(left, (1, plain(&held), false));
@@ -82,8 +115,42 @@ fn a_file_whose_list_the_owner_may_not_change_counts_only_when_it_names_the_agen
     assert!(recorded(&case, CONTAINER).is_empty());
 }
 
+/// A folder another program holds without sharing can be listed by no account. It is counted and
+/// stays recorded, and what is in it keeps the agent. Once it is let go the next release ends it.
+#[test]
+fn a_folder_another_program_holds_stays_recorded_until_it_is_let_go() {
+    const CONTAINER: &str = "crazyagent.test.home.held";
+    let case = case(CONTAINER);
+    let (sid, _) = named(CONTAINER);
+    let done = run(&case, &["/C", "exit", "0"]);
+    assert!(done.status.success(), "{}", ran(&done));
+    let folder = case.project.join("held");
+    fs::create_dir(&folder).unwrap();
+    let file = folder.join("held.txt");
+    fs::write(&file, "held\r\n").unwrap();
+    let both = [folder.clone(), file.clone()];
+    assert_eq!(naming(&both, &sid), both);
+
+    let mut asks = fs::OpenOptions::new();
+    let asks = asks.access_mode(TO_LIST).share_mode(0);
+    let holds = asks.custom_flags(FOLDER_TOO).open(&folder).unwrap();
+    for _ in 0..2 {
+        let left = stays(release(&case.profile, CONTAINER));
+        assert_eq!(left, (1, plain(&folder), false));
+        let record = recorded(&case, CONTAINER);
+        assert_eq!(record.len(), 1, "{record:?}");
+        assert!(record[0].ends_with(&plain(&case.project)), "{record:?}");
+        assert_eq!(naming(&both, &sid), std::slice::from_ref(&file));
+    }
+    drop(holds);
+    release(&case.profile, CONTAINER).unwrap();
+    assert!(recorded(&case, CONTAINER).is_empty());
+    assert_eq!(naming(&both, &sid), Vec::<PathBuf>::new());
+}
+
 /// An entry for OWNER RIGHTS that leaves the owner his rights stays and stops nothing. One that
-/// takes them away is told, and so is a file that has no list at all in the project.
+/// takes them away is told where this account may then not change the list, and loses the agent where
+/// it may. A file that has no list at all in the project is told to every account.
 #[test]
 fn an_agents_file_that_shuts_its_owner_out_or_lets_everyone_in_is_told() {
     const CONTAINER: &str = "crazyagent.test.home.rights";
@@ -103,12 +170,21 @@ fn an_agents_file_that_shuts_its_owner_out_or_lets_everyone_in_is_told() {
         || {},
     );
     assert_eq!(acts, [DONE; 3]);
+    let changes = may_change(&shut);
     let (count, first, away) = stays(release(&case.profile, CONTAINER));
-    assert_eq!((count, away), (2, false));
-    assert!([plain(&shut), plain(&bare)].contains(&first), "{first}");
     assert_eq!(naming(std::slice::from_ref(&open), &sid).len(), 0);
     let owners = format!("D:P(A;;FA;;;OW)(A;;FA;;;{owner})");
-    assert_eq!(read_sddl(&open), as_saved(&case, &owners));
+    assert_eq!(access_list(&open), as_saved(&case, &owners));
+    if changes {
+        say("this account may change the shut file's list: only the file with no list is told");
+        assert_eq!((count, first, away), (1, plain(&bare), false));
+        let read = format!("D:P(A;;FR;;;OW)(A;;FA;;;{owner})");
+        assert_eq!(access_list(&shut), as_saved(&case, &read));
+    } else {
+        say("this account may not change the shut file's list: it is told too");
+        assert_eq!((count, away), (2, false));
+        assert!([plain(&shut), plain(&bare)].contains(&first), "{first}");
+    }
     fs::remove_file(&shut).unwrap();
     fs::remove_file(&bare).unwrap();
     release(&case.profile, CONTAINER).unwrap();
@@ -127,7 +203,7 @@ fn what_an_agent_wrote_for_later_agents_is_taken_back() {
     fs::remove_dir(&case.home).unwrap();
     let above = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(0x0200_0000)
+        .custom_flags(FOLDER_TOO)
         .open(case.home.parent().unwrap())
         .unwrap();
     drop(private::make_home_at(&above, case.home.file_name().unwrap()).unwrap());
@@ -150,9 +226,9 @@ fn what_an_agent_wrote_for_later_agents_is_taken_back() {
     assert_eq!(naming(&files, &sid), Vec::<PathBuf>::new());
     assert_eq!(naming(&files, &CAPABILITY), Vec::<PathBuf>::new());
     let own = as_saved(&case, &format!("D:P(A;;FA;;;{owner})"));
-    assert_eq!(read_sddl(&at_home), own);
+    assert_eq!(access_list(&at_home), own);
     let kept = format!("D:P(A;;FA;;;{owner})(A;;FA{EVERY_PROGRAM}");
-    assert_eq!(read_sddl(&in_project), as_saved(&case, &kept));
+    assert_eq!(access_list(&in_project), as_saved(&case, &kept));
     let owner = private::user_sid().unwrap();
     assert_eq!(naming(std::slice::from_ref(&bare), &owner), [bare]);
 }
@@ -242,7 +318,7 @@ fn names_that_differ_only_in_case_are_each_looked_at() {
     release(&case.profile, CONTAINER).unwrap();
     let left = as_saved(&case, &without(&list, &agent));
     assert_eq!(
-        files.each_ref().map(|file| read_sddl(file)),
+        files.each_ref().map(|file| access_list(file)),
         [left.clone(), left]
     );
 }
