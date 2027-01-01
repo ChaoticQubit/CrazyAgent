@@ -1,12 +1,17 @@
 use super::super::home_rows::{naming, to_junction};
 use super::super::{
-    Case, agent, boundary, case, entries, icacls, output, plain, ran, run, system, write_raw,
+    Case, agent, boundary, case, entries, icacls, install, output, plain, ran, run, system,
+    write_raw,
 };
 use super::{run_in_worktree, sid_of};
+use crazyagent_win_sandbox::places::CAPABILITY;
+use crazyagent_win_sandbox::profile::{Guard, Guarded};
+use crazyagent_win_sandbox::request::REFUSED_EXIT;
 use crazyagent_win_sandbox::wait::Wait;
 use crazyagent_win_sandbox::{container_sid, private, release, release_left};
 use std::fs;
 use std::io::Write;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,6 +40,10 @@ fn starting(profile: &Path, cwd: &Path, how: Option<&str>) -> Command {
 fn succeeds(helper: Command) {
     let done = output(helper, &ENDS);
     assert!(done.status.success(), "{}", ran(&done));
+    let told = String::from_utf8_lossy(&done.stderr).into_owned();
+    for line in told.lines().filter(|line| line.contains("do not let")) {
+        say(line);
+    }
 }
 
 /// Another agent beside the one of a case, which guards nothing, with a home of its own. Inputs: the
@@ -169,7 +178,25 @@ fn agents_that_start_and_end_together_keep_their_entries() {
     let all = many(&case.project, 4_000);
     let other = beside(&case, OTHER, &[], &case.project);
     let sids = [ONE, OTHER].map(|name| container_sid(name).unwrap());
-    let named = || sids.each_ref().map(|sid| naming(&all, sid).len());
+    let named = || {
+        let named = sids.each_ref().map(|sid| naming(&all, sid));
+        for (sid, named) in sids
+            .iter()
+            .zip(&named)
+            .filter(|(_, named)| !named.is_empty())
+        {
+            let lacks = all.iter().filter(|path| !named.contains(path));
+            for path in lacks.take(5) {
+                let sid = super::super::container_sids::sid_text(sid);
+                say(&format!(
+                    "{} lacks {sid}: {}",
+                    path.display(),
+                    entries(path)
+                ));
+            }
+        }
+        named.map(|named| named.len())
+    };
     for round in 0..ROUNDS {
         std::thread::scope(|scope| {
             for profile in [&case.profile, &other] {
@@ -330,11 +357,12 @@ fn release_child() {
     }
 }
 
-fn released_apart(case: &Case, container: &str) -> Output {
+/// Releases in a process of its own, which fails as `how` says.
+fn released_apart(profile: &Path, container: &str, how: &str) -> Output {
     let mut child = Command::new(std::env::current_exe().unwrap());
     child
-        .env(RELEASED, format!("{}|{container}", plain(&case.profile)))
-        .env(FAILING, "listing");
+        .env(RELEASED, format!("{}|{container}", plain(profile)))
+        .env(FAILING, how);
     output(
         child,
         &[
@@ -345,7 +373,7 @@ fn released_apart(case: &Case, container: &str) -> Output {
     )
 }
 
-/// A folder in the project that its owner may not list, and a release that is stopped while it has it
+/// A folder in the project that its owner may not list, unless his account lists every folder, and a release that is stopped while it has it
 /// open: the folder has all its own entries still, with one before them that lets its owner list it,
 /// and the next release takes that one off.
 #[test]
@@ -363,9 +391,26 @@ fn a_release_stopped_while_it_lists_a_folder_keeps_the_folders_list() {
         &format!("D:P(A;;0x1f01fe;;;{owner})(A;OICI;FA;;;SY)(A;OICI;FR;;;LS)"),
     );
     let own = entries(&shut);
-    assert!(fs::read_dir(&shut).is_err(), "its owner may not list it");
-
-    let stopped = released_apart(&case, CONTAINER);
+    let listed = fs::read_dir(&shut).is_ok();
+    let stopped = released_apart(&case.profile, CONTAINER, "listing");
+    if listed {
+        let rights = Command::new(system("whoami.exe"))
+            .arg("/priv")
+            .output()
+            .unwrap();
+        let rights = String::from_utf8_lossy(&rights.stdout).into_owned();
+        let backup = rights
+            .lines()
+            .find(|line| line.contains("SeBackupPrivilege"));
+        say(&format!("this account lists every folder: {backup:?}"));
+        assert!(
+            backup.is_some_and(|line| line.contains("Enabled")),
+            "{rights}"
+        );
+        assert!(stopped.status.success(), "{}", ran(&stopped));
+        assert_eq!(entries(&shut), own, "no entry was needed to list it");
+        return;
+    }
     assert_eq!(
         stopped.status.code(),
         Some(STOPPED_EXIT),
@@ -421,4 +466,214 @@ fn a_record_among_thousands_of_other_files_is_found() {
     assert_eq!(naming(project, &sid).len(), 1);
     assert!(release_left(&case.grants, LONG).unwrap().is_empty());
     assert!(naming(project, &sid).is_empty());
+}
+
+/// Gives an agent an entry of its own on one path, as the agent can on what it made. Inputs: the path,
+/// its container and the rights.
+fn own_entry(path: &Path, container: &str, rights: &str) {
+    icacls(
+        path,
+        &["/grant", &format!("*{}:{rights}", sid_of(container))],
+    );
+}
+
+fn records(case: &Case, container: &str) -> bool {
+    let record = format!("container-{container}.grants");
+    case.grants.join(record).exists()
+}
+
+/// One agent writes in a folder and has an entry of its own there, and another one guards that folder
+/// afterwards, for reading only or hidden. The first one is released, then the other: the folder has
+/// the list it had before all that.
+#[test]
+fn a_guard_never_brings_back_the_entry_of_an_agent_that_was_released() {
+    const GUARDS: &str = "crazyagent.test.started.keeps";
+    const WRITES: &str = "crazyagent.test.started.gone";
+    for guard in [Guard::ReadOnly, Guard::Hidden] {
+        let mut case = case(GUARDS);
+        let context = case.project.join("context");
+        case.base.guarded[0].guard = guard;
+        install(&case, &case.base);
+        let before = entries(&context);
+        let writes = beside(&case, WRITES, &[], &case.project);
+        succeeds(starting(&writes, &case.project, None));
+        own_entry(&context, WRITES, "(OI)(CI)F");
+        let every_agent = super::super::container_sids::sid_text(&CAPABILITY);
+        icacls(&context, &["/grant", &format!("*{every_agent}:(R)")]);
+        succeeds(starting(&case.profile, &case.project, None));
+        let sid = sid_of(WRITES);
+        let saved = fs::read_to_string(case.grants.join("protected.dacls")).unwrap();
+        let bytes = container_sid(WRITES).unwrap();
+        let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert!(saved.contains(&hex), "the guard found the entry: {saved}");
+
+        release(&writes, WRITES).unwrap();
+        let saved = fs::read_to_string(case.grants.join("protected.dacls")).unwrap();
+        assert!(!saved.contains(&hex), "{saved}");
+        assert!(!entries(&context).contains(&sid));
+        release(&case.profile, GUARDS).unwrap();
+        let after = entries(&context);
+        assert!(
+            !after.contains(&sid) && !after.contains(&every_agent),
+            "{after}"
+        );
+        assert_eq!(after, before);
+    }
+}
+
+/// The same when the other agent starts and is released while the release of the first one is still
+/// going through the files, here one that came to its limit before the folder.
+#[test]
+fn a_guard_that_ends_beside_a_release_brings_back_no_entry() {
+    const GUARDS: &str = "crazyagent.test.started.within";
+    const WRITES: &str = "crazyagent.test.started.leaves";
+    let case = case(GUARDS);
+    many(&case.project, 300);
+    let last = case.project.join("zz");
+    fs::create_dir(&last).unwrap();
+    let before = entries(&last);
+    let mut profile = case.base.clone();
+    profile.guarded = vec![Guarded {
+        path: plain(&last),
+        guard: Guard::ReadOnly,
+    }];
+    install(&case, &profile);
+    let writes = beside(&case, WRITES, &[], &case.project);
+    succeeds(starting(&writes, &case.project, None));
+    own_entry(&last, WRITES, "(OI)(CI)F");
+    let stopped = released_apart(&writes, WRITES, "endless");
+    assert!(!stopped.status.success(), "{}", ran(&stopped));
+    let sid = sid_of(WRITES);
+    assert!(
+        entries(&last).contains(&sid),
+        "the release did not get there"
+    );
+
+    succeeds(starting(&case.profile, &case.project, None));
+    release(&case.profile, GUARDS).unwrap();
+    assert!(records(&case, WRITES));
+    let explicit = entries(&last);
+    let own = |entry: &&str| entry.contains(&sid) && !entry.contains(";ID;");
+    let own = explicit.split('(').filter(own).count();
+    assert_eq!(own, 0, "{explicit}");
+    release(&writes, WRITES).unwrap();
+    assert_eq!(entries(&last), before);
+    assert!(!records(&case, WRITES));
+}
+
+/// A walk that comes to its limit: the agent does not start and its owner is told why and what to do; a
+/// release says what is left and keeps its record, and the next one without so many files ends it.
+#[test]
+fn a_walk_without_end_refuses_the_start_and_keeps_the_record() {
+    const CONTAINER: &str = "crazyagent.test.started.endless";
+    let case = case(CONTAINER);
+    let all = many(&case.project, 300);
+    let sid = container_sid(CONTAINER).unwrap();
+    let refused = output(
+        starting(&case.profile, &case.project, Some("endless")),
+        &ENDS,
+    );
+    let told = String::from_utf8_lossy(&refused.stderr).into_owned();
+    say(&format!("at the limit: {told}"));
+    assert_eq!(refused.status.code(), Some(i32::from(REFUSED_EXIT)));
+    let last = told.trim_end().lines().last().unwrap();
+    assert!(
+        last.starts_with("crazyagent-win-boundary: agent not started: going through the files"),
+        "{last}"
+    );
+    assert!(last.contains("start this agent again"), "{last}");
+    let some = naming(&all, &sid).len();
+    assert!(some < all.len(), "{some}");
+
+    succeeds(starting(&case.profile, &case.project, None));
+    assert_eq!(naming(&all, &sid).len(), all.len());
+    for _ in 0..2 {
+        let stopped = released_apart(&case.profile, CONTAINER, "endless");
+        assert!(ran(&stopped).contains("Stays"), "{}", ran(&stopped));
+        assert!(records(&case, CONTAINER));
+    }
+    assert!(!naming(&all, &sid).is_empty());
+    release(&case.profile, CONTAINER).unwrap();
+    assert!(naming(&all, &sid).is_empty());
+    assert!(!records(&case, CONTAINER));
+}
+
+/// An agent that wrote in the project starts again with the right to read it only, and no release
+/// between: nothing it made with an entry of its own, or cut from the project, lets it write any more.
+/// It does not start while that cannot be taken back.
+#[test]
+fn an_agent_that_may_only_read_from_now_on_writes_nowhere() {
+    const CONTAINER: &str = "crazyagent.test.started.narrowed";
+    const TO_LIST: u32 = 1;
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let case = case(CONTAINER);
+    let sid = sid_of(CONTAINER);
+    let mut profile = case.base.clone();
+    profile.guarded.clear();
+    install(&case, &profile);
+    succeeds(starting(&case.profile, &case.project, None));
+    let [cut, own] = ["cut", "own.txt"].map(|name| case.project.join(name));
+    fs::create_dir(&cut).unwrap();
+    fs::write(&own, "own").unwrap();
+    let owner = super::super::container_sids::sid_text(&private::user_sid().unwrap());
+    write_raw(
+        &cut,
+        &format!("D:P(A;OICI;FA;;;{owner})(A;OICI;0x1301bf;;;{sid})"),
+    );
+    own_entry(&own, CONTAINER, "(M)");
+
+    profile
+        .write_roots
+        .retain(|root| *root != plain(&case.project));
+    profile.read_roots = vec![plain(&case.project)];
+    install(&case, &profile);
+    let mut asks = fs::OpenOptions::new();
+    let asks = asks.access_mode(TO_LIST).share_mode(0);
+    let holds = asks.custom_flags(BACKUP_SEMANTICS).open(&cut).unwrap();
+    let refused = run(&case, &ENDS);
+    let told = String::from_utf8_lossy(&refused.stderr).into_owned();
+    say(&format!("while it cannot be taken back: {told}"));
+    assert_eq!(refused.status.code(), Some(i32::from(REFUSED_EXIT)));
+    let last = told.trim_end().lines().last().unwrap();
+    assert!(
+        last.starts_with("crazyagent-win-boundary: agent not started: ") && last.contains("cut"),
+        "{last}"
+    );
+    drop(holds);
+
+    for path in [&own, &cut.join("new.txt")] {
+        let line = format!("echo more> {}", plain(path));
+        let wrote = run(&case, &["/C", &line]);
+        assert!(!wrote.status.success(), "{}", ran(&wrote));
+    }
+    assert_eq!(fs::read_to_string(&own).unwrap(), "own");
+    assert!(!entries(&cut).contains(&sid), "{}", entries(&cut));
+    let read = run(&case, &["/C", "type", &plain(&own)]);
+    assert!(read.status.success(), "{}", ran(&read));
+    release(&case.profile, CONTAINER).unwrap();
+}
+
+/// The same for a folder in the project that is guarded from the second start on.
+#[test]
+fn a_guard_that_comes_later_shuts_out_what_the_agent_made_there() {
+    const CONTAINER: &str = "crazyagent.test.started.later";
+    let case = case(CONTAINER);
+    let mut profile = case.base.clone();
+    let guarded = std::mem::take(&mut profile.guarded);
+    install(&case, &profile);
+    succeeds(starting(&case.profile, &case.project, None));
+    let made = case.project.join("context").join("made.txt");
+    fs::write(&made, "made").unwrap();
+    own_entry(&made, CONTAINER, "(M)");
+
+    profile.guarded = guarded;
+    install(&case, &profile);
+    let line = format!("echo more> {}", plain(&made));
+    let wrote = run(&case, &["/C", &line]);
+    assert!(!wrote.status.success(), "{}", ran(&wrote));
+    assert_eq!(fs::read_to_string(&made).unwrap(), "made");
+    let read = run(&case, &["/C", "type", &plain(&made)]);
+    assert!(read.status.success(), "{}", ran(&read));
+    release(&case.profile, CONTAINER).unwrap();
+    assert!(!entries(&made).contains(&sid_of(CONTAINER)));
 }

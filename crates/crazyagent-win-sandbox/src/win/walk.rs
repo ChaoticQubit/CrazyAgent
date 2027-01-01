@@ -1,8 +1,11 @@
 use super::acl::away;
 use super::below::{Listed, Listing};
+use super::bounded::waited;
+use super::failing;
 use super::list::Fault;
 use super::private::{Call, info, nt_create, nt_open_if_there, segment};
 use crate::back::{Ahead, Root};
+use crate::limit::{Limit, WAITS_MAX};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{File, OpenOptions};
@@ -20,6 +23,20 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 const LOOKS: u32 = READ_CONTROL | FILE_READ_ATTRIBUTES;
+
+/// Why a start ends at the limit of a walk, and what its owner can do.
+pub(super) const ENDLESS: &str = "going through the files of this agent's folders came to no end: \
+                                  other programs keep making, moving or locking files there, or the \
+                                  folders hold more than four million files; end the other agents \
+                                  that work there or move files out, and start this agent again";
+
+/// What the walks of one pass may do in all.
+pub(super) fn limit() -> Limit {
+    if failing("endless") {
+        return Limit::of(100, WAITS_MAX);
+    }
+    Limit::default()
+}
 
 /// What a walk left undone in one root: how many files and folders, and the first of them with the
 /// reason.
@@ -46,6 +63,8 @@ pub(super) enum Stopped {
     Away,
     /// Other agents were starting or ending all the time. The walk ends with the first of these.
     Busy,
+    /// The walk came to its limit. It ends with the first of these.
+    Endless,
 }
 
 impl fmt::Display for Stopped {
@@ -58,6 +77,11 @@ impl fmt::Display for Stopped {
             Self::Elsewhere => write!(f, "its files are not on this computer"),
             Self::Away => write!(f, "its drive is not there"),
             Self::Busy => write!(f, "other agents were starting or ending all the time"),
+            Self::Endless => write!(
+                f,
+                "going through its files came to no end, since other programs keep making, moving or \
+                 locking some or there are too many"
+            ),
         }
     }
 }
@@ -144,14 +168,28 @@ impl<'a> Inside<'a> {
 /// path; from there on each thing is opened by one name in the folder it is in, so neither a link an
 /// agent made nor the length of a path leads elsewhere. A root the walk does not come to, as one
 /// behind a junction, is walked by its own path afterwards. What fails is counted and the rest goes
-/// on, but for [`Stopped::Busy`], which ends the walk and counts for each of its roots; a folder is
-/// read piece by piece. Inputs: the roots, the first one around the others, and the visit. Output:
-/// what is left in each root, nothing for one that is gone.
-pub(super) fn walked<'a>(roots: &[Root<'a>], visit: &mut Visit<'_, 'a>) -> Vec<Left> {
-    let (mut left, met) = walked_once(roots, visit);
+/// on, but for [`Stopped::Busy`] and the limit, which end the walk and count for each of its roots; a
+/// folder is read piece by piece. Inputs: the roots, the first one around the others, what the pass
+/// may still do and the visit. Output: what is left in each root, nothing for one that is gone.
+pub(super) fn walked<'a>(
+    roots: &[Root<'a>],
+    limit: &mut Limit,
+    visit: &mut Visit<'_, 'a>,
+) -> Vec<Left> {
+    let mut before = waited();
+    let mut visit = |seen: Seen<'_, 'a>| {
+        let now = waited();
+        limit.waited(now.saturating_sub(before));
+        before = now;
+        if !limit.goes_on() {
+            return (None, Some(Stopped::Endless));
+        }
+        visit(seen)
+    };
+    let (mut left, met) = walked_once(roots, &mut visit);
     assert!(left.len() == roots.len() && met.len() == roots.len());
     for (index, root) in roots.iter().enumerate().filter(|(index, _)| !met[*index]) {
-        let (alone, _) = walked_once(std::slice::from_ref(root), visit);
+        let (alone, _) = walked_once(std::slice::from_ref(root), &mut visit);
         left[index] = alone.into_iter().next().expect("one root");
     }
     left
@@ -186,7 +224,8 @@ fn walked_once<'a>(roots: &[Root<'a>], visit: &mut Visit<'_, 'a>) -> (Vec<Left>,
         top: true,
     });
     match stopped {
-        Some(Stopped::Busy) => return ended(roots),
+        Some(Stopped::Busy) => return ended(roots, || Stopped::Busy),
+        Some(Stopped::Endless) => return ended(roots, || Stopped::Endless),
         Some(stopped) => left[0].add(top.path, &[], None, stopped),
         None => {}
     }
@@ -227,7 +266,8 @@ fn walked_once<'a>(roots: &[Root<'a>], visit: &mut Visit<'_, 'a>) -> (Vec<Left>,
             top: false,
         });
         match stopped {
-            Some(Stopped::Busy) => return ended(roots),
+            Some(Stopped::Busy) => return ended(roots, || Stopped::Busy),
+            Some(Stopped::Endless) => return ended(roots, || Stopped::Endless),
             Some(stopped) => left[root].add(top.path, &way, Some(&entry.name), stopped),
             None => {}
         }
@@ -236,11 +276,12 @@ fn walked_once<'a>(roots: &[Root<'a>], visit: &mut Visit<'_, 'a>) -> (Vec<Left>,
     (left, met)
 }
 
-/// What a walk gives that other agents ended: each root has something left, and none is walked again.
-fn ended(roots: &[Root<'_>]) -> (Vec<Left>, Vec<bool>) {
+/// What a walk gives that ended before its time: each root has something left, and none is walked
+/// again.
+fn ended(roots: &[Root<'_>], why: fn() -> Stopped) -> (Vec<Left>, Vec<bool>) {
     let left = roots.iter().map(|root| Left {
         count: 1,
-        first: Some((root.path.to_owned(), Stopped::Busy)),
+        first: Some((root.path.to_owned(), why())),
     });
     (left.collect(), vec![true; roots.len()])
 }
@@ -327,4 +368,57 @@ pub(super) fn to_list(held: &File, beside: u32) -> io::Result<File> {
         options: FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
     };
     nt_create(held, &[], &call, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::win::bounded::waits;
+    use std::cell::Cell;
+    use std::fs;
+    use std::path::Path;
+    use std::time::Duration;
+
+    const LONG: Duration = Duration::from_secs(1);
+
+    /// Walks a folder into which whoever is in it puts another one each time a walk comes to one.
+    /// Inputs: the folder, the limit and how long each visit waits. Output: how many were visited, and
+    /// what is left.
+    fn chased(top: &Path, limit: &mut Limit, wait: Duration) -> (usize, Vec<Left>) {
+        let path = top.to_str().unwrap();
+        let roots = [Root { path, wrote: true }];
+        let visits = Cell::new(0);
+        let left = walked(&roots, limit, &mut |seen| {
+            visits.set(visits.get() + 1);
+            waits(wait);
+            fs::create_dir(top.join(format!("later-{:09}", visits.get()))).unwrap();
+            let (held, _) = opened(seen.above, seen.name).unwrap().unwrap();
+            let folder = to_list(&held, 0).unwrap();
+            (Some((folder, seen.place)), None)
+        });
+        (visits.get(), left)
+    }
+
+    #[test]
+    fn a_walk_an_agent_keeps_feeding_ends_at_its_limit() {
+        const VISITS: usize = 300;
+        for (limit, wait, visits) in [
+            (Limit::of(VISITS as u64, LONG), Duration::ZERO, VISITS),
+            (Limit::of(u64::MAX, LONG), LONG / 10, 10),
+        ] {
+            let top = tempfile::tempdir().unwrap();
+            let mut limit = limit;
+            let (visited, left) = chased(top.path(), &mut limit, wait);
+            assert_eq!(visited, visits);
+            let (path, why) = left[0].first.as_ref().unwrap();
+            assert_eq!(path, top.path().to_str().unwrap());
+            assert!(matches!(why, Stopped::Endless), "{why}");
+            let (visited, left) = chased(top.path(), &mut limit, Duration::ZERO);
+            assert_eq!(
+                (visited, left[0].count),
+                (0, 1),
+                "the next walk of the pass"
+            );
+        }
+    }
 }

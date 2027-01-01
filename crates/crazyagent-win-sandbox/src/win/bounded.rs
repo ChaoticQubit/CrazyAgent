@@ -1,6 +1,6 @@
 use super::last_error;
 use super::private::code;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -35,7 +35,18 @@ static CALLS: Mutex<Calls> = Mutex::new(Calls {
 static BEGUN: Condvar = Condvar::new();
 
 thread_local! {
+    static WAITED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
     static THIS_THREAD: RefCell<Option<Arc<OwnedHandle>>> = const { RefCell::new(None) };
+}
+
+/// How long this thread has waited in all for programs that hold a lock on a file.
+pub(super) fn waited() -> Duration {
+    WAITED.get()
+}
+
+/// Counts a wait for [`waited`].
+pub(super) fn waits(time: Duration) {
+    WAITED.set(WAITED.get().saturating_add(time));
 }
 
 fn calls() -> MutexGuard<'static, Calls> {
@@ -54,6 +65,7 @@ pub fn bounded<T>(call: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     drop(running);
     done.map_err(|error| {
         if error.raw_os_error() == Some(ERROR_OPERATION_ABORTED as i32) {
+            waits(ANSWER_WAIT);
             code(ERROR_SHARING_VIOLATION)
         } else {
             error

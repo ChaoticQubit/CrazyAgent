@@ -7,6 +7,7 @@ use super::turn::Files;
 use super::walk::{Left, Seen, Stopped, Visited, above, going, opened, to_list, walked};
 use super::{Words, failing};
 use crate::back::{Reach, Root, Within, goes_in};
+use crate::limit::Limit;
 use crate::{front, private};
 use std::cell::Cell;
 use std::fs::File;
@@ -28,15 +29,20 @@ pub(super) struct Cleared {
 /// changed with it: a link or junction loses its own entries and is not gone into. Where the agent
 /// could write, a list that cannot be looked at counts as left, and one that is missing, which lets
 /// everyone in, is given again in the agent's own folder and counts elsewhere. Inputs: the roots, the
-/// first one around the others, the container SID and the places of single files. Output: what is
-/// left in each root, nothing for one that is gone.
-pub(super) fn clear(roots: &[Root<'_>], container: &Words, files: &Files) -> Cleared {
+/// first one around the others, the container SID, the places of single files and what this pass may
+/// still do. Output: what is left in each root, nothing for one that is gone.
+pub(super) fn clear(
+    roots: &[Root<'_>],
+    container: &Words,
+    files: &Files,
+    limit: &mut Limit,
+) -> Cleared {
     let taking = Taking {
         sid: container.bytes(),
         files: Some(files),
         shared: Cell::new(0),
     };
-    let left = walked(roots, &mut |seen| taking.visited(seen));
+    let left = walked(roots, limit, &mut |seen| taking.visited(seen));
     Cleared {
         left,
         shared: taking.shared.get(),
@@ -44,9 +50,10 @@ pub(super) fn clear(roots: &[Root<'_>], container: &Words, files: &Files) -> Cle
 }
 
 /// Takes the container off one folder alone: what is below keeps what it inherited from it. This
-/// helper has the turn. Inputs: the folder's path and the container SID. Output: Ok, also for a folder
-/// that is gone, or why it may name the container still.
-pub(super) fn alone(path: &str, container: &Words) -> Result<(), Stopped> {
+/// helper has the turn. Inputs: the folder's path, the container SID and whether the agent could write
+/// there, which takes the entry for every agent off, too. Output: Ok, also for a folder that is gone,
+/// or why it may name the container still.
+pub(super) fn alone(path: &str, container: &Words, wrote: bool) -> Result<(), Stopped> {
     let Some((above, name)) = above(path)? else {
         return Ok(());
     };
@@ -60,7 +67,7 @@ pub(super) fn alone(path: &str, container: &Words) -> Result<(), Stopped> {
     };
     let reach = Reach {
         container: &taking.sid,
-        wrote: false,
+        wrote,
         own: false,
     };
     taking

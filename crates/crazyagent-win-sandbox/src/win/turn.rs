@@ -71,6 +71,16 @@ impl Queue {
         Self::below(self.home, LONGEST)
     }
 
+    /// The same queue with its whole time from now, for what comes after the time the files took.
+    pub(super) fn afterwards(&self) -> Self {
+        Self {
+            home: self.home.clone(),
+            wait: Wait::lasting(self.longest),
+            longest: self.longest,
+            held: self.held.clone(),
+        }
+    }
+
     /// Waits for the turn, and then until no helper changes one file ([`Files::alone`]), which is at
     /// most one file more of each, since none begins another while this one waits at the door. A
     /// helper that is killed ends its turn. Output: the turn, or the refusal, which names the folder

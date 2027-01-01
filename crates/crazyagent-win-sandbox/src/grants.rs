@@ -1,4 +1,4 @@
-use crate::plan::{Access, Ace, same};
+use crate::plan::{Access, Ace, same, within};
 use crate::profile::check_path;
 
 /// The first line of every grants record, naming its format and version: version 2 records
@@ -80,17 +80,20 @@ pub fn decode(text: &str) -> Result<Vec<Ace>, &'static str> {
 }
 
 /// The recorded paths to withdraw before the new plan applies: a path the plan no longer
-/// names, and a path whose inheritance a recorded role cut where the plan names one that does
-/// not cut or only passes, so its own access list comes back first. A path the record only passes
-/// is none of these ([`passed`]). Any other change of role is made in
-/// place when the plan applies. Paths compare without regard to case, as Windows does; each
+/// names; a path whose inheritance a recorded role cut where the plan names one that does
+/// not cut or only passes, so its own access list comes back first; and a folder the container could
+/// write in where the plan names a role with less, since what the container made there may have entries
+/// of its own. A path the record only passes is none of these ([`passed`]). Any other change of role is
+/// made in place when the plan applies. Paths compare without regard to case, as Windows does; each
 /// comes once, in record order. Inputs: the record and the new plan. Output: the paths.
 pub fn withdrawn<'a>(recorded: &'a [Ace], planned: &[Ace]) -> Vec<&'a str> {
     let mut paths: Vec<&'a str> = Vec::new();
     for entry in recorded.iter().filter(|entry| entry.access != Access::Pass) {
         let role = planned.iter().find(|plan| same(&plan.path, &entry.path));
         let kept = role.is_some_and(|plan| {
-            plan.access != Access::Pass && (plan.access.cuts() || !entry.access.cuts())
+            let cut_ends = entry.access.cuts() && !plan.access.cuts();
+            let narrower = entry.access.writes_below() && !plan.access.writes_below();
+            plan.access != Access::Pass && !cut_ends && !narrower
         });
         if !kept && !paths.iter().any(|path| same(path, &entry.path)) {
             paths.push(&entry.path);
@@ -102,6 +105,26 @@ pub fn withdrawn<'a>(recorded: &'a [Ace], planned: &[Ace]) -> Vec<&'a str> {
             .iter()
             .all(|path| recorded.iter().any(|entry| entry.path == *path))
     );
+    paths
+}
+
+/// The planned guards on paths the container could write in until now, each once: what it made there may
+/// have entries of its own, which go before the guard comes. A finished start records its guards before
+/// the folders around them, so a guard that comes after one is from a start that was stopped. Inputs:
+/// the record and the new plan. Output: the paths.
+pub fn shut<'a>(recorded: &[Ace], planned: &'a [Ace]) -> Vec<&'a str> {
+    let first = |wanted: &dyn Fn(&Ace) -> bool| recorded.iter().position(wanted);
+    let mut paths: Vec<&'a str> = Vec::new();
+    for guard in planned.iter().filter(|plan| plan.access.shuts()) {
+        let path = &guard.path;
+        let wrote = first(&|entry| entry.access.writes_below() && within(path, &entry.path));
+        let known = first(&|entry| entry.access.shuts() && same(path, &entry.path));
+        let new = wrote.is_some_and(|wrote| known.is_none_or(|known| known > wrote));
+        if new && !paths.iter().any(|seen| same(seen, path)) {
+            paths.push(path);
+        }
+    }
+    assert!(paths.len() <= planned.len());
     paths
 }
 
@@ -283,6 +306,34 @@ mod tests {
     }
 
     #[test]
+    fn a_guard_that_comes_to_a_folder_the_container_wrote_in_is_told() {
+        let [guard, root] = [ace(CONTEXT, Access::ReadOnly), ace(PROJECT, Access::Modify)];
+        let plan = [guard.clone(), root.clone()];
+        assert_eq!(shut(std::slice::from_ref(&root), &plan), [CONTEXT]);
+        let stopped = union(std::slice::from_ref(&root), &plan);
+        assert_eq!(
+            shut(&stopped, &plan),
+            [CONTEXT],
+            "after a start was stopped"
+        );
+        assert!(shut(&plan, &plan).is_empty(), "a guard that was there");
+        assert!(shut(&[], &plan).is_empty(), "the first start");
+        let reads = ace(PROJECT, Access::ReadExecute);
+        assert!(
+            shut(&[reads], &plan).is_empty(),
+            "nothing was written there"
+        );
+        let anchored = [ace(CONTEXT, Access::Anchor), root.clone()];
+        assert_eq!(
+            shut(&anchored, &plan),
+            [CONTEXT],
+            "it wrote below an anchor"
+        );
+        let hidden = [ace(CONTEXT, Access::Hidden), root];
+        assert!(shut(&plan, &hidden).is_empty(), "one guard for another");
+    }
+
+    #[test]
     fn a_path_is_withdrawn_when_it_leaves_the_plan_or_its_cut_ends() {
         let before = [
             ace(CONTEXT, Access::ReadOnly),
@@ -300,9 +351,14 @@ mod tests {
         ];
         assert_eq!(
             withdrawn(&before, &after),
-            [CONTEXT, TOOLS],
-            "a cut that ends and a dropped grant are withdrawn; a cut changed to another cut, \
-             a root no longer anchored and a narrowed grant change in place"
+            [CONTEXT, DOCUMENTS, TOOLS],
+            "a cut that ends, a grant that narrows and a dropped one are withdrawn; a cut changed to \
+             another cut and a root no longer anchored change in place"
+        );
+        let stopped = union(&before, &after);
+        assert!(
+            withdrawn(&stopped, &after).contains(&DOCUMENTS),
+            "a start that was stopped before it was done does it again"
         );
         assert!(withdrawn(&before, &before).is_empty());
         assert!(withdrawn(&[], &after).is_empty());

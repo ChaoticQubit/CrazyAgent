@@ -1,5 +1,5 @@
 use super::acl::{ACL_BYTES_MAX, Local};
-use super::bounded::{ANSWER_WAIT, BETWEEN};
+use super::bounded::{ANSWER_WAIT, BETWEEN, waits};
 use super::owner::{sid_bytes, user_sid as token_user};
 use super::{Words, final_name, last_error};
 use crate::dacl::{inherited_label, label, trusted_owner};
@@ -719,14 +719,14 @@ pub(super) fn nt_open_if_there(
     }
 }
 
-fn told(status: NTSTATUS) -> io::Error {
+pub(super) fn told(status: NTSTATUS) -> io::Error {
     // SAFETY: the call takes and gives a plain number.
     code(unsafe { RtlNtStatusToDosError(status) })
 }
 
 /// The work of [`nt_create`] and [`nt_open_if_there`]. Inputs: those of [`nt_create`]. Output: the
 /// handle, or what Windows answered.
-fn nt_asked(
+pub(super) fn nt_asked(
     folder: &File,
     units: &[u16],
     call: &Call,
@@ -760,6 +760,7 @@ fn nt_asked(
             return Err(STATUS_SHARING_VIOLATION);
         }
         std::thread::sleep(BETWEEN);
+        waits(BETWEEN);
     }
 }
 

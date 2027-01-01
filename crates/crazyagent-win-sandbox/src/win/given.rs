@@ -3,13 +3,15 @@ use super::below::{descriptor, passed_on};
 use super::list::{self, Fault};
 use super::private::info;
 use super::turn::Files;
-use super::walk::{Left, Seen, Stopped, Visited, going, opened, to_list, walked};
+use super::walk::{ENDLESS, Left, Seen, Stopped, Visited, going, opened, to_list, walked};
 use super::{BoundaryError, Words};
 use crate::back::{Root, Within, goes_in};
 use crate::handed::handed;
+use crate::limit::Limit;
 use crate::say::say;
 use std::fs::File;
 use std::io;
+use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_TAG_INFO, FileAttributeTagInfo, READ_CONTROL,
 };
@@ -21,19 +23,20 @@ use windows_sys::Win32::Storage::FileSystem::{
 /// list takes nothing from above is left as it is with all below it, and so is what a link or
 /// junction leads to. What this account may not change stays without the entry and is counted in the
 /// helper's log. Inputs: the container SID, the roots of one walk, the first one around the others
-/// and each with its own entry already, and the places of single files. Output: Ok, or the refusal
-/// when other agents were in the way all the time.
+/// and each with its own entry already, the places of single files and what this pass may still do.
+/// Output: Ok, or the refusal when other agents were in the way all the time or the limit is reached.
 pub(super) fn hand_on(
     container: &Words,
     roots: &[Root<'_>],
     files: &Files,
+    limit: &mut Limit,
 ) -> Result<(), BoundaryError> {
     let mut giving = Giving {
         sid: container.bytes(),
         files,
         last: None,
     };
-    let left = walked(roots, &mut |seen| giving.visited(seen));
+    let left = walked(roots, limit, &mut |seen| giving.visited(seen));
     for (root, Left { count, first }) in roots.iter().zip(left) {
         match first {
             None => {}
@@ -43,6 +46,7 @@ pub(super) fn hand_on(
                      all the time; start this agent again when they are done",
                 ));
             }
+            Some((_, Stopped::Endless)) => return Err(BoundaryError::Refused(ENDLESS)),
             Some((path, why)) => say(format_args!(
                 "crazyagent-win-boundary: {count} files and folders in {} do not let this agent \
                  in, the first is {path} ({why})",
@@ -145,7 +149,13 @@ impl Giving<'_> {
             if self.last.as_ref().is_some_and(|last| last.list == list) {
                 break;
             }
-            let now: Local = descriptor(above)?;
+            let now: Local = match descriptor(above) {
+                Err(error) if grew(&error) => {
+                    list = list::read(above)?.list;
+                    continue;
+                }
+                read => read?,
+            };
             let (file, folder) = (passed_on(&now, false)?, passed_on(&now, true)?);
             let after = list::read(above)?.list;
             self.last = (after == list).then_some(PassedOn { list, file, folder });
@@ -155,6 +165,11 @@ impl Giving<'_> {
         let last = last.ok_or(Stopped::List(Fault::ChangedMeanwhile))?;
         Ok(if folder { &last.folder } else { &last.file })
     }
+}
+
+/// Whether a list was not read because it grew between the look at its size and the reading.
+fn grew(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(ERROR_INSUFFICIENT_BUFFER.cast_signed())
 }
 
 /// Tells a file that others kept busy from one Windows gave an error for.

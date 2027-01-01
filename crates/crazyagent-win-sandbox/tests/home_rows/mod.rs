@@ -254,15 +254,14 @@ fn a_file_with_a_second_name_in_the_home_names_the_agent_no_more() {
     assert_eq!(naming(&[owned], &sid), Vec::<PathBuf>::new());
 }
 
-/// What the owner's file outside is left with when it has a second name in the agent's folders: no
-/// entry of the agent's, and what it inherits is from the folder its second name is in, so an entry
-/// only its own folder passes on is gone from it. Every other entry is as it was.
+/// What the owner's file outside is left with when it has a second name in the agent's folders: the
+/// list it had, also with the entry only its own folder passes on.
 #[test]
-fn a_file_with_a_second_name_in_the_home_inherits_from_that_folder_afterwards() {
+fn a_file_with_a_second_name_in_the_home_has_the_list_it_had_afterwards() {
     const ITS_OWN_FOLDERS: &str = "(A;ID;FR;;;BG)";
     let (case, owned, before) = with_an_owners_hard_link("crazyagent.test.home.same");
     assert!(before.contains(ITS_OWN_FOLDERS), "{before}");
-    assert_eq!(sddl(&[&owned]), before.replace(ITS_OWN_FOLDERS, ""));
+    assert_eq!(sddl(&[&owned]), before);
     assert!(super::read_sddl(&case.outside).contains(";;;BG)"));
 }
 

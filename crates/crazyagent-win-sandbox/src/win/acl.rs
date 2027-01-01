@@ -1,10 +1,13 @@
 use super::list::{self, Fault};
 use super::walk::{self, Stopped};
-use super::{BoundaryError, Words, access_list, failing, last_error, private, wide};
+use super::{
+    BoundaryError, Words, access_list, failing, last_error, owner, private, wide, windows,
+};
+use crate::back::Reach;
 use crate::dacl::{ALL_APPLICATION_PACKAGES, converge, explicit, reads_root, without, without_any};
 use crate::places::same_entries;
 use crate::plan::{ANCHOR, Access, Ace, KEEP_ENTRIES, MODIFY, READ_EXECUTE};
-use crate::snapshot::{self, Snapshot};
+use crate::snapshot::{self, Gone, Snapshot};
 use std::io::ErrorKind;
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
@@ -154,7 +157,9 @@ pub(super) fn give(container: &Words, ace: &Ace) -> Result<(), BoundaryError> {
         Stopped::List(Fault::ChangedMeanwhile) => BoundaryError::Refused(
             "the access list of a granted folder kept changing while CrazyAgent wrote it",
         ),
-        Stopped::Fixed | Stopped::Elsewhere | Stopped::Away | Stopped::Busy => GONE,
+        Stopped::Fixed | Stopped::Elsewhere | Stopped::Away | Stopped::Busy | Stopped::Endless => {
+            GONE
+        }
     };
     let (above, name) = walk::above(&ace.path).map_err(failed)?.ok_or(GONE)?;
     let (held, changeable) = walk::opened(&above, name).map_err(failed)?.ok_or(GONE)?;
@@ -174,35 +179,54 @@ pub(super) fn give(container: &Words, ace: &Ace) -> Result<(), BoundaryError> {
     given.map(drop).map_err(|fault| failed(fault.into()))
 }
 
-/// The list a path has now, none for one that is gone or is a link. Input: a plain drive path. Output:
-/// the list, or the refusal or failed read.
-pub(super) fn list_of(path: &str) -> Result<Option<Vec<u8>>, BoundaryError> {
-    if kind(path, true)?.is_none() {
-        return Ok(None);
-    }
-    read(path).map(|found| Some(found.list))
+/// The snapshot of a path that only other containers guard, without what some leave there
+/// ([`snapshot::without_container`]). Inputs: the saved snapshot and what is taken off. Output: the
+/// snapshot to save, none when it stays as it is, or the refusal or failed step.
+pub(super) fn unnamed(
+    saved: &Snapshot,
+    reaches: &[Reach<'_>],
+) -> Result<Option<Snapshot>, BoundaryError> {
+    let folder = kind(&saved.path, true)?;
+    let current = folder.map(|_| read(&saved.path)).transpose()?;
+    let gone = Gone {
+        reaches,
+        private: &private_list(folder)?,
+    };
+    snapshot::without_container(saved, current.as_ref().map(|found| &found.list[..]), &gone)
+        .map_err(BoundaryError::Refused)
+}
+
+/// The private list of a path, as of a folder where it is not there to tell.
+fn private_list(folder: Option<bool>) -> Result<Vec<u8>, BoundaryError> {
+    let user = owner::user_sid().map_err(windows("read this account's own name"))?;
+    Ok(crate::private::list(&user, folder.unwrap_or(true)))
 }
 
 /// What taking the container off a path needs: its own entries go and every other entry
 /// stays; a path the shared record keeps a snapshot for is released through it, so the last
 /// container guarding it brings back the original list and protection unless the owner
 /// changed it. A path that is gone, or is now a link or junction, holds none of the
-/// boundary's entries. Inputs: the container SID, the path, its saved snapshot and whether
-/// another container still guards it. Output: the withdrawal, or the refusal or failed step.
+/// boundary's entries. Inputs: the container SID, the path, its saved snapshot, what is taken off that
+/// one, this container's among it, and whether another container still guards the path. Output: the
+/// withdrawal, or the refusal or failed step.
 pub(super) fn withdrawal(
     container: &Words,
     path: &str,
     saved: Option<&Snapshot>,
+    reaches: &[Reach<'_>],
     guarded_by_others: bool,
 ) -> Result<Withdrawal, BoundaryError> {
-    let kept = saved.filter(|_| guarded_by_others).cloned();
-    if kind(path, true)?.is_none() {
+    let Some(folder) = kind(path, true)? else {
+        let kept = match saved.filter(|_| guarded_by_others) {
+            Some(saved) => Some(unnamed(saved, reaches)?.unwrap_or_else(|| saved.clone())),
+            None => None,
+        };
         return Ok(Withdrawal {
             change: None,
             snapshot: kept,
             owner_changed: false,
         });
-    }
+    };
     let current = read(path)?;
     let sid = container.bytes();
     let Some(saved) = saved else {
@@ -218,7 +242,11 @@ pub(super) fn withdrawal(
             owner_changed: false,
         });
     };
-    let release = snapshot::release(saved, &current.list, &sid, guarded_by_others)
+    let gone = Gone {
+        reaches,
+        private: &private_list(Some(folder))?,
+    };
+    let release = snapshot::release(saved, &current.list, &sid, &gone, guarded_by_others)
         .map_err(BoundaryError::Refused)?;
     let protect = release.protected.unwrap_or(current.protected);
     let change = release.list.map(|list| Change {
