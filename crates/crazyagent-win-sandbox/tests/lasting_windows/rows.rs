@@ -915,11 +915,20 @@ fn moved(buffer: usize, folder: bool, goal: Goal, turn: usize) -> Moved {
         Goal::Outside | Goal::Linked => outside.join("new"),
         Goal::Below | Goal::Bin => below.join("new"),
     };
+    let steady = |step: &dyn Fn() -> std::io::Result<()>| {
+        let done = Wait::lasting(SETTLES).answer(|| Ok::<_, ()>(step().ok()));
+        done.unwrap().is_some()
+    };
     match goal {
-        Goal::Outside | Goal::Below => fs::rename(&old, &to).unwrap(),
+        Goal::Outside | Goal::Below => {
+            if !steady(&|| fs::rename(&old, &to)) {
+                return Moved::Bad("the move was refused".into());
+            }
+        }
         Goal::Linked => {
-            fs::hard_link(&old, &to).unwrap();
-            fs::remove_file(&old).unwrap();
+            if !steady(&|| fs::hard_link(&old, &to)) || !steady(&|| fs::remove_file(&old)) {
+                return Moved::Bad("the second name was refused".into());
+            }
         }
         Goal::Bin => {
             let said = recycled(&old);
@@ -1195,7 +1204,6 @@ fn read_by(agent: &Agent, file: &Path) -> (Child, String, Duration) {
         )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
         .spawn()
         .unwrap();
     let mut first = [0; 1];

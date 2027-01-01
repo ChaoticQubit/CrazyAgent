@@ -389,7 +389,7 @@ impl Reading {
                     let _ = filled.send(Message::Failed(error));
                     return;
                 }
-                if filled.send(Message::Broke).is_err() {
+                if filled.send(Message::Broke).is_err() || self.stopped() {
                     return;
                 }
                 continue;
@@ -407,7 +407,7 @@ impl Reading {
                 Err(code) => Message::Failed(code),
             };
             let ends = matches!(message, Message::Failed(_));
-            if filled.send(message).is_err() || ends {
+            if filled.send(message).is_err() || ends || self.stopped() {
                 return;
             }
             if let Some(held) = self.held.take() {
@@ -415,6 +415,12 @@ impl Reading {
                 unsafe { WaitForSingleObject(held.as_raw_handle(), INFINITE) };
             }
         }
+    }
+
+    /// Whether the watch was told to stop, which reports that come without a pause would hide.
+    fn stopped(&self) -> bool {
+        // SAFETY: the event is live.
+        unsafe { WaitForSingleObject(self.stop.as_raw_handle(), 0) == WAIT_OBJECT_0 }
     }
 
     /// Waits for a reading. Inputs: its event and the request. Output: the bytes it gave or its error,
