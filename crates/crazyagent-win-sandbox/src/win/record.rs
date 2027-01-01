@@ -49,7 +49,8 @@ pub(super) struct Record {
     folder: PathBuf,
     container: String,
     path: PathBuf,
-    entries: Vec<Ace>,
+    /// What the file holds.
+    saved: grants::Record,
     _lock: File,
 }
 
@@ -81,14 +82,14 @@ impl Record {
             wait,
         )?;
         let path = folder.join(format!("container-{container}.grants"));
-        let entries = match File::open(&path) {
+        let saved = match File::open(&path) {
             Ok(file) => {
                 let text = text(file, RECORD_BYTES_MAX).map_err(|_| {
                     BoundaryError::Refused("the record of granted paths cannot be read")
                 })?;
                 grants::decode(&text).map_err(BoundaryError::Refused)?
             }
-            Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+            Err(error) if error.kind() == ErrorKind::NotFound => grants::Record::default(),
             Err(_) => {
                 return Err(BoundaryError::Refused(
                     "the record of granted paths cannot be read",
@@ -99,7 +100,7 @@ impl Record {
             folder,
             container: container.to_owned(),
             path,
-            entries,
+            saved,
             _lock: lock,
         })
     }
@@ -144,21 +145,22 @@ impl Record {
         ends: Duration,
         queue: &Queue,
     ) -> Result<(), BoundaryError> {
-        if grants::passed(&self.entries, &[]).is_empty() || self.runs(ends) {
+        if grants::passed(&self.saved.entries, &[]).is_empty() || self.runs(ends) {
             return Ok(());
         }
         let turn = queue.take()?;
         let left = close(
             &mut Walk::new(container),
-            &grants::passed(&self.entries, &[]),
+            &grants::passed(&self.saved.entries, &[]),
         );
         drop(turn);
         let granted = self
+            .saved
             .entries
             .iter()
             .filter(|entry| entry.access != Access::Pass);
         let kept = granted.cloned().chain(left).collect();
-        self.save(kept)
+        self.save(kept, self.saved.clearing.clone())
     }
 
     /// Takes back what the recorded profile granted and the plan does not, opens the ways, then
@@ -170,7 +172,10 @@ impl Record {
     /// is not there. The shared lock and the turn are held for what agents share: the guarded paths, the
     /// ways, the other records and each root's own list, guarded paths first. They are never held while
     /// this launch goes through its folders, to take back or to hand a root's entry on, which it does
-    /// one file at a time beside other launches ([`Files::alone`]). A root is marked in the record
+    /// one file at a time beside other launches ([`Files::alone`]). What it takes back there stands in the
+    /// record from before the shared lock is given up until the lists are the new
+    /// plan's: others that meanwhile look at a guarded path take entries of this agent that are missing for its
+    /// own change, and what a stopped launch left there is gone through again. A root is marked in the record
     /// before its list changes and until all below it has its entry ([`grants::begun`]), and so is a
     /// guarded path; one whose guard ends is from before that until all below it follows
     /// ([`grants::ended`]). So a launch after a stop hands each of them on again. Every path is opened once
@@ -200,22 +205,32 @@ impl Record {
         }
         let mut planned = aces.to_vec();
         planned.extend(opening.iter().map(|(way, _)| (*way).clone()));
-        let before = self.entries.clone();
+        let before = self.saved.entries.clone();
+        let (away, left): (Vec<_>, Vec<_>) = self
+            .saved
+            .clearing
+            .iter()
+            .cloned()
+            .partition(|root| acl::away(&root.path));
         let ending = shared.guards(&before, &planned);
-        self.save(grants::ended(&grants::union(&before, &planned), &ending))?;
+        let both = grants::ended(&grants::union(&before, &planned), &ending);
+        self.save(both, self.saved.clearing.clone())?;
         let mut others = records::others(&self.folder, &self.path);
         let mut back = shared.withdraw_all(container, &before, &planned, &others);
         let taken_back = grants::taken_back(&before, &planned, &back.undone());
-        let taken_back = grants::ended(&taken_back, &back.ended);
-        self.save(grants::with_roots(&before, taken_back))?;
-        std::mem::take(&mut back.left).refusal()?;
+        let taken_back = grants::unguarded(taken_back, &planned, &back.ended);
         let granted = granting(aces);
         let mut guards = grants::shut(&before, aces);
         guards.retain(|guard| spot::present(guard.path, &granted));
+        let guards = grants::to_clear(&guards, &left);
+        back.roots = grants::to_clear(&[&back.roots[..], &guards].concat(), &[]);
+        let mut clearing = grants::clearing(&back.roots);
+        clearing.extend(away.iter().cloned());
+        self.save(grants::with_roots(&before, taken_back), clearing)?;
+        std::mem::take(&mut back.left).refusal()?;
         if !guards.is_empty() {
             shared.unnamed(container, &guards, &[], &others);
         }
-        back.roots.append(&mut guards);
         if !back.roots.is_empty() {
             drop(shared);
             let files = queue.files()?;
@@ -233,7 +248,7 @@ impl Record {
             }
             left.refusal()?;
         }
-        let left = if run.beside {
+        let open = if run.beside {
             grants::left_to_others(&before, &planned)
         } else {
             close(&mut walk, &grants::passed(&before, &planned))
@@ -242,7 +257,7 @@ impl Record {
             walk.open(&way.path, held)?;
         }
         if run.beside {
-            keep_open(&mut walk, &left);
+            keep_open(&mut walk, &open);
         }
         let mut opened = Vec::new();
         for ace in aces {
@@ -263,7 +278,8 @@ impl Record {
             let Some(spot) = spot else { continue };
             let path = ace.path.as_str();
             let ended = grants::has_ended(&before, path);
-            let follows = needs.change || ended || grants::unfinished(&before, path);
+            let lacks = grants::unfinished(&before, path) || grants::lacks_below(&left, path);
+            let follows = needs.change || ended || lacks;
             giving.push((ace, needs, handed.len(), follows && spot.folder()));
             handed.push(Below {
                 root: Root {
@@ -277,7 +293,7 @@ impl Record {
         }
         let marked = giving.iter().filter(|(.., follows)| *follows);
         let marked: Vec<&str> = marked.map(|(ace, ..)| ace.path.as_str()).collect();
-        self.save(grants::begun(&self.entries, &marked))?;
+        self.save(grants::begun(&self.saved.entries, &marked), away.clone())?;
         let mut locked = Vec::new();
         for (ace, needs, at, _) in &giving {
             let spot = &handed[*at].spot;
@@ -319,7 +335,8 @@ impl Record {
         }
         let (mut lacking, mut behind) = (Vec::new(), Vec::new());
         if !handed.is_empty() {
-            for one in given::hand_on(container, &handed, &queue.files()?, &mut limit())? {
+            let files = queue.files()?;
+            for one in given::hand_on(container, &handed, &files, &mut limit())? {
                 if aces.iter().any(|ace| same(&ace.path, one.path)) {
                     lacking.push(one.path);
                 }
@@ -329,11 +346,11 @@ impl Record {
             }
         }
         lacking.extend(locked);
-        planned.extend(left);
+        planned.extend(open);
         let done = grants::union(&planned, &grants::undone(&before, &back.away));
         let done = grants::ended(&grants::begun(&done, &lacking), &behind);
-        self.save(grants::with_roots(&before, done))?;
-        assert!(self.entries.len() >= aces.len() + opening.len());
+        self.save(grants::with_roots(&before, done), away)?;
+        assert!(self.saved.entries.len() >= aces.len() + opening.len());
         Ok(())
     }
 
@@ -343,7 +360,8 @@ impl Record {
     /// agent comes after it; the lock every agent shares is held only for the guarded paths and the
     /// ways, never while the folders are gone through. From before the first change until the end the
     /// files say that nobody runs the agent, by which others that end beside this release bring none of
-    /// its entries back ([`Others`]). A guarded path that is done leaves the record at once, so it guards
+    /// its entries back ([`Others`]); the record says which folders are gone through, for a start of the agent
+    /// that comes after a release that was stopped. A guarded path that is done leaves the record at once, so it guards
     /// nothing for others, and the folders leave it when no saved list names the agent any more. One that
     /// fails or comes to no end is said in the helper's log and does not stop the rest. Inputs: the
     /// container SID, how long to give a helper that ends right now and the queue. Output: Ok, or
@@ -365,22 +383,35 @@ impl Record {
                 "the grants folder cannot be written",
             ));
         }
-        let recorded = self.entries.clone();
+        let grants::Record {
+            entries: recorded,
+            clearing: unfinished,
+        } = self.saved.clone();
         let mut shared = Shared::open(&self.folder, queue)?;
-        self.save(grants::ended(&recorded, &shared.guards(&recorded, &[])))?;
+        let clearing = grants::to_clear(&grants::off(&recorded), &unfinished);
+        let clearing = grants::clearing(&clearing);
+        let ending = grants::ended(&recorded, &shared.guards(&recorded, &[]));
+        self.save(ending, clearing.clone())?;
         let others = records::others(&self.folder, &self.path);
         let mut back = shared.withdraw_all(container, &recorded, &[], &others);
-        let ways = close(&mut Walk::new(container), &grants::passed(&recorded, &[]));
+        back.roots = grants::to_clear(&back.roots, &unfinished);
+        back.roots.retain(|root| !acl::away(root.path));
+        let mut walk = Walk::new(container);
+        let ways = close(&mut walk, &grants::passed(&recorded, &[]));
         let mut left = std::mem::take(&mut back.left);
+        for root in unfinished.iter().filter(|root| acl::away(&root.path)) {
+            left.add(1, &root.path, true);
+        }
         for way in &ways {
             left.add(1, &way.path, acl::away(&way.path));
         }
         let mut undone = back.undone();
         undone.extend(ways.iter().map(|way| way.path.as_str()));
         let mut behind = std::mem::take(&mut back.ended);
-        let still = grants::ended(&grants::undone(&recorded, &undone), &behind);
-        self.save(grants::with_roots(&recorded, still))?;
+        let still = grants::unguarded(grants::undone(&recorded, &undone), &[], &behind);
+        self.save(grants::with_roots(&recorded, still), clearing.clone())?;
         drop(shared);
+        let walked = back.walked();
         let files = queue.files()?;
         let mut limit = limit();
         let mut done = Vec::new();
@@ -408,7 +439,6 @@ impl Record {
                 left.add_behind(behind[0], why);
             }
         }
-        let walked = back.walked();
         if !walked.is_empty() {
             let mut shared = Shared::open(&self.folder, &queue.afterwards())?;
             let others = records::others(&self.folder, &self.path);
@@ -418,8 +448,14 @@ impl Record {
             }
         }
         undone.retain(|path| !done.iter().any(|root| same(root, path)));
-        let still = grants::ended(&grants::undone(&recorded, &undone), &behind);
-        self.save(grants::with_roots(&recorded, still))?;
+        let still = grants::unguarded(grants::undone(&recorded, &undone), &[], &behind);
+        let mut kept = clearing;
+        kept.retain(|root| {
+            let found = back.roots.iter().any(|found| same(found.path, &root.path));
+            let done = done.iter().any(|done| same(done, &root.path));
+            acl::away(&root.path) || (found && !done)
+        });
+        self.save(grants::with_roots(&recorded, still), kept)?;
         left.answer()?;
         assert!(
             undone.is_empty() && behind.is_empty(),
@@ -444,19 +480,24 @@ impl Record {
             .join(format!("container-{}.lock", self.container))
     }
 
-    /// Replaces the record with `entries` in one step; the ones it holds already are not written
-    /// again.
-    fn save(&mut self, entries: Vec<Ace>) -> Result<(), BoundaryError> {
-        if entries == self.entries {
+    /// Replaces the record in one step; what it holds already is not written again. Inputs: the entries and the
+    /// roots that are being cleared.
+    fn save(
+        &mut self,
+        entries: Vec<Ace>,
+        clearing: Vec<grants::Clearing>,
+    ) -> Result<(), BoundaryError> {
+        let wanted = grants::Record { entries, clearing };
+        if wanted == self.saved {
             return Ok(());
         }
-        let text = grants::encode(&entries).map_err(BoundaryError::Refused)?;
+        let text = grants::encode(&wanted).map_err(BoundaryError::Refused)?;
         if !replace(&self.path, "grants-new", &text) {
             return Err(BoundaryError::Refused(
                 "the record of granted paths cannot be written",
             ));
         }
-        self.entries = entries;
+        self.saved = wanted;
         Ok(())
     }
 }
@@ -502,8 +543,8 @@ pub(super) fn sweep(folder: &str, own: &str, queue: &Queue) {
             continue;
         };
         let text = File::open(item.path()).and_then(|file| text(file, RECORD_BYTES_MAX));
-        let entries = text.ok().and_then(|text| grants::decode(&text).ok());
-        if entries.is_none_or(|entries| grants::passed(&entries, &[]).is_empty()) {
+        let record = text.ok().and_then(|text| grants::decode(&text).ok());
+        if record.is_none_or(|record| grants::passed(&record.entries, &[]).is_empty()) {
             continue;
         }
         let _ = Record::locked(folder.to_owned(), name, &Wait::lasting(AT_ONCE))
@@ -909,8 +950,11 @@ impl Shared {
     ) -> Result<(), BoundaryError> {
         self.withdraw(container, (path, spot), reaches, guarded_by_others)?;
         let Some(spot) = spot else { return Ok(()) };
-        let passed_on = grants::granted_around(planned, path);
-        if acl::names(container, (path, spot), !passed_on)? {
+        if acl::stays(
+            container,
+            (path, spot),
+            grants::granted_around(planned, path),
+        )? {
             return Err(BoundaryError::Refused(STAYS));
         }
         Ok(())
@@ -992,13 +1036,13 @@ mod tests {
         let records = [0, 1, 2, 3].map(|agent| {
             let name = format!("container-crazyagent.test.swept.{agent}.grants");
             let path = grants.path().join(name);
-            fs::write(&path, grants::encode(std::slice::from_ref(&way)).unwrap()).unwrap();
+            fs::write(&path, grants::encode(&vec![way.clone()].into()).unwrap()).unwrap();
             path
         });
         let left = || {
             records.each_ref().map(|path| {
                 let text = fs::read_to_string(path).unwrap();
-                grants::decode(&text).unwrap().len()
+                grants::decode(&text).unwrap().entries.len()
             })
         };
         let queue = |time| Queue::below(home.path().to_owned(), time);
@@ -1031,7 +1075,7 @@ mod tests {
             access: Access::Modify,
         };
         let record = grants.path().join(format!("container-{NAME}.grants"));
-        fs::write(&record, grants::encode(&[granted]).unwrap()).unwrap();
+        fs::write(&record, grants::encode(&vec![granted].into()).unwrap()).unwrap();
         let mark = mark_of(grants.path(), NAME);
         let held = File::create(&mark).unwrap();
         let left = || {
@@ -1052,7 +1096,7 @@ mod tests {
         });
         assert!(!record.exists() && !mark.exists());
 
-        fs::write(&record, grants::encode(&[]).unwrap()).unwrap();
+        fs::write(&record, grants::encode(&grants::Record::default()).unwrap()).unwrap();
         let _runs = File::create(&mark).unwrap();
         assert!(left().is_empty());
         assert!(record.exists(), "one that runs on keeps its access");

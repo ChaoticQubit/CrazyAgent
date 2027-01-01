@@ -143,7 +143,8 @@ pub fn guard(
     let (current, _) = split(current)?;
     let (target, _) = split(target)?;
     let found = explicit(&current)?;
-    let Some(saved) = saved else {
+    let uncut = |saved: &&Snapshot| protected || saved.protected;
+    let Some(saved) = saved.filter(uncut) else {
         let original = match without(&found, sid)? {
             Some(left) if !protected || !spans(&left)?.is_empty() => left,
             _ => found,

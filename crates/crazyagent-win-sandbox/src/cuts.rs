@@ -143,7 +143,8 @@ pub fn giving(
 /// that guards it brings back the original list and protection unless the owner changed it. Inputs: the
 /// container's SID, the path's list, its snapshot, what is taken off that one, this container's first, whether
 /// another container still guards the path, and whether this release gave the path its own list back already
-/// and finds another one there, which then is the owner's. Output: the change and what the withdrawal did,
+/// and finds another one there, which then is the owner's. A path that no guard cut, or that has its own list
+/// back already, keeps the list it has but for the container's entries. Output: the change and what the withdrawal did,
 /// or why a list is malformed.
 pub fn withdrawing(
     sid: &[u8],
@@ -153,14 +154,15 @@ pub fn withdrawing(
     guarded_by_others: bool,
     given_back: bool,
 ) -> Result<(Edit, Withdrawal), &'static str> {
-    if given_back {
+    let uncut = !found.cut && !saved.protected && !guarded_by_others;
+    if given_back || uncut {
         let edit = Edit {
             noted: None,
             wanted: without(found.list, sid)?.map(Wanted::Same),
         };
         let withdrawal = Withdrawal {
             snapshot: None,
-            owner_changed: true,
+            owner_changed: given_back,
         };
         return Ok((edit, withdrawal));
     }
@@ -182,15 +184,15 @@ pub fn withdrawing(
     Ok((Edit { noted, wanted }, withdrawal))
 }
 
-/// Whether a list names a container in any way. Inputs: the list, the container's SID and whether what the
-/// list inherits counts, too. Output: the answer, or why the list is malformed.
-pub fn names(list: &[u8], sid: &[u8], inherited: bool) -> Result<bool, &'static str> {
-    let own = if inherited {
-        None
-    } else {
-        Some(explicit(list)?)
-    };
-    Ok(without_any(own.as_deref().unwrap_or(list), sid)?.is_some())
+/// Whether a path still names a container once its guard there is taken back. What a path takes from the
+/// folder above leaves with that folder, so it counts only where the path takes nothing from there and the
+/// plan keeps no folder around it. Inputs: the container's SID, the path's list and whether the plan keeps
+/// one. Output: the answer, or why the list is malformed.
+pub fn stays(sid: &[u8], found: Found<'_>, kept_around: bool) -> Result<bool, &'static str> {
+    if found.cut && !kept_around {
+        return Ok(without_any(found.list, sid)?.is_some());
+    }
+    Ok(without_any(&explicit(found.list)?, sid)?.is_some())
 }
 
 /// Whether a read root or something below it may hold an entry of a container: one it names is, and so is any
@@ -198,7 +200,7 @@ pub fn names(list: &[u8], sid: &[u8], inherited: bool) -> Result<bool, &'static 
 /// below the root before it is on it. Inputs: the root's list, the container's SID and whether the root is a
 /// folder. Output: the answer, or why the list is malformed.
 pub fn may_name(list: &[u8], sid: &[u8], folder: bool) -> Result<bool, &'static str> {
-    Ok(names(list, sid, true)? || !reads_root(list, &ALL_APPLICATION_PACKAGES, folder))
+    Ok(without_any(list, sid)?.is_some() || !reads_root(list, &ALL_APPLICATION_PACKAGES, folder))
 }
 
 /// The snapshots of the guarded paths all helpers share, each path once.

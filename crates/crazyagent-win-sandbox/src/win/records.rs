@@ -81,11 +81,11 @@ fn add(others: &mut Others, folder: &Path, path: &Path) -> Option<()> {
         return Some(());
     };
     let name = recorded(path.file_name()?)?.to_owned();
-    let entries = grants::decode(&text(file, RECORD_BYTES_MAX).ok()?).ok()?;
+    let record = grants::decode(&text(file, RECORD_BYTES_MAX).ok()?).ok()?;
     let sid = container::sid(&name).ok()?.bytes();
     let mark = fs::symlink_metadata(mark_of(folder, &name));
     let started = !mark.is_err_and(|error| error.kind() == ErrorKind::NotFound);
-    others.add(sid, &entries, started);
+    others.add(sid, &record, started);
     Some(())
 }
 
@@ -261,7 +261,7 @@ mod tests {
             path: r"C:\work\keys".into(),
             access: crate::plan::Access::Hidden,
         };
-        fs::write(&path, grants::encode(&[guarded]).unwrap()).unwrap();
+        fs::write(&path, grants::encode(&vec![guarded].into()).unwrap()).unwrap();
         let read = || others(folder.path(), Path::new("own")).guard(r"C:\work\keys");
         assert!(read());
         let held = going(&path);

@@ -228,15 +228,16 @@ pub(super) fn away(path: &str) -> bool {
     std::fs::symlink_metadata(format!("{drive}\\")).is_err()
 }
 
-/// Whether the list of a path names the container in any way. Inputs: the container SID, the path
-/// and whether what it inherits counts, too. Output: the answer, or the failed read.
-pub(super) fn names(
+/// Whether a path still names the container once its guard is taken back ([`cuts::stays`]). Inputs: the
+/// container SID, the path and whether the plan keeps a folder around it. Output: the answer, or the failed read.
+pub(super) fn stays(
     container: &Words,
     (path, spot): (&str, &Spot),
-    inherited: bool,
+    kept_around: bool,
 ) -> Result<bool, BoundaryError> {
-    let (list, _) = spot.read(path)?;
-    cuts::names(&list, &container.bytes(), inherited).map_err(BoundaryError::Refused)
+    let (list, cut) = spot.read(path)?;
+    cuts::stays(&container.bytes(), found(&list, cut, spot), kept_around)
+        .map_err(BoundaryError::Refused)
 }
 
 /// Whether the container may read and run `path` through its list as it is now, by allow

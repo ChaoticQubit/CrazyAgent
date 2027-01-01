@@ -2,9 +2,11 @@ use crate::back::Root;
 use crate::plan::{Access, Ace, same, within};
 use crate::profile::check_path;
 
-/// The first line of every grants record, naming its format and version: version 2 records
-/// roles that only allow (DEC-193), and any other version is refused.
-pub const HEADER: &str = "crazyagent-win-grants 2";
+/// The first line of every grants record, naming its format and version.
+pub const HEADER: &str = "crazyagent-win-grants 3";
+/// The first line of a record from before the roots being cleared were named, which is read still: its roles
+/// only allow (DEC-193). Any other version is refused.
+const HEADER_BEFORE: &str = "crazyagent-win-grants 2";
 /// The most entries one record holds: the plans of two profiles, each far below it.
 pub const ENTRIES_MAX: usize = 4096;
 /// The largest record the helper reads: every entry at the longest path a profile allows.
@@ -22,6 +24,36 @@ const ACCESSES: [(Access, &str); 9] = [
     (Access::Pass, "pass"),
 ];
 
+/// The words for a root that is being cleared, and for one the container could write in.
+const CLEARS: &str = "clears";
+const CLEARS_WRITTEN: &str = "clearswritten";
+
+/// A root the container is being taken off with all below it: some of its entries there are gone and some are
+/// not, until the record names the root no more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Clearing {
+    pub path: String,
+    pub wrote: bool,
+}
+
+/// What the boundary keeps for one container: the access entries it put on paths, and the roots a helper is
+/// clearing of them or was when it was stopped.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Record {
+    pub entries: Vec<Ace>,
+    pub clearing: Vec<Clearing>,
+}
+
+impl From<Vec<Ace>> for Record {
+    /// A record of entries with no root being cleared.
+    fn from(entries: Vec<Ace>) -> Self {
+        Self {
+            entries,
+            clearing: Vec::new(),
+        }
+    }
+}
+
 fn keyword(access: Access) -> &'static str {
     let (_, word) = ACCESSES
         .iter()
@@ -30,17 +62,22 @@ fn keyword(access: Access) -> &'static str {
     word
 }
 
-/// Writes the access entries the boundary put on paths for one container as text: the
-/// header, then one `keyword path` line per entry, each ending in a newline. Input: the
-/// entries. Output: the text, or the refusal when there are more than 4096.
-pub fn encode(entries: &[Ace]) -> Result<String, &'static str> {
-    if entries.len() > ENTRIES_MAX {
+/// Writes a record as text: the header, then one `keyword path` line per entry and per root being cleared,
+/// each ending in a newline. Input: the record. Output: the text, or the refusal when there are more than 4096.
+pub fn encode(record: &Record) -> Result<String, &'static str> {
+    if record.entries.len() + record.clearing.len() > ENTRIES_MAX {
         return Err("too many granted paths to record");
     }
+    let entries = record.entries.iter();
+    let entries = entries.map(|entry| (keyword(entry.access), &entry.path));
+    let clearing = record.clearing.iter().map(|root| {
+        let word = if root.wrote { CLEARS_WRITTEN } else { CLEARS };
+        (word, &root.path)
+    });
     let mut text = format!("{HEADER}\n");
-    for entry in entries {
-        assert_eq!(check_path(&entry.path), Ok(()));
-        text.push_str(&format!("{} {}\n", keyword(entry.access), entry.path));
+    for (word, path) in entries.chain(clearing) {
+        assert_eq!(check_path(path), Ok(()));
+        text.push_str(&format!("{word} {path}\n"));
     }
     assert!(text.len() <= RECORD_BYTES_MAX);
     Ok(text)
@@ -48,36 +85,73 @@ pub fn encode(entries: &[Ace]) -> Result<String, &'static str> {
 
 /// Reads a record written by [`encode`], refusing anything else rather than guessing which
 /// paths still hold a grant: the header first, known keywords only, plain drive paths, no
-/// empty or carriage-return lines, at most 4096 entries. Input: the text. Output: the
-/// entries, or the refusal.
-pub fn decode(text: &str) -> Result<Vec<Ace>, &'static str> {
+/// empty or carriage-return lines, at most 4096 lines. A record of the version before names no root being
+/// cleared. Input: the text. Output: the record, or the refusal.
+pub fn decode(text: &str) -> Result<Record, &'static str> {
     const DAMAGED: &str = "the record of granted paths is damaged";
     if text.len() > RECORD_BYTES_MAX {
         return Err(DAMAGED);
     }
     let body = text.strip_suffix('\n').ok_or(DAMAGED)?;
     let mut lines = body.split('\n');
-    if lines.next() != Some(HEADER) {
-        return Err(DAMAGED);
-    }
-    let mut entries = Vec::new();
-    for line in lines {
+    let clears = match lines.next() {
+        Some(HEADER) => true,
+        Some(HEADER_BEFORE) => false,
+        _ => return Err(DAMAGED),
+    };
+    let mut record = Record::default();
+    for (at, line) in lines.enumerate() {
         let (word, path) = line.split_once(' ').ok_or(DAMAGED)?;
-        let (access, _) = ACCESSES
-            .iter()
-            .find(|(_, known)| *known == word)
-            .ok_or(DAMAGED)?;
         check_path(path).map_err(|_| DAMAGED)?;
-        if entries.len() == ENTRIES_MAX {
+        if at == ENTRIES_MAX {
             return Err(DAMAGED);
         }
-        entries.push(Ace {
-            path: path.to_owned(),
-            access: *access,
-        });
+        let path = path.to_owned();
+        if clears && matches!(word, CLEARS | CLEARS_WRITTEN) {
+            let wrote = word == CLEARS_WRITTEN;
+            record.clearing.push(Clearing { path, wrote });
+            continue;
+        }
+        let known = ACCESSES.iter().find(|(_, known)| *known == word);
+        let (access, _) = *known.ok_or(DAMAGED)?;
+        record.entries.push(Ace { path, access });
     }
-    assert!(entries.len() <= ENTRIES_MAX);
-    Ok(entries)
+    assert!(record.entries.len() + record.clearing.len() <= ENTRIES_MAX);
+    Ok(record)
+}
+
+/// The roots one start or release clears: the ones it found and the ones another helper of the container did
+/// not come to the end of, each once, written in when one of the two says so. Inputs: both. Output: the roots.
+pub fn to_clear<'a>(found: &[Root<'a>], left: &'a [Clearing]) -> Vec<Root<'a>> {
+    let left = left.iter().map(|root| Root {
+        path: &root.path,
+        wrote: root.wrote,
+    });
+    let mut roots: Vec<Root<'a>> = Vec::new();
+    for root in found.iter().copied().chain(left) {
+        match roots.iter_mut().find(|known| same(known.path, root.path)) {
+            Some(known) => known.wrote |= root.wrote,
+            None => roots.push(root),
+        }
+    }
+    assert!(roots.len() <= found.len() + ENTRIES_MAX);
+    roots
+}
+
+/// The lines for some roots that are being cleared.
+pub fn clearing(roots: &[Root<'_>]) -> Vec<Clearing> {
+    let clearing = roots.iter().map(|root| Clearing {
+        path: root.path.to_owned(),
+        wrote: root.wrote,
+    });
+    clearing.collect()
+}
+
+/// Whether what an earlier helper cleared and did not come to the end of lies in a path or around it, so that
+/// the container's entries may lack below the path. Inputs: the roots that one left and the path.
+pub fn lacks_below(left: &[Clearing], path: &str) -> bool {
+    let touches = |root: &Clearing| within(&root.path, path) || within(path, &root.path);
+    left.iter().any(touches)
 }
 
 /// The recorded paths to withdraw before the new plan applies: a path the plan no longer
@@ -245,6 +319,17 @@ pub fn ended(recorded: &[Ace], paths: &[&str]) -> Vec<Ace> {
     entries
 }
 
+/// The record once the guards on some paths are taken back: marked as [`ended`] has it, and without the roles
+/// that guarded them, also where a path stays in the record as a root the container could write in. A role the
+/// plan has stays. Inputs: the record, the plan and the paths. Output: the record to save.
+pub fn unguarded(mut recorded: Vec<Ace>, planned: &[Ace], paths: &[&str]) -> Vec<Ace> {
+    recorded.retain(|entry| {
+        let done = paths.iter().any(|path| same(path, &entry.path));
+        !(entry.access.cuts() && done) || planned.contains(entry)
+    });
+    ended(&recorded, paths)
+}
+
 /// What a record is to hold, with the roots around each path in it whose guard ended ([`ended`]): a later helper
 /// comes to such a path from the root on, past no link an agent made. Inputs: the record as it was and what it
 /// is to hold. Output: the record to save.
@@ -298,6 +383,14 @@ pub fn taken_off<'a>(recorded: &[Ace], planned: &[Ace], path: &'a str) -> Option
     let wrote = |entry: &Ace| entry.access.writes_below() && same(&entry.path, path);
     let wrote = recorded.iter().any(wrote);
     (wrote || read_back(recorded, planned, path)).then_some(Root { path, wrote })
+}
+
+/// The roots a release takes the container off with all below them. Input: the record. Output: the roots.
+pub fn off(recorded: &[Ace]) -> Vec<Root<'_>> {
+    let paths = withdrawn(recorded, &[]).into_iter();
+    paths
+        .filter_map(|path| taken_off(recorded, &[], path))
+        .collect()
 }
 
 /// The roots among some roles, in which the other ones lie.
@@ -377,24 +470,66 @@ mod tests {
             ace(r"C:\Users\mira", Access::Pass),
         ];
         assert_eq!(record.len(), ACCESSES.len(), "every role once");
+        let record = Record {
+            entries: record.into(),
+            clearing: vec![clears(PROJECT, true), clears(CONTEXT, false)],
+        };
         let text = encode(&record).unwrap();
-        assert!(text.starts_with("crazyagent-win-grants 2\n"));
+        assert!(text.starts_with("crazyagent-win-grants 3\n"));
         assert!(text.contains("\nreadonly C:\\Users\\mira\\Projects\\shop\\context\n"));
         assert!(text.contains("\nrootanchor C:\\Users\\mira\\Projects\\shop\n"));
         assert!(text.contains("\nrootkeep C:\\Users\\mira\\Documents\n"));
         assert!(text.ends_with('\n'));
         assert_eq!(decode(&text).unwrap(), record);
-        assert_eq!(encode(&[]).unwrap(), format!("{HEADER}\n"));
-        assert!(decode(&encode(&[]).unwrap()).unwrap().is_empty());
+        let empty = Record::default();
+        assert_eq!(encode(&empty).unwrap(), format!("{HEADER}\n"));
+        assert_eq!(decode(&encode(&empty).unwrap()).unwrap(), empty);
+    }
+
+    fn clears(path: &str, wrote: bool) -> Clearing {
+        let path = path.to_owned();
+        Clearing { path, wrote }
+    }
+
+    /// A record of the version before is read, and only the new one names roots that are being cleared.
+    #[test]
+    fn a_record_of_the_version_before_is_read() {
+        let entries = vec![ace(PROJECT, Access::Modify), ace(CONTEXT, Access::ReadOnly)];
+        let text = encode(&entries.clone().into()).unwrap();
+        let before = text.replace(HEADER, HEADER_BEFORE);
+        assert_ne!(text, before);
+        assert_eq!(decode(&before).unwrap(), entries.into());
+        let clearing = format!("{HEADER_BEFORE}\nclears {PROJECT}\n");
+        assert!(decode(&clearing).is_err());
+        assert!(decode(&clearing.replace(HEADER_BEFORE, HEADER)).is_ok());
+    }
+
+    /// What an earlier helper left is cleared with the rest, each root once.
+    #[test]
+    fn roots_an_earlier_helper_left_are_cleared_too() {
+        let found = [Root {
+            path: PROJECT,
+            wrote: false,
+        }];
+        let left = [clears(&PROJECT.to_uppercase(), true), clears(TOOLS, false)];
+        let roots = to_clear(&found, &left);
+        assert_eq!(
+            clearing(&roots),
+            [clears(PROJECT, true), clears(TOOLS, false)]
+        );
+        for (path, lacks) in [(PROJECT, true), (CONTEXT, true), (DOCUMENTS, false)] {
+            assert_eq!(lacks_below(&left[..1], path), lacks, "{path}");
+        }
+        assert!(lacks_below(&[clears(CONTEXT, false)], PROJECT));
     }
 
     #[test]
     fn a_damaged_record_is_refused_not_guessed() {
-        let good = encode(&[ace(PROJECT, Access::Modify)]).unwrap();
+        let good = encode(&vec![ace(PROJECT, Access::Modify)].into()).unwrap();
         for bad in [
             String::new(),
             "crazyagent-win-grants 1\n".to_owned(),
-            good.replace("grants 2", "grants 1"),
+            good.replace("grants 3", "grants 1"),
             good.replace("modify", "denywrite"),
             good.replace("modify", "own"),
             good.replace(PROJECT, r"Projects\shop"),
@@ -408,8 +543,13 @@ mod tests {
         let many: Vec<Ace> = (0..=ENTRIES_MAX)
             .map(|n| ace(&format!(r"C:\r{n}"), Access::Modify))
             .collect();
-        assert!(encode(&many).is_err());
-        assert!(encode(&many[..ENTRIES_MAX]).is_ok());
+        assert!(encode(&many.clone().into()).is_err());
+        assert!(encode(&many[..ENTRIES_MAX].to_vec().into()).is_ok());
+        let one_more = Record {
+            entries: many[..ENTRIES_MAX].to_vec(),
+            clearing: vec![clears(PROJECT, true)],
+        };
+        assert!(encode(&one_more).is_err());
         let listed: String = (0..=ENTRIES_MAX)
             .map(|n| format!("modify C:\\r{n}\n"))
             .collect();
@@ -616,7 +756,9 @@ mod tests {
         let marked = begun(&planned, &[PROJECT, TOOLS]);
         assert_eq!(marked.len(), planned.len() + 2);
         assert_eq!(begun(&marked, &[PROJECT, TOOLS]), marked);
-        let read = decode(&encode(&marked).unwrap()).unwrap();
+        let read = decode(&encode(&marked.clone().into()).unwrap())
+            .unwrap()
+            .entries;
         let narrower = [ace(PROJECT, Access::Modify)];
         for record in [
             read,
@@ -647,7 +789,9 @@ mod tests {
         ];
         let marked = ended(&undone(&recorded, &[PROJECT, TOOLS]), &[CONTEXT]);
         assert_eq!(ended(&marked, &[CONTEXT]), marked);
-        let read = decode(&encode(&marked).unwrap()).unwrap();
+        let read = decode(&encode(&marked.clone().into()).unwrap())
+            .unwrap()
+            .entries;
         let planned = [
             ace(PROJECT, Access::Modify),
             ace(DOCUMENTS, Access::ReadExecute),
@@ -666,6 +810,23 @@ mod tests {
         assert!(shut(&marked, &[ace(CONTEXT, Access::ReadOnly)]).len() == 1);
         assert!(!has_ended(&begun(&recorded, &[TOOLS]), TOOLS));
         assert!(!has_ended(&union(&planned, &undone(&marked, &[])), CONTEXT));
+    }
+
+    /// A path the container could write in and then guarded is a root to go through still when its guard is
+    /// taken back, and guards nothing for the other records.
+    #[test]
+    fn a_root_whose_own_guard_ended_guards_nothing() {
+        let recorded = vec![
+            ace(CONTEXT, Access::Modify),
+            ace(PROJECT, Access::RootAnchor),
+            ace(CONTEXT, Access::ReadOnly),
+        ];
+        let still = unguarded(recorded.clone(), &[], &[CONTEXT]);
+        assert_eq!(still[..2], recorded[..2]);
+        assert!(has_ended(&still, CONTEXT));
+        assert!(still.iter().all(|entry| !entry.access.cuts()));
+        let guarded = unguarded(recorded.clone(), &recorded[2..], &[CONTEXT]);
+        assert_eq!(guarded[..3], recorded, "the plan guards it again");
     }
 
     /// A start that took a guard away was stopped before all below the path followed: the next one takes
