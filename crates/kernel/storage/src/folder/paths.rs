@@ -1,5 +1,5 @@
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Whether this system can hold every name of a path with `/` between its names.
 ///
@@ -21,6 +21,29 @@ pub fn holds(path: &[u8]) -> io::Result<()> {
 #[cfg(unix)]
 pub fn holds(_path: &[u8]) -> io::Result<()> {
     Ok(())
+}
+
+/// A path of names with `/` between them, as [`super::Below`] takes and lists them, in the form
+/// this system has for one.
+///
+/// # Errors
+///
+/// None here.
+#[cfg(unix)]
+pub fn path_of(path: &[u8]) -> io::Result<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(path)))
+}
+
+/// A path of names with `/` between them, as [`super::Below`] takes and lists them, in the form
+/// this system has for one.
+///
+/// # Errors
+///
+/// As [`holds`].
+#[cfg(windows)]
+pub fn path_of(path: &[u8]) -> io::Result<PathBuf> {
+    Ok(super::windows::parts(path)?.into_iter().collect())
 }
 
 /// Where a path that a git link file names is once the folder it is in has moved. Inputs: the

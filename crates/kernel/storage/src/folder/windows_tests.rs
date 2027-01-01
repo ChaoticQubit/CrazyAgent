@@ -922,3 +922,165 @@ fn a_network_drive_is_refused_with_nothing_changed() {
     filled(&far);
     changes_nothing(&Below::open(&far).expect("opened"), &far);
 }
+
+#[test]
+fn a_junction_or_a_link_is_never_taken_for_what_is_absent() {
+    let case = Case::new();
+    let outside = tempfile::tempdir().expect("a folder");
+    fs::write(outside.path().join("far.txt"), "far").expect("written");
+    let file = case.write("file.txt", "text");
+    let junction = case.at("jump");
+    ran(
+        "cmd",
+        &["/c", "mklink", "/J", text(&junction), text(outside.path())],
+    );
+    let far = outside.path().join("far.txt");
+    ran(
+        "cmd",
+        &["/c", "mklink", text(&case.at("to file")), text(&far)],
+    );
+    let below = &case.below;
+    let entries = below.entries().expect("listed");
+    for name in ["jump", "to file"] {
+        let name = name.as_bytes();
+        assert_eq!(kind(below.inside(name).map(drop)), ErrorKind::NotADirectory);
+        assert_eq!(kind(below.plain(name)), ErrorKind::InvalidData);
+        assert_eq!(
+            kind(below.make_new(name).map(drop)),
+            ErrorKind::AlreadyExists
+        );
+        assert!(
+            entries.contains(&(name.to_vec(), Kind::Other)),
+            "{entries:?}"
+        );
+        let found = below.look(name).expect("looked at").expect("there");
+        assert_eq!((found.kind, found.is_own_file()), (Kind::Other, false));
+    }
+    let itself = look(&junction).expect("looked at").expect("there");
+    assert_eq!(itself.kind, Kind::Other);
+    for at in [&junction, &case.at("to file")] {
+        assert_eq!(kind(plain(at)), ErrorKind::InvalidData);
+    }
+    assert_eq!(kind(linked(&junction)), ErrorKind::InvalidData);
+    linked(&case.at("to file")).expect("led to the file");
+    linked(&junction.join("far.txt")).expect("through a folder that is a junction");
+    let mut left = 100;
+    let mut seen = Vec::new();
+    let _ = below.walk(&mut left, &|| false, |path, entries| {
+        seen.push(path.to_vec());
+        let entries = entries.expect("listed");
+        std::ops::ControlFlow::<(), _>::Continue(entries.iter().map(|it| it.0.clone()).collect())
+    });
+    assert_eq!(
+        seen,
+        [b"".to_vec()],
+        "nothing but the folder itself is entered"
+    );
+    assert!(file.exists());
+    let far = fs::read_dir(outside.path()).expect("listed").count();
+    assert_eq!(far, 1);
+}
+
+#[test]
+fn a_file_another_program_keeps_to_itself_is_looked_at_and_not_taken_for_absent() {
+    let case = Case::new();
+    let file = case.write("alone.txt", "alone");
+    let handle = held(&file, 0);
+    stopped_at(case.below.plain(b"alone.txt"), "alone.txt", true);
+    let found = case
+        .below
+        .look(b"alone.txt")
+        .expect("looked at")
+        .expect("there");
+    assert_eq!((found.size, found.names), (5, 1));
+    let by_path = look(&file).expect("looked at");
+    assert_eq!(by_path, Some(found));
+    drop(handle);
+    assert!(case.below.plain(b"alone.txt").expect("opened").is_some());
+}
+
+#[test]
+fn a_name_in_other_letters_is_the_same_entry_and_a_read_only_mark_shows() {
+    let case = Case::new();
+    let file = case.write("Docs/ReadMe.md", "one");
+    let docs = case.below.inside(b"docs").expect("opened").expect("there");
+    assert!(docs.plain(b"README.md").expect("opened").is_some());
+    let taken = case.below.make_new(b"DOCS").map(drop);
+    assert_eq!(kind(taken), ErrorKind::AlreadyExists);
+    let of = || docs.look(b"readme.md").expect("looked at").expect("there");
+    let before = of();
+    let later = (0..100_000).find_map(|turn| {
+        let mut rights = fs::metadata(&file).expect("there").permissions();
+        rights.set_readonly(turn % 2 == 0);
+        fs::set_permissions(&file, rights).expect("set");
+        let after = of();
+        (after.rights != before.rights && after.changed > before.changed).then_some(after)
+    });
+    let after = later.expect("a later time");
+    assert_eq!(after.written, before.written);
+    assert!(docs.plain(b"ReadMe.md").expect("opened").is_some());
+}
+
+#[test]
+fn a_name_windows_would_respell_is_refused_by_every_step_in_a_held_folder() {
+    let case = Case::new();
+    let long = case.write("a long folder/a long name.txt", "long");
+    let (file, folder) = (short(&long), short(&case.at("a long folder")));
+    let below = &case.below;
+    let inner = below
+        .inside(b"a long folder")
+        .expect("opened")
+        .expect("there");
+    for refused in [
+        below.inside(folder.as_bytes()).map(drop),
+        inner.plain(file.as_bytes()).map(drop),
+        inner.look(file.as_bytes()).map(drop),
+    ] {
+        assert_eq!(kind(refused), ErrorKind::InvalidInput);
+    }
+    for name in ["a.", "a ", "nul", "COM1.log", "a:stream", "a\\b", "a?"] {
+        let name = name.as_bytes();
+        for refused in [
+            below.inside(name).map(drop),
+            below.plain(name).map(drop),
+            below.look(name).map(drop),
+            below.make_new(name).map(drop),
+            path_of(name).map(drop),
+            plain(
+                &case
+                    .at("x")
+                    .with_file_name(str::from_utf8(name).expect("text")),
+            )
+            .map(drop),
+        ] {
+            assert_eq!(kind(refused), ErrorKind::InvalidInput, "{name:?}");
+        }
+    }
+    assert_eq!(below.entries().expect("listed").len(), 1);
+}
+
+#[test]
+fn two_folders_are_not_exchanged_and_both_stay() {
+    let case = Case::new();
+    case.write("one/git/first", "first");
+    case.write("two/git/second", "second");
+    let inside = |name: &[u8]| case.below.inside(name).expect("opened").expect("there");
+    let done = inside(b"one").exchange(b"git", &inside(b"two"), b"git");
+    assert_eq!(kind(done), ErrorKind::Unsupported);
+    assert_eq!(case.text("one/git/first"), "first");
+    assert_eq!(case.text("two/git/second"), "second");
+}
+
+#[test]
+fn a_folder_that_is_written_out_can_be_moved_at_once() {
+    let case = Case::new();
+    let made = case.below.make_new(b"new").expect("made");
+    made.create(b"file").expect("made");
+    made.flush().expect("its names");
+    made.flush_through().expect("past the cache");
+    case.below.flush().expect("its own name");
+    case.below
+        .rename(b"new", &case.below, b"moved")
+        .expect("moved");
+    assert_eq!(case.text("moved/file"), "");
+}
