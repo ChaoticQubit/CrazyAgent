@@ -451,9 +451,9 @@ fn released_apart(profile: &Path, container: &str, how: &str) -> Output {
     )
 }
 
-/// A folder in the project that its owner may not list, unless his account lists every folder, and a release that is stopped while it has it
-/// open: the folder has all its own entries still, with one before them that lets its owner list it,
-/// and the next release takes that one off.
+/// A folder in the project that its owner may not list, unless his account lists every folder, and a
+/// release that is stopped while it has it open: the folder has all its own entries still, with one before
+/// them that lets its owner list it, and the next release takes that one off.
 #[test]
 fn a_release_stopped_while_it_lists_a_folder_keeps_the_folders_list() {
     const CONTAINER: &str = "crazyagent.test.started.listing";

@@ -3,7 +3,7 @@ use super::list::{self, Fault, Found};
 use super::name::final_name;
 use super::private::{self, info, nt_open_list, segment};
 use super::walk::{self, Stopped};
-use super::{BoundaryError, access_list};
+use super::{BoundaryError, Words, access_list, left};
 use crate::back::{Within, goes_in};
 use crate::handed::uncut;
 use crate::name::same_in_any_case;
@@ -153,6 +153,13 @@ impl Spot {
     /// Whether another handle names the same file or folder.
     pub(super) fn is(&self, other: &File) -> io::Result<bool> {
         private::same(&self.held, other)
+    }
+
+    /// Takes a container off the list, and off nothing below. Inputs: its SID and whether the agent could
+    /// write here, which takes the entry for every agent off, too. Output: Ok, or why the list may name it
+    /// still.
+    pub(super) fn without(&self, container: &Words, wrote: bool) -> Result<(), Stopped> {
+        left::off(&self.held, self.changeable, container, wrote)
     }
 
     /// Reads the list; a path with none, which grants everyone everything, is refused. Input: the path it

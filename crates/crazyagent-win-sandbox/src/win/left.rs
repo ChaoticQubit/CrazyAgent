@@ -57,9 +57,20 @@ pub(super) fn alone(path: &str, container: &Words, wrote: bool) -> Result<(), St
     let Some((above, name)) = above(path)? else {
         return Ok(());
     };
-    let Some((held, changeable)) = opened(&above, name)? else {
-        return Ok(());
-    };
+    match opened(&above, name)? {
+        Some((held, changeable)) => off(&held, changeable, container, wrote),
+        None => Ok(()),
+    }
+}
+
+/// The work of [`alone`] on what is open. Inputs: the handle, whether its list may be changed through it,
+/// the container SID and whether the agent could write there. Output: as [`alone`].
+pub(super) fn off(
+    held: &File,
+    changeable: bool,
+    container: &Words,
+    wrote: bool,
+) -> Result<(), Stopped> {
     let taking = Taking {
         sid: container.bytes(),
         files: None,
@@ -70,9 +81,7 @@ pub(super) fn alone(path: &str, container: &Words, wrote: bool) -> Result<(), St
         wrote,
         own: false,
     };
-    taking
-        .taken_off(&held, changeable, true, &reach)
-        .map(|_| ())
+    taking.taken_off(held, changeable, true, &reach).map(|_| ())
 }
 
 /// One container being taken off files and folders. Without the places of single files this helper has

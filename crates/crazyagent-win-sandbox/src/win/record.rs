@@ -767,14 +767,17 @@ impl Shared {
             let wrote = roots
                 .iter()
                 .any(|root| root.wrote && within(path, root.path));
-            let taken = left::alone(path, container, wrote);
+            let granted: Vec<&str> = roots.iter().map(|root| root.path).collect();
+            let spot = spot::guarded(path, &granted).map(Place::spot);
+            let taken = match &spot {
+                Ok(Some(spot)) => spot.without(container, wrote),
+                Ok(None) | Err(_) => Ok(()),
+            };
             if let Err(why) = &taken {
                 say(format_args!(
                     "crazyagent-win-boundary: {path} may still name this agent ({why})"
                 ));
             }
-            let granted: Vec<&str> = roots.iter().map(|root| root.path).collect();
-            let spot = spot::guarded(path, &granted).map(Place::spot);
             let without = spot.and_then(|spot| {
                 acl::unnamed(&saved, spot.as_ref(), &others.reaches(path, &sid, wrote))
             });

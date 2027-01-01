@@ -253,6 +253,7 @@ impl Drop for Local {
     /// Frees the block. Relies on it being a `LocalAlloc` block owned by this value alone.
     fn drop(&mut self) {
         if !self.0.is_null() {
+            // SAFETY: the block came from `LocalAlloc`, and this value alone owns it.
             unsafe { LocalFree(self.0) };
         }
     }

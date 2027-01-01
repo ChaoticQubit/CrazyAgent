@@ -415,31 +415,27 @@ mod tests {
         take(home.path()).unwrap();
     }
 
-    /// A file another helper changes for a while is waited for, and that time counts.
+    /// The time a helper waits for a file another one changes is counted.
     #[test]
     fn the_wait_for_another_helpers_file_is_counted() {
         let home = account();
         let queue = || Queue::below(home.path().to_owned(), SHORT * 20);
         let file = File::create(home.path().join("one")).unwrap();
-        let (begun, begins) = std::sync::mpsc::channel();
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let files = queue().files().unwrap();
-                files
-                    .alone(&file, || {
-                        begun.send(()).unwrap();
-                        let held = Wait::lasting(SHORT).answer(|| Ok::<Option<()>, ()>(None));
-                        assert_eq!(held, Ok(None));
-                    })
-                    .unwrap();
-            });
-            begins.recv().unwrap();
-            let (asked, before) = (Instant::now(), waited());
-            queue().files().unwrap().alone(&file, || ()).unwrap();
-            let counted = waited() - before;
-            assert!(counted > Duration::ZERO && counted <= asked.elapsed());
-            assert!(counted >= SHORT / 2, "{counted:?}");
-        });
+        let (first, mut second) = (queue().files().unwrap(), queue().files().unwrap());
+        second.longest = SHORT;
+        let before = waited();
+        first.alone(&file, || ()).unwrap();
+        assert_eq!(waited(), before, "nobody was in the way");
+        first
+            .alone(&file, || {
+                let asked = Instant::now();
+                let late = second.alone(&file, || panic!("both change it"));
+                assert_eq!(late.unwrap_err().kind(), io::ErrorKind::TimedOut);
+                let counted = waited() - before;
+                assert!(counted > Duration::ZERO && counted <= asked.elapsed());
+                assert!(counted >= SHORT / 2, "{counted:?}");
+            })
+            .unwrap();
     }
 
     /// A folder that lets others in is refused by name, and so is one that cannot be made; nothing

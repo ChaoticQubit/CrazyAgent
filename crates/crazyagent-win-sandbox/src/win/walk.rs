@@ -370,8 +370,9 @@ pub(super) fn going(held: &File) -> bool {
 }
 
 /// Opens one entry of a held folder as itself to read its list, and to change it where this account
-/// may, also while another program keeps a lock on it ([`nt_open_list`]). Inputs: the folder and the name. Output: the handle and whether the list may be changed
-/// through it, none for an entry that is gone, or why it cannot be looked at.
+/// may, also while another program keeps a lock on it ([`nt_open_list`]). Inputs: the folder and the name.
+/// Output: the handle and whether the list may be changed through it, none for an entry that is gone, or
+/// why it cannot be looked at.
 pub(super) fn opened(above: &File, name: &OsStr) -> Result<Option<(File, bool)>, Stopped> {
     let units = segment(name)?;
     match nt_open_list(above, &units, LOOKS | WRITE_DAC) {

@@ -1,6 +1,6 @@
 use super::super::home_rows::to_junction;
-use super::super::write_raw;
 use super::super::{Case, case, case_in, entries, icacls, install, output, plain, ran, read_sddl};
+use super::super::{system, write_raw};
 use super::sid_of;
 use super::started::{ENDS, as_windows, beside, say, starting, succeeds};
 use crazyagent_win_sandbox::profile::{Guard, Guarded};
@@ -160,11 +160,13 @@ fn lists(paths: &[PathBuf]) -> Vec<String> {
 }
 
 /// A program keeps locks on a file in a guarded folder, on a guarded file and on one the agent may write,
-/// and never gives them back. The agent starts and is released in the time it takes without them, an agent
-/// of another project starts beside it, and each list is what it would be.
+/// and never gives them back. The agent starts and is released in the time it takes without them, and so is
+/// another one that guards nothing there; an agent of another project starts beside them, and each list is
+/// what it would be.
 #[test]
 fn a_lock_on_a_file_stops_no_start_and_no_release() {
     const CONTAINER: &str = "crazyagent.test.guarded.locked";
+    const MATE: &str = "crazyagent.test.guarded.mate";
     const APART: &str = "crazyagent.test.guarded.apart";
     let case = case(CONTAINER);
     let context = case.project.join("context");
@@ -198,22 +200,27 @@ fn a_lock_on_a_file_stops_no_start_and_no_release() {
     };
     let held = locks();
     let started = in_time(starting(&case.profile, &case.project, None));
-    let beside = in_time(starting(&other, &apart, None));
+    let apart_started = in_time(starting(&other, &apart, None));
     let turn = private::between_changes(Duration::from_secs(10), || Ok(()));
     drop(held);
     say(&format!(
-        "beside locks: {started:?}, another project {beside:?}"
+        "beside locks: {started:?}, another project {apart_started:?}"
     ));
     assert!(
-        started.is_ok() && beside.is_ok() && turn.is_ok(),
+        started.is_ok() && apart_started.is_ok() && turn.is_ok(),
         "{turn:?}"
     );
     assert_eq!(lists(&paths), given);
+    let mate = beside(&case, MATE, &[], &case.project);
+    succeeds(starting(&mate, &case.project, None));
 
     let held = locks();
     let (done, ended) = mpsc::channel();
     let (released, late) = std::thread::scope(|scope| {
-        scope.spawn(|| done.send(release(&case.profile, CONTAINER)).unwrap());
+        scope.spawn(|| {
+            let both = release(&mate, MATE).and_then(|()| release(&case.profile, CONTAINER));
+            done.send(both).unwrap();
+        });
         let released = ended.recv_timeout(SOON);
         let late = matches!(released, Err(RecvTimeoutError::Timeout));
         drop(held);
@@ -405,7 +412,8 @@ fn lists_that_never_said_what_they_inherited_come_back_from_a_guard() {
 }
 
 /// A file in a guarded folder lets every packaged program write, and its list cannot be changed: the agent
-/// is not started, the file is named, and once its list can be changed the agent starts.
+/// is not started, the file is named, and once its list can be changed the agent starts. An account that
+/// may restore every file changes that list, too, and starts the agent at once.
 #[test]
 fn a_file_that_lets_an_agent_do_more_than_its_guard_refuses_the_start() {
     const CONTAINER: &str = "crazyagent.test.guarded.open";
@@ -417,15 +425,30 @@ fn a_file_that_lets_an_agent_do_more_than_its_guard_refuses_the_start() {
     let refused = output(starting(&case.profile, &case.project, None), &ENDS);
     let told = ran(&refused);
     say(&format!("a file that lets an agent do more: {told}"));
-    assert_eq!(
-        refused.status.code(),
-        Some(i32::from(REFUSED_EXIT)),
-        "{told}"
-    );
-    assert!(
-        told.contains("do more than it may") && told.contains("brief.md"),
-        "{told}"
-    );
+    if refused.status.success() {
+        let rights = Command::new(system("whoami.exe"))
+            .arg("/priv")
+            .output()
+            .unwrap();
+        let rights = String::from_utf8_lossy(&rights.stdout).into_owned();
+        let mut restores = rights
+            .lines()
+            .filter(|line| line.contains("SeRestorePrivilege"));
+        assert!(restores.any(|line| line.contains("Enabled")), "{rights}");
+        let now = entries(&brief);
+        assert!(!now.contains("0x1301bf;;;AC"), "{now}");
+        assert!(now.contains(&sid_of(CONTAINER)), "{now}");
+    } else {
+        assert_eq!(
+            refused.status.code(),
+            Some(i32::from(REFUSED_EXIT)),
+            "{told}"
+        );
+        assert!(
+            told.contains("do more than it may") && told.contains("brief.md"),
+            "{told}"
+        );
+    }
     fs::remove_file(&brief).unwrap();
     fs::write(&brief, "brief\r\n").unwrap();
     succeeds(starting(&case.profile, &case.project, None));
