@@ -10,6 +10,7 @@ pub const X32_BIT: u32 = 0x4000_0000;
 pub const ENOSYS: u32 = 38;
 pub const EOPNOTSUPP: u32 = 95;
 pub const EPERM: u32 = 1;
+pub const EACCES: u32 = 13;
 pub const O_CREAT: u32 = 0o100;
 pub const O_WRITES: u32 = 0o1103;
 pub const MSG_FASTOPEN: u32 = 0x2000_0000;
@@ -18,6 +19,10 @@ pub const F_SETOWN_EX: u32 = 15;
 pub const FIOSETOWN: u32 = 0x8901;
 pub const SIOCSPGRP: u32 = 0x8902;
 pub const CLONE_NEWNS: u32 = 0x0002_0000;
+/// The bit of a socket type that a datagram socket (2) and a raw one (3), which a Unix-domain pair
+/// takes as a datagram one, have and a stream (1), a sequenced packet socket (5) and the flags
+/// beside the type have not.
+pub const SOCK_DATAGRAM: u32 = 2;
 pub const PROGRAM_MAX: usize = 4096;
 
 const LOAD: u16 = 0x20;
@@ -130,6 +135,7 @@ pub enum Call {
     Msgctl,
     MqOpen,
     MqUnlink,
+    Socketpair,
 }
 
 /// The calls that make a new name in a folder whatever their arguments say.
@@ -258,6 +264,7 @@ impl Calls {
             (Call::Connect, 42),
             (Call::Sendto, 44),
             (Call::Sendmsg, 46),
+            (Call::Socketpair, 53),
             (Call::Clone, 56),
             (Call::Kill, 62),
             (Call::Semget, 64),
@@ -391,6 +398,7 @@ impl Calls {
             (Call::Semctl, 191),
             (Call::Semtimedop, 192),
             (Call::Semop, 193),
+            (Call::Socketpair, 199),
             (Call::Connect, 203),
             (Call::Sendto, 206),
             (Call::Sendmsg, 211),
@@ -573,11 +581,17 @@ fn refused(call: Call, test: Test, error: u32) -> Rule {
 }
 
 /// The rules of every launch on every backend: each call of [`KEYS`] is answered as on a kernel
-/// built without keys, which programs that keep a secret elsewhere then do. No input. Output: the
-/// rules.
+/// built without keys, which programs that keep a secret elsewhere then do, and no pair of datagram
+/// sockets of any family is made, since either end could send to any socket file by its path. No
+/// input. Output: the rules.
 pub fn everywhere() -> Vec<Rule> {
+    let datagram = Test::AnySet {
+        arg: 1,
+        mask: SOCK_DATAGRAM,
+    };
     let keys = KEYS.map(|call| refused(call, Test::Always, ENOSYS));
-    keys.into_iter().collect()
+    let pairs = [refused(Call::Socketpair, datagram, EACCES)];
+    keys.into_iter().chain(pairs).collect()
 }
 
 /// The rules of every launch under the Landlock helper, with a call supervisor or without: those of
@@ -1117,6 +1131,29 @@ mod tests {
         }
         for calls in [Calls::X86_64, Calls::AARCH64] {
             assert_eq!(launched(&calls, Call::Openat, [0; 6]), [ALLOW; 3]);
+        }
+    }
+
+    #[test]
+    fn no_launch_makes_a_pair_of_datagram_sockets_and_every_launch_makes_the_other_pairs() {
+        let (stream, datagram, raw, packets) = (1, 2, 3, 5);
+        let (nonblock, cloexec) = (0o4000, 0o2000000);
+        for (calls, nr) in [(Calls::X86_64, 53), (Calls::AARCH64, 199)] {
+            assert_eq!(calls.number(Call::Socketpair), Some(nr));
+            for flags in [0, nonblock, cloexec, nonblock | cloexec] {
+                let told = |kind| {
+                    let args = [1, kind | flags, 0, 0, 0, 0];
+                    launched(&calls, Call::Socketpair, args)
+                };
+                for kind in [datagram, raw] {
+                    assert_eq!(told(kind), [ERRNO | EACCES; 3], "{kind} {flags:#o}");
+                }
+                for kind in [stream, packets] {
+                    assert_eq!(told(kind), [ALLOW; 3], "{kind} {flags:#o}");
+                }
+            }
+            let elsewhere = [datagram, stream, datagram, datagram, 0, 0];
+            assert_eq!(launched(&calls, Call::Socketpair, elsewhere), [ALLOW; 3]);
         }
     }
 

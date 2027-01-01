@@ -172,3 +172,43 @@ fn an_agent_shares_no_semaphore_and_no_message_queue_with_programs_outside() {
         assert_eq!(printed, expected, "{name}: {said}");
     }
 }
+
+/// No launch makes a pair of datagram sockets, whatever flags stand beside the type, and a pair of
+/// streams or of packet sockets still carries words.
+#[test]
+fn an_agent_makes_no_pair_of_datagram_sockets() {
+    let site = Site::new();
+    let script = format!(
+        r#"perl -MSocket -e '
+        my ($nonblock, $cloexec) = (04000, 02000000);
+        for my $try (["datagram", 2], ["raw", 3], ["stream", 1], ["packets", 5]) {{
+            my ($name, $kind) = @$try;
+            for my $flags (0, $nonblock, $cloexec, $nonblock | $cloexec) {{
+                my $ends = pack("i2", 0, 0);
+                my $done = syscall({pair}, AF_UNIX, $kind | $flags, 0, $ends);
+                print "$name ", $done == 0 ? "made" : $!{{EACCES}} ? "refused" : "$!", "\n";
+            }}
+        }}
+        for my $kind (SOCK_STREAM, SOCK_SEQPACKET) {{
+            socketpair(my $one, my $two, AF_UNIX, $kind, 0) or die "$!";
+            syswrite($one, "word") == 4 && sysread($two, my $read, 4) or die "$!";
+            print "$read\n";
+        }}'"#,
+        pair = libc::SYS_socketpair,
+    );
+    let told = |datagram: &str| {
+        let kinds = [
+            ("datagram", datagram),
+            ("raw", datagram),
+            ("stream", "made"),
+            ("packets", "made"),
+        ];
+        let lines = kinds.map(|(kind, how)| format!("{kind} {how}\n").repeat(4));
+        lines.concat() + "word\nword\n"
+    };
+    assert_eq!(outside(&script), told("made"));
+    for (name, launch) in landlocked(&site).into_iter().chain(nested(&site)) {
+        let (_, printed, said) = site.run(&launch, &site.project, &script);
+        assert_eq!(printed, told("refused"), "{name}: {said}");
+    }
+}
