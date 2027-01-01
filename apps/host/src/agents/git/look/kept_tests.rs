@@ -204,6 +204,7 @@ fn files_written_as_a_look_began_are_read_again_only_until_a_later_look_did() {
 #[test]
 fn an_accept_of_a_running_agent_reads_no_file_again_and_commits_what_was_shown() {
     let (case, agent, copy, at) = many();
+    aged(&copy);
     let tree = shown(&case, &agent);
     swapped(&copy, at);
     let id = agent.id.clone();
