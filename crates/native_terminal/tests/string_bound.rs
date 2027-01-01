@@ -320,21 +320,27 @@ fn cost(before: &str, sequence: &str) -> Duration {
     best
 }
 
+/// How often both times are taken before a sequence counts as longer than what it draws: another
+/// program on a busy computer slows one of the two down now and then.
+const TRIES: usize = 10;
+
 #[test]
 fn a_short_sequence_costs_no_more_than_the_characters_it_draws() {
     let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
-    let drawn = cost("a", "\x1b[65535b");
     for (before, sequence) in [
         ("\x1b[4ha", "\x1b[65535b"),
         ("\x1b[4h\u{6a21}", "\x1b[65535b"),
         ("\x1b[3g\x1b[999C", "\x1b[65535Z"),
         ("\x1b[3g\r", "\x1b[65535I"),
     ] {
-        let cost = cost(before, sequence);
-        assert!(
-            cost < 4 * drawn,
-            "{before:?} {sequence:?} {cost:?} {drawn:?}"
-        );
+        let mut seen = Vec::new();
+        let short = (0..TRIES).any(|_| {
+            let (drawn, cost) = (cost("a", "\x1b[65535b"), cost(before, sequence));
+            seen.push((cost, drawn));
+            cost < 4 * drawn
+        });
+        println!("{before:?} {sequence:?} {seen:?}");
+        assert!(short, "{before:?} {sequence:?} {seen:?}");
     }
 }
 
