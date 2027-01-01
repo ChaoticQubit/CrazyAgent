@@ -1483,6 +1483,8 @@ mod many_rows;
 #[cfg(test)]
 pub(in crate::linux) mod own_git_rows;
 #[cfg(test)]
+mod request_rows;
+#[cfg(test)]
 mod scratch_rows;
 #[cfg(test)]
 mod shell_rows;

@@ -11,6 +11,7 @@ pub const ENOSYS: u32 = 38;
 pub const EOPNOTSUPP: u32 = 95;
 pub const EPERM: u32 = 1;
 pub const EACCES: u32 = 13;
+pub const ENOTTY: u32 = 25;
 pub const O_CREAT: u32 = 0o100;
 pub const O_WRITES: u32 = 0o1103;
 pub const MSG_FASTOPEN: u32 = 0x2000_0000;
@@ -29,6 +30,7 @@ const LOAD: u16 = 0x20;
 const JUMP_EQUAL: u16 = 0x15;
 const JUMP_AT_LEAST: u16 = 0x35;
 const JUMP_ANY_SET: u16 = 0x45;
+const AND: u16 = 0x54;
 const RETURN: u16 = 0x06;
 const NR_AT: u32 = 0;
 const ARCH_AT: u32 = 4;
@@ -242,6 +244,25 @@ pub const QUEUES: [Call; 10] = [
     Call::Msgctl,
     Call::MqOpen,
     Call::MqUnlink,
+];
+
+/// The kinds of `ioctl` request, the second byte of a number, that no file system answers: of a
+/// terminal and of any open descriptor (`T`), a socket, an event poll, a performance counter, a
+/// seccomp listener, a page fault handler, a namespace and a process.
+pub const ASKING: [u32; 8] = [0x54, 0x89, 0x8a, 0x24, 0x21, 0xaa, 0xb7, 0xff];
+
+/// The requests a launch makes of a file or a folder: its block size, its flags, version, project and
+/// extents, all for reading, the two that clone another file's bytes into one opened for writing, and
+/// how much randomness there is.
+pub const ASKED: [u32; 8] = [
+    2,
+    0x8008_6601,
+    0x8008_7601,
+    0x801c_581f,
+    0xc020_660b,
+    0x4004_9409,
+    0x4020_940d,
+    0x8004_5200,
 ];
 
 /// One architecture's system call numbers: its audit id, whether it has the x32 number
@@ -472,12 +493,24 @@ pub struct Guards {
 }
 
 /// What a rule asks of a call's arguments, read from the registers only: nothing, any bit
-/// of a mask set in the low word of an argument, or that word equal to a value.
+/// of a mask set in the low word of an argument, that word equal to a value, or that word a request
+/// neither among `values` nor of one of `kinds`, its second byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Test {
     Always,
-    AnySet { arg: u8, mask: u32 },
-    Equals { arg: u8, value: u32 },
+    AnySet {
+        arg: u8,
+        mask: u32,
+    },
+    Equals {
+        arg: u8,
+        value: u32,
+    },
+    Unlisted {
+        arg: u8,
+        values: &'static [u32],
+        kinds: &'static [u32],
+    },
 }
 
 /// One line of the filter: a call, what its registers must show, and what seccomp then
@@ -600,7 +633,10 @@ pub fn everywhere() -> Vec<Rule> {
 /// to a program that shuts itself in one. Inputs: whether no supervisor judges the calls of
 /// [`STEERING`], which then name no other process at all, and whether the launch shares this
 /// computer's IPC namespace, where each call of [`QUEUES`] is answered as on a kernel built without
-/// them. Output: the rules.
+/// them. Of a file or a folder a launch asks by `ioctl` only what [`ASKING`] and [`ASKED`] name, and
+/// every other request is answered as by a file that knows it not: a file system makes, replaces or
+/// moves names for some, through a descriptor open for reading, where no rule of Landlock's and no
+/// trapped call sees them. Output: the rules.
 pub fn standing(alone: bool, shared: bool) -> Vec<Rule> {
     let mounts = |arg| Test::AnySet {
         arg,
@@ -614,6 +650,15 @@ pub fn standing(alone: bool, shared: bool) -> Vec<Rule> {
         refused(Call::Setns, mounts(1), EPERM),
         refused(Call::Setns, Test::Equals { arg: 1, value: 0 }, EPERM),
         refused(Call::Clone3, Test::Always, ENOSYS),
+        refused(
+            Call::Ioctl,
+            Test::Unlisted {
+                arg: 1,
+                values: &ASKED,
+                kinds: &ASKING,
+            },
+            ENOTTY,
+        ),
     ]);
     if alone {
         rules.extend(steering(ERRNO | EPERM));
@@ -670,6 +715,23 @@ pub fn assembled(calls: &Calls, rules: &[Rule]) -> Vec<Insn> {
             }
             Test::AnySet { arg, mask } => (JUMP_ANY_SET, arg, mask),
             Test::Equals { arg, value } => (JUMP_EQUAL, arg, value),
+            Test::Unlisted { arg, values, kinds } => {
+                assert!(arg < 6);
+                let listed = values.len() + kinds.len();
+                let over = |left: usize| u8::try_from(left).expect("a short list");
+                program.push(jump(JUMP_EQUAL, number, 0, over(listed + 4)));
+                program.push(load(ARGS_AT + 8 * u32::from(arg)));
+                for (at, value) in values.iter().enumerate() {
+                    program.push(jump(JUMP_EQUAL, *value, over(listed + 1 - at), 0));
+                }
+                program.push(jump(AND, 0xff00, 0, 0));
+                for (at, kind) in kinds.iter().enumerate() {
+                    program.push(jump(JUMP_EQUAL, *kind << 8, over(kinds.len() - at), 0));
+                }
+                program.push(done(rule.action));
+                program.push(load(NR_AT));
+                continue;
+            }
         };
         assert!(arg < 6);
         program.extend([
@@ -719,6 +781,10 @@ mod tests {
             let taken = match insn.code {
                 0x20 => {
                     held = word(data, insn.k);
+                    None
+                }
+                0x54 => {
+                    held &= insn.k;
                     None
                 }
                 0x06 => return insn.k,
@@ -1260,6 +1326,110 @@ mod tests {
             for (nr, command) in free {
                 let args = [3, command, 8, 15, 0x8901, 0x8902];
                 assert_eq!(told(&calls, ALL, nr, args), ALLOW, "{nr} {command:#x}");
+            }
+        }
+    }
+
+    /// Requests no launch makes, each with what a file system does for one: subvolumes and snapshots
+    /// of btrfs in both forms and the other number their removal has, its received marks and its
+    /// defragmentation, subvolumes of bcachefs, a named clone of ocfs2, the exchanges of xfs, ext4 and
+    /// f2fs, the flags, project, version, verity and encryption of a file, a shared range, the marks
+    /// of fat, and a whole file system frozen, grown or trimmed.
+    const REFUSED: [u32; 34] = [
+        0x5000_9401,
+        0x5000_940e,
+        0x5000_940f,
+        0x5000_9417,
+        0x5000_9418,
+        0x5000_943f,
+        0x4008_941a,
+        0xc0c8_9425,
+        0x5000_9402,
+        0x4030_9410,
+        0x5000_9403,
+        0x4020_bc10,
+        0x4020_bc11,
+        0x4018_6f04,
+        0x4028_5881,
+        0xc028_660f,
+        0xc020_f509,
+        0xf501,
+        0x4008_6602,
+        0x4004_6602,
+        0x401c_5820,
+        0x4008_7602,
+        0x4008_6604,
+        0x4080_6685,
+        0x800c_6613,
+        0xc050_6617,
+        0xc018_9436,
+        0x4004_7211,
+        0xc004_5877,
+        0xc018_5879,
+        0x4008_6610,
+        0x6609,
+        1,
+        0x4010_e501,
+    ];
+
+    /// Requests programs make all day: of a terminal, of any open descriptor, of a socket and a
+    /// process, and the reading ones and the clones of a file.
+    const FREE: [u32; 34] = [
+        0x5401,
+        0x5402,
+        0x5404,
+        0x540e,
+        0x540f,
+        0x5410,
+        0x5413,
+        0x5414,
+        0x541b,
+        0x5421,
+        0x5441,
+        0x5450,
+        0x5451,
+        0x802c_542a,
+        0x8004_5430,
+        0x4004_5431,
+        0x8901,
+        0x8903,
+        0x8906,
+        0x8912,
+        0xb702,
+        0xff01,
+        0x2400,
+        0x4008_2102,
+        0x8008_8a02,
+        0x8010_aa02,
+        2,
+        0x8008_6601,
+        0x8008_7601,
+        0x801c_581f,
+        0xc020_660b,
+        0x4004_9409,
+        0x4020_940d,
+        0x8004_5200,
+    ];
+
+    /// The kernel reads the low word of the register alone, and so does the rule, whatever a caller
+    /// puts in the high one.
+    #[test]
+    fn a_launch_asks_a_file_only_for_what_makes_and_changes_no_name() {
+        let high = [0, 0xffff_ffff_0000_0000, 1 << 32];
+        for calls in [Calls::X86_64, Calls::AARCH64] {
+            for alone in [true, false] {
+                let told = |request: u32, high: u64| {
+                    let args = [3, high | u64::from(request), 0x5401, 0x5401, 0, 0];
+                    stands(&calls, alone, Call::Ioctl, args)
+                };
+                for above in high {
+                    for request in REFUSED {
+                        assert_eq!(told(request, above), ERRNO | ENOTTY, "{request:#x}");
+                    }
+                    for request in FREE {
+                        assert_eq!(told(request, above), ALLOW, "{request:#x}");
+                    }
+                }
             }
         }
     }

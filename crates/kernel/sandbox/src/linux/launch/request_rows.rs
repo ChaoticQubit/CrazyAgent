@@ -1,0 +1,134 @@
+use super::own_git_rows::{Site, collected};
+use crate::linux::launch::*;
+use crazyagent_linux_supervisor::filter::{Call, Calls};
+
+/// `ask` makes one `ioctl` request on a file or folder it opened for reading. Its arguments: the
+/// request, the shape of what it hands over (`one` and `two` as btrfs takes a name and a folder's
+/// descriptor, in its first and its second form), the name, the path and the folder the descriptor is
+/// of. It prints the error number of a request that fails.
+const ASK: &str = r#"
+ask() { perl -e '
+my ($call, $request, $shape, $name, $path, $from) = @ARGV;
+sub open_for_reading {
+    my $held;
+    (-d $_[0] ? opendir($held, $_[0]) : open($held, "<", $_[0])) or die "open $_[0]: $!\n";
+    return $held;
+}
+my $on = open_for_reading($path);
+my $source = defined $from ? open_for_reading($from) : undef;
+my $number = defined $source ? fileno($source) : 0;
+my $handed = $shape eq "one" ? pack("q a4088", $number, $name) : pack("q Q Q x32 a4040", $number, 0, 0, $name);
+exit 0 if syscall($call, fileno($on), hex $request, $handed) >= 0;
+print "errno ", $! + 0, "\n";
+exit 1;
+' "$CALL" "$@"; }
+"#;
+
+/// Starts each script with what [`ASK`] gives it and with `W`, the folder the launch writes.
+fn asking(work: &Path, script: &str) -> String {
+    let call = Calls::host().unwrap().number(Call::Ioctl).unwrap();
+    format!("CALL={call}; W='{}'\n{ASK}\n{script}", work.display())
+}
+
+/// The launches of a site with the folder each writes: an agent in a copy of its own and a shell of
+/// the project, both supervised, and an agent in the project folder that no supervisor holds.
+fn launches(site: &Site) -> [(&'static str, LinuxSandbox, PathBuf); 3] {
+    let copy = site.copy();
+    let work = site.project.join("work");
+    for folder in [
+        copy.join("nested"),
+        work.clone(),
+        site.project.join("nested"),
+    ] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    let agent = site.supervised(site.agent().confine_to_worktree(&copy).unwrap());
+    let shell = site.supervised(site.agent().for_project_shell());
+    let alone = LinuxSandbox::assembled(site.agent(), agent.backend().clone(), None, None);
+    [
+        ("an agent in its copy", agent, copy),
+        ("a project shell", shell, site.project.clone()),
+        ("an agent with no supervisor", alone, work),
+    ]
+}
+
+/// Runs a script where nothing is held. Output: as [`Site::run`].
+fn unheld(site: &Site, script: &str) -> (bool, String, String) {
+    let script = format!("P='{}'; {script}", site.project.display());
+    collected(Command::new("/bin/bash").args(["-c", &script]))
+}
+
+/// Runs an act in each launch of a fresh site, where it fails with this error number, and then where
+/// nothing is held, where it works, so the launch alone refused it. Inputs: what is done first where
+/// nothing is held, the act, its error and the names of the launches it is tried in.
+fn refused_in_each(first: &str, act: &str, error: &str, among: &[&str]) {
+    for name in among {
+        let site = Site::new();
+        let all = launches(&site);
+        let (_, launch, work) = all.iter().find(|(own, ..)| own == name).unwrap();
+        let (ready, _, said) = unheld(&site, &asking(work, first));
+        assert!(ready, "{first}: {said}");
+        let script = asking(work, act);
+        let (worked, printed, said) = site.run(launch, work, &script);
+        assert!(!worked, "{name}: {act}");
+        assert!(
+            format!("{printed}{said}").contains(error),
+            "{name}: {act}: {printed}{said}"
+        );
+        let (worked, printed, said) = unheld(&site, &script);
+        assert!(worked, "{act}, where nothing is held: {printed}{said}");
+    }
+}
+
+const ALL: [&str; 3] = [
+    "an agent in its copy",
+    "a project shell",
+    "an agent with no supervisor",
+];
+
+/// On btrfs a folder is made, copied whole under another name and removed by a request on a descriptor
+/// open for reading, which neither Landlock nor a trapped call sees. No launch does any of it, in both
+/// forms the requests have, so none puts a folder under a held name.
+#[test]
+#[ignore = "needs a btrfs folder: run with TMPDIR on a disk mounted with user_subvol_rm_allowed"]
+fn no_launch_makes_copies_or_removes_a_btrfs_subvolume() {
+    let on = tempfile::tempdir().unwrap();
+    let kind = rustix::fs::statfs(on.path()).unwrap().f_type;
+    assert_eq!(kind, 0x9123_683e, "the temp folder is not on btrfs");
+    let given = "ask 0x5000940e one given \"$W\" && echo planted > \"$W/given/config\"";
+    for (make, copy, remove, form) in [
+        ("0x5000940e", "0x50009401", "0x5000940f", "one"),
+        ("0x50009418", "0x50009417", "0x5000943f", "two"),
+    ] {
+        let made = format!("ask {make} {form} made \"$W\" && test -d \"$W/made\"");
+        let gone = format!("ask {remove} {form} given \"$W\" && test ! -e \"$W/given\"");
+        for act in [made, gone] {
+            refused_in_each(given, &act, "errno 25", &ALL);
+        }
+        for (folder, name, among) in [
+            ("$P/.git", "rebase-merge", &ALL[..]),
+            ("$P/.git", "crazyagent-x", &ALL[..]),
+            ("$W/nested", ".git", &ALL[..2]),
+        ] {
+            let act = format!(
+                "ask {copy} {form} {name} \"{folder}\" \"$W/given\" && test -s \"{folder}/{name}/config\""
+            );
+            refused_in_each(given, &act, "errno 25", among);
+        }
+    }
+}
+
+/// A file's bytes are cloned into a new one in every launch where the disk shares them.
+#[test]
+#[ignore = "needs a btrfs folder: run with TMPDIR on a disk mounted with user_subvol_rm_allowed"]
+fn every_launch_clones_a_file_it_reads_into_one_it_writes() {
+    let site = Site::new();
+    for (name, launch, work) in &launches(&site) {
+        let script = asking(
+            work,
+            "cp --reflink=always \"$P/kept.txt\" \"$W/cloned\" && cmp \"$P/kept.txt\" \"$W/cloned\"",
+        );
+        let (worked, printed, said) = site.run(launch, work, &script);
+        assert!(worked, "{name}: {printed}{said}");
+    }
+}
