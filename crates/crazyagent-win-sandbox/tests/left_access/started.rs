@@ -345,6 +345,58 @@ fn what_a_start_over_many_files_costs_it_and_the_ones_beside_it() {
     }
 }
 
+/// How long an agent of another project takes to start and end beside a start over 20,000 files,
+/// several times quiet and with every processor busy. Every time is printed, with what the two helpers
+/// say.
+#[test]
+#[ignore = "measures for minutes, which every start of this user beside it holds up"]
+fn what_an_agent_of_another_project_waits_beside_a_big_start() {
+    const FIRST: &str = "crazyagent.test.started.big";
+    const APART: &str = "crazyagent.test.started.beside-big";
+    const ROUNDS: usize = 4;
+    let case = case(FIRST);
+    many(&case.project, 20_000);
+    let apart = case.outside.join("project");
+    fs::create_dir(&apart).unwrap();
+    fs::write(apart.join("main.rs"), "main\r\n").unwrap();
+    let other = beside(&case, APART, &[], &apart);
+    let record = case.grants.join(format!("container-{FIRST}.grants"));
+    let timed = |profile: &Path, cwd: &Path| {
+        let began = Instant::now();
+        let done = output(starting(profile, cwd, None), &ENDS);
+        let took = began.elapsed();
+        assert!(done.status.success(), "{}", ran(&done));
+        (took, String::from_utf8_lossy(&done.stderr).into_owned())
+    };
+    for loaded in [false, true] {
+        for round in 0..ROUNDS {
+            let (big, small) = under(loaded, || {
+                std::thread::scope(|scope| {
+                    let big = scope.spawn(|| timed(&case.profile, &case.project));
+                    let begun =
+                        Wait::lasting(LONG).answer(|| Ok::<_, ()>(record.exists().then_some(())));
+                    assert_eq!(begun, Ok(Some(())), "the big one begins");
+                    let small = timed(&other, &apart);
+                    (big.join().unwrap(), small)
+                })
+            });
+            say(&format!(
+                "beside a big start, every processor busy {loaded}, round {round}: {} ms, the big one \
+                 {} ms",
+                small.0.as_millis(),
+                big.0.as_millis()
+            ));
+            for (who, told) in [("small", small.1), ("big", big.1)] {
+                for line in told.lines() {
+                    say(&format!("{who}| {line}"));
+                }
+            }
+            release(&other, APART).unwrap();
+            release(&case.profile, FIRST).unwrap();
+        }
+    }
+}
+
 const RELEASED: &str = "CRAZYAGENT_TEST_RELEASED";
 
 /// The program of [`a_release_stopped_while_it_lists_a_folder_keeps_the_folders_list`]: a release that
@@ -521,6 +573,28 @@ fn a_guard_never_brings_back_the_entry_of_an_agent_that_was_released() {
     }
 }
 
+/// The agent that wrote in the folder is there still when the guard of the other one ends: the folder
+/// has every entry it had before the guard, that agent's own one, too.
+#[test]
+fn a_guard_that_ends_leaves_the_entry_of_an_agent_that_goes_on() {
+    const GUARDS: &str = "crazyagent.test.started.ends";
+    const WRITES: &str = "crazyagent.test.started.goes-on";
+    let case = case(GUARDS);
+    let context = case.project.join("context");
+    let before = entries(&context);
+    let writes = beside(&case, WRITES, &[], &case.project);
+    succeeds(starting(&writes, &case.project, None));
+    own_entry(&context, WRITES, "(OI)(CI)F");
+    let with_it = entries(&context);
+    assert!(with_it.contains(&sid_of(WRITES)), "{with_it}");
+    succeeds(starting(&case.profile, &case.project, None));
+    assert_ne!(entries(&context), with_it);
+    release(&case.profile, GUARDS).unwrap();
+    assert_eq!(entries(&context), with_it);
+    release(&writes, WRITES).unwrap();
+    assert_eq!(entries(&context), before);
+}
+
 /// The same when the other agent starts and is released while the release of the first one is still
 /// going through the files, here one that came to its limit before the folder.
 #[test]
@@ -550,12 +624,10 @@ fn a_guard_that_ends_beside_a_release_brings_back_no_entry() {
     );
 
     succeeds(starting(&case.profile, &case.project, None));
+    say(&format!("guarded beside a release: {}", entries(&last)));
     release(&case.profile, GUARDS).unwrap();
     assert!(records(&case, WRITES));
-    let explicit = entries(&last);
-    let own = |entry: &&str| entry.contains(&sid) && !entry.contains(";ID;");
-    let own = explicit.split('(').filter(own).count();
-    assert_eq!(own, 0, "{explicit}");
+    assert_eq!(entries(&last), before, "at the end of the guard");
     release(&writes, WRITES).unwrap();
     assert_eq!(entries(&last), before);
     assert!(!records(&case, WRITES));

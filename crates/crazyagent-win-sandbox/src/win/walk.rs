@@ -381,17 +381,19 @@ mod tests {
 
     const LONG: Duration = Duration::from_secs(1);
 
-    /// Walks a folder into which whoever is in it puts another one each time a walk comes to one.
-    /// Inputs: the folder, the limit and how long each visit waits. Output: how many were visited, and
-    /// what is left.
+    /// Walks a folder while whoever is in it puts another one into each folder the walk comes to, so there
+    /// is always one more below. Inputs: the folder, the limit and how long each visit waits. Output: how
+    /// many were visited, and what is left.
     fn chased(top: &Path, limit: &mut Limit, wait: Duration) -> (usize, Vec<Left>) {
         let path = top.to_str().unwrap();
         let roots = [Root { path, wrote: true }];
         let visits = Cell::new(0);
+        let mut deepest = top.to_path_buf();
         let left = walked(&roots, limit, &mut |seen| {
             visits.set(visits.get() + 1);
             waits(wait);
-            fs::create_dir(top.join(format!("later-{:09}", visits.get()))).unwrap();
+            deepest.push("n");
+            fs::create_dir(&deepest).unwrap();
             let (held, _) = opened(seen.above, seen.name).unwrap().unwrap();
             let folder = to_list(&held, 0).unwrap();
             (Some((folder, seen.place)), None)

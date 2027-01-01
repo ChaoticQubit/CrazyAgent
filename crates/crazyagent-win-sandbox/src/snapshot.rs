@@ -59,6 +59,12 @@ impl Gone<'_> {
         Ok(left)
     }
 
+    /// Whether two lists are the same but for what the containers leave on them, as [`written`] has them.
+    fn same_apart(&self, one: &[u8], other: &[u8]) -> Result<bool, &'static str> {
+        let left = |list: &[u8]| written(self.taken(list)?.as_deref().unwrap_or(list));
+        Ok(left(one)? == left(other)?)
+    }
+
     /// The list a path gets back at its last release, without what the containers leave on it. One
     /// that inherits nothing and held only that is the private one, so the path never ends with a list
     /// that lets nobody in.
@@ -73,11 +79,24 @@ impl Gone<'_> {
     }
 }
 
+/// The entries of a list as Windows keeps them once it is set by a path: of several that are the same
+/// only the first. Input: the list. Output: them in their order, or why it is malformed.
+fn written(list: &[u8]) -> Result<Vec<Vec<u8>>, &'static str> {
+    let mut kept: Vec<Vec<u8>> = Vec::new();
+    for span in spans(list)? {
+        let entry = list[span.range].to_vec();
+        if !kept.contains(&entry) {
+            kept.push(entry);
+        }
+    }
+    Ok(kept)
+}
+
 /// The snapshot to save before a container cuts and sets a guarded path, called while the
 /// shared lock is held. A path seen for the first time keeps its protection and explicit
 /// entries as they are now, less the container's own, such as an older boundary's deny, unless a list
-/// that inherits nothing holds only those, which [`release`] replaces. A path already guarded is marked changed when its list is neither what the boundary last wrote
-/// nor its uncut original, as when the owner edited it. A container's way through the path is no
+/// that inherits nothing holds only those, which [`release`] replaces. A path already guarded is marked
+/// changed when its list is neither what the boundary last wrote nor its uncut original, as when the owner edited it. A container's way through the path is no
 /// such edit and is never kept ([`split`]). Inputs: the saved snapshot if any, the
 /// path, the container SID, whether its list is protected now, its list now and the list
 /// about to be written. Output: the snapshot, or the refusal when a list is malformed or
@@ -114,7 +133,7 @@ pub fn guard(
     };
     assert!(same(&saved.path, path));
     let uncut = protected == saved.protected && found == saved.original;
-    let changed = saved.changed || (current != saved.set && !uncut);
+    let changed = saved.changed || (written(&current)? != written(&saved.set)? && !uncut);
     Ok(Snapshot {
         set: target,
         changed,
@@ -125,8 +144,8 @@ pub fn guard(
 /// What releasing one container's guard on a path does, called while the shared lock is held.
 /// While another container still guards the path, only this container's entries go and the
 /// path stays cut. When this was the last guard, the original list and protection come back
-/// only if the path still holds exactly what the boundary last wrote and the owner never
-/// changed it; otherwise the owner's list stays with only this container's entries taken out.
+/// only if the path still holds what the boundary last wrote, whatever is there or not there any more of
+/// the containers that are gone, and the owner never changed it; otherwise the owner's list stays with only this container's entries taken out.
 /// The ways other containers have through the path stay open and count as no change. What is kept
 /// for the path names no container that is gone. Inputs: the snapshot, the path's list now, the
 /// container SID, the containers that are gone, this one among them, and whether another container's
@@ -143,7 +162,7 @@ pub fn release(
     assert_eq!(check_path(&saved.path), Ok(()));
     let withdrawn = without(current, sid)?;
     let (bare, _) = split(current)?;
-    let changed = saved.changed || bare != saved.set;
+    let changed = saved.changed || !gone.same_apart(&bare, &saved.set)?;
     let (set, ways) = split(withdrawn.as_deref().unwrap_or(current))?;
     let original = gone.original(saved)?;
     if guarded_by_others {
@@ -187,9 +206,8 @@ pub fn without_container(
     gone: &Gone<'_>,
 ) -> Result<Option<Snapshot>, &'static str> {
     let bare = current.map(split).transpose()?.map(|(bare, _)| bare);
-    let taken = |list: &[u8]| Ok::<_, &'static str>(gone.taken(list)?.unwrap_or(list.to_vec()));
     let set = match bare {
-        Some(bare) if taken(&bare)? == taken(&saved.set)? => bare,
+        Some(bare) if gone.same_apart(&bare, &saved.set)? => bare,
         _ => saved.set.clone(),
     };
     let kept = Snapshot {
@@ -765,5 +783,66 @@ mod tests {
             let last = release(&saved, &set, &CONTAINER, &gone, false).unwrap();
             assert_eq!(last.list, Some(acl(&left)));
         }
+    }
+
+    /// A folder as another agent's entry of its own, one it inherited and everybody else's leave it, and
+    /// the one guard on it. Output: the saved list and the folder's, the guard of TEAMMATE in place.
+    fn guarded_beside_two_entries() -> (Snapshot, Vec<u8>) {
+        let found = acl(&[
+            ace(0, 3, FULL, &CONTAINER),
+            ace(0, 0x13, MODIFY, &CONTAINER),
+            ace(0, 0x13, FULL, &OWNER),
+        ]);
+        let now = converge(&found, &TEAMMATE, Access::ReadOnly, true);
+        let now = now.unwrap().unwrap();
+        let saved = guard(None, HOOKS, &TEAMMATE, false, &found, &now).unwrap();
+        (saved, now)
+    }
+
+    /// Windows keeps one of two entries that are the same once both are narrowed.
+    #[test]
+    fn a_list_windows_wrote_shorter_is_still_the_one_that_was_set() {
+        let (saved, set) = guarded_beside_two_entries();
+        let mut entries: Vec<Vec<u8>> = Vec::new();
+        for span in spans(&set).unwrap() {
+            let bytes = set[span.range].to_vec();
+            if !entries.contains(&bytes) {
+                entries.push(bytes);
+            }
+        }
+        assert!(
+            entries.len() < spans(&set).unwrap().len(),
+            "two are the same"
+        );
+        let held = acl(&entries);
+        let last = release(&saved, &held, &TEAMMATE, &GONE_TEAMMATE, false).unwrap();
+        assert!(!last.owner_changed);
+        assert_eq!(last.protected, Some(false));
+        let beside = guard(Some(&saved), HOOKS, &CONTAINER, true, &held, &held).unwrap();
+        assert!(!beside.changed, "nor for an agent that guards it, too");
+        entries.reverse();
+        let moved = acl(&entries);
+        let last = release(&saved, &moved, &TEAMMATE, &GONE_TEAMMATE, false).unwrap();
+        assert!(last.owner_changed, "another order is a change");
+    }
+
+    /// The release of the other agent is still going on: it took its entry off the folder, and has not
+    /// seen to the saved list yet.
+    #[test]
+    fn what_a_release_takes_off_beside_the_last_guard_is_not_the_owners_change() {
+        let (saved, set) = guarded_beside_two_entries();
+        let held = reach(&CONTAINER).without(&set, 1).unwrap().unwrap();
+        let both = [reach(&TEAMMATE), reach(&CONTAINER)];
+        let gone = Gone {
+            reaches: &both,
+            ..GONE_TEAMMATE
+        };
+        let last = release(&saved, &held, &TEAMMATE, &gone, false).unwrap();
+        assert!(!last.owner_changed);
+        assert_eq!(last.protected, Some(false));
+        let list = last.list.unwrap();
+        assert_eq!(without_any(&list, &CONTAINER).unwrap(), None);
+        let alone = release(&saved, &held, &TEAMMATE, &GONE_TEAMMATE, false).unwrap();
+        assert!(alone.owner_changed, "nobody is known to have taken it off");
     }
 }
