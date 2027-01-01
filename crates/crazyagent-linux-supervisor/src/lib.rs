@@ -11,6 +11,8 @@ mod held_rows;
 mod later;
 #[cfg(all(test, unix))]
 mod later_rows;
+#[cfg(target_os = "linux")]
+mod pins;
 pub mod rules;
 #[cfg(target_os = "linux")]
 pub mod serve;

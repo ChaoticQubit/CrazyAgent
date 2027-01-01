@@ -186,14 +186,15 @@ fn restore(before: &libc::sigset_t) -> io::Result<()> {
 }
 
 /// Starts a harness that dies with this thread, takes the stop signals as the thread took
-/// them before, traps the program's calls from before it starts its own program, and sends
-/// the listener over the handover socket; this thread holds the stop signals off from then
-/// on. Inputs: the command, the program and the child's end of the socket. Output: the
-/// started child.
+/// them before, may hold as many files open as it gives it, traps the program's calls from
+/// before it starts its own program, and sends the listener over the handover socket; this
+/// thread holds the stop signals off from then on. Inputs: the command, the program, the
+/// child's end of the socket and the limit of open files. Output: the started child.
 pub fn spawn_trapped(
     command: &mut Command,
     program: Program,
     socket: OwnedFd,
+    open_files: rustix::process::Rlimit,
 ) -> io::Result<Child> {
     let parent = rustix::process::getpid();
     let before = block_stops()?;
@@ -203,6 +204,7 @@ pub fn spawn_trapped(
             return Err(io::ErrorKind::BrokenPipe.into());
         }
         restore(&before)?;
+        rustix::process::setrlimit(rustix::process::Resource::Nofile, open_files)?;
         let listener = install(&program)?;
         send_listener(socket.as_fd(), listener.as_fd())
     };

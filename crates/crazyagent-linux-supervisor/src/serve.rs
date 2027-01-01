@@ -3,6 +3,7 @@
 use crate::acts;
 use crate::climb;
 use crate::filter::{self, Call, Calls, Guards};
+use crate::pins;
 use crate::rules::{self, Dest, GitOwn, Held, HeldNodes, Node, Reach, Stamps, Target};
 use crate::sys::{self, Notice};
 use crate::writes::{self, Writes};
@@ -97,11 +98,9 @@ pub fn run(config: Supervised, command: &mut Command) -> io::Result<i32> {
     may_serve(rustix::process::geteuid())?;
     let calls = Calls::host().ok_or(io::ErrorKind::Unsupported)?;
     sys::sizes_fit()?;
-    let nodes = config
-        .held
-        .as_ref()
-        .map(|held| HeldNodes::taken(held, node_at_path));
-    let nodes = nodes.transpose()?;
+    let (limit, room) = pins::raised()?;
+    let taken = config.held.as_ref().map(|held| pins::taken(held, room));
+    let (nodes, pins) = taken.transpose()?.unzip();
     let program = sys::Program::new(&filter::program(&calls, guards));
     let own = rustix::process::getpid();
     rustix::process::set_child_subreaper(Some(own))?;
@@ -111,7 +110,7 @@ pub fn run(config: Supervised, command: &mut Command) -> io::Result<i32> {
         Ok(DumpableBehavior::NotDumpable)
     );
     let (ours, theirs) = UnixStream::pair()?;
-    let harness = sys::spawn_trapped(command, program, theirs.into())?.id();
+    let harness = sys::spawn_trapped(command, program, theirs.into(), limit)?.id();
     let listener = sys::take_listener(ours.as_fd())?;
     rustix::process::umask(Mode::empty());
     let own = own.as_raw_nonzero().get();
@@ -119,6 +118,7 @@ pub fn run(config: Supervised, command: &mut Command) -> io::Result<i32> {
     let server = Arc::new(Server {
         config,
         nodes,
+        _pins: pins.unwrap_or_default(),
         calls,
         own,
         leads: place_of(own).is_some_and(|stat| stat.group == own),
@@ -263,7 +263,7 @@ fn free_around(held: &Held, nodes: &HeldNodes, node: Node, spot: &Spot) -> Resul
     (!kept).then_some(()).ok_or(Errno::ACCESS)
 }
 
-/// Stats one held path without following a link, for [`HeldNodes::taken`]. Input: the
+/// Stats one held path without following a link, for [`Held::linked`]. Input: the
 /// absolute path. Output: its node, none when it is not there, or the stat's error.
 fn node_at_path(path: &Path) -> io::Result<Option<Node>> {
     match rustix::fs::statat(CWD, path, AtFlags::SYMLINK_NOFOLLOW) {
@@ -523,7 +523,8 @@ impl Caller {
     }
 }
 
-/// One agent's supervisor: what it holds, the nodes of its held entries, the
+/// One agent's supervisor: what it holds, the nodes of its held entries with the descriptors
+/// that keep them theirs, the
 /// architecture's call numbers, its own process id, whether it leads its process group,
 /// the listener its workers share, and the names lock, which a move into a held store
 /// takes alone and every other symlink, folder, node or link it makes shares; an open
@@ -531,6 +532,7 @@ impl Caller {
 struct Server {
     config: Supervised,
     nodes: Option<HeldNodes>,
+    _pins: Vec<OwnedFd>,
     calls: Calls,
     own: i32,
     leads: bool,
