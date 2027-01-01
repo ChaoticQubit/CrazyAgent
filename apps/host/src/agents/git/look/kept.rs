@@ -213,11 +213,25 @@ fn still_unborn(last: &Kept, lease: &Lease) -> Option<BTreeSet<Vec<u8>>> {
     Some(still)
 }
 
+/// Whether every link the last look added to the copy's own index is a repository that may have a
+/// commit still, without which git leaves a link as it was. Inputs: that look and the lease of the
+/// copy. Output: no also where it cannot be told.
+fn still_linked(last: &Kept, lease: &Lease) -> bool {
+    let mut links = last.more.iter().filter(|name| name.is_link).peekable();
+    if links.peek().is_none() {
+        return true;
+    }
+    let Ok(copy) = Below::open(&lease.path) else {
+        return false;
+    };
+    links.all(|link| matches!(now(&copy, &link.path), Ok(Now::Other)))
+}
+
 impl Git<'_> {
     /// Stages an agent's copy, with a look that begins with the index the last one staged, so that
     /// git reads no file again that did not change since. It begins with the copy's own index where
     /// that is another one by now, where a file it holds and the last look had lost is back, where a
-    /// repository that had no commit may have one, and where git takes files in
+    /// repository that had no commit may have one or one that had has none, and where git takes files in
     /// another way by now. A look that goes on is left as it is. Another git meanwhile lists the files
     /// that a look which begins with the copy's own index would stage as new.
     /// Inputs: the lease of the copy and what stages it. Output: what that gave, or the failure, with
@@ -278,7 +292,9 @@ impl Git<'_> {
         let id = agent(&lease.gitdir);
         let last = id.zip(look.number).filter(|_| on);
         let last = last.and_then(|(id, own)| looks.of(id, own));
-        let last = last.filter(|last| !is_back(last, lease) && takes_alike(last, lease));
+        let last = last.filter(|last| {
+            !is_back(last, lease) && takes_alike(last, lease) && still_linked(last, lease)
+        });
         let Some(last) = last else {
             return Ok(None);
         };

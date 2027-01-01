@@ -264,3 +264,43 @@ fn a_sparse_index_keeps_no_repository_from_being_named() {
         .any(|(kind, text)| kind == "files_kept" && text.contains("inner/"));
     assert!(named, "{rows:?}");
 }
+
+/// A link the last look took is the files of its folder once the repository there is made anew
+/// without a commit, or is gone.
+#[test]
+fn a_repository_that_loses_its_commits_is_its_files_to_the_next_look() {
+    for made_anew in [true, false] {
+        let (mut case, agent, copy) = stopped();
+        let inner = copy.join("inner");
+        put(&copy, "inner/a.txt", "a\n");
+        unborn(&inner);
+        born(&inner);
+        shown(&case, &agent);
+        assert_eq!(names(&case, &agent), ["inner", "new.txt", "zoo.txt"]);
+        fs::remove_dir_all(inner.join(".git")).expect("gone");
+        if made_anew {
+            unborn(&inner);
+        }
+        let tree = shown(&case, &agent);
+        let files = ["inner/a.txt", "new.txt", "zoo.txt"];
+        assert_eq!(names(&case, &agent), files, "{made_anew}");
+        restart(&mut case);
+        assert_eq!(shown(&case, &agent), tree, "{made_anew}");
+        accept(&case, &agent).expect("accepted");
+        assert_eq!(read(&case.project.join("inner/a.txt")), "a\n");
+    }
+}
+
+/// Git takes more blanks in a `HEAD` than it writes.
+#[test]
+fn a_first_commit_is_seen_whatever_blanks_the_head_has() {
+    let (case, agent, copy) = stopped();
+    put(&copy, "inner/a.txt", "a\n");
+    unborn(&copy.join("inner"));
+    shown(&case, &agent);
+    born(&copy.join("inner"));
+    let head = read(&copy.join("inner/.git/HEAD"));
+    put(&copy, "inner/.git/HEAD", &head.replace("ref: ", "ref:  "));
+    shown(&case, &agent);
+    assert_eq!(names(&case, &agent), ["inner", "new.txt", "zoo.txt"]);
+}

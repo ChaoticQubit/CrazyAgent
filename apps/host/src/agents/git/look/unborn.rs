@@ -29,6 +29,16 @@ pub(super) enum Now {
     Other,
 }
 
+/// The branch a `HEAD` is for, read with the blanks git takes. Input: its bytes. Output: where the
+/// branch is in the git folder, none for a `HEAD` that may have a commit without it.
+fn branch(head: &[u8]) -> Option<&[u8]> {
+    let branch = head.strip_prefix(b"ref:")?.trim_ascii();
+    let is_odd = |byte: &u8| *byte <= b' ' || *byte == 0x7f;
+    let is_whole = head.len() as u64 <= HEAD_BYTES_MAX && !head.contains(&0x0c);
+    let is_plain = branch.starts_with(b"refs/") && !branch.iter().any(is_odd);
+    (is_whole && is_plain).then_some(branch)
+}
+
 /// Looks at a folder that was a repository without a commit. Inputs: the copy and the path of the
 /// folder. Output: what stands there, or the failure.
 pub(super) fn now(copy: &Below, folder: &[u8]) -> io::Result<Now> {
@@ -40,10 +50,9 @@ pub(super) fn now(copy: &Below, folder: &[u8]) -> io::Result<Now> {
     }
     let mut head = Vec::new();
     if let Some(file) = copy.file(&of(b"/HEAD"))? {
-        file.take(HEAD_BYTES_MAX).read_to_end(&mut head)?;
+        file.take(HEAD_BYTES_MAX + 1).read_to_end(&mut head)?;
     }
-    let branch = head.strip_prefix(b"ref: ");
-    let Some(branch) = branch.and_then(|branch| branch.strip_suffix(b"\n")) else {
+    let Some(branch) = branch(&head) else {
         return Ok(Now::Other);
     };
     let branch = [b"/", branch].concat();
@@ -125,3 +134,7 @@ impl Git<'_> {
         Some(folders)
     }
 }
+
+#[cfg(test)]
+#[path = "unborn_tests.rs"]
+mod tests;
