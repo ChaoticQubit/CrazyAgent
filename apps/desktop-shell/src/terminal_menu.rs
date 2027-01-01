@@ -3,7 +3,7 @@
 
 use std::sync::Mutex;
 
-use native_terminal::host::Command;
+use native_terminal::host::{Command, in_window};
 use tauri::menu::{ContextMenu, Menu, MenuEvent, MenuItem};
 use tauri::{AppHandle, LogicalPosition, Manager, Runtime, State, Webview};
 
@@ -72,7 +72,8 @@ fn point(x: f64, y: f64) -> Result<LogicalPosition<f64>, &'static str> {
 ///
 /// # Errors
 ///
-/// `terminal_menu_point_invalid`, or `terminal_menu_failed` when the system refuses a menu.
+/// `terminal_menu_point_invalid`, `terminal_menu_failed` when the system refuses a menu, or
+/// `native_terminal_webview_missing` for a page that is gone.
 #[tauri::command]
 pub async fn terminal_menu<R: Runtime>(
     window: Webview<R>,
@@ -89,7 +90,9 @@ pub async fn terminal_menu<R: Runtime>(
         let item = MenuItem::with_id(&window, id, words, true, None::<&str>).map_err(failed)?;
         menu.append(&item).map_err(failed)?;
     }
+    let (x, y) = in_window(&window, (at.x, at.y)).await?;
     target.keep(window.label(), view);
+    let at = LogicalPosition::new(x, y);
     menu.popup_at(window.window(), at).map_err(failed)
 }
 

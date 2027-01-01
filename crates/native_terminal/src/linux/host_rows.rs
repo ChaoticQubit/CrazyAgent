@@ -627,3 +627,36 @@ fn the_apps_own_webview_gets_a_terminal_over_its_page() {
         asked.try_recv() == Err(TryRecvError::Disconnected)
     });
 }
+
+#[test]
+fn a_point_of_the_page_is_found_below_a_title_bar_the_program_draws() {
+    let row = "a_point_of_the_page_is_found_below_a_title_bar_the_program_draws";
+    let Some(stage) = Stage::set(row, &SCREENS) else {
+        return;
+    };
+    let plain = host::in_window_of(stage.page.upcast_ref(), (30.0, 40.0));
+    assert_eq!(plain, Ok((30.0, 40.0)), "a window with no bar of its own");
+    let window = gtk::Window::new(gtk::WindowType::Toplevel);
+    window.set_titlebar(Some(&gtk::HeaderBar::new()));
+    window.set_default_size(400, 300);
+    let page = gtk::DrawingArea::new();
+    window.add(&page);
+    window.show_all();
+    pump_until("window with a bar", || super::on_screen(&window));
+    run_for(QUIET);
+    let mut inner = page.window().expect("the page's window");
+    let outer = window.window().expect("the bar's window");
+    let mut point = (30.0, 40.0);
+    while inner != outer {
+        point = inner.coords_to_parent(point.0, point.1);
+        inner = inner.parent().expect("the page is in the window");
+    }
+    assert!(point.1 > 60.0, "the bar stands above the page: {point:?}");
+    assert_eq!(
+        host::in_window_of(page.upcast_ref(), (30.0, 40.0)),
+        Ok(point)
+    );
+    window.remove(&page);
+    let gone = host::in_window_of(page.upcast_ref(), (30.0, 40.0));
+    assert_eq!(gone, Err("native_terminal_webview_missing"));
+}

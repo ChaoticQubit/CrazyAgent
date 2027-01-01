@@ -46,6 +46,8 @@ use linux as platform;
 
 use platform::View;
 #[cfg(all(test, target_os = "linux"))]
+pub(crate) use platform::in_window as in_window_of;
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) use platform::main;
 #[cfg(all(target_os = "macos", feature = "native-webdriver"))]
 pub use platform::{Look, look, trial_scale};
@@ -450,6 +452,35 @@ pub async fn open_over(window: &tauri::Webview, opening: Open) -> Result<Opened,
         })
         .map_err(|_| "native_terminal_webview_missing")?;
     receiver.await.map_err(|_| "native_terminal_main_busy")?
+}
+
+/// Where a point of a webview's page is in its window, as the system's own menus take it, from any
+/// thread. Only on Linux may a title bar drawn by the program stand above the page in that window.
+/// Inputs: the webview and the point in logical pixels. Output: the point in the window.
+///
+/// # Errors
+///
+/// `native_terminal_webview_missing` for a webview that is gone or in no window.
+pub async fn in_window<R: tauri::Runtime>(
+    webview: &tauri::Webview<R>,
+    point: (f64, f64),
+) -> Result<(f64, f64), &'static str> {
+    #[cfg(target_os = "linux")]
+    {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let asked = webview.with_webview(move |webview| {
+            let _ = sender.send(platform::in_window(&webview.inner().into(), point));
+        });
+        asked.map_err(|_| "native_terminal_webview_missing")?;
+        receiver
+            .await
+            .map_err(|_| "native_terminal_webview_missing")?
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = webview;
+        Ok(point)
+    }
 }
 
 #[cfg(target_os = "linux")]

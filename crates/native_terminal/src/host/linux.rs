@@ -131,6 +131,19 @@ pub fn parent_scale(parent: &Parent) -> f64 {
     f64::from(parent.window.scale_factor())
 }
 
+/// Where a point of the page is in the system's window around it, whose title bar and shadow may be
+/// the program's own. Inputs: the page's widget and the point, both in logical pixels. Output: the
+/// point from the window's top left corner, or `native_terminal_webview_missing` for a page in no
+/// window.
+pub fn in_window(page: &gtk::Widget, point: (f64, f64)) -> Result<(f64, f64), &'static str> {
+    let window = page
+        .toplevel()
+        .filter(WidgetExt::is_toplevel)
+        .ok_or(MISSING)?;
+    let (left, top) = page.translate_coordinates(&window, 0, 0).ok_or(MISSING)?;
+    Ok((point.0 + f64::from(left), point.1 + f64::from(top)))
+}
+
 /// Makes a view over a webview, its events going to the host's sink. Inputs: the webview and its
 /// window, the page id, the boards and what gives the renderer of a scale key. Output: the view, or
 /// the code it was refused with.
