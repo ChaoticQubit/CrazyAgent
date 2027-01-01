@@ -361,6 +361,45 @@ pub(in crate::linux) fn end(mut tool: Child) -> ExitStatus {
     status.expect("an end")
 }
 
+/// How long the keyboard a row plugs in under sway stays at most, longer than the row takes.
+const PLUGGED: Duration = Duration::from_secs(120);
+
+/// A keyboard under sway, which has none of its own and gives no window the keyboard without one. It
+/// presses Shift once, which types nothing, and is unplugged as it is dropped.
+pub(in crate::linux) struct Plugged(Child);
+
+impl Plugged {
+    pub(in crate::linux) fn new() -> Plugged {
+        let (wait, stay) = (TOOL_WAIT.as_millis(), PLUGGED.as_millis());
+        let mut tool = Command::new("wtype");
+        tool.args(["-s", &wait.to_string(), "-k", "Shift_L"]);
+        tool.args(["-s", &stay.to_string()]);
+        Plugged(tool.stdin(Stdio::null()).spawn().expect("wtype"))
+    }
+
+    /// Plugs a keyboard in and waits until the row's window has it and its Shift is over, so that
+    /// keys other tools press reach the window however late GTK serves it. Input: the stage.
+    /// Output: the keyboard, or none on X11, which has one.
+    pub(in crate::linux) fn into(stage: &Stage) -> Option<Plugged> {
+        if stage.system != System::Sway {
+            return None;
+        }
+        let plugged = Plugged::new();
+        pump_until("system's keyboard in the row's own window", || {
+            stage.window.has_toplevel_focus()
+        });
+        run_for(2 * TOOL_WAIT);
+        Some(plugged)
+    }
+}
+
+impl Drop for Plugged {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// Another app that holds the clipboard, which a row stops and lets go on. It ends with the row.
 struct Owner {
     app: Child,
@@ -638,6 +677,93 @@ fn typed_keys_reach_the_program_as_a_terminal_sends_them() {
     signals.focus(false);
     press(stage.system, &[], "a");
     seen.gets_nothing("the keyboard is the page's");
+}
+
+/// What a display system tells a window: a key, by its time and letter, or whether the window has
+/// the system's keyboard.
+#[derive(Clone, Copy)]
+enum Told {
+    Key(u32, char),
+    Keyboard(bool),
+}
+
+/// Puts events in GTK's line in one go, as a loop that was held up finds them, with no keyboard
+/// and no tool. Inputs: the stage and the events.
+fn at_once(stage: &Stage, events: &[Told]) {
+    let window = stage.window.window().expect("a window on screen");
+    let seat = window.display().default_seat().expect("a seat");
+    let keyboard = seat.keyboard().expect("GTK's own keyboard");
+    for told in events {
+        let kind = match told {
+            Told::Key(..) => EventType::KeyPress,
+            Told::Keyboard(_) => EventType::FocusChange,
+        };
+        let mut event = gdk::Event::new(kind);
+        event.set_device(Some(&keyboard));
+        let raw: *mut gdk::ffi::GdkEvent = event.to_glib_none().0;
+        // SAFETY: the event is a new one of `kind`, so the fields written are those of its type,
+        // and it owns the window reference it is given.
+        unsafe {
+            (*raw).any.window = window.to_glib_full();
+            match *told {
+                Told::Key(time_ms, letter) => {
+                    (*raw).key.time = time_ms;
+                    (*raw).key.keyval = u32::from(letter);
+                }
+                Told::Keyboard(has) => (*raw).focus_change.in_ = i16::from(has),
+            }
+        }
+        event.put();
+    }
+}
+
+#[test]
+fn a_key_right_behind_the_keyboard_is_typed_whatever_its_time() {
+    let row = "a_key_right_behind_the_keyboard_is_typed_whatever_its_time";
+    let Some(stage) = Stage::set(row, &[System::Sway]) else {
+        return;
+    };
+    let clip = Rc::new(Clip::new());
+    let (signals, seen) = open(&stage, &clip, BOX);
+    sit(&stage, &signals);
+    assert!(!seen.active.get(), "this system has no keyboard yet");
+    let (gone, back) = (Told::Keyboard(false), Told::Keyboard(true));
+    at_once(&stage, &[back, Told::Key(0, 'a')]);
+    seen.gets(b"a");
+    at_once(&stage, &[gone, back, Told::Key(9_000, 'b')]);
+    seen.gets(b"b");
+    at_once(&stage, &[gone, back, Told::Key(8_000, 'c')]);
+    seen.gets(b"c");
+    at_once(
+        &stage,
+        &[Told::Key(9_500, 'd'), gone, Told::Key(9_600, 'e')],
+    );
+    seen.gets(b"d");
+    seen.gets_nothing("the window had lost the keyboard before the last key");
+}
+
+#[test]
+fn keys_typed_while_gtk_is_held_up_come_once_it_goes_on() {
+    let row = "keys_typed_while_gtk_is_held_up_come_once_it_goes_on";
+    let Some(stage) = Stage::set(row, &KEYED) else {
+        return;
+    };
+    let clip = Rc::new(Clip::new());
+    let (signals, seen) = open(&stage, &clip, BOX);
+    let _plugged = Plugged::into(&stage);
+    sit(&stage, &signals);
+    for (key, held) in [
+        ("a", TOOL_WAIT / 2),
+        ("b", 2 * TOOL_WAIT),
+        ("c", 4 * TOOL_WAIT),
+    ] {
+        let tool = strokes(stage.system, &[(&[], key)], Duration::from_millis(700));
+        std::thread::sleep(held);
+        seen.gets(key.as_bytes());
+        tool.into_iter()
+            .for_each(|tool| assert!(end(tool).success()));
+        seen.gets_nothing("each key was sent once");
+    }
 }
 
 #[test]
