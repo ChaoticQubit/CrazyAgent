@@ -22,6 +22,14 @@ fn owner() -> String {
     sid_text(&private::user_sid().unwrap())
 }
 
+/// A list as it reads once a file has it, with the short names Windows has for some accounts.
+fn as_saved(case: &Case, list: &str) -> String {
+    let file = case.outside.join("as-saved.txt");
+    fs::write(&file, "").unwrap();
+    write_raw(&file, list);
+    read_sddl(&file)
+}
+
 /// The lines of the record a release left.
 fn recorded(case: &Case, container: &str) -> Vec<String> {
     let record = case.grants.join(format!("container-{container}.grants"));
@@ -54,7 +62,7 @@ fn a_file_whose_list_the_owner_may_not_change_counts_only_when_it_names_the_agen
     let done = run(&case, &["/C", "exit", "0"]);
     assert!(done.status.success(), "{}", ran(&done));
     release(&case.profile, CONTAINER).unwrap();
-    assert_eq!(read_sddl(&theirs), modify);
+    assert_eq!(read_sddl(&theirs), as_saved(&case, &modify));
 
     let done = run(&case, &["/C", "exit", "0"]);
     assert!(done.status.success(), "{}", ran(&done));
@@ -102,7 +110,8 @@ fn an_agents_file_that_shuts_its_owner_out_or_lets_everyone_in_is_told() {
     assert_eq!((count, away), (2, false));
     assert!([plain(&shut), plain(&bare)].contains(&first), "{first}");
     assert_eq!(naming(std::slice::from_ref(&open), &sid).len(), 0);
-    assert!(read_sddl(&open).contains("(A;;FA;;;OW)"));
+    let owners = format!("D:P(A;;FA;;;OW)(A;;FA;;;{owner})");
+    assert_eq!(read_sddl(&open), as_saved(&case, &owners));
     fs::remove_file(&shut).unwrap();
     fs::remove_file(&bare).unwrap();
     release(&case.profile, CONTAINER).unwrap();
@@ -143,10 +152,12 @@ fn what_an_agent_wrote_for_later_agents_is_taken_back() {
     let files = [at_home.clone(), in_project.clone(), bare.clone()];
     assert_eq!(naming(&files, &sid), Vec::<PathBuf>::new());
     assert_eq!(naming(&files, &CAPABILITY), Vec::<PathBuf>::new());
-    assert_eq!(read_sddl(&at_home), format!("D:P(A;;FA;;;{owner})"));
+    let own = as_saved(&case, &format!("D:P(A;;FA;;;{owner})"));
+    assert_eq!(read_sddl(&at_home), own);
     let kept = format!("D:P(A;;FA;;;{owner})(A;;FA{EVERY_PROGRAM}");
-    assert_eq!(read_sddl(&in_project), kept);
-    assert!(read_sddl(&bare).contains(&owner));
+    assert_eq!(read_sddl(&in_project), as_saved(&case, &kept));
+    let owner = private::user_sid().unwrap();
+    assert_eq!(naming(std::slice::from_ref(&bare), &owner), [bare]);
 }
 
 /// An entry of a type Windows does not know that is nothing but its four byte header stays where it
@@ -232,9 +243,11 @@ fn names_that_differ_only_in_case_are_each_looked_at() {
     assert_eq!(acts(&case, &wanted, || {}), [DONE; 2]);
     assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
     release(&case.profile, CONTAINER).unwrap();
-    for file in &files {
-        assert_eq!(read_sddl(file), without(&list, &agent));
-    }
+    let left = as_saved(&case, &without(&list, &agent));
+    assert_eq!(
+        files.each_ref().map(|file| read_sddl(file)),
+        [left.clone(), left]
+    );
 }
 
 /// The helper and its agent are killed while the agent writes one list after another. Once no
