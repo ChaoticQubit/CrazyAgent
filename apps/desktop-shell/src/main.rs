@@ -1,6 +1,8 @@
 mod editor_commands;
 #[cfg(target_os = "macos")]
 mod editor_view;
+#[cfg(target_os = "linux")]
+mod gtk_dialogs;
 #[cfg(test)]
 #[path = "../../../crates/test_support/host_binary/mod.rs"]
 mod host_binary;
@@ -148,7 +150,10 @@ fn session_over(link: &link::Link, host: Arc<Mutex<Option<link::Sidecar>>>) -> S
             .as_mut()
             .is_some_and(link::Sidecar::exited)
     };
-    Session::new(endpoint, Box::new(exited), Timing::default())
+    let session = Session::new(endpoint, Box::new(exited), Timing::default());
+    #[cfg(target_os = "linux")]
+    let session = session.with_picker(Arc::new(gtk_dialogs::folder));
+    session
 }
 
 /// Sets the plugin worker policy on every response that is not the HTML page, replacing any

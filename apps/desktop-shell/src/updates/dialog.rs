@@ -1,4 +1,4 @@
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 use std::process::Command;
 
 const KEEP: &str = "Keep running";
@@ -69,20 +69,9 @@ fn show(text: &str, no: &str, yes: &str) -> bool {
         })
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(target_os = "linux")]
 fn show(text: &str, no: &str, yes: &str) -> bool {
-    let zenity = Command::new("zenity")
-        .args(["--question", "--title", TITLE, "--text", text])
-        .args(["--ok-label", yes, "--cancel-label", no])
-        .status();
-    match zenity {
-        Ok(status) => status.success(),
-        Err(_) => Command::new("kdialog")
-            .args(["--title", TITLE, "--yes-label", yes, "--no-label", no])
-            .args(["--warningyesno", text])
-            .status()
-            .is_ok_and(|status| status.success()),
-    }
+    crate::gtk_dialogs::question(TITLE, text, no, yes)
 }
 
 /// No dialog here, so the answer is always no.

@@ -17,8 +17,9 @@ mod owner;
 
 pub use owner::KEY_BYTES_MAX;
 
-/// What shows the owner a folder dialog and answers what was picked.
-type Picker = dyn Fn(picker::Title) -> Result<Option<String>, &'static str> + Send + Sync;
+/// Shows a folder dialog and waits for the owner. Input: what the folder is for. Output: the
+/// picked path, none when the owner cancelled, or a plain code.
+pub type Picker = dyn Fn(picker::Title) -> Result<Option<String>, &'static str> + Send + Sync;
 
 /// The most sessions held at once, the host's own session table size.
 pub const SESSIONS_MAX: usize = 32;
@@ -290,9 +291,10 @@ impl Session {
         self
     }
 
-    /// The same sessions with another picker in the OS dialog's place.
-    #[cfg(all(test, unix))]
-    fn with_picker(self, picker: Arc<Picker>) -> Self {
+    /// The same sessions with another folder dialog, such as the one of the library that draws
+    /// the app's window. Input: the dialog, which waits for the owner on a thread of its own.
+    /// Output: the sessions.
+    pub fn with_picker(self, picker: Arc<Picker>) -> Self {
         Self { picker, ..self }
     }
 

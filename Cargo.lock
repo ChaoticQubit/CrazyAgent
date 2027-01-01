@@ -852,6 +852,7 @@ dependencies = [
  "crazyagent-kernel-processes",
  "crazyagent-native-terminal",
  "flate2",
+ "gtk",
  "minisign",
  "serde",
  "serde_json",

@@ -4,7 +4,7 @@ mod words;
 
 use super::{Phase, Session, Slot, Waiting, answer_of, code_of, failed, lock};
 use crate::host_version;
-use crate::picker::Title;
+use crate::picker::{Title, asked};
 use kernel_plugin_host::generated::permissions::CONFIRMED;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -639,7 +639,7 @@ impl Session {
             return cancelled;
         };
         let picker = Arc::clone(&self.picker);
-        let picked = tokio::task::spawn_blocking(move || picker(title)).await;
+        let picked = tokio::task::spawn_blocking(move || asked(&*picker, title)).await;
         let path = match picked {
             Ok(Ok(Some(path))) => path,
             Ok(Ok(None)) => return cancelled,

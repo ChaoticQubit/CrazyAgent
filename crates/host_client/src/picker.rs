@@ -3,9 +3,12 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// How long the OS folder dialog may stay open, the sheet's own bound.
-const DIALOG_WAIT: Duration = Duration::from_secs(300);
+pub const DIALOG_WAIT: Duration = Duration::from_secs(300);
+/// The longest path a dialog program's answer is read to.
 const PATH_BYTES_MAX: u64 = 4_096;
-const FAILED: &str = "folder_dialog_failed";
+
+/// The code for a dialog that could not be shown or whose answer is no path.
+pub const FAILED: &str = "folder_dialog_failed";
 
 /// What a folder is picked for, which fixes the dialog's title. Nothing a plugin or the web
 /// view sends is ever placed into a dialog's command.
@@ -47,21 +50,28 @@ fn dialog(title: Title) -> Option<Command> {
 }
 
 #[cfg(target_os = "linux")]
+impl Title {
+    /// What the dialog asks for, in the words its title shows.
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::SetHome => "Choose the folder that holds your projects",
+            Self::MoveHome => "Choose the new folder for your projects",
+            Self::CopyIn => "Choose the folder to copy into your projects",
+            Self::KeepPlace => "Choose the folder to add as a project",
+            Self::KeepCopy => "Choose the folder to keep a copy of",
+            Self::FindProject => "Choose this project's folder",
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn dialog(title: Title) -> Option<Command> {
-    let title = match title {
-        Title::SetHome => "--title=Choose the folder that holds your projects.",
-        Title::MoveHome => "--title=Choose the new folder for your projects.",
-        Title::CopyIn => "--title=Choose the folder to copy into your projects.",
-        Title::KeepPlace => "--title=Choose the folder to add as a project.",
-        Title::KeepCopy => "--title=Choose the folder to keep a copy of.",
-        Title::FindProject => "--title=Choose this project's folder.",
-    };
     let program = ["/usr/bin", "/usr/local/bin", "/run/current-system/sw/bin"]
         .iter()
         .map(|folder| std::path::Path::new(folder).join("zenity"))
         .find(|program| program.is_file())?;
     let mut command = Command::new(program);
-    command.args(["--file-selection", "--directory", title]);
+    command.args(["--file-selection", "--directory", "--title", title.words()]);
     Some(command)
 }
 
@@ -121,19 +131,32 @@ fn scripted(file: &std::path::Path) -> Result<Option<String>, &'static str> {
     path_of(std::fs::read(file).map_err(|_| FAILED)?)
 }
 
-/// Shows the OS folder dialog and waits for the owner. A debug build whose environment names
-/// an answer file reads that instead of showing a dialog. Input: what the folder is for. Output:
+/// Shows the OS folder dialog and waits for the owner. Input: what the folder is for. Output:
 /// the picked path, or none when the owner cancelled or the dialog was left open too long.
 ///
 /// # Errors
 ///
 /// `folder_dialog_failed` when this computer shows no dialog.
 pub fn choose(title: Title) -> Result<Option<String>, &'static str> {
+    answer_of(dialog(title).ok_or(FAILED)?, DIALOG_WAIT)
+}
+
+/// Asks through a folder dialog, but a debug build whose environment names an answer file reads
+/// that in the dialog's place. Inputs: the dialog and what the folder is for. Output: as
+/// [`choose`].
+///
+/// # Errors
+///
+/// What the dialog answers, or `folder_dialog_failed` for an answer file that cannot be read.
+pub(crate) fn asked(
+    dialog: impl FnOnce(Title) -> Result<Option<String>, &'static str>,
+    title: Title,
+) -> Result<Option<String>, &'static str> {
     #[cfg(debug_assertions)]
     if let Some(file) = std::env::var_os(SCRIPTED) {
         return scripted(std::path::Path::new(&file));
     }
-    answer_of(dialog(title).ok_or(FAILED)?, DIALOG_WAIT)
+    dialog(title)
 }
 
 /// Runs a dialog program and reads the path it prints, giving it at most `wait`.
@@ -186,6 +209,17 @@ mod tests {
         assert_eq!(scripted(&file), Ok(None), "an empty answer is a cancel");
         std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!(scripted(&file), Err(FAILED));
+    }
+
+    #[test]
+    fn any_folder_dialog_is_told_what_the_folder_is_for_and_answers_as_it_likes() {
+        for answer in [Ok(Some("/a".to_owned())), Ok(None), Err(FAILED)] {
+            let shown = |title| {
+                assert_eq!(title, Title::KeepPlace);
+                answer.clone()
+            };
+            assert_eq!(asked(shown, Title::KeepPlace), answer);
+        }
     }
 
     #[test]
