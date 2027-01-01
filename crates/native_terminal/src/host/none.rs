@@ -127,6 +127,17 @@ impl Clip {
         Clip
     }
 
+    /// Refuses a view's own Copy. Input: the text. Output: false.
+    pub fn write(&self, _text: &str) -> bool {
+        false
+    }
+
+    /// Refuses a selection's text. Input: the text. Output: false.
+    #[cfg(target_os = "linux")]
+    pub fn select(&self, _text: &str) -> bool {
+        false
+    }
+
     /// Refuses the page's Copy command. Input: the text. Output: false.
     pub fn write_command(&self, _text: &str) -> bool {
         false

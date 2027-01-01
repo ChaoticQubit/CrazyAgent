@@ -26,11 +26,21 @@ pub enum ViewEvent {
         option: bool,
         clicks: u8,
     },
+    /// The middle button, pressed while the program reads the mouse and no Shift is held.
+    #[cfg(any(test, target_os = "linux"))]
+    Middle {
+        kind: MouseKind,
+        point: (f64, f64),
+    },
     Menu {
         point: (f64, f64),
     },
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Copy,
+    /// The owner ended a selection with their own mouse: the host puts its text, read now, on the
+    /// primary selection.
+    #[cfg(target_os = "linux")]
+    Selected,
     /// The copy chord of a host without Cmd (Ctrl+C, Ctrl+Shift+C): the host copies the
     /// selection if there is one, else applies this input (^C).
     #[cfg(windows)]

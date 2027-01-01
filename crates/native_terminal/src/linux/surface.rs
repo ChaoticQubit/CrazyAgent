@@ -1,13 +1,12 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use gtk::glib::object::ObjectType;
-use gtk::glib::translate::ToGlibPtr;
-use gtk::glib::{self, SignalHandlerId, WeakRef};
+use gtk::glib::WeakRef;
 use gtk::prelude::*;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
 use super::place::{Buffer, Pacing, Placed, Rect, SIDE_FIRST, key, pixels, rect, scale};
+use super::signals::Signal;
 use super::{wayland, x11};
 use crate::render::{GPU_FAULT, Shared, Surface};
 use crate::screen::Frame;
@@ -286,39 +285,6 @@ impl Drop for Inner {
         let shown = self.native.is_some();
         self.let_go();
         self.redraw(shown);
-    }
-}
-
-/// A handler on a GTK object, disconnected when dropped unless the object let go of it first.
-struct Signal {
-    on: WeakRef<glib::Object>,
-    id: Option<SignalHandlerId>,
-}
-
-impl Signal {
-    fn new(on: &impl IsA<glib::Object>, id: SignalHandlerId) -> Signal {
-        Signal {
-            on: on.upcast_ref::<glib::Object>().downgrade(),
-            id: Some(id),
-        }
-    }
-}
-
-impl Drop for Signal {
-    fn drop(&mut self) {
-        let Some((on, id)) = self.on.upgrade().zip(self.id.take()) else {
-            return;
-        };
-        // SAFETY: `on` is held for the call, which only looks the handler's number up.
-        let held = unsafe {
-            glib::gobject_ffi::g_signal_handler_is_connected(
-                on.as_object_ref().to_glib_none().0,
-                id.as_raw(),
-            )
-        };
-        if held != glib::ffi::GFALSE {
-            on.disconnect(id);
-        }
     }
 }
 

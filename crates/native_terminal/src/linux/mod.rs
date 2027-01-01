@@ -1,4 +1,10 @@
+mod clip;
+mod keys;
+mod line;
 mod place;
+mod seat;
+#[cfg(target_os = "linux")]
+mod signals;
 #[cfg(target_os = "linux")]
 mod surface;
 #[cfg(all(test, target_os = "linux"))]
@@ -7,3 +13,20 @@ mod surface_tests;
 mod wayland;
 #[cfg(target_os = "linux")]
 mod x11;
+
+/// Runs what a GTK handler does and keeps a panic out of GTK's own frames, where it would end
+/// the app. Inputs: what the handler answers then and what it does. Output: its answer.
+fn caught<T>(otherwise: T, call: impl FnOnce() -> T) -> T {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).unwrap_or(otherwise)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::caught;
+
+    #[test]
+    fn a_panic_in_a_handler_ends_in_the_answer_it_was_given() {
+        assert_eq!(caught(1, || 2), 2);
+        assert_eq!(caught(1, || panic!("a handler's bug")), 1);
+    }
+}
