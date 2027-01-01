@@ -3,6 +3,7 @@ use super::unconfirmed::unconfirming;
 use super::*;
 use crate::agents::terminal::Action;
 use kernel_processes::exec::Runs;
+use kernel_sandbox::policy::{AgentAccess, AgentPolicy};
 use rustix::process::{Pid, Signal, kill_process};
 
 pub(crate) const DETACH: &str = r#"/usr/bin/perl -mPOSIX -e '
@@ -68,7 +69,10 @@ impl Drop for Detached {
 }
 
 fn detaching(then: &str) -> (Case, Agent) {
-    let case = Case::new();
+    detaching_in(Case::new(), then)
+}
+
+fn detaching_in(case: Case, then: &str) -> (Case, Agent) {
     let script = format!("#!/bin/sh\nread -r task\n{DETACH}\necho ready\n{then}\n");
     case.fake("claude", &script);
     let agent = case.start().expect("started");
@@ -83,6 +87,28 @@ fn stopping_an_agent_ends_a_process_it_detached() {
     case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
     detached.assert_ends();
     assert!(!case.agent_homes().iter().any(|home| home.exists()));
+}
+
+/// A process another program detaches in the same moment leaves a stop unconfirmed, so the row asks
+/// again until one is confirmed.
+#[test]
+fn stopping_a_full_access_agent_ends_a_process_it_detached_or_says_it_cannot_tell() {
+    let confirmed = (0..10).any(|_| {
+        let (case, _) = super::policy::under(AgentPolicy {
+            access: AgentAccess::Full,
+            ..AgentPolicy::default()
+        });
+        let (case, agent) = detaching_in(case, "while read -r line; do :; done");
+        let detached = Detached::written(&case.worktree(&agent));
+        let stopped = case.caps.stop(PLUGIN, agent.id.clone());
+        assert!(stopped.is_err() || !detached.running());
+        let unsure = Refusal::Failed {
+            code: "agents_stop_unconfirmed".into(),
+        };
+        assert!([Ok(()), Err(unsure)].contains(&stopped), "{stopped:?}");
+        stopped.is_ok()
+    });
+    assert!(confirmed, "no stop was confirmed");
 }
 
 #[test]

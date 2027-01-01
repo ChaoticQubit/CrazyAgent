@@ -226,6 +226,10 @@ impl std::fmt::Display for Ending {
 
 #[cfg(target_os = "macos")]
 mod descendants;
+#[cfg(target_os = "macos")]
+mod lineage;
+#[cfg(target_os = "macos")]
+pub use lineage::followed;
 #[cfg(any(windows, test))]
 mod framed;
 mod memory;
@@ -974,7 +978,7 @@ fn noted(life: &mut Life) {
 /// recording whether that confirmed them ended. Then kills every process of the run's group, or ends its
 /// job, while the leader is not reaped, so a group number is never signalled once it may
 /// lead another group; on macOS it first kills the leader's descendants that left the
-/// group. Input: the run's process hold. Output: none.
+/// group, unless all of them are confirmed ended. Input: the run's process hold. Output: none.
 fn end_group(life: &mut Life) {
     #[cfg(target_os = "macos")]
     if life.containment.is_some() {
@@ -994,7 +998,9 @@ fn end_group(life: &mut Life) {
         return;
     }
     #[cfg(target_os = "macos")]
-    if let Some(leader) = life.leader {
+    if life.end != End::Whole
+        && let Some(leader) = life.leader
+    {
         descendants::end_descendants(leader);
     }
     #[cfg(unix)]

@@ -1,0 +1,236 @@
+use super::*;
+use crate::exec::{End, Owner, RunId, Runs};
+use crate::poll_support::poll_until;
+use rustix::process::kill_process;
+use std::path::Path;
+use std::process::Stdio;
+
+const OWNER: Owner = Owner(1);
+
+const WAIT: Duration = Duration::from_secs(20);
+
+/// How often a row may see a stop that is not confirmed, as a process another program detaches in
+/// the same moment makes it.
+const TRIES: usize = 20;
+
+/// Starts a process whose parent ended and which made a session of its own, and prints its number
+/// once that parent is reaped.
+const DETACH: &str = r#"said=$(/usr/bin/perl -mPOSIX -e '
+    my $middle = fork() // exit 1;
+    if (!$middle) {
+        if (!fork()) {
+            POSIX::setsid() > 0 or POSIX::_exit(1);
+            syswrite(STDOUT, "$$\n");
+            close STDIN; close STDOUT; close STDERR;
+            exec "/bin/sleep", "60";
+        }
+        POSIX::_exit(0);
+    }
+    waitpid($middle, 0);
+'); echo "$said""#;
+
+/// A process a row detached, ended on drop by its own birth.
+struct Detached {
+    pid: i32,
+    unique: u64,
+}
+
+impl Detached {
+    fn of(said: &str) -> Self {
+        let pid = said.trim().parse().expect("a number");
+        let unique = birth(pid).expect("it is running").ids.unique;
+        Self { pid, unique }
+    }
+
+    fn all_printed(runs: &Runs, run: RunId, count: usize) -> Vec<Self> {
+        let mut said = String::new();
+        assert!(poll_until(Instant::now() + WAIT, || {
+            let read = runs.read(OWNER, run, 0).expect("a run").data;
+            said = String::from_utf8(read).expect("numbers");
+            said.matches('\n').count() == count
+        }));
+        said.lines().map(Self::of).collect()
+    }
+
+    fn printed(runs: &Runs, run: RunId) -> Self {
+        Self::all_printed(runs, run, 1).pop().expect("one")
+    }
+
+    fn born(&self) -> Option<Birth> {
+        birth(self.pid).filter(|born| born.ids.unique == self.unique && !born.ended)
+    }
+}
+
+impl Drop for Detached {
+    fn drop(&mut self) {
+        if let Some(born) = self.born() {
+            let _ = signal_born(self.pid, &born, Signal::KILL.as_raw());
+        }
+    }
+}
+
+fn started(runs: &Runs, script: &str) -> RunId {
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", script]);
+    runs.start(OWNER, &mut command, Path::new("/bin/sh"), true)
+        .expect("started")
+}
+
+/// Runs a row until its stop is confirmed.
+fn confirmed(mut stopped: impl FnMut(&Runs) -> End) {
+    let whole = (0..TRIES).any(|_| stopped(&Runs::contained(followed)) == End::Whole);
+    assert!(whole, "no stop of {TRIES} was confirmed");
+}
+
+fn kin_of(process: &Detached) -> Option<Kin> {
+    locked(&shared().seen).kin.get(&process.unique).cloned()
+}
+
+fn shared() -> &'static Lineages {
+    Lineages::shared().expect("a queue")
+}
+
+/// Waits until a look has seen all that every run started so far.
+fn settled() {
+    assert!(poll_until(Instant::now() + WAIT, || {
+        let seen = locked(&shared().seen);
+        !seen.runs.is_empty() && seen.runs.values().all(|run| !run.stirred)
+    }));
+}
+
+#[test]
+fn a_stop_ends_every_process_a_run_detached() {
+    let many = format!("for each in 1 2 3 4 5 6 7 8 9 10; do {DETACH}\ndone; read -r go");
+    confirmed(|runs| {
+        let run = started(runs, &many);
+        let detached = Detached::all_printed(runs, run, 10);
+        let end = runs.kill(OWNER, run).expect("a run");
+        let left = detached.iter().any(|process| process.born().is_some());
+        assert!(!left || end == End::Unconfirmed, "{end:?}");
+        end
+    });
+}
+
+#[test]
+fn a_process_whose_parent_no_look_saw_is_left_alone_and_the_stop_is_not_confirmed() {
+    let runs = Runs::contained(followed);
+    let run = started(&runs, &format!("read -r go; {DETACH}\nread -r go"));
+    settled();
+    let unseen = locked(&shared().seen);
+    runs.write(OWNER, run, b"go\n").expect("written");
+    let detached = Detached::printed(&runs, run);
+    drop(unseen);
+    assert_eq!(runs.kill(OWNER, run), Ok(End::Unconfirmed));
+    assert!(detached.born().is_some(), "it was signalled");
+}
+
+#[test]
+fn a_process_another_program_detached_neither_ends_nor_holds_a_stop_up() {
+    confirmed(|runs| {
+        let run = started(runs, "read -r go");
+        settled();
+        let mut other = Command::new("/bin/sh");
+        other.args(["-c", DETACH]).stdout(Stdio::piped());
+        let other = spawn_gate::collected(&mut other).expect("ran");
+        let detached = Detached::of(&String::from_utf8(other.stdout).expect("a number"));
+        let end = runs.kill(OWNER, run).expect("a run");
+        assert!(detached.born().is_some(), "it was signalled");
+        end
+    });
+}
+
+#[test]
+fn a_process_in_a_session_another_program_leads_holds_no_stop_up() {
+    let mut other = Command::new("/usr/bin/perl");
+    other.args(["-mPOSIX", "-e"]).arg(
+        r#"$| = 1; POSIX::setsid() > 0 or exit 1; print "here\n"; <STDIN>;
+        my $middle = fork() // exit 1;
+        if (!$middle) { my $left = fork(); print "$left\n" if $left; sleep 60 if !$left; exit 0 }
+        waitpid($middle, 0); print "reaped\n"; <STDIN>"#,
+    );
+    other.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut other = spawn_gate::spawn(&mut other).expect("a leader of a session");
+    let mut said = std::io::BufReader::new(other.stdout.take().expect("its output"));
+    let mut stdin = other.stdin.take().expect("its input");
+    let mut line = |text: &mut String| std::io::BufRead::read_line(&mut said, text).expect("said");
+    line(&mut String::new());
+    let runs = Runs::contained(followed);
+    let run = started(&runs, "read -r go; /usr/bin/true; echo; read -r go");
+    settled();
+    let unseen = locked(&shared().seen);
+    std::io::Write::write_all(&mut stdin, b"go\n").expect("told");
+    let mut number = String::new();
+    line(&mut number);
+    line(&mut String::new());
+    let left = Detached::of(&number);
+    runs.write(OWNER, run, b"go\n").expect("written");
+    assert!(poll_until(Instant::now() + WAIT, || {
+        !runs.read(OWNER, run, 0).expect("a run").data.is_empty()
+    }));
+    drop(unseen);
+    locked(&shared().seen).look(&shared().forks).expect("seen");
+    assert_eq!(kin_of(&left), Some(Kin::Other));
+    let _ = runs.kill(OWNER, run);
+    assert!(left.born().is_some(), "it was signalled");
+    drop(stdin);
+    other.wait().expect("reaped");
+}
+
+#[test]
+fn a_stop_ends_only_what_its_own_run_detached() {
+    let script = format!("{DETACH}\nread -r go");
+    confirmed(|runs| {
+        let (one, two) = (started(runs, &script), started(runs, &script));
+        let (of_one, of_two) = (Detached::printed(runs, one), Detached::printed(runs, two));
+        let end = runs.kill(OWNER, one).expect("a run");
+        assert!(of_two.born().is_some(), "it was signalled");
+        assert!(of_one.born().is_none() || end == End::Unconfirmed);
+        end
+    });
+}
+
+#[test]
+fn a_leader_a_look_took_for_another_programs_process_is_followed_with_its_children() {
+    let mut leader = Command::new("/bin/sh");
+    leader.args(["-c", "sleep 60 & echo; wait"]);
+    let mut leader = spawn_gate::spawn(leader.stdout(Stdio::piped())).expect("a leader");
+    let mut line = [0_u8; 1];
+    std::io::Read::read_exact(leader.stdout.as_mut().expect("its output"), &mut line)
+        .expect("it started a process");
+    let lineages = shared();
+    locked(&lineages.seen).look(&lineages.forks).expect("seen");
+    let run = lineages.begin(&leader).expect("a run");
+    let mut seen = locked(&lineages.seen);
+    seen.look(&lineages.forks).expect("seen");
+    let mut running = seen.running(run);
+    drop(seen);
+    running.retain(|(_, _, sure)| *sure);
+    assert_eq!(running.len(), 2, "{running:?}");
+    assert!([Ok(()), Err(UNSURE)].contains(&lineages.end(run, END_TIME)));
+    assert!(
+        running.iter().all(|(pid, born, _)| {
+            birth(*pid).is_none_or(|now| now.ended || now.ids != born.ids)
+        })
+    );
+    leader.wait().expect("reaped");
+}
+
+#[test]
+fn a_run_that_cannot_be_followed_is_never_said_to_have_ended_whole() {
+    let unfollowed: crate::exec::Spawn =
+        |command| Ok((spawn_gate::spawn(command)?, Some(Box::new(Lineage(None)))));
+    let runs = Runs::contained(unfollowed);
+    let run = started(&runs, "read -r go");
+    assert_eq!(runs.kill(OWNER, run), Ok(End::Unconfirmed));
+}
+
+#[test]
+fn a_process_still_there_when_the_time_is_over_is_told() {
+    let mut leader = spawn_gate::spawn(Command::new("/bin/sleep").arg("60")).expect("a leader");
+    let lineages = shared();
+    let run = lineages.begin(&leader).expect("a run");
+    assert_eq!(lineages.end(run, Duration::ZERO), Err(LEFT));
+    assert!(!locked(&lineages.seen).runs.contains_key(&run));
+    let _ = kill_process(Pid::from_child(&leader), Signal::KILL);
+    leader.wait().expect("reaped");
+}
