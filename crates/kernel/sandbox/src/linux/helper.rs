@@ -151,6 +151,10 @@ pub const NEST_ARGS: [&str; 12] = [
     "/dev/shm",
 ];
 
+/// The most folders a nest covers with an empty read-only one: every hidden folder and
+/// [`super::launch::RUNTIME_ROOT`].
+pub(crate) const COVERS_MAX: usize = HIDDEN_MAX + 1;
+
 /// How the helper says the kernel holds the ruleset only in part or not at all, the one probe
 /// failure a kernel refusal names ([`probe_refusal`]).
 pub(crate) const HOLD_REFUSED: &str = "this kernel cannot hold the boundary";
@@ -481,7 +485,7 @@ fn supervisor_probe(args: &[OsString]) -> Option<Result<HelperRequest, String>> 
 }
 
 /// Tells whether what follows [`NEST_ARGS`] is what the engine's own nests write: an optional
-/// `--unshare-net`, at most [`HIDDEN_MAX`] `--tmpfs P --remount-ro P` covers (P clean, absolute,
+/// `--unshare-net`, at most [`COVERS_MAX`] `--tmpfs P --remount-ro P` covers (P clean, absolute,
 /// below the root), an optional clean absolute `--chdir`, then `--` and the command, so no caller
 /// adds another bubblewrap option. Input: the words after the fixed arguments. Output: true when
 /// they are.
@@ -505,7 +509,7 @@ fn own_options(words: &[OsString]) -> bool {
         covers += 1;
         words = rest;
     }
-    if covers > HIDDEN_MAX {
+    if covers > COVERS_MAX {
         return false;
     }
     let words = match words {

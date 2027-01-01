@@ -652,6 +652,21 @@ fn a_failed_probe_names_its_own_reason_and_only_an_enforcement_answer_names_the_
     assert!(reason.chars().all(|letter| letter == 'é'));
 }
 
+/// The words that cover the folder of the desktop's sockets in a nest on this computer.
+fn runtime_covered() -> Vec<OsString> {
+    let cover = runtime_cover(Path::new(RUNTIME_ROOT), std::iter::empty());
+    let pair = |folder: PathBuf| {
+        let folder = folder.into_os_string();
+        [
+            "--tmpfs".into(),
+            folder.clone(),
+            "--remount-ro".into(),
+            folder,
+        ]
+    };
+    cover.into_iter().flat_map(pair).collect()
+}
+
 #[test]
 fn a_nested_agent_starts_through_the_helper_then_bubblewrap_then_the_helper_again() {
     let (_temp, sandbox) = project(SandboxNetwork::Open);
@@ -672,6 +687,8 @@ fn a_nested_agent_starts_through_the_helper_then_bubblewrap_then_the_helper_agai
     let args: Vec<&OsStr> = command.get_args().collect();
     let mut head = vec![OsStr::new(NEST), OsStr::new("--"), helper.as_os_str()];
     head.extend(NEST_ARGS.map(OsStr::new));
+    let cover = runtime_covered();
+    head.extend(cover.iter().map(OsString::as_os_str));
     head.extend([
         OsStr::new("--chdir"),
         cwd.as_os_str(),
@@ -1111,7 +1128,9 @@ fn a_loopback_only_nested_agent_starts_with_a_network_of_its_own_and_its_ports_b
         .to_vec();
     head.push(helper.clone().into());
     head.extend(NEST_ARGS.map(OsString::from));
-    head.extend([UNSHARE_NET, "--chdir"].map(OsString::from));
+    head.push(UNSHARE_NET.into());
+    head.extend(runtime_covered());
+    head.push("--chdir".into());
     head.push(cwd.into());
     head.push("--".into());
     head.push(helper.into());

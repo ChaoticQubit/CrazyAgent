@@ -343,7 +343,7 @@ fn a_nest_takes_only_its_network_and_working_folder_before_the_command() {
 
 /// A nest also takes the empty read-only folders a hidden folder gets, each as the exact
 /// pair `--tmpfs P --remount-ro P` on one clean absolute path below the root, after the
-/// network and before the working folder, at most [`HIDDEN_MAX`] of
+/// network and before the working folder, at most [`COVERS_MAX`] of
 /// them; any other shape, a lone half, two paths or one more pair is refused.
 #[test]
 fn a_nest_takes_exact_read_only_empty_folder_pairs_before_its_working_folder() {
@@ -422,7 +422,7 @@ fn a_nest_takes_exact_read_only_empty_folder_pairs_before_its_working_folder() {
     ] {
         assert!(nest(refused).is_err(), "{refused:?}");
     }
-    let paths: Vec<String> = (0..=HIDDEN_MAX)
+    let paths: Vec<String> = (0..=COVERS_MAX)
         .map(|number| format!("/work/hidden-{number}"))
         .collect();
     let pairs = |count: usize| {
@@ -433,8 +433,8 @@ fn a_nest_takes_exact_read_only_empty_folder_pairs_before_its_working_folder() {
         words.extend(["--", helper]);
         nest(&words)
     };
-    assert!(pairs(HIDDEN_MAX).is_ok());
-    assert!(pairs(HIDDEN_MAX + 1).is_err());
+    assert!(pairs(COVERS_MAX).is_ok());
+    assert!(pairs(COVERS_MAX + 1).is_err());
 }
 
 /// The cut's proofs read the helper's own status and mount list plainly: one thread, no `shared:`

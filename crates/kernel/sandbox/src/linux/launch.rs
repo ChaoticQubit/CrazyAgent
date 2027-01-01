@@ -93,6 +93,9 @@ const PROBE_FOLDER_TRIES_MAX: usize = 4;
 /// How often [`passes_within`] looks whether its probe has ended.
 const PROBE_POLL: Duration = Duration::from_millis(20);
 const RESOLVER_ROOT: &str = "/run/systemd/resolve";
+/// Where each user has a folder for what runs while they are signed in: on a desktop the sockets of
+/// the session bus and the accessibility bus, through which a program reads and steers every other.
+pub(crate) const RUNTIME_ROOT: &str = "/run/user";
 /// How a refusal starts when the probe failed for any reason but the kernel's answer.
 const PROBE_FAILED: &str = "the sandbox check failed";
 /// The most bytes of the probe's own reason a refusal carries.
@@ -656,15 +659,14 @@ impl LinuxSandbox {
                     Some(routed) => (routed.bridged.clone(), routed.any.clone()),
                     None => (self.sandbox.bridged_ports().unwrap_or_default(), Vec::new()),
                 };
-                nest_command(
-                    bwrap,
-                    helper,
-                    &policy,
-                    &grants.hidden,
-                    cwd,
-                    &bridged,
-                    &routes,
-                )
+                let mut covers = grants.hidden.clone();
+                let files = policy.files.iter().map(PathBuf::as_path);
+                let named = grants.named().chain(files);
+                covers.extend(runtime_cover(
+                    Path::new(RUNTIME_ROOT),
+                    named.chain([cwd, program, helper.as_path()]),
+                ));
+                nest_command(bwrap, helper, &policy, &covers, cwd, &bridged, &routes)
             }
             LinuxBackend::Bubblewrap { bwrap, helper } => {
                 for folder in self.sandbox.read_by_file() {
@@ -744,6 +746,12 @@ pub fn written_roots(sandbox: &ProjectSandbox) -> Result<[Vec<PathBuf>; 2], Sand
 }
 
 impl Grants {
+    /// Every folder and file these grants name. Output: their paths.
+    pub(crate) fn named(&self) -> impl Iterator<Item = &Path> {
+        let lists = [&self.read, &self.write, &self.git_write, &self.hidden];
+        lists.into_iter().flatten().map(PathBuf::as_path)
+    }
+
     /// The grants of a launch no call supervisor holds, for rows. Input: the policy. Output: the
     /// grants, or the refusal.
     #[cfg(any(test, feature = "test-support"))]
@@ -1285,17 +1293,31 @@ pub(crate) fn ports(remotes: &[SandboxRemote]) -> Vec<u16> {
     ports
 }
 
+/// The folder a nested launch covers beside its hidden ones, so that its agent sees no socket of the
+/// desktop. Inputs: [`RUNTIME_ROOT`] and the places the launch names. Output: that folder, or none
+/// where it is not a folder of its own on this computer or a place the launch names lies in it, as
+/// a project on a network share of the file manager does.
+pub(crate) fn runtime_cover<'a>(
+    root: &Path,
+    named: impl IntoIterator<Item = &'a Path>,
+) -> Option<PathBuf> {
+    assert!(root.is_absolute());
+    let there = fs::symlink_metadata(root).is_ok_and(|held| held.is_dir());
+    let used = named.into_iter().any(|place| place.starts_with(root));
+    (there && !used).then(|| root.to_path_buf())
+}
+
 /// The command for a nested agent up to its harness: the helper asked to start bubblewrap
 /// ([`NEST`]) with [`NEST_ARGS`] in the working folder, and inside it the helper again with
 /// the policy. With route or bridged ports the route flags lead, then the bridge flags, and
 /// bubblewrap gives the agent a network of its own; an empty read-only folder covers each
-/// existing hidden folder. Inputs: bubblewrap, the helper, the nested policy, the hidden
-/// folders, the working folder, the bridged and route ports. Output: the command up to `--`.
+/// folder to cover. Inputs: bubblewrap, the helper, the nested policy, the existing folders to
+/// cover, the working folder, the bridged and route ports. Output: the command up to `--`.
 pub(crate) fn nest_command(
     bwrap: &Path,
     helper: &Path,
     policy: &LandlockPolicy,
-    hidden: &[PathBuf],
+    covers: &[PathBuf],
     cwd: &Path,
     bridged: &[u16],
     routes: &[u16],
@@ -1303,7 +1325,7 @@ pub(crate) fn nest_command(
     assert!(policy.nested);
     assert!(policy.die_with.is_none());
     assert!(routes.len() <= REMOTES_MAX);
-    assert!(hidden.len() <= HIDDEN_MAX);
+    assert!(covers.len() <= COVERS_MAX);
     let mut command = Command::new(helper);
     for port in routes {
         command.arg(egress::ROUTE).arg(port.to_string());
@@ -1315,7 +1337,7 @@ pub(crate) fn nest_command(
     if !bridged.is_empty() || !routes.is_empty() {
         command.arg(bridge::UNSHARE_NET);
     }
-    for folder in hidden {
+    for folder in covers {
         command
             .arg("--tmpfs")
             .arg(folder)
