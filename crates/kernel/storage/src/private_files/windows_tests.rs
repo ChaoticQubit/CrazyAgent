@@ -728,6 +728,60 @@ fn only_the_agents_own_box_reads_a_file_of_its_home_and_only_during_the_run() {
     release(&other.profile, &other.container).expect("released");
 }
 
+/// The agent tries to put a junction in place of its home, which stays the folder it is. Then the
+/// owner's account puts one there, and a folder symlink where it may make one, to a folder the box
+/// cannot write that has a sign-in of its own. Neither a new copy nor taking the copy away reaches
+/// that one.
+#[test]
+fn a_sign_in_below_a_home_that_became_a_link_is_neither_written_nor_removed() {
+    let user = std::env::var_os("USERPROFILE").expect("a user");
+    let top = tempfile::tempdir_in(user).expect("a folder");
+    let agent = Boxed::new(top.path(), "linked");
+    let sign_in = agent.home.join("auth.json");
+    fresh_in_home(&agent.home, &sign_in, b"the copy\r\n").expect("written");
+    let elsewhere = top.path().join("elsewhere");
+    make_home(&elsewhere).expect("made");
+    let target = elsewhere.join("auth.json");
+    fresh_in_home(&elsewhere, &target, b"the owner's\r\n").expect("written");
+    let before = (list_of(&target), list_of(&elsewhere));
+
+    let (home, to) = (text(&agent.home), text(&elsewhere));
+    let line = format!("rd /s /q {home} & mklink /J {home} {to} & echo over");
+    let tried = agent.says(&line).output().expect("the helper runs");
+    let said = String::from_utf8_lossy(&tried.stdout);
+    assert!(said.contains("over"), "{tried:?}");
+    let still = fs::symlink_metadata(&agent.home).expect("there");
+    assert!(still.is_dir() && !still.is_symlink(), "{tried:?}");
+
+    let second = || {
+        let bytes = b"the second\r\n";
+        fresh_in_running_home(&agent.home, &agent.container, &sign_in, bytes)
+    };
+    second().expect("the home of the agent is written");
+    remove_in_home(&agent.home, &sign_in).expect("the copy goes");
+    assert!(!sign_in.exists());
+
+    for kind in ["/J", "/D"] {
+        fs::remove_dir(&agent.home).expect("it is empty");
+        let words = ["/d", "/c", "mklink", kind, home, to];
+        let made = Command::new("cmd").args(words).output().expect("it runs");
+        if !made.status.success() {
+            assert_eq!(kind, "/D", "{made:?}");
+            let mut log = std::io::stderr();
+            writeln!(log, "no folder symlink for this account: {made:?}").expect("said");
+            continue;
+        }
+        assert!(sign_in.exists(), "the link leads to the owner's sign-in");
+        assert_eq!(refused(second()), ErrorKind::NotADirectory, "{kind}");
+        let removed = refused(remove_in_home(&agent.home, &sign_in));
+        assert_eq!(removed, ErrorKind::NotADirectory, "{kind}");
+        assert_eq!(fs::read(&target).expect("there"), b"the owner's\r\n");
+        assert_eq!((list_of(&target), list_of(&elsewhere)), before, "{kind}");
+    }
+    release(&agent.profile, &agent.container).expect("released");
+    assert_eq!((list_of(&target), list_of(&elsewhere)), before);
+}
+
 /// How long a row gives a release for the turns of the rows beside it.
 const LONG: Duration = Duration::from_secs(60);
 

@@ -223,6 +223,24 @@ pub fn new_file_in_home(home: &Path, file: &Path) -> io::Result<File> {
     home.create_in_home(below.as_bytes(), None)
 }
 
+/// Removes a file or link below an agent's home, whether the agent runs or not, never what a link leads
+/// to. The home is held as the folder it is, so one that became a link or junction leads nowhere else.
+/// Inputs: the home and the file's path.
+///
+/// # Errors
+///
+/// [`ErrorKind::NotFound`] when it is not there, [`ErrorKind::NotADirectory`] with nothing removed for
+/// a link or junction in place of the home or of a folder on the way, [`ErrorKind::Unsupported`] on a
+/// disk that is no local NTFS one, or the disk's own.
+///
+/// # Panics
+///
+/// For a path that is not below the home by plain names alone.
+pub fn remove_in_home(home: &Path, file: &Path) -> io::Result<()> {
+    let below = way_below(home, file)?;
+    Below::open(home)?.remove_own(below.as_bytes())
+}
+
 /// Makes a folder below the home of an agent that has not started and each one on the way that is
 /// missing, with the rights the home passes on, so that [`fresh_in_home`] can write in it. One that
 /// is there stays as it is.
