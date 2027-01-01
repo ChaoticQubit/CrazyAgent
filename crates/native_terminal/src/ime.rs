@@ -1,4 +1,6 @@
 use super::pane::Input;
+#[cfg(any(target_os = "linux", windows, test))]
+use super::screen::Preedit;
 use super::screen::char_cells;
 use kernel_processes::terminal::INPUT_BYTES_MAX;
 
@@ -153,6 +155,26 @@ pub fn slice_units(text: &str, range: (usize, usize)) -> Option<(String, (usize,
     assert!(first <= location && last >= end);
     assert_eq!(units(&out), last - first);
     Some((out, (first, last - first)))
+}
+
+/// The cell a character of the marked text is drawn in: the drawn preedit's row, and its
+/// column plus the cells before the character, held to the cell after the drawn ones (the
+/// screen clips marked text at the row's end); the cursor cell when nothing is drawn.
+/// Inputs: the cursor cell, the drawn preedit and the cells before the character. Output:
+/// the cell's row and column.
+#[cfg(any(target_os = "linux", windows, test))]
+pub fn char_cell(
+    cursor: (usize, usize),
+    preedit: Option<Preedit>,
+    before: usize,
+) -> (usize, usize) {
+    let Some(drawn) = preedit else {
+        return cursor;
+    };
+    let column = drawn.column + before.min(drawn.cells);
+    assert!(column >= drawn.column);
+    assert!(column <= drawn.column + drawn.cells);
+    (drawn.row, column)
 }
 
 /// One view's marked text: what the input method composes, and the part of it the input
@@ -436,5 +458,31 @@ mod tests {
         assert!(ime.set_marked("a\u{17D8}b", (0, 0)));
         assert_eq!(ime.cells_before(2), 3);
         assert_eq!(ime.cells_before(3), 4);
+    }
+
+    #[test]
+    fn character_cells_follow_the_drawn_preedit_and_stop_at_its_end() {
+        let drawn = Preedit {
+            row: 3,
+            column: 5,
+            cells: 4,
+        };
+        assert_eq!(char_cell((3, 5), Some(drawn), 0), (3, 5));
+        assert_eq!(char_cell((3, 5), Some(drawn), 2), (3, 7));
+        assert_eq!(
+            char_cell((3, 5), Some(drawn), 4),
+            (3, 9),
+            "after the last cell"
+        );
+        assert_eq!(
+            char_cell((3, 5), Some(drawn), 9),
+            (3, 9),
+            "clipped text stops at the end"
+        );
+        assert_eq!(
+            char_cell((7, 1), None, 3),
+            (7, 1),
+            "nothing drawn: the cursor cell"
+        );
     }
 }

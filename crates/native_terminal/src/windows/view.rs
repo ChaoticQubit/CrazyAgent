@@ -36,8 +36,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::super::a11y::Grid;
 use super::super::event::{Sink, ViewEvent};
-use super::super::ime::Ime;
 use super::super::ime::compose::{self, Read};
+use super::super::ime::{Ime, char_cell};
 use super::super::screen::{Frame, Preedit};
 use super::super::style::Style;
 use super::board::Geometry;
@@ -663,7 +663,7 @@ impl Inner {
             ime.selected_range()
                 .map_or(0, |(at, _)| ime.cells_before(at))
         };
-        let caret = compose::char_cell(cursor, self.preedit.get(), before);
+        let caret = char_cell(cursor, self.preedit.get(), before);
         let key = self.key.get();
         let spots = place::ime_spot(cursor, cell, key).zip(place::ime_spot(caret, cell, key));
         let Some((spot, at)) = spots else {
@@ -827,7 +827,7 @@ impl Inner {
             .get()
             .zip(BOARD.cell(self.id))
             .and_then(|(cursor, cell)| {
-                let char_cell = compose::char_cell(cursor, self.preedit.get(), before);
+                let char_cell = char_cell(cursor, self.preedit.get(), before);
                 place::ime_spot(char_cell, cell, self.key.get())
             });
         let Some(at) = at else {
