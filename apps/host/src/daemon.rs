@@ -167,7 +167,9 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
     }
     let layout = layout::record_host_layout(layout);
     kernel_processes::finding::record_engine_root(layout.state_root());
-    eprintln!("host_swept runs={}", sdk_exec::sweep_leftovers(layout));
+    let leftovers = sdk_exec::Leftovers::read(layout);
+    #[cfg(not(windows))]
+    eprintln!("host_swept runs={}", leftovers.clear());
     let writer = match opened(layout) {
         Ok(db) => db,
         Err(refusal) => return refusal.0,
@@ -262,6 +264,8 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         editor.at_start();
         let left = dispatch::LeftKeys::read(layout.state_root());
         std::thread::spawn(move || left.clear());
+        #[cfg(windows)]
+        std::thread::spawn(move || eprintln!("host_swept runs={}", leftovers.clear()));
         dispatch.mcp_at_start();
         #[cfg(unix)]
         let mover = tick::Job::new("project-move", dispatch.project_mover());

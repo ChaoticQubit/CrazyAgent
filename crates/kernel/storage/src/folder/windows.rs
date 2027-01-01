@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use crazyagent_win_sandbox::dacl::trusted_owner;
 use crazyagent_win_sandbox::file_id;
 use crazyagent_win_sandbox::name::{refused, same_in_any_case};
-use crazyagent_win_sandbox::private::{self, Kind, Listed, Mode, Stat};
+use crazyagent_win_sandbox::private::{self, Kind, Listed, Mode, PassedOn, Stat};
 
 use super::{
     About, Kind as What, Listing, Mark, Step, Stood, Stopped, Told, folders_of, lacks, one, split,
@@ -63,9 +63,24 @@ pub(super) const ENTRIES_AT_ONCE: usize = 128;
 /// How long one step waits for another program to let go of a file, how long all steps below
 /// one held folder do, after which each is tried once more only, and how long it is between two
 /// tries. One try takes up to half a second when that program does not answer.
-const STEP_WAIT: Duration = Duration::from_secs(2);
+pub(super) const STEP_WAIT: Duration = Duration::from_secs(2);
 const WAIT_IN_ALL: Duration = Duration::from_secs(10);
-const BETWEEN: Duration = Duration::from_millis(25);
+pub(super) const BETWEEN: Duration = Duration::from_millis(25);
+
+/// One try that another program stopped: how long it took with the pause before it, and whether
+/// the wait it is part of was over then.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Try {
+    pub(super) took: Duration,
+    pub(super) last: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The tries of this thread's steps, in order.
+    pub(super) static TRIES: std::cell::RefCell<Vec<Try>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 
 /// What tells an open file from another program's of its name. Input: the file, as [`Below`]
 /// opens or makes one.
@@ -502,10 +517,14 @@ impl Below {
                 done => return done,
             };
             let now = Instant::now();
-            let passed = u64::try_from((now - tried).as_millis()).expect("a short time");
+            let took = now - tried;
+            let passed = u64::try_from(took.as_millis()).expect("a short time");
             self.waited.fetch_add(passed, Ordering::Relaxed);
             tried = now;
-            if began.elapsed() >= STEP_WAIT || self.waited_enough() {
+            let last = began.elapsed() >= STEP_WAIT || self.waited_enough();
+            #[cfg(test)]
+            TRIES.with_borrow_mut(|tries| tries.push(Try { took, last }));
+            if last {
                 let open = error.raw_os_error() == Some(SHARED);
                 let kind = if open {
                     ErrorKind::ResourceBusy
@@ -806,48 +825,69 @@ impl Below {
         private::make_home_at(&parent, leaf).map(drop)
     }
 
-    /// Refuses this folder when it is no agent's home: when anybody but its owner and one agent's
-    /// container has rights to it.
-    pub(crate) fn check_home(&self) -> io::Result<()> {
-        private::check_home(&self.folder)
+    /// Refuses this folder when it is no agent's home: when anybody but its owner and the agent's
+    /// own container has rights to it. Input: the SID of that container, or none when the agent has
+    /// not started. Output: what the home passes on.
+    pub(crate) fn check_home(&self, agent: Option<&[u8]>) -> io::Result<PassedOn> {
+        private::passed_on_by(&self.folder, agent)
     }
 
     /// Makes a new empty file at a path below this folder, an agent's home. Only its owner has
-    /// rights to it until it has exactly the list the home passes on. A start or an end of the
-    /// agent may change the home's list meanwhile, so this is tried again for a while.
+    /// rights to it until it has exactly the list the home passes on, which is read once, judged
+    /// and then given to the file. Nothing may change the home's list meanwhile: the agent has not
+    /// started, or the caller has the turn of [`private::between_changes`]. Inputs: the path and
+    /// the container as [`Self::check_home`] takes it.
     ///
     /// # Errors
     ///
     /// [`ErrorKind::PermissionDenied`] with no file left there when the home, a folder on the way
     /// or the file has other rights than the home's, or as [`Self::create_private`].
-    pub(crate) fn create_in_home(&self, path: &[u8]) -> io::Result<File> {
+    pub(crate) fn create_in_home(&self, path: &[u8], agent: Option<&[u8]>) -> io::Result<File> {
+        let passed = self.check_home(agent)?;
         let file = self.create_by(path, private::create_in_home_at)?;
-        let began = Instant::now();
-        loop {
-            let listed = private::hand_down(&self.folder, &file);
-            match listed.and_then(|()| self.check_in_home(path, &file)) {
-                Ok(()) => return Ok(file),
-                Err(error) if began.elapsed() >= STEP_WAIT => {
-                    let _ = private::delete(&file);
-                    return Err(error);
-                }
-                Err(_) => std::thread::sleep(BETWEEN),
-            }
+        self.hand_down(&passed, path, &file, agent)?;
+        Ok(file)
+    }
+
+    /// Gives a file of [`private::create_in_home_at`] the list its home passes on, then reads the
+    /// home and the file again. Inputs: what the home passes on, the file's path, the file and the
+    /// container as [`Self::check_home`] takes it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::create_in_home`], with the file deleted, one that was marked read-only too.
+    pub(crate) fn hand_down(
+        &self,
+        passed: &PassedOn,
+        path: &[u8],
+        file: &File,
+        agent: Option<&[u8]>,
+    ) -> io::Result<()> {
+        let listed = private::hand_down(passed, file);
+        let listed = listed.and_then(|()| self.check_in_home(path, file, agent));
+        if listed.is_err() {
+            let _ = private::delete_read_only(file);
         }
+        listed
     }
 
     /// Refuses an open file when this folder is no agent's home, or when a folder on the way to the
     /// file or the file itself has another list than the home passes on now. Inputs: the file's
-    /// path and the file.
-    pub(crate) fn check_in_home(&self, path: &[u8], file: &File) -> io::Result<()> {
-        self.check_home()?;
+    /// path, the file and the container as [`Self::check_home`] takes it.
+    pub(crate) fn check_in_home(
+        &self,
+        path: &[u8],
+        file: &File,
+        agent: Option<&[u8]>,
+    ) -> io::Result<()> {
+        let passed = self.check_home(agent)?;
         let (folders, _) = entry_parts(path)?;
         for depth in 1..=folders.len() {
             let folder = self.reached(&folders[..depth])?;
             let folder = folder.ok_or(ErrorKind::NotADirectory)?;
-            private::check_handed_down(&self.folder, &folder)?;
+            private::check_handed_down(&passed, &folder)?;
         }
-        private::check_handed_down(&self.folder, file)
+        private::check_handed_down(&passed, file)
     }
 
     /// Makes a new empty file at a path of the host's own, with the rights its folder gives.

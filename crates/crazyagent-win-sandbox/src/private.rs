@@ -8,9 +8,9 @@ use crate::ways::{one_container, split};
 
 #[cfg(windows)]
 pub use crate::win::below::{
-    Listed, again, check_handed_down, check_home, create_in_home_at, create_private_file_at,
+    Listed, PassedOn, again, check_handed_down, create_in_home_at, create_private_file_at,
     delete_read_only, hand_down, has_own_list, has_private_list, link_of, list_again, listed,
-    listed_first, local_ntfs, make_home_at, open_up_at,
+    listed_first, local_ntfs, make_home_at, open_up_at, passed_on_by,
 };
 #[cfg(windows)]
 pub use crate::win::bounded::bounded;
@@ -22,6 +22,8 @@ pub use crate::win::private::{
     rename, repair, same, secret_file, secret_file_deletable, set_basic, stat, store_dir,
     sync_folder, unlock, user_sid,
 };
+#[cfg(windows)]
+pub use crate::win::turn::between_changes;
 
 /// Why [`judge_program`] refuses a program whose one fault is a second name.
 pub const SECOND_NAME: &str = "a program has more than one name";
@@ -170,11 +172,12 @@ fn folder_judged(facts: &Facts, user: &[u8], wanted: u32) -> Result<(), &'static
 }
 
 /// Judges an agent's home, whose list everything in it takes: [`list`]'s entries for a folder and,
-/// while the agent runs, those of one container, with no right beyond [`MODIFY`]. It must also be
-/// private as [`judge_folder`] asks. Which container it is stays unsaid here. Inputs: the facts and
-/// the user's SID. Output: Ok, or the reason nothing may be put in it.
-pub fn judge_home(facts: &Facts, user: &[u8]) -> Result<(), &'static str> {
-    let own = without_agent(facts.list.as_deref().ok_or(NO_LIST)?)?;
+/// while the agent runs, those of its own container, with no right beyond [`MODIFY`]. It must also be
+/// private as [`judge_folder`] asks. Inputs: the facts, the SID of the agent's container, or none when
+/// no container may be there because the agent has not started, and the user's SID. Output: Ok, or
+/// the reason nothing may be put in it.
+pub fn judge_home(facts: &Facts, agent: Option<&[u8]>, user: &[u8]) -> Result<(), &'static str> {
+    let own = without_agent(facts.list.as_deref().ok_or(NO_LIST)?, agent)?;
     if own != list(user, true) {
         return Err("an agent's home gives rights to others than its owner and the agent");
     }
@@ -187,9 +190,14 @@ pub fn judge_home(facts: &Facts, user: &[u8]) -> Result<(), &'static str> {
 
 /// Judges a file or folder in an agent's home: its list is what the home passes on, every entry
 /// marked as inherited, so that an entry taken off the home leaves it too, and without the agent's
-/// entries it is private as [`judge`] asks. Inputs: the facts, the list the home passes on and the
-/// user's SID. Output: Ok, or the reason it is refused.
-pub fn judge_handed_down(facts: &Facts, passed: &[u8], user: &[u8]) -> Result<(), &'static str> {
+/// entries it is private as [`judge`] asks. Inputs: the facts, the list the home passes on, the
+/// container as [`judge_home`] takes it and the user's SID. Output: Ok, or the reason it is refused.
+pub fn judge_handed_down(
+    facts: &Facts,
+    passed: &[u8],
+    agent: Option<&[u8]>,
+    user: &[u8],
+) -> Result<(), &'static str> {
     let held = facts.list.as_deref().ok_or(NO_LIST)?;
     if !spans(&explicit(held)?)?.is_empty() {
         return Err("a path in an agent's home has rights of its own");
@@ -199,28 +207,27 @@ pub fn judge_handed_down(facts: &Facts, passed: &[u8], user: &[u8]) -> Result<()
         return Err("a path in an agent's home has other rights than the home passes on");
     }
     let own = Facts {
-        list: Some(without_agent(&held)?),
+        list: Some(without_agent(&held, agent)?),
         ..facts.clone()
     };
     judged(&own, user, FULL_POLICY)
 }
 
-/// A list without the entries of the one container it names. Input: the list. Output: the other
-/// entries in order, or the refusal of a second container, of an entry that denies one something
-/// and of a right beyond [`MODIFY`].
-fn without_agent(acl: &[u8]) -> Result<Vec<u8>, &'static str> {
-    let mut agent = None;
+/// A list without the entries of one container. Inputs: the list and the container's SID, or none.
+/// Output: the other entries in order, or the refusal of another container, of an entry that denies
+/// this one something and of a right beyond [`MODIFY`].
+fn without_agent(acl: &[u8], agent: Option<&[u8]>) -> Result<Vec<u8>, &'static str> {
     let mut kept = Vec::new();
     for span in spans(acl)? {
         let Some(entry) = span.entry.filter(|entry| one_container(entry.sid)) else {
             kept.push(acl[span.range].to_vec());
             continue;
         };
+        if agent != Some(entry.sid) {
+            return Err("an agent's home gives rights to another agent, or before its own started");
+        }
         if !entry.allows || entry.mask & !MODIFY != 0 {
             return Err("an agent's home gives the agent other rights than a run does");
-        }
-        if *agent.get_or_insert(entry.sid) != entry.sid {
-            return Err("an agent's home gives rights to more than one agent");
         }
     }
     list_from(&acl[..ACL_HEADER_BYTES], &kept)

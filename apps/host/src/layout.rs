@@ -30,12 +30,15 @@ use kernel_sandbox::settings::{LinuxSockets, LinuxStrict, LinuxSupervisor, Sandb
 use kernel_sandbox::toolchains::ToolchainHooks;
 use kernel_storage::StorageError;
 
+#[cfg_attr(all(windows, not(windows_agents), not(test)), expect(dead_code))]
 mod hooks;
 #[cfg(unix)]
 mod removal;
-#[cfg(unix)]
+#[cfg(any(unix, windows_agents, test))]
 pub(crate) use hooks::NoHookFolder;
 pub(crate) use hooks::remove_hooks;
+#[cfg(all(windows, any(windows_agents, test)))]
+pub(crate) use hooks::write_hooks;
 mod search;
 
 #[cfg(all(test, unix))]

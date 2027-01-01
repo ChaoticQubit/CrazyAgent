@@ -2,12 +2,14 @@
 #![cfg_attr(not(windows), forbid(unsafe_code))]
 #![cfg_attr(not(test), deny(clippy::print_stderr))]
 
+pub mod back;
 pub mod dacl;
 pub mod edit;
 pub mod frames;
 pub mod grants;
 pub mod name;
 pub mod opening;
+pub mod order;
 pub mod pipe;
 pub mod places;
 pub mod plan;
@@ -40,6 +42,6 @@ pub use win::{
     Blocked, BoundaryError, Place, PlaceError, ProcessTree, access_lock, administrators_only,
     boot_id, changeable_part, closed_to_agents, container_sid, elevated, elevated_on_request,
     file_id, file_version, final_name, fixed_drives, listener_beside, makes_a_pipe, owner_only,
-    program_files, program_trusted, release, run, since_boot, system_folder, unreadable_drive_root,
-    unreadable_read_root, unreadable_root, wait_for_exit,
+    program_files, program_trusted, release, release_left, release_run, run, since_boot,
+    system_folder, unreadable_drive_root, unreadable_read_root, unreadable_root, wait_for_exit,
 };

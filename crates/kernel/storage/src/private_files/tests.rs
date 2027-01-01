@@ -106,6 +106,21 @@ fn a_file_in_an_agents_home_is_written_anew_each_time() {
 }
 
 #[test]
+fn a_file_of_a_home_is_removed_and_nothing_beside_it() {
+    let top = tempfile::tempdir().expect("a folder");
+    let home = top.path().join("home");
+    make_home(&home).expect("made");
+    let [gone, kept] = ["sign-in", "kept"].map(|name| home.join(name));
+    for file in [&gone, &kept] {
+        fresh_in_home(&home, file, b"words").expect("written");
+    }
+    remove_in_home(&home, &gone).expect("removed");
+    let again = remove_in_home(&home, &gone).expect_err("it is gone");
+    assert_eq!(again.kind(), io::ErrorKind::NotFound);
+    assert_eq!(fs::read_to_string(&kept).expect("read"), "words");
+}
+
+#[test]
 fn a_new_file_takes_no_place_and_keeps_the_time_it_is_given() {
     use std::io::Write as _;
 

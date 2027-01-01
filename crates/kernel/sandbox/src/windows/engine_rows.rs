@@ -136,6 +136,48 @@ mod profile_rows {
     }
 
     #[test]
+    fn a_folder_opened_in_a_retained_root_is_read_alone_and_every_retained_root_stays_hidden() {
+        let folders = folders();
+        let kept = tempfile::tempdir().unwrap();
+        let [opened_in, shut] = ["opened-in", "shut"].map(|name| {
+            let root = canonical(kept.path()).unwrap().join(name);
+            fs::create_dir_all(root.join("run")).unwrap();
+            fs::create_dir_all(root.join("beside")).unwrap();
+            root
+        });
+        let folder = opened_in.join("run");
+        let sandbox = policy(&folders, SandboxNetwork::Open)
+            .guard_retained(&opened_in)
+            .unwrap()
+            .guard_retained(&shut)
+            .unwrap()
+            .allow_read_in_retained(&folder)
+            .unwrap();
+        let profile = boundary_profile(&sandbox, &folders.grants).unwrap();
+        let text = |path: &Path| path.to_str().unwrap().to_owned();
+        assert_eq!(profile.opened, [text(&folder)]);
+        assert!(profile.read_roots.contains(&text(&folder)));
+        for root in [&opened_in, &shut] {
+            let hidden = Guarded {
+                path: text(root),
+                guard: Guard::Hidden,
+            };
+            assert!(profile.guarded.contains(&hidden), "{root:?}");
+        }
+        for beside in [opened_in.join("beside"), shut.join("run")] {
+            let mut wider = profile.clone();
+            wider.read_roots.push(text(&beside));
+            let refused = crazyagent_win_sandbox::plan::plan(&wider, |_| true);
+            assert_eq!(refused, Err("a read root sits in a hidden path"));
+        }
+        let closed = policy(&folders, SandboxNetwork::Open)
+            .guard_retained(&opened_in)
+            .unwrap();
+        let closed = boundary_profile(&closed, &folders.grants).unwrap();
+        assert!(closed.opened.is_empty());
+    }
+
+    #[test]
     fn the_profile_keeps_the_policy_and_each_agent_gets_its_own_container() {
         let folders = folders();
         let sandbox = policy(&folders, SandboxNetwork::Open);

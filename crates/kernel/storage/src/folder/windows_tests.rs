@@ -11,9 +11,11 @@ use std::time::{Duration, Instant};
 use crazyagent_win_sandbox::dacl;
 use crazyagent_win_sandbox::private;
 
-use super::windows::ENTRIES_AT_ONCE;
+use super::windows::{BETWEEN, ENTRIES_AT_ONCE, STEP_WAIT, TRIES};
 use super::*;
 
+/// How long one try waits for a program that does not answer.
+const ANSWER_WAIT: Duration = Duration::from_millis(500);
 const SHARE_READ: u32 = 0x1;
 const SHARE_ALL: u32 = 0x7;
 const LOW: u32 = 0x1000;
@@ -242,12 +244,20 @@ impl Locked {
     }
 }
 
-/// What a step gave, which took no longer than one step may wait.
-fn in_time<T>(step: impl FnOnce() -> T) -> T {
-    let began = Instant::now();
+/// What a step gave. It waited out its time once when another program stopped it and never
+/// otherwise, and its tries, each counted as no longer than a try may wait, come to no more than
+/// the time of one step and one try. A machine too busy to run them in time changes neither.
+#[track_caller]
+fn in_time<T>(step: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    TRIES.take();
     let given = step();
-    let took = began.elapsed();
-    assert!(took < Duration::from_secs(5), "{took:?}");
+    let tries = TRIES.take();
+    let one_try = BETWEEN + ANSWER_WAIT;
+    let waited: Duration = tries.iter().map(|tried| tried.took.min(one_try)).sum();
+    assert!(waited <= STEP_WAIT + one_try, "{waited:?} {tries:?}");
+    let stopped = given.as_ref().err().and_then(Stopped::of).is_some();
+    let waited_out = tries.iter().filter(|tried| tried.last).count();
+    assert_eq!(waited_out, usize::from(stopped), "{tries:?}");
     given
 }
 
@@ -261,7 +271,7 @@ fn a_lock_never_given_back_stops_each_step(kind: &str) {
     let path = "in/theirs.txt";
     let name = path.as_bytes();
 
-    assert_eq!(in_time(|| case.mark(path)), before);
+    assert_eq!(in_time(|| Ok(case.mark(path))).expect("looked at"), before);
     let read = in_time(|| below.file(name));
     if kind == "shared" {
         assert!(read.expect("a shared lock lets others read").is_some());

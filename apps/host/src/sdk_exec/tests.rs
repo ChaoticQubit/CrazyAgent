@@ -2,9 +2,10 @@
 use super::AGENT_GIT_NEEDS_TOOLS;
 #[cfg(target_os = "macos")]
 use super::LAUNCH_TAKEN;
+use super::release::{Kept, Release};
 use super::{
     ExecCaps, PROGRAM_MISSING, PROGRAM_REFUSED, RUN_UNBOUND, RunBinding, SANDBOX_REFUSED,
-    TERMINAL_UNSERVED, sweep_leftovers, torn_down,
+    TERMINAL_UNSERVED, removed_after, sweep_leftovers, torn_down,
 };
 use crate::gateway::HostRefusals;
 #[cfg(unix)]
@@ -188,7 +189,6 @@ impl Case {
 
     /// Stops a run as `plugin`. Inputs: the plugin and the run. Output: done or the
     /// refusal.
-    #[cfg(unix)]
     fn stop(&self, plugin: &'static str, run: Run) -> Result<(), Refusal> {
         self.host(plugin, |host| exec::stop(host, run))
     }
@@ -225,8 +225,11 @@ impl Case {
         assert!(shown, "the run shows {want:?}: {last:?}");
     }
 
-    /// How many profile files and run folders the provider holds. Output: the two counts.
+    /// How many profile files and run folders the provider holds once nothing goes on for the runs
+    /// that ended. Output: the two counts.
     fn leaves(&self) -> (usize, usize) {
+        #[cfg(windows)]
+        assert!(self.caps.later.idle(WAIT), "the runs that ended are done");
         let count = |folder: &Path| fs::read_dir(folder).expect("a layout folder").count();
         (count(&self.profiles), count(&self.agents))
     }
@@ -1200,6 +1203,42 @@ impl Drop for Made {
     }
 }
 
+/// A run that is still there keeps its profile file and its folder. One whose release failed loses
+/// both and is told apart from one that left nothing.
+#[test]
+fn a_run_that_was_not_released_is_not_reported_as_removed() {
+    let swept = Swept::new();
+    let folder = swept.plant("1-7");
+    let profile = swept.layout.profiles().join("exec-1-7.sb");
+    assert!(!removed_after(Release::Running, &folder, &profile));
+    assert_eq!(swept.leaves(), (1, 1));
+    assert!(!removed_after(Release::Failed(None), &folder, &profile));
+    assert_eq!(swept.leaves(), (0, 0));
+    assert!(removed_after(Release::Done, &folder, &profile));
+}
+
+/// A file a release could not take back in the run's own folder is gone with the folder, so the run
+/// counts as released; one anywhere else does not.
+#[test]
+fn what_stays_only_in_the_runs_own_folder_goes_with_it() {
+    let swept = Swept::new();
+    let kept = |first: PathBuf| {
+        let first = first.to_str().expect("a path").to_owned();
+        let (count, away) = (1, false);
+        Release::Failed(Some(Kept { count, first, away }))
+    };
+    let folder = swept.plant("1-7");
+    let profile = swept.layout.profiles().join("exec-1-7.sb");
+    fs::write(&profile, b"").expect("a run that never had a box");
+    assert!(removed_after(kept(folder.join("home")), &folder, &profile));
+    assert_eq!(swept.leaves(), (0, 0));
+    let folder = swept.plant("1-8");
+    let profile = swept.layout.profiles().join("exec-1-8.sb");
+    let other = kept(swept.layout.agents().join("1-80"));
+    assert!(!removed_after(other, &folder, &profile));
+    assert_eq!(swept.leaves(), (0, 0));
+}
+
 /// The start sweep removes every run leftover of an earlier host, whatever process id its
 /// name carries, this process's own included, and counts the keys it removed.
 #[test]
@@ -1378,6 +1417,9 @@ fn a_step_that_ends_by_itself_ends_a_process_it_detached() {
     case.write(A, run, b"go\n").expect("the write lands");
     detached.assert_ends();
 }
+
+#[cfg(windows)]
+mod access;
 
 #[test]
 fn a_name_with_a_folder_or_a_leading_dot_is_still_given_its_extensions() {

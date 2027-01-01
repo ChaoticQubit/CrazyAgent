@@ -237,7 +237,7 @@ impl AgentCaps {
                         channel,
                         usage,
                         leaves,
-                        _installed: installed,
+                        installed,
                         began: began.carrying(carried),
                         read_at: Instant::now(),
                         _proxy: proxy,

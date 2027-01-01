@@ -150,6 +150,19 @@ pub fn union(recorded: &[Ace], planned: &[Ace]) -> Vec<Ace> {
     entries
 }
 
+/// What a record still holds after a part of it was taken back: every entry, with its own role,
+/// of a path that is not done. A guarded path that is done is in it no more, so it guards nothing
+/// for the other records. Inputs: the record and the paths not done. Output: those entries in
+/// record order.
+pub fn undone(recorded: &[Ace], paths: &[&str]) -> Vec<Ace> {
+    let kept = recorded
+        .iter()
+        .filter(|entry| paths.iter().any(|path| same(path, &entry.path)));
+    let kept: Vec<Ace> = kept.cloned().collect();
+    assert!(kept.len() <= recorded.len());
+    kept
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,6 +326,42 @@ mod tests {
             "the end of the last run closes them all"
         );
         assert!(left_to_others(&first, &first).is_empty());
+    }
+
+    /// Two agents guarded one path and each has a folder that cannot be taken back. Once both let go
+    /// of the path, neither record guards it, while each still names its own folder and role.
+    #[test]
+    fn two_records_that_stay_do_not_keep_each_others_guarded_path() {
+        let first = [
+            ace(CONTEXT, Access::ReadOnly),
+            ace(PROJECT, Access::RootAnchor),
+            ace(TOOLS, Access::ReadExecute),
+        ];
+        let second = [
+            ace(CONTEXT, Access::ReadOnly),
+            ace(DOCUMENTS, Access::Modify),
+            ace(r"C:\Users\mira", Access::Pass),
+        ];
+        let guards = |record: &[Ace]| record.iter().any(|entry| entry.access.cuts());
+        assert!(guards(&first) && guards(&second));
+        let first = undone(&first, &[r"c:\users\MIRA\projects\shop"]);
+        assert_eq!(first, [ace(PROJECT, Access::RootAnchor)]);
+        let second = undone(&second, &[DOCUMENTS, r"C:\Users\mira"]);
+        assert_eq!(
+            second,
+            [
+                ace(DOCUMENTS, Access::Modify),
+                ace(r"C:\Users\mira", Access::Pass)
+            ]
+        );
+        assert!(!guards(&first) && !guards(&second));
+        assert!(undone(&first, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_path_recorded_twice_stays_with_both_roles() {
+        let both = [ace(GIT, Access::Anchor), ace(GIT, Access::Modify)];
+        assert_eq!(undone(&both, &[GIT]), both);
     }
 
     #[test]

@@ -1,14 +1,19 @@
 use std::fs::File;
 use std::io::{self, ErrorKind, Write as _};
 use std::path::Path;
+use std::time::Duration;
 
-use crazyagent_win_sandbox::private;
+use crazyagent_win_sandbox::{container_sid, private};
 
 use super::below_home;
 use crate::folder::Below;
 
 /// The mode [`Below::make`] takes for a folder nobody but its owner has rights to.
 const OWNERS_ONLY: u32 = 0o700;
+
+/// How long a write into the home of a running agent waits for other agents that are starting or
+/// ending.
+const TURN_WAIT: Duration = Duration::from_secs(10);
 
 /// The name of a file or folder in the folder it is in.
 fn name_of(path: &Path) -> io::Result<&[u8]> {
@@ -155,34 +160,54 @@ fn way_below(home: &Path, file: &Path) -> io::Result<String> {
     Ok(parts.ok_or(ErrorKind::InvalidInput)?.join("/"))
 }
 
-/// Writes a new file below an agent's home in place of any file or link of that name, which is
-/// removed first and never followed. The file has exactly the list the home passes on before a byte
-/// is in it, so while the agent runs its container reads the file too, and nobody else ever does.
-/// Inputs: the home, the file's path, whose folders are there, and the bytes.
+/// Writes a new file below the home of an agent that has not started, in place of any file or link
+/// of that name, which is removed first and never followed. The file has exactly the list the home
+/// passes on before a byte is in it, so the agent reads it once it has started, and nobody else
+/// ever does. Inputs: the home, the file's path, whose folders are there, and the bytes.
 ///
 /// # Errors
 ///
 /// [`ErrorKind::PermissionDenied`] with nothing written when the home gives rights to anybody but
-/// its owner and one agent's container, or when a folder on the way has other rights than the
+/// its owner, any agent's container included, or when a folder on the way has other rights than the
 /// home's, [`ErrorKind::Unsupported`] on a disk that is no local NTFS one, or the disk's own.
 ///
 /// # Panics
 ///
 /// For a path that is not below the home by plain names alone.
 pub fn fresh_in_home(home: &Path, file: &Path, bytes: &[u8]) -> io::Result<()> {
+    written(home, &way_below(home, file)?, bytes, None)
+}
+
+/// The work of [`fresh_in_running_home`], while no start and no end of an agent changes the home's
+/// list. Inputs: the home, the name of the agent's container, the file's path and the bytes.
+pub(super) fn fresh_while_it_runs(
+    home: &Path,
+    container: &str,
+    file: &Path,
+    bytes: &[u8],
+) -> io::Result<()> {
     let below = way_below(home, file)?;
+    let agent = container_sid(container)
+        .map_err(|error| io::Error::new(ErrorKind::InvalidInput, error.to_string()))?;
+    private::between_changes(TURN_WAIT, || written(home, &below, bytes, Some(&agent)))
+}
+
+/// Writes a new file in a home. Inputs: the home, the way to the file, the bytes and the SID of the
+/// container that may be on the home.
+fn written(home: &Path, below: &str, bytes: &[u8], agent: Option<&[u8]>) -> io::Result<()> {
     let home = Below::open(home)?;
     home.may_change()?;
-    home.check_home()?;
+    home.check_home(agent)?;
     match home.remove_own(below.as_bytes()) {
         Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    home.create_in_home(below.as_bytes())?.write_all(bytes)
+    let mut file = home.create_in_home(below.as_bytes(), agent)?;
+    file.write_all(bytes)
 }
 
-/// Makes a new empty file below an agent's home, open to write, with the rights [`fresh_in_home`]
-/// gives one. Inputs: the home and the file's path, whose folders are there.
+/// Makes a new empty file below the home of an agent that has not started, open to write, with the
+/// rights [`fresh_in_home`] gives one. Inputs: the home and the file's path, whose folders are there.
 ///
 /// # Errors
 ///
@@ -195,18 +220,36 @@ pub fn new_file_in_home(home: &Path, file: &Path) -> io::Result<File> {
     let below = way_below(home, file)?;
     let home = Below::open(home)?;
     home.may_change()?;
-    home.check_home()?;
-    home.create_in_home(below.as_bytes())
+    home.create_in_home(below.as_bytes(), None)
 }
 
-/// Makes a folder below an agent's home and each one on the way that is missing, with the rights
-/// the home passes on, so that [`fresh_in_home`] can write in it. One that is there stays as it is.
+/// Removes a file or link below an agent's home, whether the agent runs or not, never what a link leads
+/// to. The home is held as the folder it is, so one that became a link or junction leads nowhere else.
+/// Inputs: the home and the file's path.
+///
+/// # Errors
+///
+/// [`ErrorKind::NotFound`] when it is not there, [`ErrorKind::NotADirectory`] with nothing removed for
+/// a link or junction in place of the home or of a folder on the way, [`ErrorKind::Unsupported`] on a
+/// disk that is no local NTFS one, or the disk's own.
+///
+/// # Panics
+///
+/// For a path that is not below the home by plain names alone.
+pub fn remove_in_home(home: &Path, file: &Path) -> io::Result<()> {
+    let below = way_below(home, file)?;
+    Below::open(home)?.remove_own(below.as_bytes())
+}
+
+/// Makes a folder below the home of an agent that has not started and each one on the way that is
+/// missing, with the rights the home passes on, so that [`fresh_in_home`] can write in it. One that
+/// is there stays as it is.
 /// Inputs: the home and the folder's path.
 ///
 /// # Errors
 ///
 /// [`ErrorKind::PermissionDenied`] with nothing made when the home gives rights to anybody but its
-/// owner and one agent's container, [`ErrorKind::NotADirectory`] for a link, a junction or a file on
+/// owner, any agent's container included, [`ErrorKind::NotADirectory`] for a link, a junction or a file on
 /// the way, [`ErrorKind::Unsupported`] on a disk that is no local NTFS one, or the disk's own.
 ///
 /// # Panics
@@ -216,7 +259,7 @@ pub fn make_folder_in_home(home: &Path, folder: &Path) -> io::Result<()> {
     let below = way_below(home, folder)?;
     let home = Below::open(home)?;
     home.may_change()?;
-    home.check_home()?;
+    home.check_home(None)?;
     home.make(below.as_bytes(), |_| None)
 }
 

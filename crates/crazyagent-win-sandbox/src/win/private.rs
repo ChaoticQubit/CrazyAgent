@@ -24,8 +24,10 @@ use windows_sys::Wdk::Storage::FileSystem::{
 use windows_sys::Win32::Foundation::RtlNtStatusToDosError;
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, ERROR_HANDLE_EOF, ERROR_LOCK_VIOLATION, ERROR_MORE_DATA,
-    ERROR_NO_MORE_FILES, ERROR_SHARING_VIOLATION, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE,
-    INVALID_HANDLE_VALUE, OBJ_CASE_INSENSITIVE, STATUS_OPLOCK_BREAK_IN_PROGRESS, UNICODE_STRING,
+    ERROR_NO_MORE_FILES, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+    NTSTATUS, OBJ_CASE_INSENSITIVE, STATUS_DELETE_PENDING, STATUS_FILE_DELETED,
+    STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND, STATUS_OPLOCK_BREAK_IN_PROGRESS,
+    STATUS_SHARING_VIOLATION, UNICODE_STRING,
 };
 use windows_sys::Win32::Security::Authorization::{
     GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo,
@@ -692,6 +694,44 @@ pub(super) fn nt_create(
     call: &Call,
     planned: Option<&Planned>,
 ) -> io::Result<File> {
+    nt_asked(folder, units, call, planned).map_err(told)
+}
+
+/// Opens as [`nt_create`] does something that others may be deleting. Inputs: the folder, the
+/// checked name and what is asked for. Output: the handle, none when nothing is there or what is
+/// there is on its way out, or the error.
+pub(super) fn nt_open_if_there(
+    folder: &File,
+    units: &[u16],
+    call: &Call,
+) -> io::Result<Option<File>> {
+    const GONE: [NTSTATUS; 4] = [
+        STATUS_OBJECT_NAME_NOT_FOUND,
+        STATUS_OBJECT_PATH_NOT_FOUND,
+        STATUS_DELETE_PENDING,
+        STATUS_FILE_DELETED,
+    ];
+    assert_eq!(call.disposition, FILE_OPEN);
+    match nt_asked(folder, units, call, None) {
+        Ok(opened) => Ok(Some(opened)),
+        Err(status) if GONE.contains(&status) => Ok(None),
+        Err(status) => Err(told(status)),
+    }
+}
+
+fn told(status: NTSTATUS) -> io::Error {
+    // SAFETY: the call takes and gives a plain number.
+    code(unsafe { RtlNtStatusToDosError(status) })
+}
+
+/// The work of [`nt_create`] and [`nt_open_if_there`]. Inputs: those of [`nt_create`]. Output: the
+/// handle, or what Windows answered.
+fn nt_asked(
+    folder: &File,
+    units: &[u16],
+    call: &Call,
+    planned: Option<&Planned>,
+) -> Result<File, NTSTATUS> {
     let length = u16::try_from(size_of_val(units)).expect("a checked name fits");
     let name = UNICODE_STRING {
         Length: length,
@@ -717,7 +757,7 @@ pub(super) fn nt_create(
         }
         drop(opened);
         if began.elapsed() >= ANSWER_WAIT {
-            return Err(code(ERROR_SHARING_VIOLATION));
+            return Err(STATUS_SHARING_VIOLATION);
         }
         std::thread::sleep(BETWEEN);
     }
@@ -725,13 +765,16 @@ pub(super) fn nt_create(
 
 /// One try of [`nt_create`], which never waits for another program. Inputs: the attributes and
 /// what is asked for. Output: the handle and whether it may be used, which one to an entry
-/// another program still has a lock on may not, or the error. An entry made by this call may,
+/// another program still has a lock on may not, or the status. An entry made by this call may,
 /// since a lock is on the folder it is in then.
 ///
 /// # Safety
 ///
 /// The name, the root handle and the descriptor in the attributes must be alive for the call.
-unsafe fn nt_create_once(attributes: &OBJECT_ATTRIBUTES, call: &Call) -> io::Result<(File, bool)> {
+unsafe fn nt_create_once(
+    attributes: &OBJECT_ATTRIBUTES,
+    call: &Call,
+) -> Result<(File, bool), NTSTATUS> {
     const MADE: usize = 2;
     let mut handle = std::ptr::null_mut();
     let mut status_block = IO_STATUS_BLOCK::default();
@@ -756,8 +799,7 @@ unsafe fn nt_create_once(attributes: &OBJECT_ATTRIBUTES, call: &Call) -> io::Res
         )
     };
     if status < 0 {
-        // SAFETY: the call takes and gives a plain number.
-        return Err(code(unsafe { RtlNtStatusToDosError(status) }));
+        return Err(status);
     }
     assert!(!handle.is_null() && handle != INVALID_HANDLE_VALUE);
     // SAFETY: the call above gave this handle, and nothing else owns it.

@@ -39,7 +39,13 @@ impl Queue {
     /// Joins for at most five minutes, however many locks are taken in that time. Output: the
     /// queue, or the failed step.
     pub(super) fn join() -> Result<Self, BoundaryError> {
-        Ok(Self::below(home()?, LONGEST))
+        Self::within(LONGEST)
+    }
+
+    /// Joins as [`Queue::join`] does for a given time. Input: the longest wait in all. Output: the
+    /// queue, or the failed step.
+    pub(super) fn within(longest: Duration) -> Result<Self, BoundaryError> {
+        Ok(Self::below(home()?, longest))
     }
 
     /// The queue in one account's own folder. Inputs: that folder and the longest wait.
@@ -87,6 +93,27 @@ impl Drop for Turn {
         let ended = private::unlock(&self.file);
         assert!(ended.is_ok(), "the turn ends with the lock it took");
     }
+}
+
+/// Does a step while no helper of this user changes an access list, so that a list it reads stays as
+/// it is until the step is done. The step must not ask for a turn itself. Inputs: how long to wait
+/// for the turn and the step. Output: what the step gives, `TimedOut` with nothing done when other
+/// agents are starting or ending all that time, or why the turn cannot be taken.
+pub fn between_changes<T>(
+    longest: Duration,
+    step: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    let turn = Queue::within(longest).and_then(|queue| queue.take());
+    let turn = turn.map_err(|error| match error {
+        BoundaryError::Refused(_) => io::Error::new(
+            io::ErrorKind::TimedOut,
+            "other agents that are starting or ending are setting access to their folders",
+        ),
+        error => io::Error::other(error.to_string()),
+    })?;
+    let done = step();
+    drop(turn);
+    done
 }
 
 /// None for an error that says another program has the file open or locked right now.

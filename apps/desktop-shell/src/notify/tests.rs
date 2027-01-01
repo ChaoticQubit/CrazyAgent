@@ -1,4 +1,4 @@
-use super::{Choice, Project, Seen, Snapshot, command, news};
+use super::{Choice, Project, Seen, Snapshot, WORDS_CHARS_MAX, command, news, one_line, said};
 
 const BOTH: Choice = Choice {
     questions: true,
@@ -72,4 +72,15 @@ fn a_name_reaches_the_system_only_as_a_value() {
                 .all(|arg| !arg.contains("shell script"))
         );
     }
+}
+
+#[test]
+fn what_the_host_says_is_shown_as_one_bounded_line() {
+    assert!(said(None).is_empty());
+    assert_eq!(
+        one_line("gone\n\u{202e}from D:", WORDS_CHARS_MAX),
+        "gonefrom D:"
+    );
+    let long = one_line(&"\u{e9}".repeat(300), WORDS_CHARS_MAX);
+    assert_eq!(long.chars().count(), 255);
 }

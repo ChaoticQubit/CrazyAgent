@@ -1,4 +1,3 @@
-use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -130,14 +129,15 @@ pub(super) fn present(home: &Path, codex: bool) -> bool {
 
 /// Removes the record a sign-in home holds, without following it.
 pub(super) fn forget(home: &Path, codex: bool) -> Result<(), &'static str> {
-    match fs::remove_file(home.join(record_name(codex))) {
+    match private_files::remove_in_home(home, &home.join(record_name(codex))) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(UNWRITTEN),
         _ => Ok(()),
     }
 }
 
 /// An agent's copy of its account's sign-in, which holds nothing that can renew it. The
-/// copy is removed from the agent's home when this value is dropped.
+/// copy is removed from the agent's home when this value is dropped, and never from a folder that a
+/// link in place of the home leads to.
 pub(super) struct Credential {
     file: PathBuf,
     expires: Duration,
@@ -147,7 +147,9 @@ pub(super) struct Credential {
 
 impl Drop for Credential {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.file);
+        if let Some(home) = self.file.parent() {
+            let _ = private_files::remove_in_home(home, &self.file);
+        }
         #[cfg(target_os = "macos")]
         if let Some(keychain) = &self.keychain {
             keychain.forget();
@@ -207,11 +209,19 @@ impl Credential {
         self.expires <= since_epoch() + USABLE_MIN
     }
 
-    /// Replaces the copy with the account's sign-in as it stands now. Inputs: the sign-in
-    /// home and whether the harness is Codex. Output: the refusal of [`Credential::hand`].
-    pub(super) fn replace(&mut self, source: &Path, codex: bool) -> Result<(), &'static str> {
+    /// Replaces the copy of a running agent with the account's sign-in as it stands now. Inputs:
+    /// the sign-in home, whether the harness is Codex and the name of the agent's own container.
+    /// Output: the refusal of [`Credential::hand`].
+    pub(super) fn replace(
+        &mut self,
+        source: &Path,
+        codex: bool,
+        container: &str,
+    ) -> Result<(), &'static str> {
         let copy = copied(source, codex)?;
-        place(&self.file, &copy.bytes)?;
+        let home = self.file.parent().ok_or(UNWRITTEN)?;
+        private_files::fresh_in_running_home(home, container, &self.file, &copy.bytes)
+            .map_err(|_| UNWRITTEN)?;
         self.expires = copy.expires;
         #[cfg(target_os = "macos")]
         if let Some(keychain) = &self.keychain {
@@ -277,8 +287,8 @@ fn read_record(path: &Path) -> Result<Zeroizing<Vec<u8>>, &'static str> {
     Ok(bytes)
 }
 
-/// Writes the copy as a new file directly in the agent's home, which only its owner and, on
-/// Windows, the agent's own container read, taking the place of any entry of that name without
+/// Writes the copy as a new file directly in the home of an agent that has not started, which only
+/// its owner and, on Windows, the agent's own container will read, taking the place of any entry of that name without
 /// following it.
 fn place(file: &Path, bytes: &[u8]) -> Result<(), &'static str> {
     let home = file.parent().ok_or(UNWRITTEN)?;

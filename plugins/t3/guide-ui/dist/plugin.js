@@ -3265,7 +3265,7 @@ const TICKED                    = [
   },
   {
     tick: "agent", icon: "bot", title: "Start an agent", tab: "agents", action: "Open agents",
-    body: "An agent works in its own copy of the project. The project's Agents page shows who works on what.",
+    body: "An agent works in its own copy of the project. A file there that is a hard link, as pnpm makes them, changes everywhere it is linked. The project's Agents page shows who works on what.",
   },
   {
     tick: "question", icon: "inbox", title: "Answer a question", tab: "questions", action: "Open questions",

@@ -115,6 +115,17 @@ pub(super) fn change(
     changed.ok_or(Fault::ChangedMeanwhile)
 }
 
+/// Gives an object that has no list one, and reads it back. Inputs: the object, opened to read and
+/// change its list, and the list. Output: nothing, or why it is not known to have it.
+pub(super) fn give(held: &File, list: &[u8]) -> Result<(), Fault> {
+    write(held, list, read(held)?.control)?;
+    let given = read(held)?.list;
+    given
+        .is_some_and(|given| same_entries(&given, list))
+        .then_some(())
+        .ok_or(Fault::ChangedMeanwhile)
+}
+
 /// Writes a list to the opened object alone; this call, unlike those that take a path, passes
 /// nothing on to what is below. Relies on the descriptor and the aligned list outliving the calls
 /// and on the object being open with the right to change its list. Inputs: the object, the list

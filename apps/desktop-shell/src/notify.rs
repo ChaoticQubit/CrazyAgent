@@ -1,10 +1,14 @@
 //! System notifications for a window in the background: a question waits, or an agent
-//! finished. A notification names the project and nothing else.
+//! finished. A notification names the project and nothing else. What the host has to say to its
+//! owner is shown whether the window is in the background or not.
 
+use crate::Host;
+use crate::link::Sidecar;
 use host_client::session::{Phase, Session};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::{Command, Stdio};
+use std::sync::PoisonError;
 use std::time::Duration;
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -19,6 +23,9 @@ const PAGE: usize = 32;
 
 /// The most characters of a project's name in a notification.
 const NAME_CHARS_MAX: usize = 80;
+
+/// The most characters of what the host says in a notification, as many as Windows shows.
+const WORDS_CHARS_MAX: usize = 255;
 
 const TITLE: &str = "CrazyAgent";
 
@@ -52,11 +59,17 @@ struct Choice {
 
 /// The name as a notification shows it: one line, cut to a bound.
 fn shown(name: &str) -> String {
-    name.chars()
+    one_line(name, NAME_CHARS_MAX)
+}
+
+/// A text without what would break its line or turn its direction. Inputs: the text and the most
+/// characters of it that are shown.
+fn one_line(text: &str, most: usize) -> String {
+    text.chars()
         .filter(|mark| {
             !mark.is_control() && !matches!(mark, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         })
-        .take(NAME_CHARS_MAX)
+        .take(most)
         .collect()
 }
 
@@ -240,13 +253,29 @@ pub(crate) fn focused<R: Runtime>(app: &AppHandle<R>) -> Option<bool> {
     window?.is_focused().ok()
 }
 
-/// Follows the host from a thread of its own for as long as the app runs, and notifies of
-/// what is new while the main window is not focused. Input: the app. Output: none.
+/// What the host this app started has said to its owner since the last look, as notifications show
+/// it. Input: the host, none while there is none.
+fn said(host: Option<&Sidecar>) -> Vec<String> {
+    let words = host.map(Sidecar::words).unwrap_or_default();
+    let lines = words.iter().map(|line| one_line(line, WORDS_CHARS_MAX));
+    lines.collect()
+}
+
+/// Follows the host from a thread of its own for as long as the app runs, and notifies of what it
+/// says and, while the main window is not focused, of what is new. Input: the app. Output: none.
 pub fn follow(app: AppHandle) {
     std::thread::spawn(move || {
         let mut seen = Seen::default();
         loop {
             std::thread::sleep(EVERY);
+            let host = app.state::<Host>();
+            let words = said(
+                host.0
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref(),
+            );
+            words.iter().for_each(|line| send(line));
             let session = app.state::<Session>();
             let looked = tauri::async_runtime::block_on(async {
                 Some((choice(&session).await?, snapshot(&session).await?))

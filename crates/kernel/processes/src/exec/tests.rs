@@ -1020,30 +1020,51 @@ fn confirming(
     Ok((child, Some(Box::new(Confirming))))
 }
 
+/// A run whose job does not empty is asked about until it does, and no longer once its table ends it.
+#[test]
+fn a_job_is_looked_at_until_it_is_empty_or_the_run_is_stopped() {
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let id = started(&runs, owner, "echo");
+    let run = runs.found(owner, id).expect("a run");
+    let mut asked = 0;
+    until_empty(&run, || {
+        asked += 1;
+        asked == 3
+    });
+    assert_eq!(asked, 3);
+    let (began, begun) = std::sync::mpsc::channel();
+    let waits = std::thread::spawn(move || {
+        until_empty(&run, || {
+            let _ = began.send(());
+            false
+        });
+    });
+    begun.recv().expect("it asks");
+    runs.stop(owner, id).expect("stopped");
+    waits.join().expect("the stop ends the wait");
+}
+
 #[test]
 fn a_run_says_what_is_known_of_its_processes_however_it_ended() {
-    let alone = if cfg!(unix) {
-        &[End::Untold][..]
-    } else {
-        &[End::Untold, End::Whole]
-    };
+    let alone = if cfg!(unix) { End::Untold } else { End::Whole };
     for (runs, known) in [
-        (Runs::contained(confirming), &[End::Whole][..]),
-        (Runs::contained(unconfirming), &[End::Unconfirmed]),
+        (Runs::contained(confirming), End::Whole),
+        (Runs::contained(unconfirming), End::Unconfirmed),
         (Runs::default(), alone),
     ] {
         let owner = Owner(1);
         let killed = started(&runs, owner, "echo");
         assert_eq!(runs.end(owner, killed), Ok(End::Open));
         let end = runs.kill(owner, killed).expect("a run");
-        assert!(known.contains(&end), "{end:?}");
+        assert_eq!(end, known);
         assert!(runs.read(owner, killed, 0).is_ok(), "it stays readable");
         assert_eq!(runs.end(owner, killed), Ok(end));
         assert_eq!(runs.kill(owner, killed), Ok(end));
         let ended = started(&runs, owner, "say");
         drained(&runs, owner, ended);
         let end = runs.end(owner, ended).expect("a run");
-        assert!(known.contains(&end), "{end:?}");
+        assert_eq!(end, known);
         assert_eq!(runs.end(Owner(2), ended), Err(RUN_UNKNOWN));
         assert_eq!(runs.kill(Owner(2), ended), Err(RUN_UNKNOWN));
     }

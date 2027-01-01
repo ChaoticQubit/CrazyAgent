@@ -1,5 +1,5 @@
 use super::{BoundaryError, Words, access_list, last_error, wide};
-use crate::dacl::{ALL_APPLICATION_PACKAGES, converge, reads_root, without};
+use crate::dacl::{ALL_APPLICATION_PACKAGES, converge, explicit, reads_root, without, without_any};
 use crate::plan::{ANCHOR, Access, Ace, KEEP_ENTRIES, MODIFY, READ_EXECUTE};
 use crate::snapshot::{self, Snapshot};
 use std::io::ErrorKind;
@@ -165,6 +165,41 @@ pub(super) fn withdrawal(
         snapshot: release.snapshot,
         owner_changed: release.owner_changed,
     })
+}
+
+/// Whether a read root or something below it may hold an entry of the container: one it names is, and
+/// so is any other that some packaged program could not read already, since a grant that was stopped
+/// before its end is below the root before it is on it. Inputs: the container SID and the root.
+/// Output: the answer, no for a root that is gone, or the failed read.
+pub(super) fn granted(container: &Words, path: &str) -> Result<bool, BoundaryError> {
+    let Some(folder) = kind(path, true)? else {
+        return Ok(false);
+    };
+    let list = read(path)?.list;
+    let named = without_any(&list, &container.bytes()).map_err(BoundaryError::Refused)?;
+    Ok(named.is_some() || !reads_root(&list, &ALL_APPLICATION_PACKAGES, folder))
+}
+
+/// Whether the drive a path is on is not there, so nothing can be told about the path. Input: a
+/// plain drive path. Output: the answer.
+pub(super) fn away(path: &str) -> bool {
+    let drive = path.get(..2).expect("a path begins with its drive");
+    std::fs::symlink_metadata(format!("{drive}\\")).is_err()
+}
+
+/// Whether the list of a path names the container in any way. Inputs: the container SID, the path
+/// and whether what it inherits counts, too. Output: the answer, no for a path that is gone or is a
+/// link, or the failed read.
+pub(super) fn names(container: &Words, path: &str, inherited: bool) -> Result<bool, BoundaryError> {
+    if kind(path, true)?.is_none() {
+        return Ok(false);
+    }
+    let mut list = read(path)?.list;
+    if !inherited {
+        list = explicit(&list).map_err(BoundaryError::Refused)?;
+    }
+    let left = without_any(&list, &container.bytes());
+    Ok(left.map_err(BoundaryError::Refused)?.is_some())
 }
 
 /// Writes one change. Input: the change. Output: Ok, or the failed step.

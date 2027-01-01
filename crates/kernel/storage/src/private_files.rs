@@ -27,12 +27,12 @@ mod windows_tests;
 #[cfg(unix)]
 pub use unix::{
     append, check, emptied, fresh, fresh_in_home, make_folder, make_folder_in_home, make_home,
-    new_file, new_file_in_home, opened, replace, sync_folder, unlinked,
+    new_file, new_file_in_home, opened, remove_in_home, replace, sync_folder, unlinked,
 };
 #[cfg(windows)]
 pub use windows::{
     append, check, emptied, fresh, fresh_in_home, make_folder, make_folder_in_home, make_home,
-    new_file, new_file_in_home, opened, replace, sync_folder, unlinked,
+    new_file, new_file_in_home, opened, remove_in_home, replace, sync_folder, unlinked,
 };
 
 /// The way from an agent's home to a file below it. Inputs: the home and the file's path. Output:
@@ -47,6 +47,35 @@ fn below_home<'path>(home: &Path, file: &'path Path) -> &'path Path {
     let named = parts.peek().is_some() && parts.all(|part| matches!(part, Component::Normal(_)));
     assert!(named, "the file is below the home");
     below
+}
+
+/// Writes a new private file below the home of a running agent as [`fresh_in_home`] does below one
+/// that has not started. On Windows the one container that may be on the home is this agent's, and no
+/// start or end of an agent changes the home's list until the file has it. Inputs: the home, the name
+/// of the agent's container, which macOS and Linux have no use for, the file's path and the bytes.
+///
+/// # Errors
+///
+/// As [`fresh_in_home`]. On Windows also [`io::ErrorKind::TimedOut`] with nothing written when other
+/// agents are starting or ending for ten seconds, and [`io::ErrorKind::InvalidInput`] for a name no
+/// container has.
+///
+/// # Panics
+///
+/// For a path that is not below the home by plain names alone.
+pub fn fresh_in_running_home(
+    home: &Path,
+    container: &str,
+    file: &Path,
+    bytes: &[u8],
+) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let _ = container;
+        fresh_in_home(home, file, bytes)
+    }
+    #[cfg(windows)]
+    windows::fresh_while_it_runs(home, container, file, bytes)
 }
 
 /// Reads a private file whole. Input: its path. Output: its bytes.

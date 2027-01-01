@@ -89,6 +89,7 @@ impl Agent {
             container: container.into(),
             capabilities,
             read_roots: read.iter().map(|path| text(path)).collect(),
+            opened: Vec::new(),
             write_roots: vec![text(&project), text(&home), text(&tmp)],
             guarded: Vec::new(),
             active_processes: 32,

@@ -134,6 +134,20 @@ pub fn fresh_in_home(home: &Path, file: &Path, bytes: &[u8]) -> io::Result<()> {
     fresh(&home.join(below_home(home, file)), bytes)
 }
 
+/// Removes a file or link below an agent's home, never what a link in its place leads to. Inputs: the
+/// home and the file's path.
+///
+/// # Errors
+///
+/// The disk's own.
+///
+/// # Panics
+///
+/// For a path that is not below the home by plain names alone.
+pub fn remove_in_home(home: &Path, file: &Path) -> io::Result<()> {
+    fs::remove_file(home.join(below_home(home, file)))
+}
+
 /// Opens a file of a private folder to read it. Input: its path.
 ///
 /// # Errors

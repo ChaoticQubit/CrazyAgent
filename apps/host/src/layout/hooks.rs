@@ -7,6 +7,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use kernel_processes::host_root::absolute_value;
+#[cfg(windows)]
+use kernel_storage::private_files;
 use sha2::{Digest, Sha256};
 
 use super::{HostLayout, hook_layout, private_folder};
@@ -18,6 +20,9 @@ const HOOKS_FOLDER: &str = if cfg!(any(target_os = "macos", windows)) {
     "crazyagent-hooks"
 };
 
+/// The characters a hook folder's path may hold beside letters and digits.
+const PLAIN: &str = if cfg!(windows) { "\\:_-.+" } else { "/_-.+" };
+
 /// The variable the home folder is read from, the one the state root comes from.
 const HOME_VARIABLE: &str = if cfg!(windows) {
     "LOCALAPPDATA"
@@ -26,7 +31,6 @@ const HOME_VARIABLE: &str = if cfg!(windows) {
 };
 
 /// Why a launch's hook folder is not made.
-#[cfg(unix)]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum NoHookFolder {
     /// The home's path holds a space or another character a shell reads.
@@ -115,27 +119,44 @@ impl HostLayout {
     /// Makes one launch's hook folder, new, only the owner's, after checking the folders it
     /// is in. Its path is written into commands as it is, so it holds nothing a shell splits
     /// or reads. Input: the agent home. Output: the folder, or why not.
-    #[cfg(unix)]
     pub(crate) fn make_hook_folder(&self, agent_home: &Path) -> Result<PathBuf, NoHookFolder> {
         let folder = self.hook_folder(agent_home).ok_or(NoHookFolder::Unsafe)?;
         let plain = folder.to_str().is_some_and(|path| {
             path.chars()
-                .all(|c| c.is_alphanumeric() || "/_-.+".contains(c))
+                .all(|c| c.is_alphanumeric() || PLAIN.contains(c))
         });
         if !plain {
             return Err(NoHookFolder::Path);
         }
+        self.new_private(&folder)?;
+        Ok(folder)
+    }
+
+    /// Makes a hook folder and the folder it is in, each only the owner's. Input: the hook
+    /// folder's path. Output: done, or why not.
+    #[cfg(unix)]
+    fn new_private(&self, folder: &Path) -> Result<(), NoHookFolder> {
         real_folders(&self.hooks, true).map_err(|_| NoHookFolder::Unsafe)?;
         if !self.hooks_sound() {
             return Err(NoHookFolder::Unsafe);
         }
         owners_own()
-            .create(&folder)
+            .create(folder)
             .map_err(|_| NoHookFolder::Unsafe)?;
-        match private_folder(&folder) {
-            Ok(true) => Ok(folder),
+        match private_folder(folder) {
+            Ok(true) => Ok(()),
             _ => Err(NoHookFolder::Unsafe),
         }
+    }
+
+    /// Makes a hook folder as a home is made, so that what is written in it takes its list and
+    /// an agent's container given the folder reaches it all. Input: the hook folder's path.
+    /// Output: done, or why not.
+    #[cfg(windows)]
+    fn new_private(&self, folder: &Path) -> Result<(), NoHookFolder> {
+        private_files::make_folder(&self.hooks)
+            .and_then(|()| private_files::make_home(folder))
+            .map_err(|_| NoHookFolder::Unsafe)
     }
 
     /// Removes the hook folder of a run, when the folders it is in are as the host makes
@@ -166,6 +187,17 @@ impl HostLayout {
             .filter_map(|name| name.strip_prefix(&prefix).map(str::to_owned))
             .collect()
     }
+}
+
+/// Writes a run's `hooks.json`, in `hooks` below its hook folder, with the rights the hook
+/// folder passes on: the owner's before the agent starts, and what the start then gives the
+/// agent's container on the folder. Inputs: the hook folder, which no container has rights to
+/// yet, and the file's text. Output: done, or the error.
+#[cfg(windows)]
+pub(crate) fn write_hooks(folder: &Path, text: &str) -> io::Result<()> {
+    let into = folder.join("hooks");
+    private_files::make_folder_in_home(folder, &into)?;
+    private_files::fresh_in_home(folder, &into.join("hooks.json"), text.as_bytes())
 }
 
 /// Removes a run's hook folder in the recorded layout. Input: the agent home. Output: done,

@@ -1,4 +1,5 @@
 use super::*;
+use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 fn scratch() -> (tempfile::TempDir, PathBuf) {
@@ -20,6 +21,32 @@ fn a_copy_takes_the_place_of_a_link_without_following_it() {
     assert_eq!(made.permissions().mode() & 0o777, 0o600);
     assert_eq!(fs::read(&copy).expect("read"), b"mine");
     assert_eq!(fs::read(&other).expect("kept"), b"theirs");
+}
+
+#[test]
+fn a_dropped_sign_in_takes_its_copy_away_and_not_what_a_link_in_its_place_leads_to() {
+    let (_top, base) = scratch();
+    let home = base.join("home");
+    private_files::make_home(&home).expect("a home");
+    let theirs = base.join("theirs");
+    fs::write(&theirs, b"theirs").expect("another file");
+    let file = home.join(record_name(true));
+    for linked in [false, true] {
+        place(&file, b"the copy").expect("written");
+        let credential = Credential {
+            file: file.clone(),
+            expires: Duration::ZERO,
+            #[cfg(target_os = "macos")]
+            keychain: None,
+        };
+        if linked {
+            fs::remove_file(&file).expect("the agent removes it");
+            symlink(&theirs, &file).expect("linked");
+        }
+        drop(credential);
+        assert!(fs::symlink_metadata(&file).is_err(), "nothing is left");
+        assert_eq!(fs::read(&theirs).expect("read"), b"theirs");
+    }
 }
 
 #[test]

@@ -1,12 +1,15 @@
 use super::turn::{Queue, Turn};
 use super::ways::Walk;
-use super::{BoundaryError, Words, acl, container};
+use super::{BoundaryError, Words, acl, container, failing, left};
+use crate::back::{Root, walks};
 use crate::grants::{self, RECORD_BYTES_MAX};
-use crate::plan::{Access, Ace, same};
+use crate::order::{Step, steps};
+use crate::plan::{Access, Ace, same, within};
 use crate::profile::check_container;
 use crate::say::say;
 use crate::snapshot::{self, Snapshot};
 use crate::wait::Wait;
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -17,8 +20,15 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 
+const STAYS: &str = "its access list still names the agent";
+const AWAY: &str = "its drive is not there";
+/// How a helper ends that a test stops between two grants.
+const STOPPED_EXIT: i32 = 86;
 const AT_ONCE: Duration = Duration::ZERO;
-const RUN_ENDS: Duration = Duration::from_millis(200);
+const STARTING: &str = "another launch of this agent is still setting its access";
+pub(super) const RUN_ENDS: Duration = Duration::from_millis(200);
+/// How long a helper that was killed may take to be gone.
+pub(super) const KILLED_ENDS: Duration = Duration::from_secs(2);
 const SHARED_LOCK: &str = "protected.lock";
 const SHARED_RECORD: &str = "protected.dacls";
 const FOLDER_ITEMS_MAX: usize = 4096;
@@ -58,7 +68,7 @@ impl Record {
         }
         let lock = lock(
             &folder.join(format!("container-{container}.lock")),
-            "another launch of this agent is still setting its access",
+            STARTING,
             wait,
         )?;
         let path = folder.join(format!("container-{container}.grants"));
@@ -148,9 +158,11 @@ impl Record {
     /// agent it closes no way; the end of the last run does. Every folder on the way is looked at
     /// before anything changes, and only those not open to every packaged program count as ways. The
     /// record first lists both plans, so a launch interrupted at any step still knows every path to
-    /// withdraw, and lists only the new one once every entry is in place. Guarded paths change under
-    /// the shared lock. Inputs: the container SID, the plan, the folders on the way, this run and the
-    /// queue. Output: Ok, or the refusal or failed step, with the record kept for the next launch.
+    /// withdraw, and lists only the new one once every entry is in place, with what is on a drive that
+    /// is not there. Guarded paths change under the shared lock, which no other launch waits for while
+    /// this one goes through the folders it takes back. Inputs: the container SID, the plan, the folders
+    /// on the way, this run and the queue. Output: Ok, or the refusal or failed step, with the record
+    /// kept for the next launch.
     pub(super) fn reconcile(
         mut self,
         container: &Words,
@@ -172,8 +184,16 @@ impl Record {
         let before = self.entries.clone();
         self.save(grants::union(&before, &planned))?;
         let others = Others::read(&self.folder, &self.path);
-        for path in grants::withdrawn(&before, &planned) {
-            shared.withdraw(container, path, others.guard(path))?;
+        let back = shared.withdraw_all(container, &before, &planned, &others);
+        back.left.answer()?;
+        if !back.roots.is_empty() {
+            drop(shared);
+            let mut left = Tally::default();
+            for walk in back.walks() {
+                cleared(container, &walk, &mut left);
+            }
+            left.answer()?;
+            shared = Shared::open(&self.folder, queue)?;
         }
         let left = if run.beside {
             grants::left_to_others(&before, &planned)
@@ -188,36 +208,79 @@ impl Record {
         }
         for ace in aces {
             shared.apply(container, ace)?;
+            if ace.access.writes_below() && failing("stopped") {
+                std::process::exit(STOPPED_EXIT);
+            }
         }
         drop(shared);
         planned.extend(left);
-        self.save(planned)?;
+        self.save(grants::union(
+            &planned,
+            &grants::undone(&before, &back.away),
+        ))?;
         assert!(self.entries.len() >= aces.len() + opening.len());
         Ok(())
     }
 
-    /// Takes back every recorded entry, a guarded path through its snapshot, then removes the
-    /// record. Inputs: the container SID and the queue. Output: Ok, or the refusal or failed step,
-    /// with the record kept for a retry.
-    pub(super) fn release(self, container: &Words, queue: &Queue) -> Result<(), BoundaryError> {
+    /// Takes back every recorded entry, a guarded path through its snapshot, and every entry that
+    /// names the container below the folders it was granted, then deletes the container and, last, the
+    /// record and the files beside it. This container's lock is held to the end, so a start of the same
+    /// agent comes after it; the lock every agent shares is held only for the guarded paths and the
+    /// ways, never while the folders are gone through. The record is written again after each part,
+    /// with what is still to do and nothing else, so neither a failure nor a stop makes the next
+    /// release do a part twice, and a guarded path that is done guards nothing for others. One that
+    /// fails is said in the helper's log and does not stop the rest. Inputs: the container SID, how
+    /// long to give a helper that ends right now and the queue. Output: Ok, or `Running` with nothing
+    /// changed while a helper runs the agent, or what is left, in the record for a retry.
+    pub(super) fn release(
+        mut self,
+        container: &Words,
+        ends: Duration,
+        queue: &Queue,
+    ) -> Result<(), BoundaryError> {
+        if self.runs(ends) {
+            return Err(BoundaryError::Running);
+        }
+        let recorded = self.entries.clone();
         let mut shared = Shared::open(&self.folder, queue)?;
         let others = Others::read(&self.folder, &self.path);
-        for path in grants::withdrawn(&self.entries, &[]) {
-            shared.withdraw(container, path, others.guard(path))?;
+        let mut back = shared.withdraw_all(container, &recorded, &[], &others);
+        let ways = close(&mut Walk::new(container), &grants::passed(&recorded, &[]));
+        let mut left = std::mem::take(&mut back.left);
+        for way in &ways {
+            left.add(1, &way.path, acl::away(&way.path));
         }
-        let mut walk = Walk::new(container);
-        for path in grants::passed(&self.entries, &[]) {
-            walk.close(path)?;
-        }
+        let mut undone = back.undone();
+        undone.extend(ways.iter().map(|way| way.path.as_str()));
+        self.save(grants::undone(&recorded, &undone))?;
         drop(shared);
-        let _ = fs::remove_file(self.marks());
-        match fs::remove_file(&self.path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            Err(_) => Err(BoundaryError::Refused(
-                "the record of granted paths cannot be removed",
-            )),
+        for walk in back.walks() {
+            let done = cleared(container, &walk, &mut left);
+            undone.retain(|path| !done.iter().any(|root| same(root, path)));
+            if !undone.is_empty() {
+                self.save(grants::undone(&recorded, &undone))?;
+            }
         }
+        left.answer()?;
+        assert!(undone.is_empty(), "what is left is told");
+        container::delete(&self.container)?;
+        let _ = fs::remove_file(self.marks());
+        if let Err(error) = fs::remove_file(&self.path)
+            && error.kind() != ErrorKind::NotFound
+        {
+            return Err(BoundaryError::Refused(
+                "the record of granted paths cannot be removed",
+            ));
+        }
+        let lock = self.lock_file();
+        drop(self);
+        let _ = fs::remove_file(lock);
+        Ok(())
+    }
+
+    fn lock_file(&self) -> PathBuf {
+        self.folder
+            .join(format!("container-{}.lock", self.container))
     }
 
     /// Replaces the record with `entries` in one step; the ones it holds already are not written
@@ -274,11 +337,7 @@ pub(super) fn sweep(folder: &str, own: &str, queue: &Queue) {
     };
     for item in listing.take(FOLDER_ITEMS_MAX).flatten() {
         let name = item.file_name();
-        let name = name.to_str().and_then(|name| {
-            let name = name.strip_prefix("container-")?;
-            name.strip_suffix(".grants")
-        });
-        let Some(name) = name.filter(|name| *name != own && check_container(name).is_ok()) else {
+        let Some(name) = recorded(&name).filter(|name| *name != own) else {
             continue;
         };
         let text = File::open(item.path()).and_then(|file| text(file, RECORD_BYTES_MAX));
@@ -291,12 +350,141 @@ pub(super) fn sweep(folder: &str, own: &str, queue: &Queue) {
     }
 }
 
+/// The container a record's file name carries, none for another file.
+fn recorded(name: &OsStr) -> Option<&str> {
+    let name = name.to_str()?.strip_prefix("container-")?;
+    let name = name.strip_suffix(".grants")?;
+    check_container(name).is_ok().then_some(name)
+}
+
+/// Releases every recorded container that no helper runs or starts an agent in right now. Inputs: the
+/// grants folder and the queue. Output: the containers that could not be released and why, each named
+/// in the log with its record kept, or the refusal of the folder.
+pub(super) fn release_left(
+    folder: &Path,
+    queue: &Queue,
+) -> Result<Vec<(String, BoundaryError)>, BoundaryError> {
+    let listing = fs::read_dir(folder)
+        .map_err(|_| BoundaryError::Refused("the grants folder cannot be read"))?;
+    let mut failed = Vec::new();
+    for item in listing.take(FOLDER_ITEMS_MAX).flatten() {
+        let name = item.file_name();
+        let Some(name) = recorded(&name) else {
+            continue;
+        };
+        let released = Record::locked(folder.to_owned(), name, &Wait::lasting(AT_ONCE))
+            .and_then(|record| record.release(&container::sid(name)?, AT_ONCE, queue));
+        match released {
+            Ok(()) | Err(BoundaryError::Running | BoundaryError::Refused(STARTING)) => {}
+            Err(error) => {
+                say(format_args!(
+                    "crazyagent-win-boundary: {name} keeps the access of an agent that ended; it is \
+                     taken back later ({error:?})"
+                ));
+                failed.push((name.to_owned(), error));
+            }
+        }
+    }
+    Ok(failed)
+}
+
+/// Says in the helper's log that a path still lets the agent in. Inputs: the path and why.
+fn kept(path: &str, error: &BoundaryError) {
+    say(format_args!(
+        "crazyagent-win-boundary: {path} still lets this agent in ({error:?})"
+    ));
+}
+
+/// How many files and folders still let an agent in, the first of them, and whether all of it is on
+/// drives that are not there.
+#[derive(Default)]
+struct Tally {
+    count: usize,
+    first: Option<String>,
+    here: bool,
+}
+
+impl Tally {
+    /// Counts some more. Inputs: how many, the first of them and whether its drive is not there.
+    fn add(&mut self, count: usize, first: &str, away: bool) {
+        assert!(count > 0);
+        self.count += count;
+        self.here |= !away;
+        self.first.get_or_insert_with(|| first.to_owned());
+    }
+
+    /// Output: Ok when nothing is left, else what is.
+    fn answer(&self) -> Result<(), BoundaryError> {
+        let Some(first) = self.first.clone() else {
+            return Ok(());
+        };
+        Err(BoundaryError::Stays {
+            count: self.count,
+            first,
+            away: !self.here,
+        })
+    }
+}
+
+/// Takes the container off the roots of one walk and all that lies below them ([`left::clear`]),
+/// going on past what fails and naming it in the helper's log. Inputs: the container SID, the roots
+/// and the tally of what is left. Output: the roots that are done.
+fn cleared<'a>(container: &Words, roots: &[Root<'a>], tally: &mut Tally) -> Vec<&'a str> {
+    let mut done = Vec::new();
+    for (root, left) in roots.iter().zip(left::clear(roots, container)) {
+        let Some((path, why)) = left.first else {
+            done.push(root.path);
+            continue;
+        };
+        say(format_args!(
+            "crazyagent-win-boundary: {} files and folders in {} still let this agent in, the \
+             first is {path} ({why})",
+            left.count, root.path
+        ));
+        tally.add(left.count, &path, matches!(why, left::Stopped::Away));
+    }
+    assert!(done.len() <= roots.len());
+    done
+}
+
+/// What one withdrawal leaves to do: the roots still to be gone through, the paths that failed, whose
+/// lists stay as their snapshots know them, the ones on a drive that is not there, and the tally of
+/// what failed.
+#[derive(Default)]
+struct Back<'a> {
+    roots: Vec<Root<'a>>,
+    failed: Vec<&'a str>,
+    away: Vec<&'a str>,
+    left: Tally,
+}
+
+impl<'a> Back<'a> {
+    /// The walks that go through the roots, none around a path that failed.
+    fn walks(&self) -> Vec<Vec<Root<'a>>> {
+        walks(&self.roots, &self.failed)
+    }
+
+    /// Every path that is not done yet.
+    fn undone(&self) -> Vec<&'a str> {
+        let roots = self.roots.iter().map(|root| root.path);
+        roots
+            .chain(self.failed.iter().copied())
+            .chain(self.away.iter().copied())
+            .collect()
+    }
+}
+
 /// Closes ways, going on past one that fails. Inputs: the walk and the folders. Output: the ways
 /// that are still open, each of which the helper's log names.
 fn close(walk: &mut Walk, paths: &[&str]) -> Vec<Ace> {
     let mut left = Vec::new();
     for path in paths {
-        if let Err(error) = walk.close(path) {
+        let closed = if acl::away(path) {
+            Err(BoundaryError::Refused(AWAY))
+        } else {
+            walk.close(path)
+        };
+        if let Err(error) = closed {
             say(format_args!(
                 "crazyagent-win-boundary: {path} still lets an agent pass ({error:?})"
             ));
@@ -378,6 +566,110 @@ impl Shared {
         }
         if let Some(change) = &step.change {
             acl::write(change)?;
+        }
+        Ok(())
+    }
+
+    /// Takes the container off every recorded guarded path the plan does not keep, in the order of
+    /// [`steps`], and looks right after that it is gone, going on past one that fails; below a folder
+    /// the plan keeps, which passes its own entry on, only the path's own entries count. The roots are
+    /// only named: taking an entry off one of them with all that is below it would have every other
+    /// launch wait. Inputs: the container SID, the recorded entries, the plan and the other records.
+    /// Output: what is left to do; of a release, which plans nothing, a path on a drive that is not
+    /// there counts as left.
+    fn withdraw_all<'a>(
+        &mut self,
+        container: &Words,
+        recorded: &'a [Ace],
+        planned: &[Ace],
+        others: &Others,
+    ) -> Back<'a> {
+        let mut back = Back::default();
+        let (away, here): (Vec<&str>, Vec<&str>) = grants::withdrawn(recorded, planned)
+            .into_iter()
+            .partition(|path| acl::away(path));
+        if planned.is_empty() {
+            for path in &away {
+                kept(path, &BoundaryError::Refused(AWAY));
+                back.left.add(1, path, true);
+            }
+        }
+        back.away = away;
+        let had = |path: &str, wanted: fn(Access) -> bool| {
+            let mut roles = recorded.iter().filter(|entry| same(&entry.path, path));
+            roles.any(|entry| wanted(entry.access))
+        };
+        let wrote = |path: &str| had(path, |access| access.writes_below());
+        let read = |path: &str| had(path, |access| access == Access::ReadExecute);
+        let guards: Vec<&str> = here
+            .iter()
+            .copied()
+            .filter(|path| had(path, |access| access.cuts()) || self.find(path).is_some())
+            .collect();
+        let roots: Vec<&str> = here
+            .iter()
+            .copied()
+            .filter(|path| wrote(path) || read(path))
+            .collect();
+        let through: Vec<_> = here
+            .iter()
+            .map(|path| match wrote(path) {
+                false if read(path) => acl::granted(container, path),
+                wrote => Ok(wrote),
+            })
+            .collect();
+        for step in steps(&roots, &guards) {
+            let (path, done) = match step {
+                Step::Folder(path) => {
+                    if let Err(why) = left::alone(path, container) {
+                        say(format_args!(
+                            "crazyagent-win-boundary: {path} may still name this agent ({why})"
+                        ));
+                    }
+                    continue;
+                }
+                Step::Guard(path) => (path, self.guard_back(container, path, planned, others)),
+            };
+            if let Err(error) = done {
+                kept(path, &error);
+                back.left.add(1, path, false);
+                back.failed.push(path);
+            }
+        }
+        for (path, through) in here.into_iter().zip(through) {
+            if back.failed.iter().any(|failed| same(failed, path)) {
+                continue;
+            }
+            let wrote = wrote(path);
+            match through {
+                Ok(true) => back.roots.push(Root { path, wrote }),
+                Ok(false) => {}
+                Err(error) => {
+                    kept(path, &error);
+                    back.left.add(1, path, false);
+                    back.failed.push(path);
+                }
+            }
+        }
+        back
+    }
+
+    /// One guarded path of [`Self::withdraw_all`]. Output: Ok once the path no longer names the
+    /// container, or why it may.
+    fn guard_back(
+        &mut self,
+        container: &Words,
+        path: &str,
+        planned: &[Ace],
+        others: &Others,
+    ) -> Result<(), BoundaryError> {
+        self.withdraw(container, path, others.guard(path))?;
+        let passed_on = planned.iter().any(|ace| {
+            let above = within(path, &ace.path) && !same(path, &ace.path);
+            above && ace.access != Access::Pass
+        });
+        if acl::names(container, path, !passed_on)? {
+            return Err(BoundaryError::Refused(STAYS));
         }
         Ok(())
     }

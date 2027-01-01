@@ -15,7 +15,6 @@ use super::HOST_FINDING_HOOKS;
 use super::HOST_HOOKS;
 use super::HostLayout;
 use super::LayoutScope;
-#[cfg(unix)]
 use super::NoHookFolder;
 use super::agent_sandbox;
 #[cfg(windows)]
@@ -32,6 +31,8 @@ use super::remove_below;
 use super::remove_home_entry;
 #[cfg(unix)]
 use super::remove_home_entry_in;
+#[cfg(windows)]
+use super::write_hooks;
 use super::{INSTANCE_LOCK, instance_held};
 #[cfg(unix)]
 use kernel_sandbox::toolchains::tmp_path;
@@ -1101,6 +1102,143 @@ fn hook_folders_sit_in_the_owners_home_outside_every_cleaned_place() {
         state.join("crazyagent-hooks")
     };
     assert_eq!(moved.unwrap().hooks_root(), expected);
+}
+
+/// The access list of a file or folder, its inherited marks off.
+#[cfg(windows)]
+fn list_of(path: &Path) -> Vec<u8> {
+    use crazyagent_win_sandbox::private;
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const OPENS_A_FOLDER: u32 = 0x0200_0000;
+    let opened = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(OPENS_A_FOLDER)
+        .open(path)
+        .unwrap();
+    let list = private::facts(&opened).unwrap().list.unwrap();
+    private::uninherited(&list).unwrap()
+}
+
+/// The list of a file or folder nobody but its owner and the system has rights to.
+#[cfg(windows)]
+fn owners(folder: bool) -> Vec<u8> {
+    use crazyagent_win_sandbox::private;
+    private::list(&private::user_sid().unwrap(), folder)
+}
+
+/// What a list allows beyond the owner's and the system's entries: each entry's account and
+/// rights.
+#[cfg(windows)]
+fn beyond_owners(path: &Path, folder: bool) -> Vec<(Vec<u8>, u32)> {
+    use crazyagent_win_sandbox::dacl;
+    let owners = owners(folder);
+    let owners = dacl::entries(&owners).unwrap();
+    let list = list_of(path);
+    dacl::entries(&list)
+        .unwrap()
+        .iter()
+        .filter(|entry| owners.iter().all(|owner| owner.sid != entry.sid))
+        .map(|entry| {
+            assert!(entry.allows);
+            (entry.sid.to_vec(), entry.mask)
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+#[test]
+fn a_runs_hooks_file_is_read_by_its_agents_box_and_never_changed_by_it() {
+    use crazyagent_win_sandbox::profile::{BoundaryProfile, Guard, Guarded};
+    use crazyagent_win_sandbox::{container_sid, plan, release_run};
+    const CONTAINER: &str = "crazyagent.test.hooks.read";
+
+    let user = std::env::var_os("USERPROFILE").unwrap();
+    let top = tempfile::tempdir_in(user).unwrap();
+    let root = kernel_sandbox::paths::canonical(top.path()).unwrap();
+    let layout = layout_at(&root);
+    let [project, tmp, grants] = ["project", "tmp", "grants"].map(|name| root.join(name));
+    for folder in [&project, &tmp, &grants] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let home = root.join("run-1").join("home");
+    let folder = layout.make_hook_folder(&home).unwrap();
+    assert_eq!(layout.make_hook_folder(&home), Err(NoHookFolder::Unsafe));
+    write_hooks(&folder, "kept").unwrap();
+    let file = folder.join("hooks").join("hooks.json");
+    assert_eq!(list_of(&folder), owners(true));
+    assert_eq!(list_of(&file), owners(false));
+    let closed = list_of(layout.hooks_root());
+    let other = layout
+        .make_hook_folder(&root.join("run-2").join("home"))
+        .unwrap();
+    write_hooks(&other, "another run's").unwrap();
+
+    let text = |path: &Path| path.to_str().unwrap().to_owned();
+    let words = BoundaryProfile {
+        container: CONTAINER.to_owned(),
+        capabilities: Vec::new(),
+        read_roots: vec![text(&folder)],
+        opened: vec![text(&folder)],
+        write_roots: vec![text(&project), text(&tmp)],
+        guarded: vec![Guarded {
+            path: text(layout.hooks_root()),
+            guard: Guard::Hidden,
+        }],
+        active_processes: 32,
+        grants: text(&grants),
+    };
+    let profile = root.join("agent.profile");
+    fs::write(&profile, words.encode().unwrap()).unwrap();
+    let tests = std::env::current_exe().unwrap();
+    let helper = tests
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .join("crazyagent-win-boundary.exe");
+    assert!(helper.is_file(), "build crazyagent-win-boundary first");
+    let shell = std::env::var("SystemRoot").unwrap() + r"\System32\cmd.exe";
+    let boxed = |line: String| {
+        std::process::Command::new(&helper)
+            .arg("--profile")
+            .arg(&profile)
+            .args(["--", &shell, "/d", "/q", "/c", &line])
+            .current_dir(&project)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    };
+
+    let read = boxed(format!("type {}", text(&file)));
+    assert!(read.status.success(), "{read:?}");
+    assert_eq!(String::from_utf8_lossy(&read.stdout).trim(), "kept");
+    let others = other.join("hooks").join("hooks.json");
+    let unread = boxed(format!("type {}", text(&others)));
+    assert!(!unread.status.success(), "{unread:?}");
+    assert!(unread.stdout.is_empty(), "{unread:?}");
+    let added = folder.join("hooks").join("added");
+    for target in [&file, &added] {
+        let written = boxed(format!("echo changed>{}", text(target)));
+        assert!(!written.status.success(), "{written:?}");
+    }
+    boxed(format!("del /q {}", text(&file)));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "kept");
+    assert!(!added.exists());
+
+    let agent = container_sid(CONTAINER).unwrap();
+    for (path, is_folder) in [(&folder, true), (&file, false)] {
+        let given = beyond_owners(path, is_folder);
+        assert!(!given.is_empty(), "{path:?}");
+        for (sid, rights) in given {
+            assert_eq!((&sid, rights), (&agent, plan::READ_EXECUTE), "{path:?}");
+        }
+    }
+    assert_eq!(beyond_owners(&other, true), []);
+    assert_eq!(beyond_owners(&others, false), []);
+
+    release_run(&profile, std::time::Duration::from_secs(60)).unwrap();
+    assert_eq!(list_of(&folder), owners(true));
+    assert_eq!(list_of(&file), owners(false));
+    assert_eq!(list_of(layout.hooks_root()), closed);
 }
 
 #[cfg(unix)]

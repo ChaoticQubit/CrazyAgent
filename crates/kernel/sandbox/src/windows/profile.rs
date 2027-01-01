@@ -43,9 +43,11 @@ const PINNED_VARIABLES: &[&str] = &[
 ];
 
 /// The Windows boundary for one project agent. The helper runs the agent in an AppContainer
-/// of its own with read and execute on its read roots, modify on its writable roots, read and
-/// execute only on the protected paths and nothing on secret paths inside a granted root,
-/// inside a job that kills the agent's whole tree when the helper ends.
+/// of its own with read and execute on its read roots, modify on its writable roots, none of which
+/// it may delete, rename or replace, read and execute only on the protected paths and nothing on
+/// secret paths inside a granted root, inside a job that kills the agent's whole tree when the
+/// helper ends. A program that removes its own temp folder empties it and gets access denied
+/// (error 5) for the folder itself, and already exists (error 183) when it makes it again.
 #[derive(Debug)]
 pub struct WindowsSandbox {
     sandbox: ProjectSandbox,
@@ -287,6 +289,8 @@ pub fn container_name(sandbox: &ProjectSandbox) -> String {
 /// context the engine reads ([`crate::access::AccessHooks::state_folder`]) and a missing root
 /// `context` would keep the project root from taking new entries; none for a job folder
 /// ([`ProjectSandbox::as_job_folder`]); plain drive secret paths hidden, and the grants folder.
+/// A folder opened in a retained root ([`ProjectSandbox::allow_read_in_retained`]) is a read root
+/// that is also named as opened, and the retained root stays hidden around it.
 /// The helper's plan check runs here too, so a policy it would refuse, such as a grants folder
 /// in a writable root, is refused at install. Inputs: the policy and the grants folder.
 /// Output: the profile, or the refusal.
@@ -302,6 +306,11 @@ pub fn boundary_profile(
         .read_roots()
         .iter()
         .map(|root| drive_path(root))
+        .collect::<Result<Vec<_>, _>>()?;
+    let opened = sandbox
+        .opened()
+        .iter()
+        .map(|folder| drive_path(folder))
         .collect::<Result<Vec<_>, _>>()?;
     let write_roots = sandbox
         .writable_roots()
@@ -337,6 +346,7 @@ pub fn boundary_profile(
         container: container_name(sandbox),
         capabilities,
         read_roots,
+        opened,
         write_roots,
         guarded,
         active_processes: ACTIVE_PROCESSES,

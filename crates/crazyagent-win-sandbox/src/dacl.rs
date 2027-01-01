@@ -1,12 +1,19 @@
 use crate::plan::{Access, READ_EXECUTE, Rights};
 use std::ops::Range;
 
+mod kept;
+
+use kept::keeping;
+pub use kept::without_any;
+
 /// The SID `S-1-15-2-1` (ALL APPLICATION PACKAGES) as bytes. System folders such as
 /// `C:\Windows` and `C:\Program Files` grant it read and run, so every container reads them.
 pub const ALL_APPLICATION_PACKAGES: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 15, 2, 0, 0, 0, 1, 0, 0, 0];
 
 pub(crate) const ACL_HEADER_BYTES: usize = 8;
 const ACE_HEADER_BYTES: usize = 8;
+/// The bytes every entry begins with, whatever its type: the type, the flags and its size.
+const ANY_ACE_HEADER_BYTES: usize = 4;
 const ACL_REVISION: u8 = 2;
 const ACCESS_ALLOWED: u8 = 0;
 const ACCESS_DENIED: u8 = 1;
@@ -50,7 +57,8 @@ pub(crate) struct Span<'a> {
 }
 
 /// Splits an access list into its entries' spans, checking every size against the bytes
-/// present.
+/// present. An allow, a deny and a label hold at least a mask; an entry of another type may be
+/// nothing but its type, flags and size.
 pub(crate) fn spans(acl: &[u8]) -> Result<Vec<Span<'_>>, &'static str> {
     if acl.len() < ACL_HEADER_BYTES {
         return Err("the access list is shorter than its header");
@@ -63,13 +71,17 @@ pub(crate) fn spans(acl: &[u8]) -> Result<Vec<Span<'_>>, &'static str> {
     let mut at = ACL_HEADER_BYTES;
     let mut found = Vec::with_capacity(count);
     for _ in 0..count {
-        if at + ACE_HEADER_BYTES > size {
+        if at + ANY_ACE_HEADER_BYTES > size {
             return Err("an access entry runs past the list");
         }
         let kind = acl[at];
         let flags = acl[at + 1];
         let length = usize::from(u16::from_le_bytes([acl[at + 2], acl[at + 3]]));
-        if length < ACE_HEADER_BYTES || at + length > size {
+        let least = match kind {
+            ACCESS_ALLOWED | ACCESS_DENIED | MANDATORY_LABEL => ACE_HEADER_BYTES,
+            _ => ANY_ACE_HEADER_BYTES,
+        };
+        if length < least || at + length > size {
             return Err("an access entry has a bad size");
         }
         let entry = if matches!(kind, ACCESS_ALLOWED | ACCESS_DENIED) {
@@ -100,36 +112,11 @@ pub(crate) fn spans(acl: &[u8]) -> Result<Vec<Span<'_>>, &'static str> {
 /// order. Unused room at the end is dropped. Inputs: the access list bytes and the SID.
 /// Output: the new list, None when it holds no such entry, or the reason it is malformed.
 pub fn without(acl: &[u8], sid: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
-    let spans = spans(acl)?;
-    let total = spans.len();
-    let kept: Vec<Range<usize>> = spans
-        .into_iter()
-        .filter(|span| {
-            !span
-                .entry
-                .is_some_and(|entry| entry.sid == sid && entry.flags & INHERITED == 0)
-        })
-        .map(|span| span.range)
-        .collect();
-    if kept.len() == total {
-        return Ok(None);
-    }
-    let body: Vec<u8> = kept
-        .iter()
-        .flat_map(|range| &acl[range.clone()])
-        .copied()
-        .collect();
-    let size = u16::try_from(ACL_HEADER_BYTES + body.len()).expect("a list only shrinks");
-    let count = u16::try_from(kept.len()).expect("a list only shrinks");
-    let mut list = Vec::with_capacity(usize::from(size));
-    list.extend_from_slice(&acl[..2]);
-    list.extend(size.to_le_bytes());
-    list.extend(count.to_le_bytes());
-    list.extend_from_slice(&acl[6..ACL_HEADER_BYTES]);
-    list.extend(body);
-    assert_eq!(list.len(), usize::from(size));
-    assert!(list.len() < acl.len());
-    Ok(Some(list))
+    keeping(acl, |span| {
+        !span
+            .entry
+            .is_some_and(|entry| entry.sid == sid && entry.flags & INHERITED == 0)
+    })
 }
 
 /// The rights every app container needs on a fixed drive's root for Node.js to resolve a path
@@ -879,6 +866,8 @@ pub fn first_changeable_part(parts: &[Part], user: &[u8]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    mod bounds;
+
     use super::*;
     use crate::plan::{ANCHOR, KEEP_ENTRIES, MODIFY};
 
@@ -930,30 +919,6 @@ mod tests {
         );
         assert!(!found[1].allows);
         assert_eq!(found[1].sid, &ALL_APPLICATION_PACKAGES[..]);
-    }
-
-    #[test]
-    fn malformed_lists_are_refused_not_read_past() {
-        let good = acl(&[ace(ACCESS_ALLOWED, 0x03, MODIFY, &CONTAINER)]);
-        assert!(entries(&good[..7]).is_err());
-        let mut short = good.clone();
-        short[2..4].copy_from_slice(&200u16.to_le_bytes());
-        assert!(entries(&short).is_err());
-        let mut count = good.clone();
-        count[4..6].copy_from_slice(&2u16.to_le_bytes());
-        assert!(entries(&count).is_err());
-        let mut ace_size = good.clone();
-        ace_size[10..12].copy_from_slice(&4u16.to_le_bytes());
-        assert!(entries(&ace_size).is_err());
-        let mut sid_count = good.clone();
-        sid_count[17] = 40;
-        assert!(entries(&sid_count).is_err());
-        let mut revision = good.clone();
-        revision[16] = 2;
-        assert!(entries(&revision).is_err());
-        assert!(converge(&sid_count, &CONTAINER, Access::Modify, true).is_err());
-        assert!(!reads(&revision, &CONTAINER));
-        assert!(entries(&acl(&[])).unwrap().is_empty());
     }
 
     #[test]
@@ -1744,7 +1709,8 @@ mod tests {
                 ace(ACCESS_ALLOWED, OICI, FULL, &OWNER),
                 object_ace,
                 ace(ACCESS_ALLOWED, OICI, MODIFY, &TEAMMATE),
-                ace(ACCESS_ALLOWED, OICI, MODIFY, &CONTAINER),
+                ace(ACCESS_ALLOWED, 0, ANCHOR, &CONTAINER),
+                ace(ACCESS_ALLOWED, OICI | INHERIT_ONLY, MODIFY, &CONTAINER),
                 ace(ACCESS_ALLOWED, OICI | INHERITED, FULL, &SYSTEM),
                 ace(ACCESS_ALLOWED, OICI | INHERITED, MODIFY, &CONTAINER),
             ]),
@@ -1755,7 +1721,8 @@ mod tests {
             Ok(None)
         );
         let first = acl(&[
-            ace(ACCESS_ALLOWED, OICI, MODIFY, &CONTAINER),
+            ace(ACCESS_ALLOWED, 0, ANCHOR, &CONTAINER),
+            ace(ACCESS_ALLOWED, OICI | INHERIT_ONLY, MODIFY, &CONTAINER),
             ace(ACCESS_ALLOWED, OICI, FULL, &OWNER),
         ]);
         assert_eq!(
