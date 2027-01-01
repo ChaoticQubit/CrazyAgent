@@ -32,7 +32,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 150
     env:
-      PACKAGES: crazyagent-capgen crazyagent-desktop-shell crazyagent-host crazyagent-host-client crazyagent-kernel-cwd-hold crazyagent-kernel-exec-cap crazyagent-kernel-plugin-host crazyagent-kernel-processes crazyagent-kernel-sandbox crazyagent-kernel-storage crazyagent-landing crazyagent-native-terminal crazyagent-plugin-context crazyagent-plugin-harnesses crazyagent-plugin-mcp crazyagent-plugin-memory crazyagent-plugin-packs crazyagent-plugin-projects crazyagent-sdk crazyagent-sdk-host crazyagent-tui crazyagent-ui crazyagent-win-sandbox crazyagent-win-setup
+      PACKAGES: crazyagent-installers crazyagent-plugin-installers crazyagent-capgen crazyagent-desktop-shell crazyagent-host crazyagent-host-client crazyagent-kernel-cwd-hold crazyagent-kernel-exec-cap crazyagent-kernel-plugin-host crazyagent-kernel-processes crazyagent-kernel-sandbox crazyagent-kernel-storage crazyagent-landing crazyagent-native-terminal crazyagent-plugin-context crazyagent-plugin-harnesses crazyagent-plugin-mcp crazyagent-plugin-memory crazyagent-plugin-packs crazyagent-plugin-projects crazyagent-sdk crazyagent-sdk-host crazyagent-tui crazyagent-ui crazyagent-win-sandbox crazyagent-win-setup
       NO_ROWS_HERE: crazyagent-kernel-cwd-hold
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
