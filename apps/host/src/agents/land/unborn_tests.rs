@@ -165,6 +165,56 @@ fn empty_nested_and_ignored_repositories_without_a_commit_keep_nothing_else_back
     }
 }
 
+/// Git names a repository in one that holds nothing else only while it looks into the one around it.
+#[test]
+fn repositories_without_a_commit_that_hold_only_one_another_are_shown_and_accepted() {
+    for looked in [false, true] {
+        let (mut case, agent, copy) = stopped();
+        put(&copy, "outer/pkg/a.txt", "a\n");
+        put(&copy, "top/one/two/b.txt", "b\n");
+        shown_with(&mut case, &agent, looked, || {
+            for at in ["outer", "outer/pkg", "top", "top/one", "top/one/two"] {
+                unborn(&copy.join(at));
+            }
+        });
+        let files = ["new.txt", "outer/pkg/a.txt", "top/one/two/b.txt", "zoo.txt"];
+        assert_eq!(names(&case, &agent), files, "{looked}");
+        accept(&case, &agent).expect("accepted");
+        assert_eq!(read(&case.project.join("outer/pkg/a.txt")), "a\n");
+        assert_eq!(read(&case.project.join("top/one/two/b.txt")), "b\n");
+        let rows = activity(&case);
+        let named = rows.iter().find(|(kind, _)| kind == "files_kept");
+        let (_, text) = named.expect("a row that says what was not taken");
+        assert!(text.contains("outer/ and outer/pkg/ and 3 more"), "{text}");
+    }
+}
+
+#[test]
+fn a_repository_with_a_commit_in_ones_without_is_a_link() {
+    for looked in [false, true] {
+        let (mut case, agent, copy) = stopped();
+        for at in ["outer/own", "top/mid/own"] {
+            put(&copy, &format!("{at}/a.txt"), "a\n");
+            unborn(&copy.join(at));
+            born(&copy.join(at));
+        }
+        put(&copy, "outer/pkg/b.txt", "b\n");
+        shown_with(&mut case, &agent, looked, || {
+            for at in ["outer", "outer/pkg", "top", "top/mid"] {
+                unborn(&copy.join(at));
+            }
+        });
+        let files = [
+            "new.txt",
+            "outer/own",
+            "outer/pkg/b.txt",
+            "top/mid/own",
+            "zoo.txt",
+        ];
+        assert_eq!(names(&case, &agent), files, "{looked}");
+    }
+}
+
 #[test]
 fn a_repository_that_gets_its_first_commit_is_a_link_to_the_next_look() {
     for again in [false, true] {
@@ -342,22 +392,27 @@ fn no_file_of_the_host_stays_in_a_look_at_a_folder_that_is_closed_meanwhile() {
 #[test]
 fn repositories_without_a_commit_in_one_another_are_looked_into_only_so_deep() {
     for (deep, is_read) in [(8, true), (9, false)] {
-        let (case, agent, copy) = stopped();
-        let mut at = "in".to_owned();
-        for _ in 0..deep {
-            put(&copy, &format!("{at}/a.txt"), "a\n");
-            unborn(&copy.join(&at));
-            at.push_str("/in");
-        }
-        let looked = case.caps.diff(PLUGIN, agent.id.clone(), 0);
-        if is_read {
-            looked.expect("a look");
-            assert_eq!(names(&case, &agent).len(), deep + 2);
-        } else {
-            assert_eq!(code(looked), UNREAD);
-            let (id, any) = (agent.id.clone(), "1".repeat(40));
-            let pressed = case.caps.accept(PLUGIN, id, any, "agent: work".into());
-            assert_eq!(code(pressed), UNREAD);
+        for each in [true, false] {
+            let (case, agent, copy) = stopped();
+            let mut at = "in".to_owned();
+            for level in 1..=deep {
+                unborn(&copy.join(&at));
+                if each || level == deep {
+                    put(&copy, &format!("{at}/a.txt"), "a\n");
+                }
+                at.push_str("/in");
+            }
+            let looked = case.caps.diff(PLUGIN, agent.id.clone(), 0);
+            if is_read {
+                looked.expect("a look");
+                let files = if each { deep } else { 1 };
+                assert_eq!(names(&case, &agent).len(), files + 2, "{each}");
+            } else {
+                assert_eq!(code(looked), UNREAD, "{each}");
+                let (id, any) = (agent.id.clone(), "1".repeat(40));
+                let pressed = case.caps.accept(PLUGIN, id, any, "agent: work".into());
+                assert_eq!(code(pressed), UNREAD, "{each}");
+            }
         }
     }
 }

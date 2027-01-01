@@ -18,14 +18,14 @@ const MODE: usize = 24;
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Name {
     pub(super) path: Vec<u8>,
-    /// Whether it is a link to a commit of another repository.
-    pub(super) is_link: bool,
+    /// The id of the commit of another repository it is a link to, none for what is no link.
+    pub(super) link: Option<Vec<u8>>,
 }
 
 impl Name {
     /// The bytes it takes.
     pub(super) fn bytes(&self) -> usize {
-        size_of::<Self>() + self.path.len()
+        size_of::<Self>() + self.path.len() + self.link.as_ref().map_or(0, Vec::len)
     }
 }
 
@@ -72,10 +72,12 @@ pub(super) fn without_times(index: &[u8], id: usize) -> Option<Vec<u8>> {
 /// take more.
 fn entries<'a>(index: &'a [u8], id: usize, left: &mut usize) -> Option<(Vec<Name>, &'a [u8])> {
     let mut names = Vec::new();
-    let rest = walk(index, id, |_, mode, path| {
-        *left = left.checked_sub(size_of::<Name>() + path.len())?;
-        let (path, is_link) = (path.to_vec(), mode == LINK);
-        names.push(Name { path, is_link });
+    let rest = walk(index, id, |entry, mode, path| {
+        let link = (mode == LINK).then(|| entry[STAT..STAT + id].to_vec());
+        let path = path.to_vec();
+        let name = Name { path, link };
+        *left = left.checked_sub(name.bytes())?;
+        names.push(name);
         Some(())
     })?;
     Some((names, rest))
@@ -193,6 +195,26 @@ pub(super) fn is_marked(parts: &[Part], id: usize) -> Option<bool> {
         entry[flags] & UNCHANGED != 0
             || entry[flags] & LONGER != 0 && entry[flags + 2] & SKIPPED != 0
     })
+}
+
+/// Whether an index holds the same links, to the same commits, as another one. Inputs: the files and
+/// the names of each, and the bytes an object id takes. Output: that, no also where an entry takes the
+/// place of a shared one while there is a link, since the names do not tell which, or none for an index
+/// that cannot be read.
+pub(super) fn links_alike(
+    one: (&[Part], &[Name]),
+    other: (&[Part], &[Name]),
+    id: usize,
+) -> Option<bool> {
+    for (parts, _) in [one, other] {
+        let replaces = any(parts, id, |_, path| path.is_empty())?;
+        if replaces && any(parts, id, |entry, _| word(entry, MODE) == Some(LINK))? {
+            return Some(false);
+        }
+    }
+    let is_link = |name: &&Name| name.link.is_some();
+    let (one, other) = (one.1.iter(), other.1.iter());
+    Some(one.filter(is_link).eq(other.filter(is_link)))
 }
 
 /// Whether an index holds an object for a file of some name in any folder. Inputs: the files of the

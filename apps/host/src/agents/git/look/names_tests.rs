@@ -9,7 +9,7 @@ use landing::PATH_BYTES_MAX;
 use tempfile::TempDir;
 
 use super::super::{INDEX, Look, Part, SHARED, index_names, parts};
-use super::{NAMES_BYTES_MAX, Name, add_folders, held, is_marked, without_times};
+use super::{NAMES_BYTES_MAX, Name, add_folders, any, held, is_marked, links_alike, without_times};
 use crate::agents::tests::{Case, git};
 
 /// How many files a repository begins with, more than one word of a list of them.
@@ -44,7 +44,14 @@ fn listed(at: &Path) -> Vec<Name> {
     let out = git(at, &["ls-files", "-s"]);
     let name = |line: &str| Name {
         path: line.split_once('\t').expect("a path").1.into(),
-        is_link: line.starts_with("160000 "),
+        link: line.strip_prefix("160000 ").map(|rest| {
+            let id = rest.split(' ').next().expect("an id").as_bytes();
+            let byte = |two: &[u8]| {
+                let two = str::from_utf8(two).expect("plain");
+                u8::from_str_radix(two, 16).expect("a byte")
+            };
+            id.chunks(2).map(byte).collect()
+        }),
     };
     out.lines().map(name).collect()
 }
@@ -85,6 +92,48 @@ fn an_index_of_any_form_holds_the_names_git_lists() {
                 );
                 let is_split = parts.iter().any(|part| part.name.starts_with(SHARED));
                 assert_eq!(is_split, split, "{label}");
+            }
+        }
+    }
+}
+
+/// The names of a split index do not tell which shared entry another one took the place of.
+#[test]
+fn a_link_to_another_commit_is_told_from_the_one_it_was_in_an_index_of_any_form() {
+    for (ids, id, length) in [("sha1", 20, 40), ("sha256", 32, 64)] {
+        for form in ["2", "4"] {
+            for split in [false, true] {
+                let label = format!("{ids} {form} {split}");
+                let folder = repository(ids);
+                let at = folder.path();
+                git(at, &["config", "splitIndex.maxPercentChange", "100"]);
+                git(at, &["update-index", "--index-version", form]);
+                if split {
+                    git(at, &["update-index", "--split-index"]);
+                }
+                let before = files(at);
+                let alike = || {
+                    let now = files(at);
+                    let names = |of: &[Part]| held(of, id, &mut NAMES_BYTES_MAX.clone());
+                    let (one, other) = (names(&before).expect("read"), names(&now).expect("read"));
+                    links_alike((&before, &one), (&now, &other), id)
+                };
+                let replaces = || any(&files(at), id, |_, path| path.is_empty());
+                let plain = |when: &str| {
+                    let told = replaces().map(|replaces| !replaces);
+                    assert_eq!(alike(), told, "{label} {when}");
+                    assert!(split || told == Some(true), "{label} {when}");
+                };
+                plain("nothing");
+                fs::write(at.join("a new one"), "new\n").expect("a file");
+                git(at, &["add", "a new one"]);
+                plain("a file");
+                let link = format!("160000,{},other", "2".repeat(length));
+                git(at, &["update-index", "--cacheinfo", &link]);
+                assert_eq!(replaces(), Some(split), "{label}");
+                assert_eq!(alike(), Some(false), "{label} another commit");
+                git(at, &["update-index", "--force-remove", "other"]);
+                assert_eq!(alike(), Some(false), "{label} no link");
             }
         }
     }
@@ -164,7 +213,7 @@ fn part(index: Vec<u8>) -> Part {
 fn name(path: String) -> Name {
     Name {
         path: path.into_bytes(),
-        is_link: false,
+        link: None,
     }
 }
 
