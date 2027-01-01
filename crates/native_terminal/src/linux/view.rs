@@ -1,13 +1,13 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 
-use gtk::gdk::WindowState;
+use gtk::gdk::{EventType, WindowState};
 use gtk::glib::{self, ControlFlow, Propagation, SourceId, WeakRef};
 use gtk::prelude::*;
 
 use super::caught;
 use super::clip::Clip;
-use super::frame::{Blink, Pace, Wait};
+use super::frame::{Blink, Pace, Wait, Wish};
 use super::signals::{Signal, Signals};
 use super::surface::{Child, SKIPPED, UNAVAILABLE, on_screen};
 use super::until::once;
@@ -155,6 +155,29 @@ impl Canvas {
     }
 }
 
+thread_local! {
+    /// The wish of every window with a view, so that the views over one window share one.
+    static WISHES: RefCell<Vec<(WeakRef<gtk::Window>, Weak<Wish>)>> = const {
+        RefCell::new(Vec::new())
+    };
+}
+
+/// The wish the views over a window share. Input: the window. Output: it.
+fn wish_of(toplevel: &gtk::Window) -> Rc<Wish> {
+    WISHES.with(|wishes| {
+        let mut wishes = wishes.borrow_mut();
+        wishes.retain(|(_, wish)| wish.strong_count() > 0);
+        let mut held = wishes.iter();
+        let found = held.find(|(window, _)| window.upgrade().as_ref() == Some(toplevel));
+        if let Some(wish) = found.and_then(|(_, wish)| wish.upgrade()) {
+            return wish;
+        }
+        let wish = Rc::<Wish>::default();
+        wishes.push((toplevel.downgrade(), Rc::downgrade(&wish)));
+        wish
+    })
+}
+
 /// A terminal over the page of a GTK window, on X11 and on Wayland: the surface it draws into, its
 /// input, and when it draws. Its host keeps the pane and the renderers, one for each `key`, and
 /// draws a view whose pane changed once `ready` says so; a view that is not ready tells the host
@@ -162,11 +185,11 @@ impl Canvas {
 /// Every call belongs on GTK's thread, from a source whose priority is no higher than GDK's own.
 /// It may go before or after its window and its page.
 pub struct View {
-    _held: [Signal; 2],
+    _held: [Signal; 3],
     signals: Signals,
     canvas: Rc<Canvas>,
     toplevel: WeakRef<gtk::Window>,
-    wanted: Rc<Cell<bool>>,
+    wish: Rc<Wish>,
 }
 
 impl View {
@@ -201,6 +224,23 @@ impl View {
         let first = clock.taken.set(Box::new(child.taken()));
         assert!(first.is_ok(), "a clock hears of one child");
         child.fit(renderer(child.key())?)?;
+        let wish = wish_of(toplevel);
+        let acted = Rc::clone(&wish);
+        let pressed = page.connect_event(move |_, event| {
+            if event.event_type() == EventType::ButtonPress {
+                acted.acted();
+            }
+            Propagation::Proceed
+        });
+        let pressed = Signal::new(page, pressed);
+        let acted = Rc::clone(&wish);
+        let typed = toplevel.connect_event(move |_, event| {
+            if event.event_type() == EventType::KeyPress {
+                acted.acted();
+            }
+            Propagation::Proceed
+        });
+        let typed = Signal::new(toplevel, typed);
         let told = Rc::clone(&clock);
         let signals = Signals::new(toplevel, page, clip, move |event| {
             if let ViewEvent::Focus(keyed) = &event {
@@ -222,18 +262,12 @@ impl View {
             }
             Propagation::Proceed
         });
-        let wanted = Rc::new(Cell::new(false));
-        let unwanted = Rc::clone(&wanted);
-        let pressed = page.connect_button_press_event(move |_, _| {
-            unwanted.set(false);
-            Propagation::Proceed
-        });
         Ok(View {
-            _held: [Signal::new(toplevel, state), Signal::new(page, pressed)],
+            _held: [Signal::new(toplevel, state), pressed, typed],
             signals,
             canvas,
             toplevel: toplevel.downgrade(),
-            wanted,
+            wish,
         })
     }
 
@@ -249,10 +283,15 @@ impl View {
         self.canvas.asked.set(shown);
         self.canvas.show();
         self.signals.show(shown);
-        if shown && self.wanted.take() {
+        if shown && self.wish.take(self.id()) {
             self.signals.focus(true);
         }
         placed
+    }
+
+    /// What tells the view from the others that share its wish.
+    fn id(&self) -> usize {
+        Rc::as_ptr(&self.canvas) as usize
     }
 
     /// Whether its host shows the view. Its window may still be off screen. Output: the answer.
@@ -340,19 +379,21 @@ impl View {
         self.signals.mouse(pane.reads_mouse(false));
     }
 
-    /// Gives the view its window's keyboard. A hidden view has it once it shows, unless the page
-    /// was pressed since.
+    /// Gives the view its window's keyboard. A hidden view has it once it shows, unless its
+    /// owner pressed a key in the window, or a button on the page or in another terminal, or
+    /// another view took the keyboard or asked for it since.
     pub fn focus(&self) {
         if self.canvas.asked.get() {
+            self.wish.acted();
             self.signals.focus(true);
         } else {
-            self.wanted.set(true);
+            self.wish.ask(self.id());
         }
     }
 
     /// Gives the page the keyboard back.
     pub fn blur(&self) {
-        self.wanted.set(false);
+        self.wish.withdraw(self.id());
         self.signals.focus(false);
     }
 
@@ -365,6 +406,7 @@ impl View {
 impl Drop for View {
     /// Ends the clock first, so that nothing below arms it again.
     fn drop(&mut self) {
+        self.wish.withdraw(self.id());
         self.canvas.clock.end();
     }
 }

@@ -259,6 +259,7 @@ impl State {
                 return;
             }
             ViewEvent::Focus(_) => self.pane.dirty = true,
+            ViewEvent::Mouse { .. } | ViewEvent::Selected => return,
             ViewEvent::Marked => {
                 self.wakes += 1;
                 self.pane.dirty = true;
