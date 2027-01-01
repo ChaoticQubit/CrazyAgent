@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 const FAILING: &str = "CRAZYAGENT_TEST_FAILING";
 /// Names a helper built from earlier code, which the costs are measured against.
 const BEFORE: &str = "CRAZYAGENT_TEST_HELPER_BEFORE";
-const STOPPED_EXIT: i32 = 86;
+pub(super) const STOPPED_EXIT: i32 = 86;
 const LONG: Duration = Duration::from_secs(120);
 pub(super) const ENDS: [&str; 3] = ["/C", "exit", "0"];
 

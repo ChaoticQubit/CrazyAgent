@@ -227,6 +227,9 @@ impl Record {
         let mut clearing = grants::clearing(&back.roots);
         clearing.extend(away.iter().cloned());
         self.save(grants::with_roots(&before, taken_back), clearing)?;
+        if failing("saved") {
+            std::process::exit(STOPPED_EXIT);
+        }
         std::mem::take(&mut back.left).refusal()?;
         if !guards.is_empty() {
             shared.unnamed(container, &guards, &[], &others);
@@ -241,6 +244,9 @@ impl Record {
                 cleared(container, &walk, &files, &mut limit, &mut left);
             }
             left.refusal()?;
+            if failing("walked") {
+                std::process::exit(STOPPED_EXIT);
+            }
             shared = Shared::open(&self.folder, &queue.afterwards())?;
             walk = Walk::new(container, shared.turn.leave());
             others = records::others(&self.folder, &self.path);
