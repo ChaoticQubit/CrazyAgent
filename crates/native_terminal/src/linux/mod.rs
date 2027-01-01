@@ -1,5 +1,7 @@
 #[cfg(target_os = "linux")]
 mod a11y;
+#[cfg(all(test, target_os = "linux"))]
+mod a11y_rows;
 mod clip;
 mod frame;
 #[cfg(all(test, target_os = "linux"))]

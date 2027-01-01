@@ -47,15 +47,15 @@ const WIDE: usize = 10;
 const FAILS: &str = "NATIVE_TERMINAL_FAILS";
 
 /// How long a row waits before it says that nothing came.
-const QUIET: Duration = Duration::from_millis(500);
+pub(super) const QUIET: Duration = Duration::from_millis(500);
 
 /// What the app holds of one open terminal: its id and grid, what its page heard, what its program
 /// was asked and what hands over the program's output.
-struct Terminal {
-    opened: Opened,
+pub(super) struct Terminal {
+    pub(super) opened: Opened,
     heard: Arc<Mutex<Vec<String>>>,
     wire: RefCell<mpsc::Receiver<Wire>>,
-    feeder: Arc<Feeder>,
+    pub(super) feeder: Arc<Feeder>,
 }
 
 /// The output that fills the first cells of the screen with a colour and leaves a word, and the
@@ -68,7 +68,7 @@ fn filling(color: Rgb) -> String {
 
 /// What a page asks as it opens a terminal. Inputs: where its events go and where its typing goes.
 /// Output: the open.
-fn opening(heard: &Arc<Mutex<Vec<String>>>, wire: mpsc::Sender<Wire>) -> Open {
+pub(super) fn opening(heard: &Arc<Mutex<Vec<String>>>, wire: mpsc::Sender<Wire>) -> Open {
     let heard = Arc::clone(heard);
     Open {
         window: WINDOW.to_owned(),
@@ -91,7 +91,7 @@ fn opening(heard: &Arc<Mutex<Vec<String>>>, wire: mpsc::Sender<Wire>) -> Open {
 impl Terminal {
     /// Has the host open a terminal over a stage's page. Input: the stage. Output: the terminal,
     /// or the code it was refused with.
-    fn open(stage: &Stage) -> Result<Terminal, &'static str> {
+    pub(super) fn open(stage: &Stage) -> Result<Terminal, &'static str> {
         let heard = Arc::default();
         let (wire, asked) = mpsc::channel(WIRE_MAX);
         let main = host::main().expect("GTK's own thread");
@@ -105,7 +105,7 @@ impl Terminal {
         })
     }
 
-    fn prints(&self, output: &[u8]) {
+    pub(super) fn prints(&self, output: &[u8]) {
         let fed = Fed::Output {
             view: self.opened.view,
             bytes: output.to_vec(),
@@ -117,7 +117,7 @@ impl Terminal {
 
     /// Hands the host a message from another thread, as the app does, while GTK goes on: a view
     /// that has much to read makes its feeder wait. Input: the message.
-    fn feeds(&self, fed: Fed) {
+    pub(super) fn feeds(&self, fed: Fed) {
         let feeder = Arc::clone(&self.feeder);
         let fed = std::thread::spawn(move || block_on(feeder.feed(fed)));
         pump_until("room for a message", || fed.is_finished());
@@ -129,7 +129,7 @@ impl Terminal {
         self.prints(filling(color).as_bytes());
     }
 
-    fn ask(&self, call: Command) -> Result<(), &'static str> {
+    pub(super) fn ask(&self, call: Command) -> Result<(), &'static str> {
         host::command(WINDOW, self.opened.view, call)
     }
 
@@ -138,7 +138,7 @@ impl Terminal {
         self.heard.lock().expect("the events").clone()
     }
 
-    fn hears(&self, event: &str) {
+    pub(super) fn hears(&self, event: &str) {
         pump_until(event, || self.events().iter().any(|heard| heard == event));
     }
 
@@ -149,7 +149,7 @@ impl Terminal {
     }
 
     /// Waits for what the owner types to reach the program, and takes it. Input: the bytes.
-    fn gets(&self, bytes: &[u8]) {
+    pub(super) fn gets(&self, bytes: &[u8]) {
         let mut typed = Vec::new();
         pump_until(&format!("{} typed", bytes.escape_ascii()), || {
             for wire in self.asked() {
@@ -165,7 +165,7 @@ impl Terminal {
         );
     }
 
-    fn gets_nothing(&self, why: &str) {
+    pub(super) fn gets_nothing(&self, why: &str) {
         run_for(QUIET);
         let asked = self.asked();
         let typed = |wire: &Wire| !matches!(wire, Wire::Resize { .. });

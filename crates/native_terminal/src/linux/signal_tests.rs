@@ -268,7 +268,7 @@ impl Hands {
         self.button(button, false);
     }
 
-    fn drag(&self, button: u32, from: (i32, i32), to: (i32, i32)) {
+    pub fn drag(&self, button: u32, from: (i32, i32), to: (i32, i32)) {
         self.point(from);
         self.button(button, true);
         self.point(to);
