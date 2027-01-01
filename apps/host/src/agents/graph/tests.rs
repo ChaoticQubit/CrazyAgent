@@ -8,6 +8,7 @@ use kernel_sandbox::python_tool::PythonTool;
 use kernel_storage::folder::Below;
 
 use super::build::{self, Build, Built, Limits};
+use super::marks;
 use super::store::{self, Basis, Ended, Store, digest};
 use crate::agents::tests::{Case, git, layout_of};
 use crate::sdk_install::uv_tool;
@@ -395,7 +396,7 @@ fn a_copy_never_goes_through_or_over_what_the_project_has_at_its_name() {
 #[test]
 fn a_graph_too_large_to_copy_quickly_is_left_out() {
     let root = tempfile::tempdir().expect("a folder");
-    let folder = fs::File::open(root.path()).expect("the folder");
+    let folder = Below::open(root.path()).expect("the folder");
     let from = root.path().join("from");
     fs::write(&from, "graph").expect("a graph");
     store::written(
@@ -422,6 +423,29 @@ fn a_graph_too_large_to_copy_quickly_is_left_out() {
         io::ErrorKind::FileTooLarge
     );
     assert!(!root.path().join("large").exists());
+}
+
+#[test]
+fn a_branch_whose_files_cannot_be_looked_at_is_never_told_as_unchanged() {
+    let root = tempfile::tempdir().expect("a folder");
+    let heads = root.path().join(".git/refs/heads");
+    fs::create_dir_all(&heads).expect("a git folder");
+    fs::write(heads.join("main"), "0123\n").expect("a branch");
+    let of = |branch: &str| marks(root.path(), branch);
+    let readable = of("main").expect("all looked at");
+    assert!(readable.iter().any(Option::is_some));
+    let absent = of("none").expect("one that is not there can be told");
+    assert!(absent.iter().all(Option::is_none));
+    assert_eq!(of(""), Some(absent), "a HEAD on no branch");
+    let rights = |mode| {
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(&heads, mode).expect("its rights");
+    };
+    rights(0o000);
+    let shut = of("main");
+    rights(0o755);
+    assert_eq!(shut, None);
+    assert_eq!(of("main"), Some(readable));
 }
 
 /// The graph file that somebody else makes after the look for room stays, and only what the

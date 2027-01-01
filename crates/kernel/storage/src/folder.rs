@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::io::{self, ErrorKind};
+use std::ops::ControlFlow;
 
 use serde::{Deserialize, Serialize};
 
@@ -14,11 +15,11 @@ mod windows;
 pub(crate) mod windows_tests;
 
 #[cfg(unix)]
-pub use unix::{Below, told};
+pub use unix::{Below, about, flush, linked, look, plain, told};
 #[cfg(windows)]
-pub use windows::{Below, told};
+pub use windows::{Below, about, flush, linked, look, plain, told};
 
-pub use paths::{holds, moved};
+pub use paths::{holds, moved, path_of};
 
 /// What tells a file or link as it stood from any other of its disk and from itself after a
 /// write. The number of its device is no part of it, since that is another one once the disk is
@@ -52,6 +53,48 @@ pub struct Told {
     /// Whether only its owner has rights to it in the way [`Below::create_private`] gives them,
     /// which no other program gives a file by itself.
     pub private: bool,
+}
+
+/// What an entry of a folder is, a link as itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Folder,
+    File,
+    /// A link, which on Windows every reparse point is, or a pipe, a socket or a device.
+    Other,
+}
+
+/// What the disk says of an entry, a link as itself. Times are in seconds and nanoseconds since
+/// 1970.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct About {
+    pub kind: Kind,
+    /// The number of its disk, another one once the disk is attached again.
+    pub disk: u64,
+    /// The number the disk tells it by.
+    pub number: u64,
+    /// The bytes of a file.
+    pub size: u64,
+    /// When its content was last written.
+    pub written: (i64, i64),
+    /// When that or anything else of it, its name or its rights, last changed.
+    pub changed: (i64, i64),
+    /// Its kind and mode on macOS and Linux, its attributes on Windows.
+    pub rights: u32,
+    /// How many names it has.
+    pub names: u64,
+    /// Whether it is this account's. Windows tells that of an open file only, and none of an entry
+    /// that is looked at by its name. What the administrators or Windows itself own counts as this
+    /// account's there.
+    pub own: Option<bool>,
+}
+
+impl About {
+    /// Whether it is a plain file with one name that is not known to be another account's. Of an
+    /// open file that says that it is this account's.
+    pub fn is_own_file(&self) -> bool {
+        self.kind == Kind::File && self.names == 1 && self.own != Some(false)
+    }
 }
 
 /// Why a step on something the disk holds was not taken, with the path it is at. It rides inside
@@ -173,6 +216,109 @@ fn did(what: &'static str) {
 /// Tells of one call of the disk. Input: its kind.
 #[cfg(all(unix, not(any(test, feature = "test-support"))))]
 fn did(_: &'static str) {}
+
+/// The most folders one walk holds open, one in the other.
+const DEEPEST: usize = 64;
+
+/// The names in a folder, each with what it is.
+type Listing = Vec<(Vec<u8>, Kind)>;
+
+impl Below {
+    /// Goes through this folder and those below it, each opened from the one it is in, so that
+    /// depth costs once. `look` is told each folder by its path with its listing, each name with
+    /// whether it is a folder, or why it has none, and names the folders to go into. Inputs: the
+    /// entries that may still be listed, whether the time is over, and `look`. Output: whether all
+    /// was listed, or what `look` ended with.
+    pub fn walk<T>(
+        &self,
+        left: &mut usize,
+        over: &dyn Fn() -> bool,
+        mut look: impl FnMut(&[u8], io::Result<&[(Vec<u8>, bool)]>) -> ControlFlow<T, Vec<Vec<u8>>>,
+    ) -> ControlFlow<T, bool> {
+        let (mut all, mut path) = (true, Vec::new());
+        let mut levels: Vec<(Self, Vec<Vec<u8>>, usize)> = Vec::new();
+        let mut next = self.down(b"");
+        loop {
+            let found = next.and_then(|folder| {
+                let Some(folder) = folder else {
+                    return Ok(None);
+                };
+                if over() {
+                    return Ok(Some(None));
+                }
+                let (listing, whole) = folder.listing(*left, over)?;
+                Ok(Some(Some((folder, listing, whole))))
+            });
+            match found {
+                Ok(None) => {}
+                Ok(Some(None)) => return ControlFlow::Continue(false),
+                Ok(Some(Some((folder, listing, whole)))) => {
+                    *left = left.saturating_sub(listing.len());
+                    let listing: Vec<_> = listing
+                        .into_iter()
+                        .map(|(name, kind)| (name, kind == Kind::Folder))
+                        .collect();
+                    let into = look(&path, Ok(&listing))?;
+                    if !whole {
+                        return ControlFlow::Continue(false);
+                    }
+                    levels.push((folder, into, path.len()));
+                }
+                Err(error) => {
+                    look(&path, Err(error))?;
+                }
+            }
+            next = loop {
+                let depth = levels.len();
+                let Some((folder, names, length)) = levels.last_mut() else {
+                    return ControlFlow::Continue(all);
+                };
+                path.truncate(*length);
+                let Some(name) = names.pop() else {
+                    levels.pop();
+                    continue;
+                };
+                if depth == DEEPEST {
+                    all = false;
+                    continue;
+                }
+                if !path.is_empty() {
+                    path.push(b'/');
+                }
+                path.extend_from_slice(&name);
+                break folder.down(&name);
+            };
+        }
+    }
+
+    /// The first entries of this folder by their names, each with what it is. Input: how many are
+    /// given at most. A name that is not text keeps bytes on Windows that every other call refuses.
+    ///
+    /// # Errors
+    ///
+    /// The disk's own.
+    pub fn entries_up_to(&self, most: usize) -> io::Result<Vec<(Vec<u8>, Kind)>> {
+        Ok(self.listing(most, &|| false)?.0)
+    }
+
+    /// Every entry of this folder by its name, each with what it is, as [`Self::entries_up_to`]
+    /// gives them.
+    ///
+    /// # Errors
+    ///
+    /// The disk's own.
+    pub fn entries(&self) -> io::Result<Vec<(Vec<u8>, Kind)>> {
+        self.entries_up_to(usize::MAX)
+    }
+}
+
+/// The one name a step right in a held folder takes, or the error for anything else.
+fn one(name: &[u8]) -> io::Result<&[u8]> {
+    match split(name)? {
+        (b"", name) => Ok(name),
+        _ => Err(ErrorKind::InvalidInput.into()),
+    }
+}
 
 /// A path as the parts before its last one, and the last one, or an error for a path that
 /// could name anything but an entry below.

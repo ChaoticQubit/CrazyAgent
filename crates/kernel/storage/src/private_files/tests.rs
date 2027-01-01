@@ -106,6 +106,56 @@ fn a_file_in_an_agents_home_is_written_anew_each_time() {
 }
 
 #[test]
+fn a_new_file_takes_no_place_and_keeps_the_time_it_is_given() {
+    use std::io::Write as _;
+
+    let top = tempfile::tempdir().expect("a folder");
+    let (private, home) = (top.path().join("private"), top.path().join("home"));
+    make_folder(&private).expect("made");
+    make_home(&home).expect("made");
+    let of_home = |file: &Path| new_file_in_home(&home, file);
+    type Make<'a> = &'a dyn Fn(&Path) -> io::Result<fs::File>;
+    let makers: [(&Path, Make); 2] = [(&private, &new_file), (&home, &of_home)];
+    let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    for (folder, make) in makers {
+        let file = folder.join("one");
+        let mut made = make(&file).expect("made");
+        made.write_all(b"words").expect("written");
+        let times = fs::FileTimes::new().set_modified(long_ago);
+        made.set_times(times).expect("set");
+        made.sync_all().expect("on the disk");
+        drop(made);
+        let taken = make(&file).expect_err("it is there");
+        assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&file).expect("read"), b"words");
+        let found = fs::metadata(&file).expect("there");
+        assert_eq!(found.modified().expect("a time"), long_ago);
+    }
+}
+
+#[test]
+fn a_folder_made_in_an_agents_home_takes_its_files() {
+    let top = tempfile::tempdir().expect("a folder");
+    let home = top.path().join("home");
+    make_home(&home).expect("made");
+    let folder = home.join("sessions").join("2026");
+    for _ in 0..2 {
+        make_folder_in_home(&home, &folder).expect("made or there");
+    }
+    fresh_in_home(&home, &folder.join("one.jsonl"), b"words").expect("written");
+    assert_eq!(fs::read(folder.join("one.jsonl")).expect("read"), b"words");
+    make_folder_in_home(&home, &folder.join("one.jsonl/below")).expect_err("a file is there");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        for made in [home.join("sessions"), folder] {
+            let mode = fs::metadata(made).expect("there").permissions().mode();
+            assert_eq!(mode & 0o7777, 0o700);
+        }
+    }
+}
+
+#[test]
 #[should_panic(expected = "the file is below the home")]
 fn a_file_beside_an_agents_home_is_not_one_of_it() {
     let top = tempfile::tempdir().expect("a folder");

@@ -1,14 +1,13 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use kernel_processes::exec::KEPT_BYTES_MAX;
+use kernel_storage::folder::{Below, Kind, look};
 use landing::Verb;
 use landing::diff::{self, RawChange, Status};
-use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
 use sdk::Refusal;
 
 use super::super::diff::shown_whole;
@@ -196,37 +195,27 @@ fn unseen(out: &[u8]) -> Vec<[Option<&'static str>; 3]> {
 /// how many entries are left to look at, the digest and the latest change time met. Output:
 /// none when a folder cannot be read or the bounds are passed.
 fn walked(
-    folder: OwnedFd,
+    folder: &Below,
     depth: usize,
     left: &mut usize,
     told: &mut DefaultHasher,
     changed: &mut Duration,
 ) -> Option<()> {
-    const FOLDER: OFlags = OFlags::RDONLY
-        .union(OFlags::DIRECTORY)
-        .union(OFlags::NOFOLLOW)
-        .union(OFlags::CLOEXEC);
-    let mut names = Vec::new();
-    for entry in Dir::read_from(&folder).ok()? {
-        let name = entry.ok()?.file_name().to_owned();
-        let skipped = [&b"."[..], b".."].contains(&name.to_bytes());
-        if !skipped && !(depth == 0 && name.to_bytes() == b".git") {
-            *left = left.checked_sub(1)?;
-            names.push(name);
-        }
-    }
-    names.sort_unstable();
-    for name in names {
-        let found = rustix::fs::statat(&folder, &name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+    let most = left.saturating_add(2);
+    let mut names = folder.entries_up_to(most).ok()?;
+    names.retain(|(name, _)| depth != 0 || name != b".git");
+    *left = left.checked_sub(names.len())?;
+    names.sort_unstable_by(|(one, _), (other, _)| one.cmp(other));
+    for (name, _) in names {
+        let found = folder.look(&name).ok()??;
         name.hash(told);
-        (found.st_ino, found.st_size, found.st_mode).hash(told);
-        (found.st_mtime, found.st_mtime_nsec).hash(told);
-        (found.st_ctime, found.st_ctime_nsec).hash(told);
-        *changed = (*changed).max(since_epoch(found.st_ctime, found.st_ctime_nsec));
-        if FileType::from_raw_mode(found.st_mode) == FileType::Directory {
-            let below = rustix::fs::openat(&folder, &name, FOLDER, Mode::empty()).ok()?;
+        (found.number, found.size, found.rights).hash(told);
+        (found.written, found.changed).hash(told);
+        *changed = (*changed).max(since_epoch(found.changed));
+        if found.kind == Kind::Folder {
+            let below = folder.inside(&name).ok()??;
             (depth < DEPTH_MAX).then_some(())?;
-            walked(below, depth + 1, left, told, changed)?;
+            walked(&below, depth + 1, left, told, changed)?;
         }
     }
     told.write_u8(0);
@@ -234,9 +223,9 @@ fn walked(
 }
 
 /// A file time as the length of time since 1970, nothing for one before it.
-fn since_epoch<N: TryInto<u32>>(seconds: i64, nanos: N) -> Duration {
+fn since_epoch((seconds, nanos): (i64, i64)) -> Duration {
     let seconds = u64::try_from(seconds).unwrap_or(0);
-    Duration::new(seconds, nanos.try_into().unwrap_or(0))
+    Duration::new(seconds, u32::try_from(nanos).unwrap_or(0))
 }
 
 /// The digest of a copy and of how its project has git read files, with the latest change time
@@ -246,16 +235,15 @@ fn looked_at(root: &Path, copy: &Path) -> Option<(u64, Duration)> {
     let mut told = DefaultHasher::new();
     let mut changed = Duration::ZERO;
     for name in ["config", "info/exclude", "info/attributes"] {
-        let found = rustix::fs::lstat(root.join(".git").join(name)).ok();
+        let found = look(&root.join(".git").join(name)).ok().flatten();
         if let Some(at) = &found {
-            changed = changed.max(since_epoch(at.st_ctime, at.st_ctime_nsec));
+            changed = changed.max(since_epoch(at.changed));
         }
-        let found = found.map(|at| (at.st_ino, at.st_size, at.st_ctime, at.st_ctime_nsec));
+        let found = found.map(|at| (at.number, at.size, at.changed));
         found.hash(&mut told);
     }
-    let folder = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let folder = rustix::fs::open(copy, folder, Mode::empty()).ok()?;
-    walked(folder, 0, &mut { ENTRIES_MAX }, &mut told, &mut changed)?;
+    let folder = Below::open(copy).ok()?;
+    walked(&folder, 0, &mut { ENTRIES_MAX }, &mut told, &mut changed)?;
     Some((told.finish(), changed))
 }
 

@@ -26,13 +26,13 @@ mod windows_tests;
 
 #[cfg(unix)]
 pub use unix::{
-    append, check, emptied, fresh, fresh_in_home, make_folder, make_home, opened, replace,
-    sync_folder, unlinked,
+    append, check, emptied, fresh, fresh_in_home, make_folder, make_folder_in_home, make_home,
+    new_file, new_file_in_home, opened, replace, sync_folder, unlinked,
 };
 #[cfg(windows)]
 pub use windows::{
-    append, check, emptied, fresh, fresh_in_home, make_folder, make_home, opened, replace,
-    sync_folder, unlinked,
+    append, check, emptied, fresh, fresh_in_home, make_folder, make_folder_in_home, make_home,
+    new_file, new_file_in_home, opened, replace, sync_folder, unlinked,
 };
 
 /// The way from an agent's home to a file below it. Inputs: the home and the file's path. Output:

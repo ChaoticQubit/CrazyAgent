@@ -2,18 +2,12 @@
 //! disk the folder is on lets the two be told apart.
 
 use std::fs::File;
-use std::io::{self, Write as _};
-use std::os::fd::AsFd;
-use std::os::unix::fs::MetadataExt as _;
+use std::io;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-use rustix::fs::{AtFlags, Mode, OFlags};
+use kernel_storage::folder::told;
 use serde::{Deserialize, Serialize};
-
-/// The mode of a lock this host has made and no list names yet, its owner's alone and to run,
-/// which no git gives a file.
-pub(crate) const UNNAMED: u32 = 0o700;
 
 /// What tells one file from a later one of its name. The number of its device is no part of it,
 /// since that is another one once the disk is attached again.
@@ -25,24 +19,22 @@ pub(crate) struct Same {
 
 impl Same {
     pub(crate) fn of(file: &File) -> io::Result<Self> {
-        let found = file.metadata()?;
+        let (found, told) = (file.metadata()?, told(file)?);
         let made = found.created().ok();
         let made = made.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
         Ok(Self {
-            number: disk::number(found.ino(), found.len()),
+            number: disk::number(told.number, found.len()),
             made: made.map(|since| (since.as_secs(), since.subsec_nanos())),
         })
     }
 }
 
-/// The mode the disk gives a file.
-fn mode(file: &File) -> io::Result<u32> {
-    Ok(disk::mode(file.metadata()?.mode() & 0o777))
-}
-
-/// Whether a file has the mode [`UNNAMED`].
+/// Whether a file has the rights of a lock this host has made and no list names yet, its owner's
+/// alone in a way no git gives a file ([`kernel_storage::folder::Told::private`]). On Windows,
+/// where such a lock never has a second name, one that has is none.
 pub(crate) fn unnamed(file: &File) -> io::Result<bool> {
-    Ok(mode(file)? == UNNAMED)
+    let told = told(file)?;
+    Ok(disk::private(told.private) && (cfg!(unix) || told.names == 1))
 }
 
 /// Whether the disk of a project looks not to be attached: neither the project's folder nor the
@@ -56,11 +48,24 @@ pub(crate) fn probe(name: &str) -> String {
     format!("crazyagent-probe-{name}")
 }
 
+/// Whether the disk a git folder is on keeps the rights of a file and one number for it from its
+/// making on, which Windows says of a disk by its kind. Input: the git folder. Output: the answer.
+#[cfg(windows)]
+pub(crate) fn tells_apart(git: &kernel_storage::folder::Below, _name: &str) -> io::Result<bool> {
+    Ok(git.tells_apart())
+}
+
 /// Whether the disk a git folder is on keeps the mode of a file and one number for it from its
 /// making on, empty or not. On exFAT and FAT32 it does neither, so a lock made there could not
 /// be known again. It is found out on a file of its own, which is gone after. Inputs: the git
 /// folder and the name of the change or job. Output: the answer, or the error of the file.
-pub(crate) fn tells_apart(git: impl AsFd, name: &str) -> io::Result<bool> {
+#[cfg(unix)]
+pub(crate) fn tells_apart(git: impl std::os::fd::AsFd, name: &str) -> io::Result<bool> {
+    use std::io::Write as _;
+    use std::os::unix::fs::MetadataExt as _;
+
+    use rustix::fs::{AtFlags, Mode, OFlags};
+
     const ALONE: u32 = 0o600;
     const PLAIN: OFlags = OFlags::NOFOLLOW.union(OFlags::CLOEXEC);
     let (git, name) = (git.as_fd(), probe(name));
@@ -78,7 +83,8 @@ pub(crate) fn tells_apart(git: impl AsFd, name: &str) -> io::Result<bool> {
         let holds = || -> io::Result<bool> {
             let found = rustix::fs::openat(git, &name, OFlags::RDONLY | PLAIN, Mode::empty())?;
             let found = File::from(found);
-            Ok(Same::of(&found)? == first && mode(&found)? == ALONE)
+            let mode = disk::mode(found.metadata()?.mode() & 0o777);
+            Ok(Same::of(&found)? == first && mode == ALONE)
         };
         if !holds()? {
             return Ok(false);
@@ -97,6 +103,11 @@ mod disk {
         found
     }
 
+    pub(super) fn private(found: bool) -> bool {
+        found
+    }
+
+    #[cfg(unix)]
     pub(super) fn mode(found: u32) -> u32 {
         found
     }
@@ -130,7 +141,12 @@ pub(crate) mod disk {
         }
     }
 
+    pub(super) fn private(found: bool) -> bool {
+        found || LOOKS.get().is_some()
+    }
+
+    #[cfg(unix)]
     pub(super) fn mode(found: u32) -> u32 {
-        LOOKS.get().map_or(found, |_| super::UNNAMED)
+        LOOKS.get().map_or(found, |_| 0o700)
     }
 }

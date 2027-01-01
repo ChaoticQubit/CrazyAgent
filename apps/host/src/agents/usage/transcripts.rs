@@ -1,17 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{CStr, CString};
 use std::fs::File;
-use std::os::fd::OwnedFd;
-use std::os::unix::fs::FileExt;
+use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::PathBuf;
 
-use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, Stat};
+use kernel_storage::folder::{self, Below, Kind};
 
 #[cfg(test)]
 mod tests;
 
 /// The folder of an agent's home that Claude Code keeps its transcripts in.
-const TOP: &CStr = c"projects";
+const TOP: &[u8] = b"projects";
 /// The deepest folder looked in, the most entries examined in one look and the most
 /// transcripts followed, the last changed first.
 const DEPTH_MAX: usize = 6;
@@ -21,15 +19,6 @@ const FILES_MAX: usize = 256;
 const WINDOW_BYTES: usize = 2 << 20;
 /// The most bytes followed of one transcript.
 const FILE_BYTES_MAX: u64 = 512 << 20;
-
-const FOLDER: OFlags = OFlags::RDONLY
-    .union(OFlags::DIRECTORY)
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::CLOEXEC);
-const PLAIN: OFlags = OFlags::RDONLY
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::NONBLOCK)
-    .union(OFlags::CLOEXEC);
 
 /// How far one transcript has been read.
 #[derive(Default)]
@@ -44,7 +33,7 @@ struct Cursor {
 
 struct Found {
     changed: (i64, i64),
-    path: Vec<CString>,
+    path: Vec<Vec<u8>>,
     identity: (u64, u64),
     size: u64,
 }
@@ -59,59 +48,43 @@ pub(super) struct Look {
 /// kind is followed and only its plain files are opened.
 pub(super) struct Transcripts {
     home: PathBuf,
-    cursors: BTreeMap<Vec<CString>, Cursor>,
+    cursors: BTreeMap<Vec<Vec<u8>>, Cursor>,
 }
 
-fn plain(stat: &Stat) -> bool {
-    FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
-        && stat.st_nlink == 1
-        && stat.st_uid == rustix::process::geteuid().as_raw()
-}
-
-fn identity(stat: &Stat) -> (u64, u64) {
-    (stat.st_dev as _, stat.st_ino)
-}
-
-fn list(folder: &OwnedFd, path: &mut Vec<CString>, examined: &mut usize, found: &mut Vec<Found>) {
-    let Ok(entries) = Dir::read_from(folder) else {
-        return;
-    };
-    let others = entries
-        .flatten()
-        .filter(|entry| ![c".", c".."].contains(&entry.file_name()));
-    for entry in others {
+fn list(folder: &Below, path: &mut Vec<Vec<u8>>, examined: &mut usize, found: &mut Vec<Found>) {
+    let left = ENTRIES_MAX.saturating_sub(*examined);
+    for (name, _) in folder.entries_up_to(left).unwrap_or_default() {
         if *examined >= ENTRIES_MAX {
             return;
         }
         *examined += 1;
-        look_at(folder, entry.file_name(), path, examined, found);
+        look_at(folder, name, path, examined, found);
     }
 }
 
 /// Keeps one entry if it is a transcript and lists it if it is a folder within the depth.
 fn look_at(
-    folder: &OwnedFd,
-    name: &CStr,
-    path: &mut Vec<CString>,
+    folder: &Below,
+    name: Vec<u8>,
+    path: &mut Vec<Vec<u8>>,
     examined: &mut usize,
     found: &mut Vec<Found>,
 ) {
-    let Ok(stat) = rustix::fs::statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) else {
+    let Ok(Some(about)) = folder.look(&name) else {
         return;
     };
-    path.push(name.to_owned());
-    if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
-        let below = (path.len() < DEPTH_MAX)
-            .then(|| rustix::fs::openat(folder, name, FOLDER, Mode::empty()).ok())
-            .flatten();
-        if let Some(below) = below {
-            list(&below, path, examined, found);
-        }
-    } else if plain(&stat) && name.to_bytes().ends_with(b".jsonl") {
+    let is_transcript = about.is_own_file() && name.ends_with(b".jsonl");
+    let below = (about.kind == Kind::Folder && path.len() + 1 < DEPTH_MAX)
+        .then(|| folder.inside(&name).ok().flatten())
+        .flatten();
+    path.push(name);
+    if let Some(below) = below {
+        list(&below, path, examined, found);
+    } else if is_transcript {
         found.push(Found {
-            identity: identity(&stat),
-            size: u64::try_from(stat.st_size).unwrap_or(0),
-            changed: (stat.st_mtime, stat.st_mtime_nsec as _),
+            identity: (about.disk, about.number),
+            size: about.size,
+            changed: about.written,
             path: path.clone(),
         });
     }
@@ -123,7 +96,7 @@ impl Cursor {
     /// used. Output: whether the budget cut it short.
     fn take(
         &mut self,
-        file: &File,
+        mut file: &File,
         size: u64,
         budget: &mut usize,
         keep: fn(&[u8]) -> bool,
@@ -137,7 +110,8 @@ impl Cursor {
             let window = usize::try_from(size - self.offset)
                 .map_or(WINDOW_BYTES, |left| left.min(WINDOW_BYTES));
             let mut bytes = vec![0; window];
-            if file.read_exact_at(&mut bytes, self.offset).is_err() {
+            let at = file.seek(SeekFrom::Start(self.offset));
+            if at.and_then(|_| file.read_exact(&mut bytes)).is_err() {
                 return false;
             }
             *budget = budget.saturating_sub(window);
@@ -184,17 +158,14 @@ impl Transcripts {
             lines: Vec::new(),
             more: false,
         };
-        let Ok(home) = rustix::fs::open(&self.home, FOLDER, Mode::empty()) else {
-            return look;
-        };
-        let Ok(top) = rustix::fs::openat(&home, TOP, FOLDER, Mode::empty()) else {
+        let Ok(Some(top)) = Below::open(&self.home).and_then(|home| home.inside(TOP)) else {
             return look;
         };
         let mut found = Vec::new();
         list(&top, &mut Vec::new(), &mut 0, &mut found);
         found.sort_by_key(|file| std::cmp::Reverse(file.changed));
         found.truncate(FILES_MAX);
-        let listed: BTreeSet<&[CString]> = found.iter().map(|file| file.path.as_slice()).collect();
+        let listed: BTreeSet<&[Vec<u8>]> = found.iter().map(|file| file.path.as_slice()).collect();
         self.cursors
             .retain(|path, _| listed.contains(path.as_slice()));
         for file in found {
@@ -218,14 +189,15 @@ impl Transcripts {
 }
 
 /// Opens a listed file one folder at a time, so no part of its path can be a link.
-fn open(top: &OwnedFd, path: &[CString]) -> Option<File> {
+fn open(top: &Below, path: &[Vec<u8>]) -> Option<File> {
     let (name, folders) = path.split_last()?;
     let mut folder = None;
     for part in folders {
         let at = folder.as_ref().unwrap_or(top);
-        folder = Some(rustix::fs::openat(at, part, FOLDER, Mode::empty()).ok()?);
+        folder = Some(at.inside(part).ok()??);
     }
     let at = folder.as_ref().unwrap_or(top);
-    let file = rustix::fs::openat(at, name, PLAIN, Mode::empty()).ok()?;
-    plain(&rustix::fs::fstat(&file).ok()?).then(|| File::from(file))
+    let file = at.plain(name).ok()??;
+    let about = folder::about(&file).ok()?;
+    about.is_own_file().then_some(file)
 }

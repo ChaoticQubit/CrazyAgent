@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read as _, Write as _};
-use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -145,7 +144,7 @@ impl Look {
     fn given(parts: &[Part], home: &Path, root: &Path) -> io::Result<PathBuf> {
         let made = home.join(FOLDER);
         fs::create_dir(&made)?;
-        let common = [root.join(".git").as_os_str().as_bytes(), b"\n"].concat();
+        let common = [root.join(".git").as_os_str().as_encoded_bytes(), b"\n"].concat();
         fs::write(made.join(COMMON), common)?;
         fs::create_dir(made.join("info"))?;
         let folder = Below::open(&made)?;

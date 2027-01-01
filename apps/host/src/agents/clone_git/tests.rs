@@ -106,18 +106,12 @@ fn a_git_folder_exchanged_for_a_link_meanwhile_is_put_back_and_refused() {
     let (new, old) = (open(&place.join(GIT)), open(&project.copy.join(GIT)));
     fs::rename(project.copy.join(GIT), project.copy.join("moved")).expect("moved");
     symlink(&outside, project.copy.join(GIT)).expect("a link");
-    let done = swapped(
-        above.as_fd(),
-        at.as_fd(),
-        copy.as_fd(),
-        old.as_fd(),
-        new.as_fd(),
-    );
+    let done = swapped(&above, &at, &copy, &old, &new);
     assert_eq!(done, Err(UNSAFE));
     assert!(project.copy.join(GIT).is_symlink());
     assert!(!place.join(GIT).is_symlink());
-    assert!(holds(at.as_fd(), new.as_fd()));
-    assert!(!holds(copy.as_fd(), old.as_fd()));
+    assert!(holds(&at, &new));
+    assert!(!holds(&copy, &old));
     assert_eq!(listed(&outside), before);
 }
 
@@ -293,7 +287,7 @@ fn a_large_file_is_copied_in_pieces_and_no_further_than_there_is_time() {
             asked.set(asked.get() + 1);
             asked.get() > allowed
         };
-        files::copy(folders[0].as_fd(), folders[1].as_fd(), c"large", &over)
+        files::copy(&folders[0], &folders[1], b"large", &over)
     };
     assert_eq!(copied(3), Err(TOOK_LONG));
     let size = || fs::metadata(to.join("large")).expect("the copy").len();

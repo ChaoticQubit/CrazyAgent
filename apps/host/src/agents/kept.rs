@@ -3,16 +3,14 @@
 //! agent id, and copied into the home of its next run. The agent writes these files, so only
 //! the named shapes are copied, no link is followed, and the copy is bounded.
 
-use std::ffi::{CStr, CString};
-use std::fs::{self, DirBuilder, File, FileTimes, OpenOptions};
+use std::fs::{self, FileTimes};
 use std::io::{self, Read, Write};
-use std::os::fd::OwnedFd;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use crazyagent_plugin_harnesses::launch::Account;
-use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, Stat};
+use kernel_storage::folder::{self, Below};
+use kernel_storage::private_files;
 
 use super::AgentCaps;
 use super::entries::is_agent;
@@ -36,15 +34,6 @@ const LEFT_OUT: &str = "agents_conversation_left_out";
 const CUT: &str = "agents_conversation_cut";
 const OTHER_PROVIDER: &str = "agents_conversation_other_provider";
 const UNRESTORED: &str = "agents_conversation_unrestored";
-
-const FOLDER: OFlags = OFlags::RDONLY
-    .union(OFlags::DIRECTORY)
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::CLOEXEC);
-const PLAIN: OFlags = OFlags::RDONLY
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::NONBLOCK)
-    .union(OFlags::CLOEXEC);
 
 /// One part of the path of a conversation file below a home.
 #[derive(Clone, Copy)]
@@ -155,63 +144,50 @@ struct Copied {
 }
 
 struct Found {
-    path: Vec<CString>,
+    path: Vec<Vec<u8>>,
     changed: (i64, i64),
 }
 
-fn plain(stat: &Stat) -> bool {
-    FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
-        && stat.st_nlink == 1
-        && stat.st_uid == rustix::process::geteuid().as_raw()
-}
-
 /// Whether a path leads to a conversation file (`whole`) or to a folder that may hold one.
-fn wanted(shapes: &[&[Part]], path: &[CString], whole: bool) -> bool {
+fn wanted(shapes: &[&[Part]], path: &[Vec<u8>], whole: bool) -> bool {
     shapes.iter().any(|shape| {
         let long = match whole {
             true => shape.len() == path.len(),
             false => shape.len() > path.len(),
         };
-        long && shape
-            .iter()
-            .zip(path)
-            .all(|(part, name)| part.fits(name.to_bytes()))
+        long && shape.iter().zip(path).all(|(part, name)| part.fits(name))
     })
 }
 
 /// Lists the conversation files below a folder, following no link. Output: whether every
 /// entry was looked at.
 fn list(
-    folder: &OwnedFd,
+    folder: &Below,
     shapes: &[&[Part]],
-    path: &mut Vec<CString>,
+    path: &mut Vec<Vec<u8>>,
     examined: &mut usize,
     found: &mut Vec<Found>,
 ) -> io::Result<bool> {
-    for entry in Dir::read_from(folder)? {
-        let entry = entry?;
-        let name: &CStr = entry.file_name();
-        if name == c"." || name == c".." {
-            continue;
-        }
+    let left = ENTRIES_MAX.saturating_sub(*examined);
+    for (name, _) in folder.entries_up_to(left + 1)? {
         if *examined >= ENTRIES_MAX {
             return Ok(false);
         }
         *examined += 1;
-        let Ok(stat) = rustix::fs::statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) else {
+        let Ok(Some(about)) = folder.look(&name) else {
             continue;
         };
-        path.push(name.to_owned());
+        path.push(name);
         let mut all = true;
-        if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
+        if about.kind == folder::Kind::Folder {
             if wanted(shapes, path, false) {
-                let below = rustix::fs::openat(folder, name, FOLDER, Mode::empty())?;
+                let below = inside(folder, path.last().expect("the name just put there"))?;
                 all = list(&below, shapes, path, examined, found)?;
             }
-        } else if plain(&stat) && wanted(shapes, path, true) {
+        } else if about.is_own_file() && wanted(shapes, path, true) {
             found.push(Found {
                 path: path.clone(),
-                changed: (stat.st_mtime, stat.st_mtime_nsec as _),
+                changed: about.written,
             });
         }
         path.pop();
@@ -222,22 +198,28 @@ fn list(
     Ok(true)
 }
 
+fn inside(folder: &Below, name: &[u8]) -> io::Result<Below> {
+    folder
+        .inside(name)?
+        .ok_or_else(|| io::ErrorKind::NotFound.into())
+}
+
 /// Reads a listed file one folder at a time, so no part of its path can be a link, up to its
 /// last whole line. Output: its bytes, or none when it is over `bound`.
-fn read(top: &OwnedFd, path: &[CString], bound: u64) -> io::Result<Option<Vec<u8>>> {
+fn read(top: &Below, path: &[Vec<u8>], bound: u64) -> io::Result<Option<Vec<u8>>> {
     let (name, folders) = path.split_last().expect("a listed file has a name");
     let mut folder = None;
     for part in folders {
         let at = folder.as_ref().unwrap_or(top);
-        folder = Some(rustix::fs::openat(at, part, FOLDER, Mode::empty())?);
+        folder = Some(inside(at, part)?);
     }
     let at = folder.as_ref().unwrap_or(top);
-    let file = rustix::fs::openat(at, name, PLAIN, Mode::empty())?;
-    if !plain(&rustix::fs::fstat(&file)?) {
+    let file = at.plain(name)?.ok_or(io::ErrorKind::NotFound)?;
+    if !folder::about(&file)?.is_own_file() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut bytes = Vec::new();
-    File::from(file).take(bound + 1).read_to_end(&mut bytes)?;
+    file.take(bound + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > bound {
         return Ok(None);
     }
@@ -246,19 +228,29 @@ fn read(top: &OwnedFd, path: &[CString], bound: u64) -> io::Result<Option<Vec<u8
     Ok(Some(bytes))
 }
 
+/// What a copy goes into: a private folder of the host's, or an agent's home.
+#[derive(Clone, Copy)]
+enum Place<'a> {
+    Shelf(&'a Path),
+    Home(&'a Path),
+}
+
 /// Writes one new private file and its private folders, with the time it last changed, which
-/// the harnesses pick the latest conversation by.
-fn write(to: &Path, bytes: &[u8], changed: (i64, i64)) -> io::Result<()> {
+/// the harnesses pick the latest conversation by. A file that is there is an error and stays.
+fn write(into: Place<'_>, path: &Path, bytes: &[u8], changed: (i64, i64)) -> io::Result<()> {
+    let (Place::Shelf(top) | Place::Home(top)) = into;
+    let to = top.join(path);
     let folder = to.parent().expect("a copied file is in a folder");
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(folder)?;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(to)?;
+    let mut file = match into {
+        Place::Shelf(_) => {
+            private_files::make_folder(folder)?;
+            private_files::new_file(&to)?
+        }
+        Place::Home(home) => {
+            private_files::make_folder_in_home(home, folder)?;
+            private_files::new_file_in_home(home, &to)?
+        }
+    };
     file.write_all(bytes)?;
     let since = Duration::new(
         u64::try_from(changed.0).unwrap_or(0),
@@ -270,12 +262,11 @@ fn write(to: &Path, bytes: &[u8], changed: (i64, i64)) -> io::Result<()> {
 
 /// Copies the conversation files of one folder into another, the last changed first. An
 /// absent source holds none.
-fn copy(from: &Path, to: &Path, kind: Kind) -> io::Result<Copied> {
+fn copy(from: &Path, into: Place<'_>, kind: Kind) -> io::Result<Copied> {
     let mut copied = Copied::default();
-    let top = match rustix::fs::open(from, FOLDER, Mode::empty()) {
-        Ok(top) => top,
-        Err(rustix::io::Errno::NOENT) => return Ok(copied),
-        Err(error) => return Err(error.into()),
+    let top = match Below::open(from) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(copied),
+        top => top?,
     };
     let mut found = Vec::new();
     copied.left_out = !list(&top, kind.files(), &mut Vec::new(), &mut 0, &mut found)?;
@@ -295,11 +286,8 @@ fn copy(from: &Path, to: &Path, kind: Kind) -> io::Result<Copied> {
         if bytes.is_empty() {
             continue;
         }
-        let mut target = to.to_path_buf();
-        for part in &file.path {
-            target.push(std::os::unix::ffi::OsStrExt::from_bytes(part.to_bytes()) as &std::ffi::OsStr);
-        }
-        write(&target, &bytes, file.changed)?;
+        let path = folder::path_of(&file.path.join(&b'/'))?;
+        write(into, &path, &bytes, file.changed)?;
         total += bytes.len() as u64;
         copied.files += 1;
         copied.resumable |= match kind {
@@ -352,11 +340,11 @@ impl Shelf {
     /// Replaces the kept conversation with that of a home. A home without one leaves it.
     fn replace(&self, home: &Path, kind: Kind) -> io::Result<Copied> {
         absent(fs::remove_dir_all(&self.next))?;
-        let copied = copy(home, &self.next.join(kind.folder()), kind)?;
+        let copied = copy(home, Place::Shelf(&self.next.join(kind.folder())), kind)?;
         if copied.files > 0 {
             absent(fs::remove_dir_all(&self.kept))?;
             fs::rename(&self.next, &self.kept)?;
-            File::open(&self.base)?.sync_all()?;
+            private_files::sync_folder(&self.base)?;
         } else if copied.left_out {
             self.clear()?;
         }
@@ -382,7 +370,7 @@ pub(super) fn restore(state_root: &Path, id: &str, kind: Kind, home: &Path) -> R
     if !exists(&from) {
         return Restored::Lost(OTHER_PROVIDER);
     }
-    match copy(&from, home, kind) {
+    match copy(&from, Place::Home(home), kind) {
         Ok(copied) if copied.resumable => Restored::Resume,
         Ok(_) => Restored::Fresh,
         Err(error) => {

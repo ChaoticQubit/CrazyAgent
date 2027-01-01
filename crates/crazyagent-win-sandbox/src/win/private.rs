@@ -579,8 +579,8 @@ pub enum Kind {
 }
 
 /// What [`stat`] reads from one open handle: the volume serial number and 128-bit file id,
-/// the attributes and reparse tag, the size, and the creation, last write and change times
-/// in the 100-nanosecond units Windows counts from 1601.
+/// the attributes and reparse tag, the size, how many names it has, and the creation, last write
+/// and change times in the 100-nanosecond units Windows counts from 1601.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stat {
     pub volume: u64,
@@ -588,6 +588,7 @@ pub struct Stat {
     pub attributes: u32,
     pub reparse_tag: u32,
     pub len: u64,
+    pub links: u32,
     pub created: i64,
     pub written: i64,
     pub changed: i64,
@@ -837,7 +838,7 @@ pub(super) fn info<T: Default>(object: &File, class: FILE_INFO_BY_HANDLE_CLASS) 
     Ok(record)
 }
 
-/// Reads the identity, attributes, reparse tag, size and times of an open entry. Relies on
+/// Reads the identity, attributes, reparse tag, size, names and times of an open entry. Relies on
 /// the handle staying open for the call. Input: the handle. Output: the [`Stat`], or the
 /// Windows error.
 pub fn stat(object: &File) -> io::Result<Stat> {
@@ -853,6 +854,7 @@ pub fn stat(object: &File) -> io::Result<Stat> {
         attributes: basic.FileAttributes,
         reparse_tag: tag.ReparseTag,
         len,
+        links: standard.NumberOfLinks,
         created: basic.CreationTime,
         written: basic.LastWriteTime,
         changed: basic.ChangeTime,
