@@ -192,7 +192,7 @@ await step("no byte of a terminal in the page's messages", async () => {
   for (const way of ["to-page script", "to-page response", "from-page request"]) assert.ok(counts[way] > 0, `the copy of ${way}s is not empty`);
   assert.notDeepEqual(holding(messages, TASK).filter((each) => each.startsWith("from-page")), [], "the page's own task is found on its way in");
   assert.notDeepEqual(holding(messages, TASK).filter((each) => each.startsWith("to-page")), [], "and on its way back");
-  assert.notDeepEqual(holding(messages, '"menu"').filter((each) => each.startsWith("to-page")), [], "a word on a terminal's own channel is found");
+  assert.ok(messages.some(({ way, body }) => way === "to-page" && /type\\?":\\?"menu/u.test(body.toString("latin1"))), "a word on a terminal's own channel is found");
   for (const secret of ["stand-in ready", "bypass permissions on", `x${TYPED.slice(1)}`, said(`x${TYPED.slice(1)}`), said(TASK), PASTED, said(`${PASTED}y`)]) {
     assert.deepEqual(holding(messages, secret), [], `"${secret}" passed through the page's messages`);
   }
