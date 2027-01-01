@@ -57,6 +57,10 @@ fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// What a harness is told when this system has no curl to reach its provider with.
+const CURL_ABSENT: &str =
+    "CrazyAgent needs curl and this computer doesn't have it, so install curl and try again.";
+
 /// Why a caller is refused: a status alone, or one with words for the harness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Refused {
