@@ -97,10 +97,12 @@ fn ran(base: &Path, args: &[&str]) -> Output {
 }
 
 /// A started host: the child and the lines of its stderr, read by a thread so a row waits on
-/// one line with a bound instead of on the child.
+/// one line with a bound instead of on the child; lines already read are kept, in whatever order the
+/// host's threads printed them.
 struct Host {
     child: Child,
     lines: mpsc::Receiver<String>,
+    seen: Vec<String>,
 }
 
 impl Host {
@@ -123,7 +125,11 @@ impl Host {
                 }
             }
         });
-        Host { child, lines }
+        Host {
+            child,
+            lines,
+            seen: Vec::new(),
+        }
     }
 
     /// The process id the host's run names carry. Output: the id.
@@ -134,15 +140,33 @@ impl Host {
     /// The host's serving line, waited for within [`WAIT`]; a host that ends or stalls before
     /// it fails the row. Output: the endpoint path it printed and the whole line.
     fn serving(&mut self) -> (PathBuf, String) {
-        let line = loop {
-            match self.lines.recv_timeout(WAIT) {
-                Ok(line) if line.starts_with("host_serving ") => break line,
-                Ok(_) => {}
-                Err(reason) => panic!("the host printed no serving line: {reason}"),
-            }
-        };
+        let line = self.line("host_serving ");
         let endpoint = hex_path(&line, "endpoint_hex");
         (endpoint, line)
+    }
+
+    /// Waits within [`WAIT`] until the host has swept what an earlier one left, which on Windows it does
+    /// beside serving.
+    fn swept(&mut self) {
+        self.line("host_swept ");
+    }
+
+    /// The first line that begins with some words, whether it was read already or is still to come; a host
+    /// that ends or stalls before it fails the row. Input: the words. Output: the line.
+    fn line(&mut self, words: &str) -> String {
+        if let Some(line) = self.seen.iter().find(|line| line.starts_with(words)) {
+            return line.clone();
+        }
+        loop {
+            match self.lines.recv_timeout(WAIT) {
+                Ok(line) => self.seen.push(line),
+                Err(reason) => panic!("the host printed no line {words:?}: {reason}"),
+            }
+            let last = &self.seen[self.seen.len() - 1];
+            if last.starts_with(words) {
+                return last.clone();
+            }
+        }
     }
 }
 
@@ -318,6 +342,7 @@ fn a_killed_host_starts_again_and_sweeps_its_runs() {
     let mut second = Host::start(&base);
     let (again, _line) = second.serving();
     assert_eq!(again, endpoint);
+    second.swept();
     assert!(!profile.exists(), "the leftover profile stayed");
     assert!(!run.exists(), "the leftover run folder stayed");
     assert!(
