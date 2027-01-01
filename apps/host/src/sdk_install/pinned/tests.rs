@@ -445,6 +445,22 @@ mod rows {
         assert_eq!(case.placed(), PLACEHOLDER);
     }
 
+    /// What a failed npm says names neither the setup folder, also where a link leads to it, nor
+    /// the owner's home.
+    #[test]
+    fn a_failed_run_names_no_folder_of_the_owner() {
+        let case = Case::new();
+        let setup = case.setup().setup;
+        let home = std::env::var("HOME").expect("the owner's home");
+        let named = format!("echo 'no {}/uv, no {home}/a.txt'", setup.display());
+        case.node_stub(&format!("#!/bin/sh\n{named}\nexit 1\n"));
+        let ran = InstallCaps::HOST
+            .install("installers", sdk_cli(CODEX, InstallVerb::Install))
+            .expect("the run");
+        let said = String::from_utf8(ran.output).expect("text");
+        assert_eq!(said.trim_end(), "no [REDACTED]/uv, no [REDACTED]/a.txt");
+    }
+
     #[test]
     fn rn23_codex_never_places() {
         let case = Case::new();
