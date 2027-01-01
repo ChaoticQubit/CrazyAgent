@@ -112,6 +112,7 @@ impl Case {
             container: container.into(),
             capabilities: Vec::new(),
             read_roots: Vec::new(),
+            opened: Vec::new(),
             write_roots: vec![plain(&project), plain(&home)],
             guarded: Vec::new(),
             active_processes: 16,

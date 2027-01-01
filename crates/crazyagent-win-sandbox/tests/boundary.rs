@@ -65,10 +65,8 @@ fn case_in(container: &str, auto_inherited: bool) -> Case {
     let project = root.join("project");
     let home = root.join("agent").join("home");
     let tmp = root.join("agent").join("tmp");
-    let owner = root.join("owner");
-    let outside = root.join("outside");
-    let profiles = root.join("profiles");
-    let grants = root.join("grants");
+    let [owner, outside, profiles, grants] =
+        ["owner", "outside", "profiles", "grants"].map(|name| root.join(name));
     for folder in [
         &project,
         &project.join("context"),
@@ -89,6 +87,7 @@ fn case_in(container: &str, auto_inherited: bool) -> Case {
         container: container.into(),
         capabilities: Vec::new(),
         read_roots: Vec::new(),
+        opened: Vec::new(),
         write_roots: vec![plain(&project), plain(&home), plain(&tmp)],
         guarded: vec![
             Guarded {
@@ -512,6 +511,7 @@ fn an_agent_writes_and_reads_a_root_made_under_the_data_root() {
         container: "crazyagent.test.dataroot".into(),
         capabilities: Vec::new(),
         read_roots: Vec::new(),
+        opened: Vec::new(),
         write_roots: vec![plain(&made), plain(&check)],
         guarded: Vec::new(),
         active_processes: 32,

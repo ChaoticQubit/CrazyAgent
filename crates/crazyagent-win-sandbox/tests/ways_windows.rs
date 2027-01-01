@@ -8,7 +8,7 @@ use crazyagent_win_sandbox::grants::decode;
 use crazyagent_win_sandbox::places::same_entries;
 use crazyagent_win_sandbox::plan::Access;
 use crazyagent_win_sandbox::private::{self, Store};
-use crazyagent_win_sandbox::profile::{BoundaryProfile, Capability};
+use crazyagent_win_sandbox::profile::{BoundaryProfile, Capability, Guard, Guarded};
 use crazyagent_win_sandbox::request::REFUSED_EXIT;
 use crazyagent_win_sandbox::wait::Wait;
 use crazyagent_win_sandbox::ways::{WAY_RIGHTS, opened};
@@ -510,6 +510,93 @@ fn a_junction_on_the_way_stops_the_start_and_is_not_followed() {
     as_before(&real, &before[0]);
     as_before(&real.join("inner"), &before[1]);
     assert_eq!(ways(top.path(), &agent), 0);
+}
+
+/// A folder opened in a hidden path is read and never changed by the agent, which gets nothing of
+/// the hidden path's names, the folder beside it or what a junction there leads to. A profile that
+/// names more of the hidden path, or opens the junction, starts nothing.
+#[test]
+fn a_folder_opened_in_a_hidden_path_is_read_and_nothing_beside_it_is() {
+    let top = user_folder();
+    let hidden = top.path().join("hidden");
+    let [own, beside, link] = ["own", "beside", "link"].map(|name| hidden.join(name));
+    for folder in [&own, &beside] {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join("note.txt"), "a hook").unwrap();
+    }
+    let made = Command::new(system("cmd.exe"))
+        .args(["/d", "/c", "mklink", "/J"])
+        .args([&link, &beside])
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let agent = Agent::below(
+        "crazyagent.test.ways.opened",
+        vec![Capability::AgentPlaces],
+        &top.path().join("shop"),
+        &top.path().join("grants"),
+        std::slice::from_ref(&own),
+    );
+    let before = [&hidden, &beside].map(|path| read(path));
+    let text = |path: &Path| path.to_str().unwrap().to_owned();
+    let mut profile = BoundaryProfile::load(&agent.profile).unwrap();
+    profile.opened = vec![text(&own)];
+    profile.guarded.push(Guarded {
+        path: text(&hidden),
+        guard: Guard::Hidden,
+    });
+    let set = |profile: &BoundaryProfile| {
+        fs::write(&agent.profile, profile.encode().unwrap()).unwrap();
+    };
+
+    set(&profile);
+    let note = |folder: &Path| text(&folder.join("note.txt"));
+    let given = agent.asks(&[
+        (LIST_FOLDER, text(&own)),
+        (LIST_FOLDER, note(&own)),
+        (ADD_FILE, text(&own)),
+        (ADD_FILE, note(&own)),
+        (DELETE, note(&own)),
+        (WRITE_DAC, text(&own)),
+        (LIST_FOLDER, text(&hidden)),
+        (ADD_FILE, text(&hidden)),
+        (LIST_FOLDER, text(&beside)),
+        (LIST_FOLDER, note(&beside)),
+        (ADD_FILE, note(&beside)),
+        (LIST_FOLDER, note(&link)),
+    ]);
+    let (reads, rest) = given.split_at(2);
+    assert_eq!(reads, [true, true]);
+    assert_eq!(rest, [false; 10]);
+    as_before(&hidden, &before[0]);
+    as_before(&beside, &before[1]);
+
+    let refuses = |wider: &BoundaryProfile, why: &str| {
+        set(wider);
+        let done = agent.runs(&system("cmd.exe"), &["/d", "/c", "exit 0"]);
+        let code = Some(i32::from(REFUSED_EXIT));
+        assert_eq!(done.status.code(), code, "{done:?}");
+        assert!(
+            String::from_utf8_lossy(&done.stderr).contains(why),
+            "{done:?}"
+        );
+    };
+    for more in [&beside, &hidden] {
+        let mut wider = profile.clone();
+        wider.read_roots.push(text(more));
+        refuses(&wider, "a read root sits in a hidden path");
+    }
+    for more in [&own, &beside] {
+        let mut wider = profile.clone();
+        wider.write_roots.push(text(more));
+        refuses(&wider, "a writable root sits in a protected path");
+    }
+    let mut linked = profile.clone();
+    linked.read_roots = vec![text(&link)];
+    linked.opened = vec![text(&link)];
+    refuses(&linked, "an opened folder is missing or behind a link");
+    as_before(&hidden, &before[0]);
+    as_before(&beside, &before[1]);
 }
 
 /// A helper that is killed leaves its entries. The next start of any agent takes them back, but

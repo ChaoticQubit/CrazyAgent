@@ -70,15 +70,16 @@ pub struct Guarded {
 }
 
 /// Everything the boundary helper needs to confine one agent: its AppContainer name, the
-/// capabilities it starts with, the folders it may read and write, the paths kept read-only
-/// or hidden inside them, its job's process limit and the engine folder where it records the
-/// access entries it grants each container. Paths are plain drive paths as text, so the
+/// capabilities it starts with, the folders it may read and write, those of the read ones that
+/// are opened inside a hidden path, the paths kept read-only or hidden, its job's process limit
+/// and the engine folder where it records the access entries it grants each container. Paths are plain drive paths as text, so the
 /// format reads and writes the same on every system.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundaryProfile {
     pub container: String,
     pub capabilities: Vec<Capability>,
     pub read_roots: Vec<String>,
+    pub opened: Vec<String>,
     pub write_roots: Vec<String>,
     pub guarded: Vec<Guarded>,
     pub active_processes: u32,
@@ -162,8 +163,9 @@ pub fn check_container(name: &str) -> Result<(), &'static str> {
 
 impl BoundaryProfile {
     /// Checks every bound and value: a valid container name, no repeated capability, 0 to 32
-    /// read roots, 1 to 16 writable roots, at most 64 protected paths, every path and the
-    /// grants folder a plain drive path, and 1 to 4096 active processes. Output: Ok, or the
+    /// read roots, each opened folder spelled as one of them, 1 to 16 writable roots, at most 64
+    /// protected paths, every path and the grants folder a plain drive path, and 1 to 4096 active
+    /// processes. Output: Ok, or the
     /// refusal.
     pub fn validate(&self) -> Result<(), ProfileError> {
         check_container(&self.container).map_err(|reason| refused(0, reason))?;
@@ -174,6 +176,16 @@ impl BoundaryProfile {
         }
         if self.read_roots.len() > READ_ROOTS_MAX {
             return Err(refused(0, "too many read roots"));
+        }
+        if self.opened.len() > READ_ROOTS_MAX {
+            return Err(refused(0, "too many opened folders"));
+        }
+        if self
+            .opened
+            .iter()
+            .any(|folder| !self.read_roots.contains(folder))
+        {
+            return Err(refused(0, "an opened folder is not a read root"));
         }
         if self.write_roots.is_empty() || self.write_roots.len() > WRITE_ROOTS_MAX {
             return Err(refused(0, "writable roots must be 1 to 16 folders"));
@@ -210,6 +222,9 @@ impl BoundaryProfile {
         }
         for root in &self.read_roots {
             text.push_str(&format!("read {root}\n"));
+        }
+        for folder in &self.opened {
+            text.push_str(&format!("opened {folder}\n"));
         }
         for root in &self.write_roots {
             text.push_str(&format!("write {root}\n"));
@@ -251,6 +266,7 @@ impl BoundaryProfile {
             container: String::new(),
             capabilities: Vec::new(),
             read_roots: Vec::new(),
+            opened: Vec::new(),
             write_roots: Vec::new(),
             guarded: Vec::new(),
             active_processes: 0,
@@ -279,6 +295,7 @@ impl BoundaryProfile {
                         .ok_or_else(|| refused(number, "an unknown capability"))?,
                 ),
                 "read" => profile.read_roots.push(value.to_owned()),
+                "opened" => profile.opened.push(value.to_owned()),
                 "write" => profile.write_roots.push(value.to_owned()),
                 "readonly" | "hidden" => profile.guarded.push(Guarded {
                     path: value.to_owned(),
@@ -302,7 +319,7 @@ impl BoundaryProfile {
                 _ => return Err(refused(number, "an unknown keyword")),
             }
             if let Some(path) = match keyword {
-                "grants" | "read" | "write" | "readonly" | "hidden" => Some(value),
+                "grants" | "read" | "opened" | "write" | "readonly" | "hidden" => Some(value),
                 _ => None,
             } {
                 check_path(path).map_err(|reason| refused(number, reason))?;
@@ -342,6 +359,7 @@ mod tests {
             container: "crazyagent.0123456789abcdef0123456789abcdef".into(),
             capabilities: vec![Capability::InternetClient, Capability::AgentPlaces],
             read_roots: vec![r"C:\Program Files\nodejs".into()],
+            opened: Vec::new(),
             write_roots: vec![
                 r"C:\Users\mira\Projects\shop".into(),
                 r"C:\Users\mira\AppData\Local\CrazyAgent\agents\a1\home".into(),
@@ -388,6 +406,28 @@ mod tests {
         closed.guarded.clear();
         std::fs::write(&path, closed.encode().unwrap()).unwrap();
         assert_eq!(BoundaryProfile::load(&path).unwrap(), closed);
+    }
+
+    #[test]
+    fn an_opened_folder_reads_back_and_is_always_one_of_the_read_roots() {
+        let own = r"C:\Users\mira\AppData\Local\crazyagent-hooks\1-1";
+        let mut profile = sample();
+        profile.read_roots.push(own.into());
+        profile.opened.push(own.into());
+        let text = profile.encode().unwrap();
+        assert!(text.contains(&format!("\nread {own}\nopened {own}\n")));
+        assert_eq!(BoundaryProfile::decode(&text), Ok(profile.clone()));
+
+        let unread = text.replace(&format!("\nread {own}"), "");
+        let reason = "an opened folder is not a read root";
+        assert_eq!(decode_error(&unread).reason, reason);
+        profile.read_roots.pop();
+        assert_eq!(profile.encode().unwrap_err().reason, reason);
+        let twice = text.replace(&format!("opened {own}"), &format!("opened {own}\\.."));
+        assert_eq!(decode_error(&twice).reason, "a path holds . or ..");
+        profile.opened = vec![own.into(); READ_ROOTS_MAX + 1];
+        let many = profile.encode().unwrap_err();
+        assert_eq!(many.reason, "too many opened folders");
     }
 
     #[test]

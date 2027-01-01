@@ -118,15 +118,19 @@ fn depth(path: &str) -> usize {
 /// vacated, and the deepest present folder above a missing path kept, so it is not created;
 /// then the roots, a writable root holding a guarded path anchored or kept itself. A guarded
 /// path outside every grant needs no role, since the container reaches nothing it was not
-/// granted. Inputs: the profile and whether a path is present as a real file or folder, not a
-/// link or junction; a granted root counts as present. Output: the roles, or a refusal when a
-/// writable root sits in a protected path, a read root sits in a hidden one, or the grants
-/// folder sits in a writable root, where the agent could rewrite the record of its own grants.
+/// granted. A hidden path stays hidden around a folder opened in it, which is read and run as any
+/// read root is. Inputs: the profile and whether a path is present as a real file or folder, not a
+/// link or junction; a granted root counts as present, an opened one does not. Output: the roles,
+/// or a refusal when a writable root sits in a protected path, a read root that is not opened sits
+/// in a hidden one, an opened folder sits in no hidden path or is reached from it through a link,
+/// or the grants folder sits in a writable root, where the agent could rewrite the record of its
+/// own grants.
 pub fn plan(
     profile: &BoundaryProfile,
     present: impl Fn(&str) -> bool,
 ) -> Result<Vec<Ace>, &'static str> {
     refuse(profile)?;
+    opened_really(profile, &present)?;
     let writes = outermost(profile.write_roots.iter().map(String::as_str), &[]);
     let reads = granted_read_roots(profile);
     let mut guards = guards(profile, &writes, &reads);
@@ -188,9 +192,38 @@ fn refuse(profile: &BoundaryProfile) -> Result<(), &'static str> {
             && profile
                 .read_roots
                 .iter()
-                .any(|root| within(root, &item.path))
+                .any(|root| within(root, &item.path) && !opened_in(profile, &item.path, root))
         {
             return Err("a read root sits in a hidden path");
+        }
+    }
+    Ok(())
+}
+
+/// Whether the profile opens `folder`, no parent of it and nothing in it, below a hidden path.
+fn opened_in(profile: &BoundaryProfile, hidden: &str, folder: &str) -> bool {
+    !same(folder, hidden) && profile.opened.iter().any(|opened| same(opened, folder))
+}
+
+/// Refuses an opened folder that sits in no hidden path, and one that is not itself a real folder
+/// with real folders only from the hidden path down to it. Inputs: the profile and the check
+/// [`plan`] takes. Output: Ok, or the refusal.
+fn opened_really(
+    profile: &BoundaryProfile,
+    present: impl Fn(&str) -> bool,
+) -> Result<(), &'static str> {
+    for folder in &profile.opened {
+        let hidden = profile
+            .guarded
+            .iter()
+            .filter(|item| item.guard == Guard::Hidden && within(folder, &item.path))
+            .map(|item| depth(&item.path))
+            .min()
+            .ok_or("an opened folder sits in no hidden path")?;
+        let parts: Vec<&str> = folder.split('\\').collect();
+        assert!(hidden < parts.len(), "a hidden path itself is never opened");
+        if (hidden..=parts.len()).any(|end| !present(&parts[..end].join("\\"))) {
+            return Err("an opened folder is missing or behind a link");
         }
     }
     Ok(())
@@ -374,6 +407,7 @@ mod tests {
             container: "crazyagent.test".into(),
             capabilities: vec![Capability::InternetClient],
             read_roots: read.iter().map(|path| (*path).to_owned()).collect(),
+            opened: Vec::new(),
             write_roots: write.iter().map(|path| (*path).to_owned()).collect(),
             guarded: guarded
                 .iter()
@@ -385,6 +419,20 @@ mod tests {
             active_processes: 64,
             grants: r"C:\Users\mira\AppData\Local\CrazyAgent\engine\boundary-grants".into(),
         }
+    }
+
+    const HOOK_FOLDERS: &str = r"C:\Users\mira\AppData\Local\crazyagent-hooks";
+    const OWN: &str = r"C:\Users\mira\AppData\Local\crazyagent-hooks\1-1";
+    const BESIDE: &str = r"C:\Users\mira\AppData\Local\crazyagent-hooks\1-2";
+
+    /// A profile that hides the hook folders, opens one in them, and names `read` and `write`
+    /// beside its own roots.
+    fn opening(opened: &str, read: &[&str], write: &[&str]) -> BoundaryProfile {
+        let read = [&[opened], read].concat();
+        let write = [&[PROJECT, HOME, TMP], write].concat();
+        let mut profile = profile(&read, &write, &[(HOOK_FOLDERS, Guard::Hidden)]);
+        profile.opened.push(opened.to_owned());
+        profile
     }
 
     fn ace(path: &str, access: Access) -> Ace {
@@ -832,6 +880,74 @@ mod tests {
                 (PROJECT.to_owned(), Access::RootKeep),
             ]
         );
+    }
+
+    #[test]
+    fn the_folder_opened_in_a_hidden_path_is_read_and_run_and_nothing_beside_it_is() {
+        let opens = opening(OWN, &[], &[]);
+        let planned = plan(&opens).unwrap();
+        assert_eq!(roles(&planned, Access::ReadExecute), [OWN]);
+        let others = planned.iter().filter(|item| !same(&item.path, OWN));
+        assert!(others.clone().all(|item| item.access == Access::Modify));
+        assert!(others.clone().all(|item| !within(&item.path, HOOK_FOLDERS)));
+        assert!(passes(&opens).iter().any(|way| way == HOOK_FOLDERS));
+
+        let hidden = Err("a read root sits in a hidden path");
+        let inner = format!(r"{OWN}\hooks");
+        for read in [BESIDE, HOOK_FOLDERS, &inner] {
+            assert_eq!(plan(&opening(OWN, &[read], &[])), hidden, "{read}");
+        }
+        let protected = Err("a writable root sits in a protected path");
+        for write in [OWN, BESIDE, HOOK_FOLDERS, &inner] {
+            assert_eq!(plan(&opening(OWN, &[], &[write])), protected, "{write}");
+        }
+    }
+
+    #[test]
+    fn a_hidden_path_itself_and_a_folder_in_none_are_never_opened() {
+        let hidden = Err("a read root sits in a hidden path");
+        assert_eq!(plan(&opening(HOOK_FOLDERS, &[], &[])), hidden);
+        let mut closed = opening(OWN, &[], &[]);
+        closed.guarded.push(Guarded {
+            path: OWN.to_lowercase(),
+            guard: Guard::Hidden,
+        });
+        assert_eq!(plan(&closed), hidden);
+
+        let unhidden = Err("an opened folder sits in no hidden path");
+        let above = r"C:\Users\mira\AppData\Local";
+        for opened in [above, r"C:\Users\mira\AppData\Local\crazyagent-hooks-2\1-1"] {
+            assert_eq!(plan(&opening(opened, &[], &[])), unhidden, "{opened}");
+        }
+        let mut listed = opening(OWN, &[], &[]);
+        listed.guarded[0].guard = Guard::ReadOnly;
+        assert_eq!(plan(&listed), unhidden);
+        listed.guarded.clear();
+        assert_eq!(plan(&listed), unhidden);
+    }
+
+    #[test]
+    fn a_folder_reached_through_a_link_or_gone_is_never_opened() {
+        let inner = format!(r"{OWN}\hooks");
+        let opens = opening(&inner, &[], &[]);
+        assert!(plan(&opens).is_ok());
+        for gone in [HOOK_FOLDERS, OWN, &inner] {
+            assert_eq!(
+                super::plan(&opens, |path| !same(path, gone)),
+                Err("an opened folder is missing or behind a link"),
+                "{gone}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wider_read_root_leaves_the_hidden_path_hidden_and_opens_nothing_in_it() {
+        let local = r"C:\Users\mira\AppData\Local";
+        let opens = opening(OWN, &[local], &[]);
+        let planned = plan(&opens).unwrap();
+        assert_eq!(roles(&planned, Access::Hidden), [HOOK_FOLDERS]);
+        assert_eq!(roles(&planned, Access::ReadExecute), [local]);
+        assert_eq!(nested_read_roots(&opens), [OWN]);
     }
 
     #[test]

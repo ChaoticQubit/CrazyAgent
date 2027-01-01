@@ -583,6 +583,7 @@ impl Boxed {
             container: container.clone(),
             capabilities: Vec::new(),
             read_roots: Vec::new(),
+            opened: Vec::new(),
             write_roots: [&project, &home, &tmp]
                 .map(|path| text(path).to_owned())
                 .to_vec(),

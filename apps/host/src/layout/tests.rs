@@ -1148,7 +1148,7 @@ fn beyond_owners(path: &Path, folder: bool) -> Vec<(Vec<u8>, u32)> {
 #[cfg(windows)]
 #[test]
 fn a_runs_hooks_file_is_read_by_its_agents_box_and_never_changed_by_it() {
-    use crazyagent_win_sandbox::profile::BoundaryProfile;
+    use crazyagent_win_sandbox::profile::{BoundaryProfile, Guard, Guarded};
     use crazyagent_win_sandbox::{container_sid, plan, release_run};
     const CONTAINER: &str = "crazyagent.test.hooks.read";
 
@@ -1168,14 +1168,22 @@ fn a_runs_hooks_file_is_read_by_its_agents_box_and_never_changed_by_it() {
     assert_eq!(list_of(&folder), owners(true));
     assert_eq!(list_of(&file), owners(false));
     let closed = list_of(layout.hooks_root());
+    let other = layout
+        .make_hook_folder(&root.join("run-2").join("home"))
+        .unwrap();
+    write_hooks(&other, "another run's").unwrap();
 
     let text = |path: &Path| path.to_str().unwrap().to_owned();
     let words = BoundaryProfile {
         container: CONTAINER.to_owned(),
         capabilities: Vec::new(),
         read_roots: vec![text(&folder)],
+        opened: vec![text(&folder)],
         write_roots: vec![text(&project), text(&tmp)],
-        guarded: Vec::new(),
+        guarded: vec![Guarded {
+            path: text(layout.hooks_root()),
+            guard: Guard::Hidden,
+        }],
         active_processes: 32,
         grants: text(&grants),
     };
@@ -1203,6 +1211,10 @@ fn a_runs_hooks_file_is_read_by_its_agents_box_and_never_changed_by_it() {
     let read = boxed(format!("type {}", text(&file)));
     assert!(read.status.success(), "{read:?}");
     assert_eq!(String::from_utf8_lossy(&read.stdout).trim(), "kept");
+    let others = other.join("hooks").join("hooks.json");
+    let unread = boxed(format!("type {}", text(&others)));
+    assert!(!unread.status.success(), "{unread:?}");
+    assert!(unread.stdout.is_empty(), "{unread:?}");
     let added = folder.join("hooks").join("added");
     for target in [&file, &added] {
         let written = boxed(format!("echo changed>{}", text(target)));
@@ -1220,9 +1232,8 @@ fn a_runs_hooks_file_is_read_by_its_agents_box_and_never_changed_by_it() {
             assert_eq!((&sid, rights), (&agent, plan::READ_EXECUTE), "{path:?}");
         }
     }
-    let next = root.join("run-2").join("home");
-    let other = layout.make_hook_folder(&next).unwrap();
     assert_eq!(beyond_owners(&other, true), []);
+    assert_eq!(beyond_owners(&others, false), []);
 
     release_run(&profile, std::time::Duration::from_secs(60)).unwrap();
     assert_eq!(list_of(&folder), owners(true));
