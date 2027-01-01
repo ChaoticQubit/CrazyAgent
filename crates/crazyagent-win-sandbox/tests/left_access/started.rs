@@ -3,6 +3,7 @@ use super::super::{
     Case, agent, boundary, case, entries, icacls, output, plain, ran, run, system, write_raw,
 };
 use super::{run_in_worktree, sid_of};
+use crazyagent_win_sandbox::wait::Wait;
 use crazyagent_win_sandbox::{container_sid, private, release, release_left};
 use std::fs;
 use std::io::Write;
@@ -199,12 +200,15 @@ fn a_start_over_many_files_keeps_nobody_waiting_for_a_turn() {
     let began = Instant::now();
     let mut helper = boundary(&case).args(ENDS).spawn().unwrap();
     let (mut turns, mut longest) = (0, Duration::ZERO);
-    while helper.try_wait().unwrap().is_none() {
+    loop {
+        let between = Wait::lasting(Duration::from_millis(50));
+        if between.answer(|| helper.try_wait()).unwrap().is_some() {
+            break;
+        }
         let asked = Instant::now();
         private::between_changes(LONG, || Ok(())).unwrap();
         longest = longest.max(asked.elapsed());
         turns += 1;
-        std::thread::sleep(Duration::from_millis(50));
     }
     say(&format!(
         "a start over 20,000 files took {:.2?}; of {turns} turns asked for meanwhile the slowest \
@@ -287,9 +291,9 @@ fn what_a_start_over_many_files_costs_it_and_the_ones_beside_it() {
                     std::thread::scope(|scope| {
                         let first =
                             scope.spawn(|| timed(starting(&case.profile, &case.project, how)));
-                        while !record.exists() {
-                            std::thread::sleep(Duration::from_millis(1));
-                        }
+                        let begun = Wait::lasting(LONG)
+                            .answer(|| Ok::<_, ()>(record.exists().then_some(())));
+                        assert_eq!(begun, Ok(Some(())), "the first one begins");
                         let cwd = if *container == APART {
                             project
                         } else {
