@@ -306,6 +306,16 @@ impl Pacing {
         self.waiting = true;
     }
 
+    /// Notes a present about to happen, which counts only once its attempt is done. Output: the
+    /// attempt.
+    pub fn attempt(&mut self) -> Attempt<'_> {
+        self.presenting();
+        Attempt {
+            pacing: self,
+            done: false,
+        }
+    }
+
     /// Notes that the present did not happen: its frame is owed again.
     pub fn not_presented(&mut self) {
         self.waiting = false;
@@ -315,6 +325,29 @@ impl Pacing {
     /// Notes that the system took the last frame.
     pub fn taken(&mut self) {
         self.waiting = false;
+    }
+}
+
+/// A present under way. One that ends before it is done, by an error or a panic, leaves its frame
+/// owed.
+#[must_use]
+pub struct Attempt<'a> {
+    pacing: &'a mut Pacing,
+    done: bool,
+}
+
+impl Attempt<'_> {
+    /// Notes that the present went out.
+    pub fn done(mut self) {
+        self.done = true;
+    }
+}
+
+impl Drop for Attempt<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            self.pacing.not_presented();
+        }
     }
 }
 
@@ -509,6 +542,21 @@ mod tests {
         pacing.presenting();
         pacing.not_presented();
         assert!(pacing.ready(), "a frame that did not go out is owed");
+    }
+
+    #[test]
+    fn a_present_that_unwinds_leaves_its_frame_owed() {
+        let mut pacing = Pacing::new(false);
+        pacing.attempt().done();
+        assert!(pacing.waiting() && !pacing.owes());
+        pacing.taken();
+        pacing.changed();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _attempt = pacing.attempt();
+            panic!("a draw's bug");
+        }));
+        assert!(unwound.is_err());
+        assert!(pacing.ready(), "the frame is owed and none is waited for");
     }
 
     #[test]

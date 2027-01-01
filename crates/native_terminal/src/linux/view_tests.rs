@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +21,7 @@ use super::super::surface_tests::{
 use super::{Clock, GPU_FAULT, Pace, UNAVAILABLE, View, Wait};
 use crate::pane::{Action, Input};
 use crate::render::Shared;
+use crate::screen;
 use crate::style::{Theme, blend};
 
 /// How long a row watches a view that is to do nothing.
@@ -736,6 +738,31 @@ fn a_lost_gpu_ends_its_view_in_plain_words_and_the_next_one_draws() {
     desk.view(&stage).expect("a view on a new device");
     fills(&desk, 2);
     looks(&stage, &desk, ROOM, "next", |look| {
+        block(look, Theme::default().ansi[2])
+    });
+}
+
+#[test]
+fn a_frame_is_drawn_after_a_draw_that_panicked() {
+    let row = "a_frame_is_drawn_after_a_draw_that_panicked";
+    let Some(stage) = Stage::set(row, &SCREENS) else {
+        return;
+    };
+    let desk = open(&stage);
+    fills(&desk, 1);
+    desk.drawn();
+    desk.with(|state| {
+        let view = state.view.as_ref().expect("a view");
+        pump_until("a view to draw", || view.ready());
+        let term = state.pane.term().expect("an attached pane");
+        let mut frame = screen::frame(term, &state.style.theme, view.lit(), None);
+        frame.keys.pop().expect("a row's key");
+        let shared = state.shared.get_mut(&view.key()).expect("a renderer");
+        let broke = catch_unwind(AssertUnwindSafe(|| view.paint(shared, &frame)));
+        assert!(broke.is_err(), "a frame with a row short of its key");
+    });
+    fills(&desk, 2);
+    looks(&stage, &desk, ROOM, "after-panic", |look| {
         block(look, Theme::default().ansi[2])
     });
 }
