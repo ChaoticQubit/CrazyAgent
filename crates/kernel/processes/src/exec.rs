@@ -1017,6 +1017,40 @@ fn end_group(life: &mut Life) {
     }
 }
 
+/// A run's child, not yet reaped, and what contains its processes, if anything does.
+type Contained = (Child, Option<Box<dyn Containment>>);
+
+/// Spawns a run's command. Inputs: the command and what contains it. Output: the child and what
+/// contains it, or the spawn's error.
+fn contained(command: &mut Command, contain: Option<Spawn>) -> std::io::Result<Contained> {
+    match contain {
+        Some(spawn) => spawn(command),
+        None => spawn_gate::spawn(command).map(|child| (child, None)),
+    }
+}
+
+/// Spawns a run's command on a thread that goes on until the returned keeper drops, since Linux
+/// ends a child that asked to end with its parent, as a sandboxed one does, once the thread that
+/// forked it ends. Inputs: as [`contained`] takes them; the command is spent where no such thread
+/// could be started. Output: what [`contained`] gives, and the keeper, to hold until the child is
+/// reaped, none on other systems, where the child does not depend on the thread that forked it.
+fn forked(
+    command: &mut Command,
+    contain: Option<Spawn>,
+) -> std::io::Result<(Contained, Option<spawn_gate::Keeper>)> {
+    if !cfg!(target_os = "linux") {
+        return Ok((contained(command, contain)?, None));
+    }
+    let mut own = std::mem::replace(command, Command::new("/"));
+    let start = move || {
+        let spawned = contained(&mut own, contain);
+        Ok((spawned, own))
+    };
+    let ((spawned, own), keeper) = spawn_gate::kept(start)?;
+    *command = own;
+    Ok((spawned?, Some(keeper)))
+}
+
 /// Spawns the command with its output pipes and input, and starts the run's readers, writer
 /// and waiter threads, each counted in `threads`. Inputs: the command, whose stdio is reset
 /// after the spawn so it holds no pipe end, what it writes to, what contains it and the
@@ -1069,15 +1103,12 @@ fn launch(
         use std::os::windows::process::CommandExt;
         command.creation_flags(crate::run::CREATE_SUSPENDED | crate::run::CREATE_NO_WINDOW);
     }
-    let spawned = match contain {
-        Some(spawn) => spawn(command),
-        None => spawn_gate::spawn(command).map(|child| (child, None)),
-    };
+    let spawned = forked(command, contain);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let (mut child, containment) = spawned.map_err(|_| SPAWN_FAILED)?;
+    let ((mut child, containment), keeper) = spawned.map_err(|_| SPAWN_FAILED)?;
     let life = Life {
         reaped: false,
         ended_here: false,
@@ -1171,7 +1202,7 @@ fn launch(
     let waiter = std::thread::Builder::new()
         .name("exec-waiter".into())
         .spawn(move || {
-            let _live = live;
+            let (_live, _keeper) = (live, keeper);
             if let Ok((child, watch)) = handed.recv() {
                 waited(&waiting, child, watch);
             }

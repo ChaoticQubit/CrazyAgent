@@ -347,6 +347,42 @@ fn a_write_tied_to_what_was_read_queues_nothing_once_more_was_printed() {
 
 /// The child starts a grandchild that holds a file lock. Stopping the run ends both, the
 /// lock comes free, on Unix both process numbers are gone, and the id is then unknown.
+/// What the `bound` child writes once Linux ends it with the thread that forked it.
+#[cfg(target_os = "linux")]
+const BOUND: &[u8] = b"bound\n";
+
+/// The longest a row looks whether a run ends that must go on.
+#[cfg(target_os = "linux")]
+const STAYS: Duration = Duration::from_millis(500);
+
+/// A run that Linux ends with the thread that forked it, as the sandbox helper asks for, goes on
+/// once the thread that asked for the run has ended.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_outlives_the_thread_that_started_it() {
+    let (runs, owner) = (Runs::default(), Owner(1));
+    for apart in [false, true] {
+        let run = std::thread::scope(|scope| {
+            let start = scope.spawn(|| {
+                let run = match apart {
+                    false => started(&runs, owner, "bound"),
+                    true => started_apart(&runs, owner, "bound").id(),
+                };
+                waited_for(&runs, owner, run, BOUND);
+                run
+            });
+            start.join().unwrap()
+        });
+        let ended = || runs.read(owner, run, 0).unwrap().ended;
+        assert!(!poll_until(Instant::now() + STAYS, ended), "apart {apart}");
+        runs.write(owner, run, b"still here\n").unwrap();
+        runs.write(owner, run, b"").unwrap();
+        let (all, last) = drained(&runs, owner, run);
+        assert!(all.ends_with(b"bound\nstill here\n"), "apart {apart}");
+        assert_eq!(last.exit_code, Some(0), "apart {apart}");
+    }
+}
+
 #[test]
 fn stop_ends_the_whole_group_and_the_run_is_then_unknown() {
     let folder = tempfile::tempdir().unwrap();
@@ -825,7 +861,7 @@ fn stop_ends_an_escaped_descendant_while_the_leader_lives() {
 /// The child process of the exec rows: re-entered from this test binary with its mode in
 /// `CHILD`, it writes the mark, then acts out the mode and exits before the harness writes
 /// more. Modes: `say`, `both:N`, `flood:N`, `paced:N`, `echo`, `hold` or `hold:LOCK`, `group:LOCK`,
-/// `leave:LOCK`, `marker:PATH`, `framed` and, on Unix, `escape:PATH`.
+/// `leave:LOCK`, `marker:PATH`, `framed`, on Unix `escape:PATH` and, on Linux, `bound`.
 #[test]
 #[ignore = "run only by the exec rows as their child process"]
 fn child_process() {
@@ -874,6 +910,18 @@ fn child_process() {
                 out.write_all(&flood[..CHUNK_BYTES]).unwrap();
                 out.flush().unwrap();
             }
+            std::process::exit(0);
+        }
+        #[cfg(target_os = "linux")]
+        "bound" => {
+            let kill = Some(rustix::process::Signal::KILL);
+            rustix::process::set_parent_process_death_signal(kill).unwrap();
+            out.write_all(BOUND).unwrap();
+            out.flush().unwrap();
+            let mut input = Vec::new();
+            std::io::stdin().lock().read_to_end(&mut input).unwrap();
+            out.write_all(&input).unwrap();
+            out.flush().unwrap();
             std::process::exit(0);
         }
         "echo" => {
