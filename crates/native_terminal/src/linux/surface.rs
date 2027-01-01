@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use gtk::glib::WeakRef;
 use gtk::prelude::*;
@@ -56,14 +57,14 @@ impl Native {
 
     fn taken(&self) -> bool {
         match self {
-            Native::X11(window) => window.taken(),
+            Native::X11(window) => window.left().is_zero(),
             Native::Wayland(subsurface) => subsurface.taken(),
         }
     }
 }
 
 /// Whether a window is on screen. Input: the window. Output: the answer.
-fn on_screen(toplevel: &gtk::Window) -> bool {
+pub fn on_screen(toplevel: &gtk::Window) -> bool {
     toplevel.is_mapped() && toplevel.window().is_some_and(|over| over.is_viewable())
 }
 
@@ -381,6 +382,34 @@ impl Child {
     /// Whether a frame is owed and can be presented now. Output: the answer; it never waits.
     pub fn ready(&self) -> bool {
         self.inner.borrow_mut().ready()
+    }
+
+    /// How long the system still has for the last frame, where that can be known. Output: the time,
+    /// or none under Wayland, whose compositor says so when it takes the frame.
+    pub fn left(&self) -> Option<Duration> {
+        match &self.inner.borrow().native {
+            Some(Native::X11(window)) => Some(window.left()),
+            _ => None,
+        }
+    }
+
+    /// A question to ask on each turn of GTK's loop: whether the system took the last frame. It
+    /// holds no part of the child, and is no for one that is gone or has nothing on screen.
+    /// Output: the question.
+    pub fn taken(&self) -> impl Fn() -> bool + 'static {
+        let inner = Rc::downgrade(&self.inner);
+        move || {
+            inner.upgrade().is_some_and(|inner| {
+                let inner = inner.try_borrow();
+                inner.is_ok_and(|inner| inner.native.as_ref().is_some_and(Native::taken))
+            })
+        }
+    }
+
+    /// Whether the system refused a child again in a window that hid and is back. Output: the
+    /// answer.
+    pub fn refused(&self) -> bool {
+        self.inner.borrow().refused
     }
 
     /// Makes what the GPU draws into, so a computer that cannot is found before a first frame.

@@ -1,3 +1,5 @@
+mod emoji;
+
 use super::screen::{Cursor, Frame, Preedit, Span};
 use super::style::{FaceEm, FontSource, JETBRAINS_MONO, Style, Theme, cell_px};
 use alacritty_terminal::vte::ansi::{CursorShape, Rgb};
@@ -46,11 +48,12 @@ const FALLBACKS: [FontSource; 3] = [
 /// Sans CJK, each where Debian and Ubuntu, Fedora and Arch install it. A missing file only
 /// leaves its glyphs blank.
 #[cfg(target_os = "linux")]
-const FALLBACKS: [FontSource; 9] = [
+const FALLBACKS: [FontSource; 10] = [
     FontSource::File("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
     FontSource::File("/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf"),
     FontSource::File("/usr/share/fonts/TTF/DejaVuSans.ttf"),
     FontSource::File("/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf"),
+    FontSource::File("/usr/share/fonts/google-noto-color-emoji-fonts/NotoColorEmoji.ttf"),
     FontSource::File("/usr/share/fonts/google-noto-color-emoji-fonts/Noto-COLRv1.ttf"),
     FontSource::File("/usr/share/fonts/noto/NotoColorEmoji.ttf"),
     FontSource::File("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
@@ -146,14 +149,16 @@ impl Device {
 
 /// What all native views share: one wgpu instance and device, one font system and glyph
 /// rasterizer cache, and the style: the family drawn with, the font size and cell size in
-/// device pixels and the colours. `generation` counts style changes, so a surface reshapes
-/// its rows after one. `attempts_left` is none until a device is lost, then the device
+/// device pixels and the colours. `emoji` is the font emoji are asked of first, or none to leave
+/// them to the order of the fallback fonts. `generation` counts style changes, so a surface
+/// reshapes its rows after one. `attempts_left` is none until a device is lost, then the device
 /// attempts still allowed.
 pub struct Shared {
     instance: wgpu::Instance,
     device: Option<Device>,
     attempts_left: Option<u32>,
     fonts: FontSystem,
+    emoji: Option<emoji::Font>,
     swash: SwashCache,
     scale: f32,
     family: String,
@@ -477,15 +482,23 @@ fn device_for(
 
 impl Shared {
     /// Loads the fallback fonts and applies the first style; no GPU work runs until the first
-    /// surface. Inputs: the display's backing scale and the style. Output: the shared state,
+    /// surface. Only on Linux does a plain font come before the colour emoji font among the
+    /// fallbacks, so only there are emoji asked of that font by name. Inputs: the display's backing scale and the style. Output: the shared state,
     /// or `native_terminal_style_invalid` when the style's font cannot be loaded.
     pub fn new(scale: f32, style: &Style) -> Result<Shared, &'static str> {
         assert!((1.0..=4.0).contains(&scale), "a display backing scale");
+        let mut fonts = load_fallbacks(&FALLBACKS);
+        let emoji = if cfg!(target_os = "linux") {
+            emoji::font(&mut fonts)
+        } else {
+            None
+        };
         let mut shared = Shared {
             instance: instance(),
             device: None,
             attempts_left: None,
-            fonts: load_fallbacks(&FALLBACKS),
+            fonts,
+            emoji,
             swash: SwashCache::new(),
             scale,
             family: String::new(),
@@ -789,8 +802,8 @@ impl Shared {
     }
 
     /// Sets a row's rich text with ligatures off: each run of characters of one span that
-    /// share a letter spacing is one piece. Inputs: the buffer, the spans, their characters
-    /// and each character's spacing.
+    /// share a letter spacing and a font is one piece. Inputs: the buffer, the spans, their
+    /// characters and each character's spacing.
     fn set_row(&mut self, buffer: &mut Buffer, spans: &[Span], places: &[Place], spacing: &[f32]) {
         assert_eq!(places.len(), spacing.len());
         let family = self.family.clone();
@@ -804,14 +817,24 @@ impl Shared {
         let mut first = 0;
         for last in 0..places.len() {
             let ends = places.get(last + 1).is_none_or(|next| {
-                next.span != places[first].span || spacing[last + 1] != spacing[first]
+                let held = &places[first];
+                let font = next.emoji == held.emoji;
+                next.span != held.span || !font || spacing[last + 1] != spacing[first]
             });
             if !ends {
                 continue;
             }
             let span = &spans[places[first].span];
             let end = places[last].local + places[last].len;
-            let attrs = span_attrs(span, &family)
+            let attrs = span_attrs(span, &family);
+            let attrs = match self.emoji.as_ref().filter(|_| places[first].emoji) {
+                Some(font) => attrs
+                    .family(Family::Name(&font.family))
+                    .weight(font.weight)
+                    .style(FontStyle::Normal),
+                None => attrs,
+            };
+            let attrs = attrs
                 .letter_spacing(spacing[first])
                 .font_features(features.clone());
             pieces.push((&span.text[places[first].local..end], attrs));
@@ -828,7 +851,7 @@ impl Shared {
     /// again from its measured width. Inputs: the buffer and the row's spans. Output: whether
     /// the second pass ran.
     fn shape_row(&mut self, buffer: &mut Buffer, spans: &[Span]) -> bool {
-        let places = places(spans);
+        let places = places(spans, self.emoji.is_some());
         let mut spacing: Vec<f32> = places
             .iter()
             .map(|p| self.spacing(p.cells, self.advance_px))
@@ -1015,8 +1038,8 @@ impl Shared {
     }
 
     /// Test builds only: destroys the device, as a GPU reset would, and waits until wgpu
-    /// reports it lost; the render thread's next GPU call then meets the loss.
-    #[cfg(all(windows, test))]
+    /// reports it lost; the next GPU call then meets the loss.
+    #[cfg(all(test, any(windows, target_os = "linux")))]
     pub fn trial_lose(&self) {
         let set = self.device.as_ref().expect("a device to lose");
         set.device.destroy();
@@ -1378,16 +1401,19 @@ fn text_color(color: Rgb) -> TextColor {
 
 /// One cell group of a row: its byte in the row's text, its span, its byte and length in
 /// that span's text, and the cells it covers. A plain character is one place; a wide or
-/// clustered span is one place, so zero-width characters take no cell of their own.
+/// clustered span is one place, so zero-width characters take no cell of their own. `emoji` is
+/// whether the colour emoji font is asked for it first.
 struct Place {
     byte: usize,
     span: usize,
     local: usize,
     len: usize,
     cells: usize,
+    emoji: bool,
 }
 
-fn places(spans: &[Span]) -> Vec<Place> {
+/// The places of a row. Inputs: its spans and whether there is a font to ask for emoji.
+fn places(spans: &[Span], emoji: bool) -> Vec<Place> {
     let mut out = Vec::new();
     let mut byte = 0;
     for (index, span) in spans.iter().enumerate() {
@@ -1400,6 +1426,7 @@ fn places(spans: &[Span]) -> Vec<Place> {
                 local: 0,
                 len,
                 cells,
+                emoji: emoji && emoji::asked(&span.text),
             });
             byte += len;
             continue;
@@ -1412,6 +1439,7 @@ fn places(spans: &[Span]) -> Vec<Place> {
                 local,
                 len,
                 cells: 1,
+                emoji: emoji && emoji::asked(&span.text[local..local + len]),
             });
             byte += len;
         }

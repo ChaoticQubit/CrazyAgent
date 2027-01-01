@@ -31,16 +31,16 @@ const SHOTS: &str = "NATIVE_TERMINAL_SHOTS";
 /// Set in the copy of this program that a row starts with no GPU driver.
 const NO_GPU: &str = "NATIVE_TERMINAL_NO_GPU";
 
-const STEP_WAIT: Duration = Duration::from_secs(20);
+pub(super) const STEP_WAIT: Duration = Duration::from_secs(20);
 
 /// The longest one draw may hold GTK's thread: a software driver on a loaded machine stays far
 /// under it, and a present that waits for a frame nobody takes goes far past it.
-const DRAW_MAX: Duration = Duration::from_millis(900);
+pub(super) const DRAW_MAX: Duration = Duration::from_millis(900);
 
 /// The longest a renderer's first draw may take, in which a software driver builds its shaders.
-const FIRST_DRAW_MAX: Duration = Duration::from_secs(8);
+pub(super) const FIRST_DRAW_MAX: Duration = Duration::from_secs(8);
 
-const WHITE: Rgb = Rgb {
+pub(super) const WHITE: Rgb = Rgb {
     r: 255,
     g: 255,
     b: 255,
@@ -50,7 +50,7 @@ const GREEN: Rgb = Rgb { r: 0, g: 255, b: 0 };
 const RED: Rgb = Rgb { r: 255, g: 0, b: 0 };
 
 /// The child's first box in the page, in CSS pixels.
-const BOX: [f64; 4] = [100.0, 80.0, 200.0, 120.0];
+pub(super) const BOX: [f64; 4] = [100.0, 80.0, 200.0, 120.0];
 
 /// The height of the bar that takes the page's bottom away.
 const BAR: i32 = 100;
@@ -109,7 +109,7 @@ pub(super) fn run(command: &mut Command) {
     );
 }
 
-fn swaymsg(words: &[&str]) {
+pub(super) fn swaymsg(words: &[&str]) {
     run(Command::new("swaymsg").args(words).stdout(Stdio::null()));
 }
 
@@ -142,7 +142,7 @@ fn painted(color: Rgb) -> gtk::DrawingArea {
 /// blue and hidden at first, and what stands in for the host: it draws the child whenever that
 /// owes a frame.
 pub(super) struct Stage {
-    row: &'static str,
+    pub(super) row: &'static str,
     pub(super) system: System,
     pub(super) window: gtk::Window,
     pub(super) page: gtk::DrawingArea,
@@ -154,7 +154,7 @@ pub(super) struct Stage {
     wakes: Rc<Cell<u32>>,
     draws: Vec<Duration>,
     drawn: bool,
-    output: &'static str,
+    pub(super) output: &'static str,
 }
 
 impl Stage {
@@ -286,7 +286,7 @@ impl Stage {
 
     /// A picture of the whole screen and how many of its pixels a logical one takes. Input: the
     /// file it is left in.
-    fn shot(&self, file: &Path) -> (Pixbuf, f64) {
+    pub(super) fn shot(&self, file: &Path) -> (Pixbuf, f64) {
         match self.system {
             System::X11 => {
                 let root = gdk::Screen::default()
@@ -313,12 +313,17 @@ impl Stage {
         (shot, ratio)
     }
 
+    /// The file a step of the row leaves its picture in. Input: the step.
+    pub(super) fn file(&self, step: &str) -> PathBuf {
+        let folder = std::env::var_os(SHOTS).map_or_else(std::env::temp_dir, PathBuf::from);
+        std::fs::create_dir_all(&folder).expect("the folder of pictures");
+        folder.join(format!("{}-{step}.png", self.row))
+    }
+
     /// Hosts the child until the screen shows the colours asked for, or fails with the ones it
     /// shows. Inputs: the step and points of the window, in logical pixels, with their colour.
     fn shows(&mut self, step: &str, points: &[(i32, i32, Rgb)]) {
-        let folder = std::env::var_os(SHOTS).map_or_else(std::env::temp_dir, PathBuf::from);
-        std::fs::create_dir_all(&folder).expect("the folder of pictures");
-        let file = folder.join(format!("{}-{step}.png", self.row));
+        let file = self.file(step);
         let end = Instant::now() + STEP_WAIT;
         loop {
             self.host_for(Duration::from_millis(60));
@@ -389,7 +394,7 @@ impl Stage {
     }
 }
 
-fn pixel(shot: &Pixbuf, ratio: f64, at: (i32, i32)) -> Option<Rgb> {
+pub(super) fn pixel(shot: &Pixbuf, ratio: f64, at: (i32, i32)) -> Option<Rgb> {
     let device = |logical: i32| ((f64::from(logical) + 0.5) * ratio) as i32;
     let (x, y) = (device(at.0), device(at.1));
     if x >= shot.width() || y >= shot.height() {
@@ -405,7 +410,7 @@ fn pixel(shot: &Pixbuf, ratio: f64, at: (i32, i32)) -> Option<Rgb> {
     })
 }
 
-fn near(asked: Rgb, seen: Option<Rgb>) -> bool {
+pub(super) fn near(asked: Rgb, seen: Option<Rgb>) -> bool {
     seen.is_some_and(|seen| {
         asked.r.abs_diff(seen.r) < 9 && asked.g.abs_diff(seen.g) < 9 && asked.b.abs_diff(seen.b) < 9
     })
@@ -556,7 +561,7 @@ fn a_window_closed_before_its_child_leaves_it_with_nothing_to_draw() {
 }
 
 /// Starts a page's change of scale on X11, which has one scale for its whole display.
-fn rescale_x11(scale: i32) {
+pub(super) fn rescale_x11(scale: i32) {
     let display = gdk::Display::default().expect("a display");
     let display = display
         .downcast::<gdkx11::X11Display>()
@@ -723,32 +728,41 @@ fn a_window_that_can_hold_no_child_is_refused_in_plain_words() {
     assert_eq!(bad, Some("native_terminal_rect_invalid"));
 }
 
-/// This program once more, to run one row in. Input: the row. Output: the command.
+/// This program once more, to run one row in. Input: the row, by its whole path. Output: the
+/// command.
 fn again(row: &str) -> Command {
     let program = std::env::current_exe().expect("this program");
     let mut command = Command::new(program);
     command.args(["--exact", "--nocapture"]);
-    command.arg(format!("linux::surface_tests::{row}"));
+    command.arg(row);
     command
+}
+
+/// Runs a row in a copy of this program that finds no GPU driver, when a screen is named. Input:
+/// the row, by its whole path. Output: whether this is that copy, which goes on with the row.
+pub(super) fn bare(row: &str) -> bool {
+    if std::env::var_os(NO_GPU).is_some() {
+        return true;
+    }
+    if named().is_some_and(|system| SCREENS.contains(&system)) {
+        let mut copy = again(row);
+        for name in [
+            "VK_DRIVER_FILES",
+            "VK_ICD_FILENAMES",
+            "__EGL_VENDOR_LIBRARY_FILENAMES",
+        ] {
+            copy.env(name, "/nonexistent/driver.json");
+        }
+        let end = copy.env(NO_GPU, "1").status().expect("the copy's end");
+        assert!(end.success(), "the copy with no driver: {end:?}");
+    }
+    false
 }
 
 #[test]
 fn a_computer_with_no_gpu_driver_is_refused_in_plain_words() {
     let row = "a_computer_with_no_gpu_driver_is_refused_in_plain_words";
-    if std::env::var_os(NO_GPU).is_none() {
-        if named().is_some_and(|system| SCREENS.contains(&system)) {
-            let nowhere = "/nonexistent/driver.json";
-            let mut bare = again(row);
-            for name in [
-                "VK_DRIVER_FILES",
-                "VK_ICD_FILENAMES",
-                "__EGL_VENDOR_LIBRARY_FILENAMES",
-            ] {
-                bare.env(name, nowhere);
-            }
-            let end = bare.env(NO_GPU, "1").status().expect("the copy's end");
-            assert!(end.success(), "the copy with no driver: {end:?}");
-        }
+    if !bare(&format!("linux::surface_tests::{row}")) {
         return;
     }
     let mut stage = Stage::set(row, &SCREENS).expect("a display");
@@ -773,7 +787,7 @@ fn a_computer_with_no_gpu_driver_is_refused_in_plain_words() {
 #[test]
 fn a_named_display_that_is_not_there_fails_its_row() {
     let row = "a_placed_child_shows_its_pixels_and_the_page_shows_beside_it";
-    let mut lost = again(row);
+    let mut lost = again(&format!("linux::surface_tests::{row}"));
     lost.env(DISPLAY, "x11").env("GDK_BACKEND", "x11");
     lost.env("DISPLAY", ":4095").env_remove("WAYLAND_DISPLAY");
     let end = lost.output().expect("the copy's end");
