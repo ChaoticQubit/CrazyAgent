@@ -289,7 +289,7 @@ pub mod programs;
 mod running;
 #[cfg(unix)]
 pub(crate) mod uv_tool;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(test, not(target_os = "linux"))))]
 mod windows;
 
 #[cfg(unix)]

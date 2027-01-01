@@ -20,7 +20,7 @@ const UV: &str = if cfg!(windows) { "uv.exe" } else { "uv" };
 /// this template never disagree.
 pub const NPM: &str = if cfg!(windows) { "npm.cmd" } else { "npm" };
 /// The most bytes of names one archive's listing may print.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(test, not(target_os = "linux"))))]
 const LISTING_BYTES_MAX: usize = 4 * 1024 * 1024;
 const WINGET: &str = "winget.exe";
 
@@ -335,7 +335,7 @@ fn run_up_to(
 /// holds nothing, or a name that leads out of the folder it is unpacked in or that Windows
 /// cannot hold as it is written. Inputs: as [`run`]. Output: nothing, the run's code, or
 /// `install_template_mismatch` for such an archive or one that cannot be listed whole.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(test, not(target_os = "linux"))))]
 pub fn check_names(
     step: &Step,
     base: &[(&str, OsString)],
@@ -352,7 +352,7 @@ pub fn check_names(
 /// Whether every line of an archive's listing is a path of plain names below its folder that
 /// Windows can hold, a folder with one `/` after it. Input: the listing. Output: the answer,
 /// false for an empty one.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(test, not(target_os = "linux"))))]
 fn held_names(listing: &[u8]) -> bool {
     let Ok(listing) = str::from_utf8(listing) else {
         return false;

@@ -196,5 +196,5 @@ fn moved(setup: &Path, from: &str, to: &str) -> io::Result<()> {
     done
 }
 
-#[cfg(all(test, not(target_os = "linux")))]
+#[cfg(test)]
 mod tests;
