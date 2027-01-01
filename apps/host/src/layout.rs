@@ -650,7 +650,13 @@ pub(crate) enum Checkout {
 
 /// Why this computer serves no project shell, as a fixed code, or none.
 pub(crate) fn shell_unserved() -> Option<&'static str> {
-    (!cfg!(target_os = "macos")).then_some("terminal_shell_unserved")
+    shell_refusal(cfg!(target_os = "macos"), crate::agents::SERVED)
+}
+
+/// The refusal of a project shell. Inputs: whether this is macOS and whether agents are served.
+fn shell_refusal(mac: bool, agents: bool) -> Option<&'static str> {
+    const OTHER: [&str; 2] = ["terminal_unserved", "terminal_shell_unserved"];
+    (!mac).then_some(OTHER[usize::from(agents)])
 }
 
 /// The access level a project's shell runs at for the saved one. A shell works in the

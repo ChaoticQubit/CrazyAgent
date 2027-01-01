@@ -29,6 +29,17 @@ mod agent_desk_tests;
 /// start is refused with where it was not.
 #[cfg_attr(not(test), expect(dead_code))]
 mod agent_places;
+/// What `agents` is in a build that leaves the agents out. The module of the same name below
+/// takes its place where they are built, so [`agents::SERVED`] follows that one condition.
+mod agents_left_out {
+    pub(crate) mod agents {
+        /// Whether this build serves agents.
+        #[allow(dead_code)]
+        pub(crate) const SERVED: bool = false;
+    }
+}
+#[allow(unused_imports)]
+use agents_left_out::*;
 /// The `agents.*` provider: one agent per git worktree of a project, its harness run inside
 /// the host's agent sandbox, and its changes accepted or discarded by the owner.
 #[cfg(any(unix, windows_agents))]

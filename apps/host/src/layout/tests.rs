@@ -34,6 +34,7 @@ use super::remove_home_entry_in;
 #[cfg(windows)]
 use super::write_hooks;
 use super::{INSTANCE_LOCK, instance_held};
+use super::{shell_refusal, shell_unserved};
 #[cfg(unix)]
 use kernel_sandbox::toolchains::tmp_path;
 
@@ -1312,4 +1313,28 @@ fn the_start_sweep_removes_only_this_hosts_hook_folders() {
     for folder in others.iter().chain([&mine_but_no_run]) {
         assert!(folder.is_dir(), "{folder:?}");
     }
+}
+
+/// A project shell is refused as the agents are built: where they are, the refusal that points to
+/// them, and where they are not, the one that only says terminals are not there.
+#[test]
+fn a_project_shell_is_refused_by_whether_agents_are_built() {
+    assert_eq!(shell_refusal(true, true), None);
+    assert_eq!(shell_refusal(false, true), Some("terminal_shell_unserved"));
+    assert_eq!(shell_refusal(false, false), Some("terminal_unserved"));
+    let built = cfg!(any(unix, windows_agents));
+    assert_eq!(crate::agents::SERVED, built);
+    let mac = cfg!(target_os = "macos");
+    assert_eq!(shell_unserved(), shell_refusal(mac, built));
+}
+
+/// What this build answers for a project shell.
+#[test]
+fn this_build_answers_for_a_project_shell() {
+    let expected = match (cfg!(target_os = "macos"), cfg!(unix)) {
+        (true, _) => None,
+        (false, true) => Some("terminal_shell_unserved"),
+        (false, false) => Some("terminal_unserved"),
+    };
+    assert_eq!(shell_unserved(), expected);
 }

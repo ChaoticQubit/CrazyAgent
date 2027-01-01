@@ -29,6 +29,15 @@ test("where no project shell runs the tab says so, says what does and offers not
   assert.ok(texts(desktop.page).some((words) => /runs? only on macOS/u.test(words) && /start an agent/iu.test(words)));
 });
 
+test("where no agents are served either the tab says only that terminals are not there", async () => {
+  const plugin = await loadPlugin("terminals-ui", { "project_policy.shell": ok("terminal_unserved") });
+  const { desktop } = await plugin.renderBoth(project);
+  assert.deepEqual(actions(desktop.page), []);
+  assert.ok(!shellNode(desktop.page));
+  assert.ok(texts(desktop.page).includes("Terminals are not available on this system yet."));
+  assert.ok(!texts(desktop.page).some((words) => /agent|macOS/iu.test(words)));
+});
+
 test("a shell is still offered when the answer cannot be read", async () => {
   const plugin = await loadPlugin("terminals-ui", { "project_policy.shell": refused() });
   const { desktop } = await plugin.renderBoth(project);

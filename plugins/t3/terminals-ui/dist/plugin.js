@@ -412,6 +412,8 @@ const { actionable, button, el, heading, reply, row, stack, text } = __m2;
 
 const NOT_ON_THIS_SYSTEM = "Project terminals run only on macOS in this version. To work here, start an agent: it opens in a terminal of its own.";
 
+const NO_TERMINALS = "Terminals are not available on this system yet.";
+
 function unserved(project               )       {
   return stack(
     project === null ? heading("Terminals") : row(heading("Terminals"), button("Open Agents", `go:project:agents:${project}`)),
@@ -424,6 +426,9 @@ async function render(host      , input             )                       {
   const project = target.kind === "project" && actionable(target.id) ? target.id : null;
   const read = project === null ? null : await shell(host, project);
   if (read !== null && read.ok && read.value === "terminal_shell_unserved") return reply(unserved(project));
+  if (read !== null && read.ok && read.value === "terminal_unserved") {
+    return reply(stack(heading("Terminals"), text(NO_TERMINALS, "muted")));
+  }
   return reply(stack(
     project === null ? heading("Terminals")
       : row(heading("Terminals"), button("New shell", `term:shell:${project}`, [], { icon: "plus" })),

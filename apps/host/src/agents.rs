@@ -31,6 +31,9 @@ use crate::sdk_exec::{ExecCaps, Leaves};
 use crate::sdk_install::STOP_LAPSED;
 use crate::workflow_graphs::WORKFLOW_PLUGIN;
 
+/// Whether this build serves agents.
+pub(crate) const SERVED: bool = true;
+
 mod account_home;
 pub(crate) mod activity;
 mod aside;
