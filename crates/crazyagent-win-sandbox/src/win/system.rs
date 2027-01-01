@@ -155,13 +155,19 @@ mod tests {
         assert_eq!(folder, told);
     }
 
-    /// Windows' own library carries the version of Windows, a file of text and a missing one
-    /// carry none.
+    /// Windows' own library carries a version, which Windows gives as 6 to a program that does not
+    /// say it knows a later one. An installed PowerShell 7 carries its own. A file of text and a
+    /// missing one carry none.
     #[test]
     fn a_program_file_tells_its_version_without_being_started() {
         let folder = system_folder().unwrap();
         let [major, ..] = file_version(&folder.join("kernel32.dll")).unwrap();
-        assert_eq!(major, 10);
+        assert!(matches!(major, 6 | 10), "{major}");
+        let powershell = program_files().unwrap().join(r"PowerShell\7\pwsh.exe");
+        if powershell.is_file() {
+            let [major, ..] = file_version(&powershell).unwrap();
+            assert_eq!(major, 7);
+        }
         let text = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(text.path(), b"7.6.11").unwrap();
         assert!(file_version(text.path()).is_err());
