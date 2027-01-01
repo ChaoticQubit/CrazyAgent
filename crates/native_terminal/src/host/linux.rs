@@ -1,5 +1,6 @@
-use super::{NativeEvent, sink};
-use crate::linux::{self, caught, on_screen};
+use super::{Held, NATIVE, Native, NativeEvent, PARKED, PARKED_MAX, sink, with_native};
+use crate::a11y::{self, Grid};
+use crate::linux::{self, Reader, Request, caught, on_screen};
 use crate::pane::{Pane, Replies};
 use crate::render::{GPU_FAULT, Shared};
 use crate::screen::{Frame, Geometry};
@@ -59,10 +60,47 @@ fn once<W: FnOnce()>(work: W) -> impl FnMut() -> ControlFlow + use<W> {
     }
 }
 
-/// A view over the page, the webview it is over, whether it was made again after its GPU was lost,
-/// and the fields every host reads.
+/// The screen of a view while it is as its last frame showed it. Input: the page id. Output: the
+/// visible grid, or none for a screen that changed since and while a host's turn holds the state.
+fn screen(page: u64) -> Option<Grid> {
+    NATIVE.with(|cell| {
+        let held = cell.try_borrow().ok()?;
+        let entry = held.as_ref()?.table.get(page)?;
+        entry.pane.as_drawn().map(a11y::visible)
+    })
+}
+
+/// Gives a view the keyboard in a later turn, as a screen reader asks for it. However often it is
+/// asked for before that turn is over, it is done once. Inputs: the page id and the view's request
+/// for the keyboard.
+fn focus_later(page: u64, request: &Request) {
+    let Some(waiting) = request.ask() else {
+        return;
+    };
+    on_loop_here(move || {
+        let focus = move |native: &mut Native| {
+            let entry = native.table.get(page).filter(|entry| !entry.covered);
+            entry
+                .into_iter()
+                .for_each(|entry| focus_view(&entry.platform));
+            drop(waiting);
+        };
+        if let Err((Held::Busy, focus)) = with_native(focus) {
+            PARKED.with(|parked| {
+                let mut parked = parked.borrow_mut();
+                if parked.len() < PARKED_MAX {
+                    parked.push_back(Box::new(focus));
+                }
+            });
+        }
+    });
+}
+
+/// A view over the page, what screen readers read of it, the webview it is over, whether it was
+/// made again after its GPU was lost, and the fields every host reads.
 pub struct View {
     shown: linux::View,
+    reader: Reader,
     over: (WeakRef<gtk::Window>, WeakRef<gtk::Widget>),
     renewed: bool,
     pub(super) scale: u32,
@@ -123,7 +161,7 @@ pub fn open_view<'a>(
     page: u64,
     key: u32,
     _rect: [f64; 4],
-    _label: &str,
+    label: &str,
     style: &Style,
     events: Channel<NativeEvent>,
     clip: &Clip,
@@ -131,8 +169,11 @@ pub fn open_view<'a>(
 ) -> Result<View, &'static str> {
     let shown = over(&parent, page, clip, renderer)?;
     shown.blink(style.blink);
+    let request = Request::default();
+    let focus = move || focus_later(page, &request);
     Ok(View {
         shown,
+        reader: Reader::new(&parent.page, label, move || screen(page), focus),
         over: (parent.window.downgrade(), parent.page.downgrade()),
         renewed: false,
         scale: key,
@@ -181,7 +222,9 @@ pub fn focus_view(view: &View) {
 /// none for a hidden or unplaceable one.
 pub fn place_view(view: &mut View, rect: [f64; 4], _viewport: f64, shown: bool) -> Option<f64> {
     let placed = view.shown.place(shown.then_some(rect));
-    (shown && placed.is_ok()).then(|| scale(view))
+    let shown = shown && placed.is_ok();
+    view.reader.place(shown.then_some(rect));
+    shown.then(|| scale(view))
 }
 
 /// Gives the view a new scale key; its next fit draws with that key's renderer. Inputs: the view
@@ -251,9 +294,14 @@ pub fn marked(view: &View) -> Option<String> {
     view.shown.marked()
 }
 
-/// Takes what a frame showed for assistive tools, none of which is served. Inputs: the view, the
-/// cell geometry and the terminal the frame came from.
-pub fn drawn(_view: &View, _geometry: Geometry, _term: &Term<Replies>) {}
+/// Takes what a frame showed for screen readers. Inputs: the view, the cell geometry and the
+/// terminal the frame came from.
+pub fn drawn(view: &View, geometry: Geometry, term: &Term<Replies>) {
+    let window = view.over.0.upgrade();
+    let active = window.is_some_and(|window| window.has_toplevel_focus());
+    let keyed = active && view.shown.keyboard();
+    view.reader.drawn(geometry, term, keyed);
+}
 
 /// Gives the keyboard back to the page when this view holds it. Input: the view.
 pub fn blur_view(view: &View) {

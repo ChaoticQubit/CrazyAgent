@@ -1,12 +1,17 @@
-use super::ime::{slice_units, units};
+#[cfg(any(test, target_os = "macos", windows))]
+use super::ime::slice_units;
 pub use super::screen::Geometry;
 use crate::pane::{Replies, ZERO_WIDTH_MAX};
-use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::{Dimensions, Indexed};
+use alacritty_terminal::index::Column;
+use alacritty_terminal::selection::SelectionRange;
 use alacritty_terminal::term::Term;
 use alacritty_terminal::term::cell::{Cell, Flags};
 
-#[cfg(any(windows, test))]
+#[cfg(any(target_os = "linux", windows, test))]
 pub mod range;
+#[cfg(any(target_os = "linux", test))]
+pub mod spoken;
 
 /// The start of the FNV-1a fold the text key uses.
 const HASH_START: u64 = 0xcbf2_9ce4_8422_2325;
@@ -14,8 +19,9 @@ const HASH_START: u64 = 0xcbf2_9ce4_8422_2325;
 /// The value the text key folds in after each cell's characters; no character has it.
 const CELL_END: u64 = u64::MAX;
 
-/// One visible cell as the accessibility text reads it: its text (a blank cell is a space)
-/// and whether it is the right half of a wide character, which adds no text.
+/// One visible cell as the accessibility text reads it: its text (a blank cell is a space, and
+/// so is a concealed one that is not selected) and whether it is the right half of a wide
+/// character, which adds no text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Glyph {
     pub text: String,
@@ -62,6 +68,7 @@ pub fn visible(term: &Term<Replies>) -> Grid {
     let (lines, columns) = (term.screen_lines(), term.columns());
     assert!(lines > 0 && columns > 0);
     let offset = content.display_offset as i32;
+    let selected = content.selection;
     let blank = Glyph {
         text: " ".to_owned(),
         spacer: false,
@@ -74,9 +81,9 @@ pub fn visible(term: &Term<Replies>) -> Grid {
             row < lines && column < columns,
             "display cell inside the screen"
         );
-        let cell = indexed.cell;
-        let spacer = cell.flags.contains(Flags::WIDE_CHAR_SPACER);
-        let text: String = cell_chars(cell).collect();
+        let concealed = concealed(&indexed, selected);
+        let spacer = !concealed && indexed.cell.flags.contains(Flags::WIDE_CHAR_SPACER);
+        let text: String = cell_chars(indexed.cell, concealed).collect();
         assert!(!spacer || text.is_empty());
         rows[row][column] = Glyph { text, spacer };
     }
@@ -124,14 +131,31 @@ pub fn marks(term: &Term<Replies>) -> Marks {
     Marks { cursor, selection }
 }
 
-/// The characters one cell gives the accessibility text: none for the right half of a wide
-/// character, a space for the blank a wrapped wide character left, else the character and
-/// up to ZERO_WIDTH_MAX zero-width characters. Input: the cell. Output: the characters.
-fn cell_chars(cell: &Cell) -> impl Iterator<Item = char> + '_ {
-    let spacer = cell.flags.contains(Flags::WIDE_CHAR_SPACER);
-    let leading = cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER);
-    let first = (!spacer).then_some(if leading { ' ' } else { cell.c });
-    let take = if spacer { 0 } else { ZERO_WIDTH_MAX };
+/// Whether a program had a cell's text concealed and the screen shows it so: a selected cell is
+/// drawn with its text, and the right half of a wide character as its left half is. Inputs: the
+/// cell with its place and the selection. Output: the answer.
+fn concealed(indexed: &Indexed<&Cell>, selection: Option<SelectionRange>) -> bool {
+    let flags = indexed.cell.flags;
+    let mut point = indexed.point;
+    if flags.contains(Flags::WIDE_CHAR_SPACER) {
+        point.column = Column(point.column.0.saturating_sub(1));
+    }
+    flags.contains(Flags::HIDDEN) && !selection.is_some_and(|range| range.contains(point))
+}
+
+/// The characters one cell gives the accessibility text: a space for a concealed one, none for
+/// the right half of a wide character, a space for the blank a wrapped wide character left,
+/// else the character and up to ZERO_WIDTH_MAX zero-width characters. Inputs: the cell and
+/// whether it is concealed. Output: the characters.
+fn cell_chars(cell: &Cell, concealed: bool) -> impl Iterator<Item = char> + '_ {
+    let spacer = !concealed && cell.flags.contains(Flags::WIDE_CHAR_SPACER);
+    let blank = concealed || cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER);
+    let first = (!spacer).then_some(if blank { ' ' } else { cell.c });
+    let take = if spacer || concealed {
+        0
+    } else {
+        ZERO_WIDTH_MAX
+    };
     let zero_width = cell.zerowidth().unwrap_or(&[]).iter().take(take).copied();
     first.into_iter().chain(zero_width)
 }
@@ -144,13 +168,15 @@ fn fold(hash: u64, value: u64) -> u64 {
 /// One hash of the accessibility text a terminal shows, made without building it: each
 /// cell's characters as `visible` reads them and each row's kept width as `build` trims it,
 /// so a view posts a value change when what VoiceOver reads changed and not for a colour,
-/// blink phase, selection or marked text. Input: the terminal. Output: the hash.
+/// blink phase, marked text or a selection with no concealed text in it. Input: the terminal.
+/// Output: the hash.
 pub fn text_key(term: &Term<Replies>) -> u64 {
     let content = term.renderable_content();
     let (lines, columns) = (term.screen_lines(), term.columns());
     assert!(lines > 0 && columns > 0);
     assert!(lines <= super::pane::GRID_MAX && columns <= super::pane::GRID_MAX);
     let offset = content.display_offset as i32;
+    let selected = content.selection;
     let mut rows = vec![HASH_START; lines];
     let mut ends = vec![0usize; lines];
     for indexed in content.display_iter {
@@ -161,7 +187,7 @@ pub fn text_key(term: &Term<Replies>) -> u64 {
             "display cell inside the screen"
         );
         let (mut count, mut spaces) = (0usize, 0usize);
-        for c in cell_chars(indexed.cell) {
+        for c in cell_chars(indexed.cell, concealed(&indexed, selected)) {
             rows[row] = fold(rows[row], u64::from(c));
             count += 1;
             spaces += usize::from(c == ' ');
@@ -212,7 +238,7 @@ pub fn build(grid: &Grid) -> Text {
             } else {
                 offsets.push(local);
                 text.string.push_str(&glyph.text);
-                local += units(&glyph.text);
+                local += glyph.text.encode_utf16().count();
             }
         }
         offsets.push(local);
@@ -224,7 +250,7 @@ pub fn build(grid: &Grid) -> Text {
         }
         text.offsets.push(offsets);
     }
-    assert_eq!(units(&text.string), text.units);
+    assert_eq!(text.string.encode_utf16().count(), text.units);
     assert!(text.units <= lines * (grid.columns * (2 + 2 * ZERO_WIDTH_MAX) + 1));
     text.cursor = grid
         .cursor
@@ -293,6 +319,7 @@ impl Text {
 
     /// The text of a range, clamped and widened to whole characters. Input: the UTF-16
     /// location and length. Output: the text and the range it covers, or none.
+    #[cfg(any(test, target_os = "macos", windows))]
     pub fn string_for_range(&self, range: (usize, usize)) -> Option<(String, (usize, usize))> {
         slice_units(&self.string, range)
     }
@@ -452,8 +479,30 @@ mod tests {
     }
 
     #[test]
+    fn concealed_cells_are_blanks_of_their_width_while_they_are_not_selected() {
+        let line = "a\x1b[8mb界e\u{301}\x1b[28md".as_bytes();
+        let mut concealed = term(10, 2, line);
+        let text = build(&visible(&concealed));
+        assert_eq!(text.string, "a    d\n");
+        let at: Vec<usize> = (0..=6).map(|column| text.index_at(0, column)).collect();
+        assert_eq!(at, vec![0, 1, 2, 3, 4, 5, 6]);
+        select(&mut concealed, (0, 1), (0, 2));
+        let text = build(&visible(&concealed));
+        assert_eq!(text.string, "ab界 d\n", "what is selected is drawn");
+        assert_eq!(text.selection, Some((1, 2)));
+        select(&mut concealed, (0, 0), (0, 5));
+        assert_eq!(build(&visible(&concealed)).string, "ab界e\u{301}d\n");
+        let tail = term(10, 2, "ab\x1b[8m secret界\x1b[1;1H".as_bytes());
+        assert_eq!(
+            build(&visible(&tail)).string,
+            "ab\n",
+            "nothing says it is there"
+        );
+    }
+
+    #[test]
     fn the_text_key_changes_exactly_when_the_text_voiceover_reads_does() {
-        let inputs: [&[u8]; 12] = [
+        let inputs: [&[u8]; 16] = [
             b"ab",
             b"\x1b[31mab",
             b"ab\r\n\x1b[41m  \x1b[1;3H",
@@ -466,8 +515,17 @@ mod tests {
             b"\x1b[?25lab\x1b[1;6H",
             b"ab\r\n",
             b"a\r\nb",
+            b"  ",
+            b"\x1b[8mab",
+            "\x1b[8m界".as_bytes(),
+            b"\x1b[8mab\r\n",
         ];
-        let terms: Vec<_> = inputs.iter().map(|bytes| term(10, 2, bytes)).collect();
+        let mut terms: Vec<_> = inputs.iter().map(|bytes| term(10, 2, bytes)).collect();
+        for concealed in [b"\x1b[8mab".as_slice(), "\x1b[8m界".as_bytes()] {
+            let mut selected = term(10, 2, concealed);
+            select(&mut selected, (0, 0), (0, 0));
+            terms.push(selected);
+        }
         for a in &terms {
             for b in &terms {
                 let same = build(&visible(a)).string == build(&visible(b)).string;
