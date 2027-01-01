@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +21,7 @@ use super::super::surface_tests::{
 use super::{Clock, GPU_FAULT, Pace, UNAVAILABLE, View, Wait};
 use crate::pane::{Action, Input};
 use crate::render::Shared;
+use crate::screen;
 use crate::style::{Theme, blend};
 
 /// How long a row watches a view that is to do nothing.
@@ -371,6 +373,90 @@ fn a_view_asked_for_the_keyboard_before_it_shows_has_it_then() {
     assert!(on_page(), "the owner went on to the page meanwhile");
 }
 
+/// Types one letter into the window of a row, as its owner does. Inputs: the stage and what
+/// says the letter came.
+fn types(stage: &Stage, came: impl Fn() -> bool) {
+    press(stage.system, &[], "a");
+    pump_until("typed letter", came);
+}
+
+#[test]
+fn a_key_in_the_page_ends_a_wish_for_the_keyboard() {
+    let row = "a_key_in_the_page_ends_a_wish_for_the_keyboard";
+    let Some(stage) = Stage::set(row, &[System::X11, System::Sway]) else {
+        return;
+    };
+    if stage.system == System::X11 {
+        Hands::new().focus(&stage.window);
+    }
+    let page: &gtk::Widget = stage.page.upcast_ref();
+    page.set_can_focus(true);
+    page.grab_focus();
+    let keys = Rc::new(Cell::new(0));
+    let count = Rc::clone(&keys);
+    page.connect_key_press_event(move |_, _| {
+        count.set(count.get() + 1);
+        glib::Propagation::Proceed
+    });
+    let desk = Desk::open(&stage, style(false), [0.0; 4]).expect("a view");
+    desk.with(|state| state.view.as_ref().expect("a view").focus());
+    types(&stage, || keys.get() > 0);
+    desk.place(ROOM, false);
+    assert_eq!(
+        stage.window.focused_widget().as_ref(),
+        Some(page),
+        "the owner went on typing in the page"
+    );
+    assert_eq!(desk.ask(|state| state.typed.0.clone()), b"");
+}
+
+#[test]
+fn a_press_in_another_terminal_ends_a_wish_for_the_keyboard() {
+    let row = "a_press_in_another_terminal_ends_a_wish_for_the_keyboard";
+    let Some(stage) = Stage::set(row, &[System::X11, System::Sway]) else {
+        return;
+    };
+    if stage.system == System::X11 {
+        Hands::new().focus(&stage.window);
+    }
+    let page: &gtk::Widget = stage.page.upcast_ref();
+    let first = open(&stage);
+    let later = Desk::open(&stage, style(false), [0.0; 4]).expect("a second view");
+    let ask = |desk: &Desk, ask: fn(&View)| {
+        desk.with(|state| ask(state.view.as_ref().expect("a view")));
+    };
+    ask(&first, View::focus);
+    ask(&later, View::focus);
+    let inside = (ROOM[0] + 20.0, ROOM[1] + 20.0);
+    for kind in [gdk::EventType::ButtonPress, gdk::EventType::ButtonRelease] {
+        page.event(&made(page, kind, inside, 1));
+    }
+    let below = [ROOM[0], ROOM[1] + ROOM[3] + 20.0, ROOM[2], 200.0];
+    later.place(below, false);
+    later.drawn();
+    types(&stage, || {
+        [&first, &later]
+            .iter()
+            .any(|desk| desk.ask(|state| !state.typed.0.is_empty()))
+    });
+    assert_eq!(first.ask(|state| state.typed.0.clone()), b"a");
+    assert_eq!(later.ask(|state| state.typed.0.clone()), b"");
+    later.place(below, true);
+    ask(&later, View::focus);
+    ask(&first, View::blur);
+    ask(&first, View::focus);
+    later.place(below, false);
+    later.drawn();
+    first.with(|state| state.typed = (Vec::new(), None));
+    types(&stage, || {
+        [&first, &later]
+            .iter()
+            .any(|desk| desk.ask(|state| !state.typed.0.is_empty()))
+    });
+    assert_eq!(first.ask(|state| state.typed.0.clone()), b"a");
+    assert_eq!(later.ask(|state| state.typed.0.clone()), b"");
+}
+
 /// Ends a view's page or its window before the view.
 type Ends = fn(&Stage);
 
@@ -652,6 +738,31 @@ fn a_lost_gpu_ends_its_view_in_plain_words_and_the_next_one_draws() {
     desk.view(&stage).expect("a view on a new device");
     fills(&desk, 2);
     looks(&stage, &desk, ROOM, "next", |look| {
+        block(look, Theme::default().ansi[2])
+    });
+}
+
+#[test]
+fn a_frame_is_drawn_after_a_draw_that_panicked() {
+    let row = "a_frame_is_drawn_after_a_draw_that_panicked";
+    let Some(stage) = Stage::set(row, &SCREENS) else {
+        return;
+    };
+    let desk = open(&stage);
+    fills(&desk, 1);
+    desk.drawn();
+    desk.with(|state| {
+        let view = state.view.as_ref().expect("a view");
+        pump_until("a view to draw", || view.ready());
+        let term = state.pane.term().expect("an attached pane");
+        let mut frame = screen::frame(term, &state.style.theme, view.lit(), None);
+        frame.keys.pop().expect("a row's key");
+        let shared = state.shared.get_mut(&view.key()).expect("a renderer");
+        let broke = catch_unwind(AssertUnwindSafe(|| view.paint(shared, &frame)));
+        assert!(broke.is_err(), "a frame with a row short of its key");
+    });
+    fills(&desk, 2);
+    looks(&stage, &desk, ROOM, "after-panic", |look| {
         block(look, Theme::default().ansi[2])
     });
 }
