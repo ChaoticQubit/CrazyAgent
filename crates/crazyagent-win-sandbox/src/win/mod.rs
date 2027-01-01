@@ -236,24 +236,33 @@ pub fn release(profile: &Path, container: &str) -> Result<(), BoundaryError> {
             "the profile names another container than the engine derives for it",
         ));
     }
-    given_back(&profile, &turn::Queue::join()?)
+    given_back(&profile, record::RUN_ENDS, &turn::Queue::join()?)
 }
 
 /// Releases as [`release`] does the container that a profile names, for a profile no agent can write.
 /// The agent's own lock orders it with a start of the same agent: one that began has this
 /// refused as [`BoundaryError::Running`] and keeps its access, one that comes after is granted afresh. Inputs: the
-/// profile file and the longest wait for other helpers in all. Output: Ok, also when nothing was
+/// profile file and the longest wait for other helpers in all, to which a helper of this agent that
+/// was killed right now adds two seconds at most. Output: Ok, also when nothing was
 /// granted, or why it stopped, with the record kept for [`release_left`].
 pub fn release_run(profile: &Path, longest: Duration) -> Result<(), BoundaryError> {
     let profile = BoundaryProfile::load(profile).map_err(BoundaryError::Profile)?;
-    given_back(&profile, &turn::Queue::within(longest)?)
+    given_back(
+        &profile,
+        record::KILLED_ENDS,
+        &turn::Queue::within(longest)?,
+    )
 }
 
-fn given_back(profile: &BoundaryProfile, queue: &turn::Queue) -> Result<(), BoundaryError> {
+fn given_back(
+    profile: &BoundaryProfile,
+    ends: Duration,
+    queue: &turn::Queue,
+) -> Result<(), BoundaryError> {
     plan(profile, |_| true).map_err(BoundaryError::Refused)?;
     let sid = container::sid(&profile.container)?;
     let record = record::Record::open(&profile.grants, &profile.container, queue)?;
-    record.release(&sid, record::RUN_ENDS, queue)
+    record.release(&sid, ends, queue)
 }
 
 /// Releases every container a grants folder has a record of, but for those an agent runs or starts

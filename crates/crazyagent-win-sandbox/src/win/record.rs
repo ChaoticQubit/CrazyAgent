@@ -21,6 +21,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 const AT_ONCE: Duration = Duration::ZERO;
 const STARTING: &str = "another launch of this agent is still setting its access";
 pub(super) const RUN_ENDS: Duration = Duration::from_millis(200);
+/// How long a helper that was killed may take to be gone.
+pub(super) const KILLED_ENDS: Duration = Duration::from_secs(2);
 const SHARED_LOCK: &str = "protected.lock";
 const SHARED_RECORD: &str = "protected.dacls";
 const FOLDER_ITEMS_MAX: usize = 4096;

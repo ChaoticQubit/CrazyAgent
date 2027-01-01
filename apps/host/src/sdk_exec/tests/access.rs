@@ -1,5 +1,6 @@
 use super::*;
-use crate::sdk_exec::{Leaves, Live, RunId};
+use crate::sdk_exec::release::release;
+use crate::sdk_exec::{Live, RunId};
 use crazyagent_win_sandbox::{container_sid, dacl, private};
 use kernel_sandbox::windows::{GRANTS_FOLDER, container_for};
 use std::os::windows::fs::OpenOptionsExt as _;
@@ -10,8 +11,10 @@ const READ_LIST: u32 = 0x0002_0000 | 0x0080;
 const FOLDER_TOO: u32 = 0x0200_0000;
 
 /// Whether the container of a run is on the list of its worktree.
-fn has(case: &Case, leaves: &Leaves) -> bool {
-    let sid = container_sid(&container_for(&case.project, &leaves.home)).expect("a container");
+fn has(case: &Case, live: &Live) -> bool {
+    let sandbox = live.installed.sandbox();
+    let container = container_for(sandbox.project_root(), sandbox.agent_home());
+    let sid = container_sid(&container).expect("a container");
     let mut asks = fs::OpenOptions::new();
     let folder = asks.access_mode(READ_LIST).custom_flags(FOLDER_TOO);
     let folder = folder.open(&case.worktree).expect("the worktree opens");
@@ -42,7 +45,7 @@ fn started(case: &Case) -> (RunId, Live) {
 }
 
 fn granted(case: &Case, live: &Live) {
-    let granted = poll_until(Instant::now() + WAIT, || has(case, &live.leaves));
+    let granted = poll_until(Instant::now() + WAIT, || has(case, live));
     assert!(granted, "the run gets its access");
 }
 
@@ -70,13 +73,13 @@ fn a_run_found_dead_at_the_next_start_is_released() {
     granted(&case, &live);
     assert!(!torn_down(&live.leaves.folder, &live.leaves.profile));
     assert_eq!(sweep_leftovers(&case.caps.layout), 0);
-    assert!(has(&case, &live.leaves));
+    assert!(has(&case, &live));
     assert_eq!(case.leaves(), (1, 1));
 
     stopped(&case, id, &live);
-    assert!(has(&case, &live.leaves), "nobody took it off");
+    assert!(has(&case, &live), "nobody took it off");
     assert_eq!(sweep_leftovers(&case.caps.layout), 1);
-    assert!(!has(&case, &live.leaves));
+    assert!(!has(&case, &live));
     assert_eq!((records(&case), case.leaves()), (0, (0, 0)));
 }
 
@@ -100,7 +103,7 @@ fn a_start_that_failed_halfway_has_no_access_left() {
         let (id, live) = started(&case);
         stopped(&case, id, &live);
         assert!(torn_down(&live.leaves.folder, &live.leaves.profile));
-        assert!(!has(&case, &live.leaves));
+        assert!(!has(&case, &live));
         assert_eq!((records(&case), case.leaves()), (0, (0, 0)));
     }
 }
@@ -113,16 +116,18 @@ fn a_release_that_failed_is_done_before_the_next_run() {
     granted(&case, &live);
     stopped(&case, id, &live);
     let late = private::between_changes(WAIT, || {
-        Ok(torn_down(&live.leaves.folder, &live.leaves.profile))
+        let Live { leaves, .. } = &live;
+        let released = release(&leaves.profile, Duration::ZERO);
+        Ok(removed_after(released, &leaves.folder, &leaves.profile))
     });
     assert!(!late.expect("the turn"));
-    assert!(has(&case, &live.leaves));
+    assert!(has(&case, &live));
     assert!(records(&case) > 0);
 
     let released = poll_until(Instant::now() + WAIT, || {
         let next = case.caps.reserve("1-9", Owner(1)).expect("reserved");
         assert!(torn_down(&next.folder, &next.profile));
-        !has(&case, &live.leaves)
+        !has(&case, &live)
     });
     assert!(released, "a later run releases it");
     assert_eq!((records(&case), case.leaves()), (0, (0, 0)));
@@ -139,6 +144,6 @@ fn a_run_whose_profile_is_damaged_is_released_from_its_record() {
     assert!(!torn_down(&live.leaves.folder, &live.leaves.profile));
     assert_eq!(case.leaves(), (0, 0));
     assert_eq!(sweep_leftovers(&case.caps.layout), 0);
-    assert!(!has(&case, &live.leaves));
+    assert!(!has(&case, &live));
     assert_eq!(records(&case), 0);
 }
