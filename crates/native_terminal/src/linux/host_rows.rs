@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::vte::ansi::Rgb;
+use gtk::gdk::EventType;
 use gtk::glib::{self, ControlFlow};
 use gtk::prelude::*;
 use tauri::async_runtime::block_on;
@@ -13,7 +14,8 @@ use tauri::{WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::mpsc::{self, error::TryRecvError};
 
 use super::rows::{Look, ROOM, pictures, style};
-use super::signals::tests::{Hands, TOOL_WAIT, press};
+use super::seat::{LEFT, RIGHT};
+use super::signals::tests::{Hands, TOOL_WAIT, made, press};
 use super::surface::UNAVAILABLE;
 use super::surface_tests::{SCREENS, Stage, System, bare, pump_until, run_for};
 use crate::host::{
@@ -340,6 +342,36 @@ fn a_view_that_lost_its_gpu_is_opened_again_once_and_then_says_so() {
     let next = Terminal::open(&stage).expect("a view on a new device");
     next.fills(SECOND);
     next.shows(&stage, "next", SECOND);
+}
+
+/// Presses or lets go of a button in the first cell of the view. Inputs: the stage, which of the
+/// two and the button.
+fn clicks(stage: &Stage, kind: EventType, button: u32) {
+    let corner = (ROOM[0] + 1.0, ROOM[1] + 1.0);
+    let page: &gtk::Widget = stage.page.upcast_ref();
+    page.event(&made(page, kind, corner, button));
+}
+
+#[test]
+fn a_panic_in_the_work_on_one_view_leaves_the_input_of_the_view_it_ran_in() {
+    let row = "a_panic_in_the_work_on_one_view_leaves_the_input_of_the_view_it_ran_in";
+    let Some(stage) = Stage::set(row, &SCREENS) else {
+        return;
+    };
+    let terminal = Terminal::open(&stage).expect("a terminal");
+    draws_with(&stage);
+    terminal.fills(FIRST);
+    terminal.shows(&stage, "filled", FIRST);
+    host::trial_panic();
+    clicks(&stage, EventType::ButtonPress, LEFT);
+    clicks(&stage, EventType::ButtonRelease, LEFT);
+    clicks(&stage, EventType::ButtonPress, RIGHT);
+    pump_until("menu of the view", || {
+        let menu = |event: &String| event.contains(r#""type":"menu""#);
+        terminal.events().iter().any(menu)
+    });
+    terminal.fills(SECOND);
+    terminal.shows(&stage, "after", SECOND);
 }
 
 #[test]

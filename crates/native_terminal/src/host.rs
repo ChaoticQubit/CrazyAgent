@@ -347,11 +347,18 @@ fn later(app: &AppHandle, tries: u8, work: impl FnOnce(&mut Native) + Send + 'st
 }
 
 /// The sink every view sends its events to: kept in order, applied by the outermost
-/// host call, so an event the system sends from inside a host call never re-enters the state.
+/// host call, so an event the system sends from inside a host call never re-enters the state. On
+/// Linux a panic in that work ends here, as the work may be another view's than the one that tells.
 fn sink(page: u64, event: ViewEvent) {
     assert!(page > 0);
     OUTBOX.with(|outbox| outbox.borrow_mut().push(page, event));
-    let _ = with_native(|_| ());
+    let applied = || {
+        let _ = with_native(|_| ());
+    };
+    #[cfg(target_os = "linux")]
+    crate::linux::caught((), applied);
+    #[cfg(not(target_os = "linux"))]
+    applied();
 }
 
 /// The visible grid VoiceOver reads, or none while the state is in use.
@@ -515,6 +522,13 @@ pub(crate) fn trial_lose() {
         held.map(Shared::trial_lose).count()
     });
     assert!(matches!(lost, Ok(1..)), "a device to lose");
+}
+
+/// Test builds only: has the next host call panic, as a bug in the work on one view would.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn trial_panic() {
+    let bug: Parked = Box::new(|_| panic!("a bug in another view's work"));
+    PARKED.with(|parked| parked.borrow_mut().push_back(bug));
 }
 
 /// Test builds only: what the views draw with. Output: the adapters, one for each device.
