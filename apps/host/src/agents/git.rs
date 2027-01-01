@@ -193,8 +193,6 @@ pub(crate) struct Git<'a> {
     look: RefCell<Option<Look>>,
     /// Whether the next look begins with the copy's own index, since one that went on failed.
     anew: Cell<bool>,
-    /// Whether git could not stage some file of a copy when it was last to stage all of it.
-    partly: Cell<bool>,
     /// The looks that ended before, none where each begins with the copy's own index.
     pub(crate) looks: Option<&'a Looks>,
     owner: OnceCell<Identity>,
@@ -383,7 +381,6 @@ impl<'a> Git<'a> {
             sift: Cell::new(None),
             look: RefCell::default(),
             anew: Cell::default(),
-            partly: Cell::default(),
             looks: None,
             owner: OnceCell::new(),
             hooks: RefCell::default(),

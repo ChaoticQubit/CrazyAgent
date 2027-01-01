@@ -159,7 +159,8 @@ fn a_look_goes_on_after_the_agents_git_looked_at_the_copy() {
     assert_eq!(apart(&case, &first, &second), 0, "files read");
 }
 
-/// A file that cannot be read for a while fails the looks of that while alone.
+/// A file that cannot be read for a while fails the looks of that while alone, each of which tries the
+/// last look and the copy's own index.
 #[test]
 fn a_look_goes_on_from_the_last_one_that_did_not_fail() {
     let (case, agent, copy, at) = many();
@@ -173,7 +174,7 @@ fn a_look_goes_on_from_the_last_one_that_did_not_fail() {
     let (failed, runs) = listing_runs(look);
     assert_eq!(failed, Err(UNREAD));
     let staged = runs.iter().filter(|run| run.kind == "StageAll");
-    assert_eq!(staged.count(), 2, "once more, and not from the beginning");
+    assert_eq!(staged.count(), 4, "each of them once more");
     fs::remove_file(&closed).expect("removed");
     swapped(&copy, at);
     let second = shown(&case, &agent);
@@ -568,6 +569,37 @@ fn a_look_that_goes_on_heeds_what_git_is_told_not_to_look_at() {
         }
     }
     assert_eq!(unlike, [], "looks that went on and showed something else");
+}
+
+/// A file the last look took, and that git would not take now or cannot, keeps no later look or
+/// discard from the rest.
+#[test]
+fn a_file_of_the_last_look_that_cannot_be_read_now_fails_no_look_that_can_do_without() {
+    for pipe in [false, true] {
+        let (case, agent, copy, _) = many();
+        case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+        let file = copy.join("x.pid");
+        fs::write(&file, "1\n").expect("a file");
+        let first = shown(&case, &agent);
+        if pipe {
+            fs::remove_file(&file).expect("removed");
+            let made = std::process::Command::new("mkfifo").arg(&file).status();
+            assert!(made.expect("mkfifo").success());
+        } else {
+            fs::write(copy.join(".gitignore"), "x.pid\n").expect("a file");
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).expect("closed");
+        }
+        let record = record(&case, &agent);
+        let look = |git: &Git<'_>| AgentCaps::staged_copy(git, &record);
+        let tree = look(&case.caps.git(&record.root)).expect("a look");
+        let mut anew = case.caps.git(&record.root);
+        anew.looks = None;
+        assert_eq!(look(&anew).as_ref(), Ok(&tree), "{pipe}");
+        assert_ne!(tree, first, "{pipe}");
+        assert_eq!(shown(&case, &agent), tree, "{pipe}");
+        let done = case.caps.discard(PLUGIN, agent.id.clone(), tree);
+        done.expect("discarded");
+    }
 }
 
 #[test]

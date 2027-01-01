@@ -302,13 +302,13 @@ impl Git<'_> {
     }
 
     /// Ends a look that went on from the last one and failed, as it does once git has dropped an object
-    /// of that, and has the next one of this git begin with the copy's own index. The last look is kept
-    /// until another one takes its place, since a file that was there for a moment may be why. Output:
-    /// whether the copy can be staged again so, no where the time was over, another git held that index
-    /// or a file could not be staged.
+    /// of that or cannot stage a file of it, and has the next one of this git begin with the copy's own
+    /// index. The last look is kept until another one takes its place, since a file that was there for a
+    /// moment may be why. Output: whether the copy can be staged again so, no where the time was over or
+    /// another git held that index.
     pub(crate) fn look_failed(&self) -> bool {
         let began = |look: &mut Look| look.from.is_some();
-        if self.cut() || self.locked() || self.partly.take() {
+        if self.cut() || self.locked() {
             return false;
         }
         let look = self.look.borrow_mut().take_if(began);

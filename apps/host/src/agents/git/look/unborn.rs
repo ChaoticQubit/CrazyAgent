@@ -82,7 +82,6 @@ impl Git<'_> {
             self.looks_into(lease, &folders)?;
             ran = self.run(verb)?;
         }
-        self.partly.set(ran.code == STAGED_PARTLY);
         if let Some(look) = self.look.borrow_mut().as_mut() {
             look.unborn.append(&mut folders);
         }
