@@ -10,8 +10,8 @@ import { waitUntil } from "./wait.mjs";
 
 /** What the stand-in says in every refusal, so a screen shows it was answered here. */
 export const REFUSAL = "made-up-endpoint";
-const MODEL = "made-up-model";
-const KEY = "made-up-key";
+export const MODEL = "made-up-model";
+export const KEY = "made-up-key";
 const ASKED = /^(GET \/v1\/models|POST \/v1\/(messages|messages\/count_tokens|responses))(\?[^ ]*)?$/u;
 const DENIED = /Sandbox: (.+?)\((\d+)\) deny\(\d+\) network-outbound (.*)$/u;
 const TOLD_AT = /^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d\.\d+) /u;
@@ -127,8 +127,12 @@ export async function addClaudeAccount({ app, go, press, settled, until }, state
   await until("the key sheet", () => app.page(`return document.getElementById("ask-key") !== null`));
   await type("#ask-key", KEY);
   await press("Save key", ".ask-panel", "Saved.");
-  query(state, "UPDATE model_accounts SET provider='anthropic_api', method='api_key', model='native-default' WHERE name='Claude 1'");
+  nameAccount(state);
 }
+
+/** Names the added account an Anthropic one. Input: the host's state folder. */
+export const nameAccount = (state) =>
+  query(state, "UPDATE model_accounts SET provider='anthropic_api', method='api_key', model='native-default' WHERE name='Claude 1'");
 
 /** Adds a second account to the one pool, for Codex, which needs no key. Inputs: the host's
  * state folder and the stand-in's URL. */

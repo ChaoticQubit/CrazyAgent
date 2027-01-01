@@ -56,7 +56,7 @@ export async function addProject(app, folder) {
   await app.go("#/home");
   await app.press("Add an existing folder", ".frame-main", "Use where it is");
   await app.tap("Use where it is", ".frame-main");
-  await app.pickFolder(folder);
+  await app.pickFolder(folder, "Choose");
   await agreeIfAsked(app);
   await app.shows("first is added.");
   await app.press("Open project", ".frame-main", "Quick info");

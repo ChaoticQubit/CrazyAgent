@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { on } from "node:events";
 import { appendFileSync, chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, watch, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { controls, settled, until } from "../steps.mjs";
 import { waitUntil } from "../wait.mjs";
-import { click, closeWindow, corner, key, picture, still, type, windows } from "./desk.mjs";
+import { click, closeWindow, corner, inside, key, picture, still, sway, type, windows } from "./desk.mjs";
 import { parted } from "./record.mjs";
 
 /** The app as its `.deb` lays it out, at the desk `desk.sh` made and on that desk's empty home.
@@ -19,7 +19,7 @@ assert.ok(process.env.CA_GROUP, "desk.sh starts this");
 
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 const READER = fileURLToPath(new URL("../../../../../crates/native_terminal/src/linux/reader.py", import.meta.url));
-const APP = "/usr/bin/crazyagent-desktop";
+export const APP = "/usr/bin/crazyagent-desktop";
 const HOST = "/crazyagent-host";
 const GROUP = process.env.CA_GROUP;
 export const home = process.env.HOME;
@@ -27,6 +27,9 @@ export const kept = process.env.CA_KEPT;
 export const state = join(home, ".local/share/crazyagent/host");
 export const logged = () => (existsSync(join(state, "host.log")) ? readFileSync(join(state, "host.log"), "utf8") : "");
 const DIALOG_MS = 20_000;
+/** The middle of the folder window's Choose button from its right edge and from its top edge, or its
+ * bottom edge where GTK draws no title bar. */
+const CHOOSE = [51, 23];
 const ANSWER_MS = 30_000;
 
 const library = join(home, "drive.so");
@@ -167,14 +170,27 @@ export async function start({ messages = false, env = {} } = {}) {
       await app.tap(name, within);
       await until(`"${then}" after ${name}`, () => app.sees(then));
     },
-    async pickFolder(path) {
+    /** Chooses a folder in the system's window by typing its path and holds that the window
+     * answers that folder. Inputs: the path and whether Enter or the Choose button ends it. */
+    async pickFolder(path, by = "Enter") {
+      assert.ok(messages, "the window's answer is read from the copy of the page's messages");
+      const answers = () => app.messages().filter(({ way, body }) => way === "to-page" && /^\{"(?:path|failed)":/u.test(body.toString("latin1", 0, 10)));
+      const before = answers().length;
       const dialog = await waitUntil("the folder window", () => app.windows().find((each) => each.name.startsWith("Choose")), Boolean, DIALOG_MS);
       await still();
-      app.picture(`folder-window-${path.split("/").at(-1)}`);
+      const name = path.split("/").at(-1);
+      app.picture(`folder-window-${name}`);
       type(path);
       await still();
-      key("Return");
+      app.picture(`folder-window-${name}-typed`);
+      if (by === "Enter") key("Return");
+      else {
+        const [left, top, width, height] = inside(dialog);
+        await click([left + width - CHOOSE[0], top + (sway ? CHOOSE[1] : height - CHOOSE[1])]);
+      }
       await waitUntil("the folder window closed", () => !app.windows().some((each) => each.id === dialog.id), Boolean, DIALOG_MS);
+      const { body } = await waitUntil("the folder window's answer", () => answers()[before], Boolean, DIALOG_MS);
+      assert.deepEqual(JSON.parse(body.toString("utf8")), { path }, "the folder window answers the folder that was chosen");
     },
     messages: () => parted(readFileSync(join(drive, "messages"))),
   };
@@ -213,7 +229,7 @@ export async function start({ messages = false, env = {} } = {}) {
 /** Keeps the copy of what passed between an app and its page, pressed small. Input: the app. */
 export function keepMessages(app) {
   const copy = join(app.drive, "messages");
-  if (existsSync(copy)) writeFileSync(join(kept, "messages.gz"), gzipSync(readFileSync(copy)));
+  if (existsSync(copy)) writeFileSync(join(kept, `messages-${basename(app.drive)}.gz`), gzipSync(readFileSync(copy)));
 }
 
 /** Closes the app's window as a person does and waits for the app to end. Input: the app. */

@@ -61,6 +61,17 @@ export function windows(pid) {
   return found.trim().split("\n").filter(Boolean).map((id) => ({ id, name: words("xdotool", ["getwindowname", id]).trim() }));
 }
 
+/** Where the inside of a window is on the screen. Input: one of `windows`. Output: left, top, width
+ * and height. */
+export function inside({ id }) {
+  if (sway) {
+    const { rect, window_rect: inner } = tree().find((node) => node.id === id);
+    return [rect.x + inner.x, rect.y + inner.y, inner.width, inner.height];
+  }
+  const told = words("xwininfo", ["-id", String(id)]);
+  return ["Absolute upper-left X", "Absolute upper-left Y", "Width", "Height"].map((what) => Number(new RegExp(`${what}:\\s+(-?\\d+)`, "u").exec(told)[1]));
+}
+
 /** Where the page's top left corner is on the screen. Inputs: the app's process id and what the
  * app tells of its page's place. Output: the corner. */
 export function corner(pid, place) {

@@ -8,7 +8,8 @@ import { once } from "node:events";
 import { standIn } from "../stand-in.mjs";
 import { settled, until } from "../steps.mjs";
 import { picture, sway, type } from "./desk.mjs";
-import { close, installStandIn, kept, logged, processes, start } from "./harness.mjs";
+import { close, installStandIn, keepMessages, kept, logged, processes, start } from "./harness.mjs";
+import { account, answered, clear, project as projectOf } from "./help.mjs";
 import { addAccount, addProject, agreeIfAsked, bandAt, box, connected, firstQuestions, folders, intoTerminal, openAgent, startAgent } from "./way.mjs";
 
 /** How long the installed app takes, on the runner as it is and with every processor kept busy:
@@ -87,14 +88,14 @@ async function both(name, work) {
 const host = () => processes().find(({ name }) => name.endsWith("/crazyagent-host"));
 
 /** Starts the app with no host running and waits for its page. Output: the app and the ms from the
- * start of its program until the page said it is connected. */
-async function fromNothing() {
+ * start of its program until the page said it is connected. Input: as `start`'s. */
+async function fromNothing(how) {
   const left = host();
   if (left !== undefined) {
     process.kill(left.pid);
     await until("the host ended", () => host() === undefined);
   }
-  const app = await start();
+  const app = await start(how);
   while (!await app.page(`return document.body.innerHTML.includes("Background service running")`)) {
     assert.ok(process.hrtime.bigint() - app.began < 60_000_000_000n, "the page connected");
   }
@@ -106,11 +107,25 @@ installStandIn();
 const folder = folders();
 let app = null;
 let project = null;
+/** Makes one thing that the measurements need on the page and, when that fails, through the host
+ * itself. Inputs: what it is, the page's way and the host's. */
+async function given(what, onPage, byHost) {
+  try {
+    await onPage();
+  } catch (error) {
+    failed.push(`set-up, ${what}`);
+    console.error(`FAIL set-up, ${what}, made by the host instead\n${error.stack}`);
+    picture(join(kept, `set-up-${what}-failed.png`));
+    keepMessages(app);
+    await clear(app);
+    byHost();
+  }
+}
 try {
-  app = (await fromNothing()).app;
-  await firstQuestions(app);
-  project = await addProject(app, folder);
-  await addAccount(app, model.url);
+  app = (await fromNothing({ messages: true })).app;
+  await given("questions", () => firstQuestions(app), answered);
+  await given("project", async () => { project = await addProject(app, folder); }, () => { project = projectOf(folder, "first").id; });
+  await given("account", () => addAccount(app, model.url), () => account(model.url));
 } catch (error) {
   picture(join(kept, "set-up-failed.png"));
   writeFileSync(join(kept, "host.log"), logged());

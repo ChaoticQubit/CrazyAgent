@@ -5,13 +5,15 @@ import { standIn } from "../stand-in.mjs";
 import { settled, until } from "../steps.mjs";
 import { click, copy, differs, key, mixWindows, move, picture, plug, screen, still, sway, type, unplug } from "./desk.mjs";
 import { close, installStandIn, keepMessages, kept, logged, processes, start } from "./harness.mjs";
+import { SESSION, account, agent, answered, clear, front, project as projectOf, supervisor } from "./help.mjs";
 import { holding } from "./record.mjs";
 import { LEAST, addAccount, addProject, agreeIfAsked, band, box, connected, firstQuestions, folders, intoTerminal, openAgent, pressOn, startAgent } from "./way.mjs";
 
 /** The whole way of a person through the installed app on Linux, from the first start to the last
  * process gone, with a stand-in for the harness and for its model. Each step is tried even when
- * one before it failed; a failed one leaves a picture, the page's words, the accessibility tree
- * and the host's log. `desk.sh <x11|sway> <folder> node app.mjs`. */
+ * one before it failed: what it needs is then made through the host itself, which its line tells. A
+ * failed one leaves a picture, the page's words, the accessibility tree, the host's log and the copy
+ * of the page's messages. `desk.sh <x11|sway> <folder> node app.mjs`. */
 const MENU_NEAR = 16;
 const MENU_ENTRIES = 4;
 const PASTE = 2;
@@ -23,22 +25,80 @@ const said = (words) => [...words].reverse().join("").toUpperCase();
 const results = [];
 let app = null;
 let project = null;
+let before = null;
+let seen = { task: false, menu: false };
 let endMix = () => {};
 
+/** The app open and connected, and nothing that a failed step left over its page. */
+async function open() {
+  if (app !== null && !app.ended()) return before === null ? null : clear(app);
+  app = await start({ messages: true });
+  seen = { task: false, menu: false };
+  await connected(app);
+  return "the app started anew";
+}
+/** The host at work with no window. */
+async function shut() {
+  const made = processes().some(({ name }) => name.endsWith("/crazyagent-host")) ? null : await open();
+  if (app === null || app.ended()) return made;
+  await clear(app);
+  await close(app);
+  return "the window closed";
+}
+const ownProject = () => {
+  const { id, made } = projectOf(folder, "first");
+  project = id;
+  return made;
+};
+const ready = [open, answered];
+const withProject = [...ready, ownProject];
+const withAccount = [...withProject, () => account(model.url)];
+const withAgent = [...withAccount, () => agent(project, TASK)];
+/** One agent's terminal in front, a line that a failed step left in it taken back. Input: the agent's
+ * name. Output: what does it. */
+const inFront = (name) => async () => {
+  const made = await front(app, project, name);
+  if (before !== null) {
+    await intoTerminal(app);
+    key("c", "ctrl");
+  }
+  return made;
+};
+/** The agent's terminal in front with the pasted words in it. */
+async function spoken() {
+  const made = await inFront(TASK)();
+  if ((await app.terminal())?.text.includes(said(`${PASTED}y`))) return made;
+  await intoTerminal(app);
+  type(`${PASTED}y\r`);
+  await app.terminalSays(said(`${PASTED}y`));
+  return "the words typed into the agent's terminal";
+}
+
 /** Tries one step, keeps a picture of its end and, when it failed, all that tells why. Inputs: its
- * name, which names its files, and its work. */
-async function step(name, work) {
-  const from = Date.now();
+ * name, which names its files, what makes each thing that it needs, which is asked only once a step
+ * has failed, and its work. */
+async function step(name, needs, work) {
+  const helped = [];
   const file = `${String(results.length + 1).padStart(2, "0")}-${name.replaceAll(" ", "-")}`;
   let failed = null;
   try {
-    await work();
+    if (results.some((each) => each.failed !== null)) for (const need of needs) helped.push(await need());
   } catch (error) {
-    failed = error;
+    failed = new Error(`not tried, as what it needs could not be made: ${error.message}`, { cause: error });
   }
+  const from = Date.now();
+  if (failed === null) {
+    try {
+      await work();
+    } catch (error) {
+      failed = error;
+    }
+  }
+  before = failed;
+  const help = helped.filter((each) => each !== null).join("; ");
   const took = ((Date.now() - from) / 1000).toFixed(1);
-  results.push({ name, failed: failed === null ? null : String(failed.message).split("\n")[0], took, file });
-  console.log(`${failed === null ? "ok  " : "FAIL"} ${name} (${took} s)`);
+  results.push({ name, failed: failed === null ? null : String(failed.message).split("\n")[0], took, file, help });
+  console.log(`${failed === null ? "ok  " : "FAIL"} ${name} (${took} s)${help === "" ? "" : `, helped: ${help}`}`);
   try {
     picture(join(kept, `${file}${failed === null ? "" : "-failed"}.png`));
   } catch (error) {
@@ -46,6 +106,7 @@ async function step(name, work) {
   }
   if (failed === null) return;
   console.error(failed.stack);
+  if (app !== null) keepMessages(app);
   const told = [];
   for (const [what, read] of [
     ["page", async () => `${await app.page("return location.hash")}\n${await app.page("return document.body.innerText")}`],
@@ -95,6 +156,7 @@ async function menu(name) {
 async function supervise(choice) {
   const found = `[...document.querySelectorAll('.frame-main .segmented-field')].find((each) => each.innerText.startsWith("Linux call supervisor"))`;
   const radio = `[...(${found}?.querySelectorAll("[role=radio]") ?? [])].find((each) => each.innerText === ${JSON.stringify(choice)})`;
+  await app.go("#/settings/service");
   await app.go("#/settings/sandbox");
   await pressOn(app, radio);
   await app.tap("Save changes", ".frame-main");
@@ -110,22 +172,22 @@ await plug();
 installStandIn();
 const folder = folders();
 
-await step("the window opens and its page is connected", async () => {
+await step("the window opens and its page is connected", [], async () => {
   app = await start({ messages: true });
   await connected(app);
 });
-await step("the first questions, the projects folder in the system's window", () => firstQuestions(app));
-await step("a project is made from a folder", async () => {
+await step("the first questions, the projects folder in the system's window", [open], () => firstQuestions(app));
+await step("a project is made from a folder", ready, async () => {
   project = await addProject(app, folder);
 });
-await step("an account whose key goes into the key store", () => addAccount(app, model.url));
-await step("the project's session opens by itself", async () => {
+await step("an account whose key goes into the key store", withProject, () => addAccount(app, model.url));
+await step("the project's session opens by itself", withAccount, async () => {
   await app.go(`#/project/${project}/overview`);
   await app.tap("Agents", ".frame-body");
   await app.terminalSays("stand-in ready");
   await band(app);
 });
-await step("real keys in the terminal and their echo on the screen", async () => {
+await step("real keys in the terminal and their echo on the screen", [...withAccount, inFront(SESSION)], async () => {
   await intoTerminal(app);
   const before = await band(app);
   type("x");
@@ -135,15 +197,16 @@ await step("real keys in the terminal and their echo on the screen", async () =>
   key("Return");
   await app.terminalSays(said(`x${TYPED.slice(1)}`));
 });
-await step("an agent started from the page, its terminal open by itself", async () => {
+await step("an agent started from the page, its terminal open by itself", [...withAccount, () => app.go(`#/project/${project}/agents`).then(() => null)], async () => {
   await startAgent(app, TASK);
   await until("the agent's terminal in front", async () => (await app.page(`return document.querySelector("section.terminal-box")?.getAttribute("aria-label") ?? ""`)) === TASK);
   const shown = await app.terminalSays(said(TASK));
   console.log(`the agent's terminal, as a screen reader hears it:\n${shown.text}`);
   await band(app);
   await app.shows("Running");
+  seen.task = true;
 });
-await step("the terminal's menu opens at the pointer and its Paste works", async () => {
+await step("the terminal's menu opens at the pointer and its Paste works", [...withAgent, inFront(TASK)], async () => {
   await copy(PASTED);
   await menu("menu-over-terminal");
   key("Escape");
@@ -156,50 +219,51 @@ await step("the terminal's menu opens at the pointer and its Paste works", async
   await until("a key after the menu", async () => (await band(app)) !== before);
   key("Return");
   await app.terminalSays(said(`${PASTED}y`));
+  seen.menu = true;
 });
-await step("no menu of the web view over the page", async () => {
+await step("no menu of the web view over the page", withProject, async () => {
   await app.go(`#/project/${project}/overview`);
   const at = await app.onScreen((await app.page(`const { left, top, width } = document.querySelector(".frame-main").getBoundingClientRect(); return [left + width / 2, top + 120].join(" ")`)).split(" ").map(Number));
   const opened = await rightPress(at, [at[0] - 20, at[1] - 20, 360, 320], false);
   key("Escape");
   assert.equal(opened, null, `a right press on the page changed ${JSON.stringify(opened)}`);
 });
-await step("the Terminals tab says what does not run here and what does", async () => {
+await step("the Terminals tab says what does not run here and what does", withAccount, async () => {
   await app.go(`#/project/${project}/terminals`);
   await app.shows("Project terminals run only on macOS in this version.");
   assert.deepEqual(await buttons(), ["Open Agents"]);
   await app.picture("terminals-tab");
   await app.press("Open Agents", ".frame-main", "Start agent");
 });
-await step("an access level that does not run here is not offered", async () => {
+await step("an access level that does not run here is not offered", withProject, async () => {
   await app.go(`#/project/${project}/settings-access`);
   await app.shows("On Linux, agents run Sandboxed in this version.");
   const offered = await app.page(`return [...document.querySelectorAll(".frame-main button.ui-card")].map((each) => each.innerText.trim().split("\\n")[0]).join(", ")`);
   assert.ok(!/Own branch|Full access/u.test(offered), offered);
 });
-await step("a refused sandbox says why and what to do", async () => {
+await step("a refused sandbox says why and what to do", [...withAccount, () => supervisor("on")], async () => {
   await supervise("Off");
   await app.go(`#/project/${project}/agents`);
   await startAgent(app, "this one is refused");
   await app.shows("Open Settings, Sandbox, set Linux call supervisor to On");
   await app.picture("sandbox-refused");
 });
-await step("the sandbox setting put back", () => supervise("On (recommended)"));
-await step("no byte of a terminal in the page's messages", async () => {
+await step("the sandbox setting put back", [...ready, () => supervisor("off")], () => supervise("On (recommended)"));
+await step("no byte of a terminal in the page's messages", [...withAgent, spoken], async () => {
   keepMessages(app);
   const messages = app.messages();
   const counts = {};
   for (const { way, kind } of messages) counts[`${way} ${kind}`] = (counts[`${way} ${kind}`] ?? 0) + 1;
   console.log(`what passed between the app and its page: ${JSON.stringify(counts)}`);
   for (const way of ["to-page script", "to-page response", "from-page request"]) assert.ok(counts[way] > 0, `the copy of ${way}s is not empty`);
-  assert.notDeepEqual(holding(messages, TASK).filter((each) => each.startsWith("from-page")), [], "the page's own task is found on its way in");
-  assert.notDeepEqual(holding(messages, TASK).filter((each) => each.startsWith("to-page")), [], "and on its way back");
-  assert.ok(messages.some(({ way, body }) => way === "to-page" && /type\\?":\\?"menu/u.test(body.toString("latin1"))), "a word on a terminal's own channel is found");
+  if (seen.task) assert.notDeepEqual(holding(messages, TASK).filter((each) => each.startsWith("from-page")), [], "the page's own task is found on its way in");
+  assert.notDeepEqual(holding(messages, TASK).filter((each) => each.startsWith("to-page")), [], "the task is found on its way to the page");
+  if (seen.menu) assert.ok(messages.some(({ way, body }) => way === "to-page" && /type\\?":\\?"menu/u.test(body.toString("latin1"))), "a word on a terminal's own channel is found");
   for (const secret of ["stand-in ready", "bypass permissions on", `x${TYPED.slice(1)}`, said(`x${TYPED.slice(1)}`), said(TASK), PASTED, said(`${PASTED}y`)]) {
     assert.deepEqual(holding(messages, secret), [], `"${secret}" passed through the page's messages`);
   }
 });
-await step("the window closes and only the host and its agents stay", async () => {
+await step("the window closes and only the host and its agents stay", [...withAgent, spoken], async () => {
   await close(app);
   await until("the window's own programs gone", () => !processes().some(({ name }) => /crazyagent-desktop|WebKit/u.test(name)));
   const left = processes().map(({ name }) => name);
@@ -207,7 +271,7 @@ await step("the window closes and only the host and its agents stay", async () =
   assert.ok(left.some((name) => name.endsWith("/crazyagent-host")), "the host stays");
   assert.ok(left.some((name) => /perl|claude/u.test(name)), "the agents stay");
 });
-await step("the window opens again with the terminal still there", async () => {
+await step("the window opens again with the terminal still there", [shut, ...withAgent.slice(1)], async () => {
   app = await start();
   await connected(app);
   await app.go(`#/project/${project}/agents`);
@@ -218,7 +282,7 @@ await step("the window opens again with the terminal still there", async () => {
   type("again\r");
   await app.terminalSays(said("again"));
 });
-await step("the menu's place under a title bar the app draws", async () => {
+await step("the menu's place under a title bar the app draws", withAccount, async () => {
   await close(app);
   endMix = await mixWindows();
   app = await start({ env: { GTK_CSD: "1" } });
@@ -232,7 +296,7 @@ await step("the menu's place under a title bar the app draws", async () => {
   key("Escape");
   assert.ok(sway || top > 20, "this desk shows a bar of the app's own");
 });
-await step("the agents stop from the page", async () => {
+await step("the agents stop from the page", withAgent, async () => {
   await app.go(`#/project/${project}/agents`);
   await openAgent(app, TASK);
   await app.terminalSays("stand-in ready");
@@ -244,7 +308,7 @@ await step("the agents stop from the page", async () => {
   type("/exit\r");
   await until("no agent running", () => !processes().some(({ name }) => /perl|claude|landlock|bwrap/u.test(name)));
 });
-await step("the app quits and the host ends, with nothing left", async () => {
+await step("the app quits and the host ends, with nothing left", [open], async () => {
   await close(app);
   const host = processes().find(({ name }) => name.endsWith("/crazyagent-host"));
   assert.ok(host, "the host stays until it is told to end");
@@ -258,7 +322,7 @@ model.close();
 unplug();
 writeFileSync(join(kept, "host.log"), logged());
 if (app !== null && existsSync(join(app.drive, "ready")) && !app.ended()) app.shell.kill();
-const table = ["| step | result | seconds | picture |", "|---|---|---|---|",
-  ...results.map(({ name, failed, took, file }) => `| ${name} | ${failed === null ? "ok" : `FAILED: ${failed.replaceAll("|", "/").slice(0, 300)}`} | ${took} | ${file} |`)];
+const table = ["| step | result | made for it by the host | seconds | picture |", "|---|---|---|---|---|",
+  ...results.map(({ name, failed, took, file, help }) => `| ${name} | ${failed === null ? "ok" : `FAILED: ${failed.replaceAll("|", "/").slice(0, 300)}`} | ${help} | ${took} | ${file} |`)];
 writeFileSync(join(kept, "steps.md"), `### The app on ${process.env.CA_DESK}\n\n${table.join("\n")}\n`);
 process.exit(results.some(({ failed }) => failed !== null) ? 1 : 0);
