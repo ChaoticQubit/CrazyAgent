@@ -258,13 +258,12 @@ impl Inner {
             size: surface.size(),
             scale: *at,
         };
-        self.pacing.presenting();
+        let attempt = self.pacing.attempt();
         match self.native.as_mut().expect("a fitted child") {
             Native::X11(window) => window.presenting(),
             Native::Wayland(subsurface) => subsurface.presenting(&self.placed, next),
         }
         if let Err(error) = shared.draw(surface, frame) {
-            self.pacing.not_presented();
             return Err(if error == GPU_FAULT {
                 GPU_FAULT
             } else {
@@ -275,6 +274,7 @@ impl Inner {
             Some(Native::Wayland(subsurface)) => subsurface.presented(&self.placed),
             _ => false,
         };
+        attempt.done();
         self.redraw(redraw);
         Ok(())
     }
