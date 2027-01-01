@@ -382,6 +382,41 @@ fn a_button_held_over_a_view_that_lost_its_gpu_goes_up_for_the_program() {
 }
 
 #[test]
+fn what_is_composed_as_the_gpu_is_lost_or_the_view_is_pressed_is_not_sent() {
+    let row = "what_is_composed_as_the_gpu_is_lost_or_the_view_is_pressed_is_not_sent";
+    let Some(stage) = Stage::set(row, &[System::X11]) else {
+        return;
+    };
+    let terminal = Terminal::open(&stage).expect("a terminal");
+    draws_with(&stage);
+    terminal.fills(FIRST);
+    terminal.shows(&stage, "filled", FIRST);
+    terminal.ask(Command::Focus).expect("the keyboard");
+    let hands = Hands::new();
+    hands.focus(&stage.window);
+    let composes = || {
+        hands.tap(&["ctrl", "shift"], hands.code("U"));
+        hands.tap(&[], hands.code("2"));
+        hands.tap(&[], hands.code("0"));
+        terminal.gets_nothing("a character's number is composed");
+    };
+    composes();
+    clicks(&stage, EventType::ButtonPress, LEFT);
+    clicks(&stage, EventType::ButtonRelease, LEFT);
+    hands.tap(&[], hands.code("a"));
+    terminal.gets(b"a");
+
+    composes();
+    host::trial_lose();
+    terminal.fills(SECOND);
+    terminal.shows(&stage, "again", SECOND);
+    terminal.gets_nothing("the new view composes nothing");
+    hands.tap(&[], hands.code("c"));
+    terminal.gets(b"c");
+    assert!(terminal.events().is_empty(), "the page hears of none of it");
+}
+
+#[test]
 fn a_panic_in_the_work_on_one_view_leaves_the_input_of_the_view_it_ran_in() {
     let row = "a_panic_in_the_work_on_one_view_leaves_the_input_of_the_view_it_ran_in";
     let Some(stage) = Stage::set(row, &SCREENS) else {

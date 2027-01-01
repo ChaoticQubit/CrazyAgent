@@ -306,7 +306,7 @@ fn modifier(name: &str) -> &'static str {
 }
 
 /// A key and the modifiers held with it, by their names.
-type Chord<'a> = (&'a [&'a str], &'a str);
+pub(in crate::linux) type Chord<'a> = (&'a [&'a str], &'a str);
 
 /// How long the tool under sway waits before it presses a key, as its keyboard is new then.
 pub(in crate::linux) const TOOL_WAIT: Duration = Duration::from_millis(300);
@@ -321,7 +321,7 @@ pub(in crate::linux) fn press(system: System, mods: &[&str], key: &str) {
 
 /// Presses keys in one go. Inputs: the system, the keys and how long the tool under sway stays
 /// after the last, as the only keyboard goes with it. Output: that tool, or none on X11.
-fn strokes(system: System, keys: &[Chord], stay: Duration) -> Option<Child> {
+pub(in crate::linux) fn strokes(system: System, keys: &[Chord], stay: Duration) -> Option<Child> {
     if system == System::X11 {
         let hands = Hands::new();
         for (mods, key) in keys {
@@ -345,7 +345,7 @@ fn strokes(system: System, keys: &[Chord], stay: Duration) -> Option<Child> {
 }
 
 /// Waits for a tool to end while GTK goes on. Input: the tool. Output: how it ended.
-fn end(mut tool: Child) -> ExitStatus {
+pub(in crate::linux) fn end(mut tool: Child) -> ExitStatus {
     let mut status = None;
     pump_until("end of a tool", || {
         status = tool.try_wait().expect("a tool's end");
