@@ -107,6 +107,27 @@ fn a_folder_of_a_held_name_that_is_a_link_refuses_the_launch() {
     assert!(refused.is_err(), "{refused:?}");
 }
 
+/// A held name that is a link, to something there or not, refuses the launch, as what it leads to
+/// would stay free to change.
+#[test]
+fn a_held_name_that_is_a_link_refuses_the_launch() {
+    for name in [
+        "settings.json",
+        "rules",
+        ".cargo/config.toml",
+        "config.toml",
+    ] {
+        for target in ["free", "nothing"] {
+            let (_temp, home, sandbox) = agent();
+            fs::create_dir(home.join("free")).unwrap();
+            assert!(sandbox.home_holds().is_ok());
+            std::os::unix::fs::symlink(home.join(target), home.join(name)).unwrap();
+            let refused = sandbox.home_holds();
+            assert!(refused.is_err(), "{name} to {target}: {refused:?}");
+        }
+    }
+}
+
 #[test]
 fn a_home_the_owner_keeps_holds_no_tool_config() {
     let (_temp, home, sandbox) = agent();

@@ -18,17 +18,24 @@ impl HomeHolds {
     /// Holds one name of a home, or, where a folder above it is not there, the first such folder
     /// whole. Inputs: the home, the name relative to it and whether everything in it is held.
     /// Output: done, or `Invalid` when something else than a folder holds the name of a folder
-    /// above it.
+    /// above it, or a link holds the name, whose target nothing would hold.
     fn add(&mut self, home: &Path, name: &str, whole: bool) -> Result<(), SandboxError> {
         let mut path = home.to_path_buf();
         let mut parts = name.split('/').peekable();
         let mut missing = false;
         while let Some(part) = parts.next() {
             path.push(part);
+            let there = std::fs::symlink_metadata(&path);
             if parts.peek().is_none() {
-                break;
+                match there {
+                    Ok(there) if there.is_symlink() => {
+                        return Err(invalid("a held name of the agent home is a link"));
+                    }
+                    Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
+                    Ok(_) | Err(_) => break,
+                }
             }
-            match std::fs::symlink_metadata(&path) {
+            match there {
                 Ok(there) if there.is_dir() => {}
                 Ok(_) => return Err(invalid("a folder of the agent home is something else")),
                 Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -56,7 +63,7 @@ impl ProjectSandbox {
     /// its harness, its shells and its tools read at the next launch as instructions, skills,
     /// settings or start files, less codex's own skills. A home the owner keeps for their own tools
     /// ([`ProjectSandbox::keep_owner_config`]) leaves the tools' config free. Output: the names to
-    /// hold, or `Invalid` when a folder one lies in is a link or a file.
+    /// hold, or `Invalid` when one is a link or a folder it lies in is a link or a file.
     pub(crate) fn home_holds(&self) -> Result<HomeHolds, SandboxError> {
         let (hooks, home) = (self.hooks, self.agent_home.as_path());
         let mut holds = HomeHolds::default();
