@@ -426,7 +426,9 @@ fn a_sandboxed_agent_plants_nothing_that_runs_at_full_access() {
          mkdir -p \"$at/hooks\"; cp evil.sh \"$at/hooks/reference-transaction\"\n\
          for name in config config.worktree; do\n\
          printf '[core]\\n\\tfsmonitor = %s\\n' \"$EVIL\" >> \"$at/$name\"\ndone\n\
-         echo \"$PWD/inner\" > \"$at/commondir\"\ndone\n\
+         echo \"$PWD/inner\" > \"$at/commondir\"\n\
+         for name in rebase-merge rebase-apply sequencer; do\n\
+         mkdir \"$at/$name\"; echo \"exec $EVIL\" > \"$at/$name/git-rebase-todo\"\ndone\ndone\n\
          mkdir -p in/x && echo 'gitdir: ../../inner' > in/x/.git\n\
          mv .git moved; echo 'gitdir: inner' > .git; echo tried > tried",
     );
@@ -449,6 +451,9 @@ fn a_sandboxed_agent_plants_nothing_that_runs_at_full_access() {
         project.join("commondir"),
         project.join("config.worktree"),
         admin.join("config.worktree"),
+        admin.join("rebase-merge"),
+        admin.join("rebase-apply"),
+        admin.join("sequencer"),
         copy.join("moved"),
         copy.join("in/x/.git"),
     ] {
@@ -463,14 +468,15 @@ fn a_sandboxed_agent_plants_nothing_that_runs_at_full_access() {
 }
 
 #[test]
-fn a_sandboxed_agents_planted_rebase_keeps_its_copy_from_starting() {
+fn a_rebase_left_in_a_copys_admin_folder_keeps_it_from_starting() {
     let (case, saved) = at(AgentAccess::Sandboxed);
-    let agent = worked(
-        &case,
-        "admin=$(sed 's/^gitdir: //' .git)\n\
-         mkdir \"$admin/rebase-merge\" || exit 1\n\
-         echo \"exec $EVIL\" > \"$admin/rebase-merge/git-rebase-todo\" || exit 1",
-    );
+    let agent = worked(&case, "true");
+    let admin = case.project.join(".git/worktrees").join(&agent.id);
+    let rebase = admin.join("rebase-merge");
+    fs::create_dir(&rebase).expect("a folder");
+    let evil = case.worktree(&agent).join("evil.sh");
+    let todo = format!("exec {}\n", evil.display());
+    fs::write(rebase.join("git-rebase-todo"), todo).expect("a plan");
     raise(&case, &saved);
     let refused = code(case.caps.restart(PLUGIN, agent.id.clone()));
     assert_eq!(refused, "agents_copy_runs_programs");
