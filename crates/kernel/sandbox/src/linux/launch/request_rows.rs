@@ -58,10 +58,12 @@ fn unheld(site: &Site, script: &str) -> (bool, String, String) {
     collected(Command::new("/bin/bash").args(["-c", &script]))
 }
 
-/// Runs an act in each launch of a fresh site, where it fails with this error number, and then where
-/// nothing is held, where it works, so the launch alone refused it. Inputs: what is done first where
-/// nothing is held, the act, its error and the names of the launches it is tried in.
-fn refused_in_each(first: &str, act: &str, error: &str, among: &[&str]) {
+/// Runs an act in each launch of a fresh site, where it is to fail with this error, and then, where it
+/// did not work, where nothing is held, so the launch alone refused it. Inputs: what is done first where
+/// nothing is held, the act, its error and the names of the launches it is tried in. Output: a line
+/// for each launch the act worked in or failed in another way.
+fn surprises(first: &str, act: &str, error: &str, among: &[&str]) -> Vec<String> {
+    let mut surprises = Vec::new();
     for name in among {
         let site = Site::new();
         let all = launches(&site);
@@ -70,14 +72,17 @@ fn refused_in_each(first: &str, act: &str, error: &str, among: &[&str]) {
         assert!(ready, "{first}: {said}");
         let script = asking(work, act);
         let (worked, printed, said) = site.run(launch, work, &script);
-        assert!(!worked, "{name}: {act}");
-        assert!(
-            format!("{printed}{said}").contains(error),
-            "{name}: {act}: {printed}{said}"
-        );
+        if worked || !format!("{printed}{said}").contains(error) {
+            let how = if worked { "WORKED" } else { "FAILED OTHERWISE" };
+            surprises.push(format!("{how} in {name}: {act}: {printed}{said}"));
+        }
+        if worked {
+            continue;
+        }
         let (worked, printed, said) = unheld(&site, &script);
         assert!(worked, "{act}, where nothing is held: {printed}{said}");
     }
+    surprises
 }
 
 const ALL: [&str; 3] = [
@@ -91,12 +96,14 @@ const ALL: [&str; 3] = [
 #[test]
 fn no_launch_sets_the_flags_of_a_file() {
     let error = "Inappropriate ioctl";
+    let mut found = Vec::new();
     for file in ["$P/.git/config", "$W/made"] {
         let act = format!(
             "lsattr \"{file}\" >/dev/null || {{ echo unread; exit 0; }}; chattr +d \"{file}\""
         );
-        refused_in_each("echo x > \"$W/made\"", &act, error, &ALL);
+        found.extend(surprises("echo x > \"$W/made\"", &act, error, &ALL));
     }
+    assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
 /// The call that sets the flags of a file by its path is missing in every launch, whatever the kernel.
@@ -125,6 +132,7 @@ fn no_launch_makes_copies_or_removes_a_btrfs_subvolume() {
     let on = tempfile::tempdir().unwrap();
     let kind = rustix::fs::statfs(on.path()).unwrap().f_type;
     assert_eq!(kind, 0x9123_683e, "the temp folder is not on btrfs");
+    let mut found = Vec::new();
     let given = "ask 0x5000940e one given \"$W\" && echo planted > \"$W/given/config\"";
     for (make, copy, remove, form) in [
         ("0x5000940e", "0x50009401", "0x5000940f", "one"),
@@ -133,7 +141,7 @@ fn no_launch_makes_copies_or_removes_a_btrfs_subvolume() {
         let made = format!("ask {make} {form} made \"$W\" && test -d \"$W/made\"");
         let gone = format!("ask {remove} {form} given \"$W\" && test ! -e \"$W/given\"");
         for act in [made, gone] {
-            refused_in_each(given, &act, "errno 25", &ALL);
+            found.extend(surprises(given, &act, "errno 25", &ALL));
         }
         for (folder, name, among) in [
             ("$P/.git", "rebase-merge", &ALL[..]),
@@ -143,9 +151,10 @@ fn no_launch_makes_copies_or_removes_a_btrfs_subvolume() {
             let act = format!(
                 "ask {copy} {form} {name} \"{folder}\" \"$W/given\" && test -s \"{folder}/{name}/config\""
             );
-            refused_in_each(given, &act, "errno 25", among);
+            found.extend(surprises(given, &act, "errno 25", among));
         }
     }
+    assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
 /// A file's bytes are cloned into a new one in every launch where the disk shares them.
