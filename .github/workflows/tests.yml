@@ -3,10 +3,7 @@ name: Tests
 on:
   push:
     branches:
-      - "chore/v242-batch*"
-      - "chore/v25*"
       - "test-farm/**"
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,472 +14,658 @@ concurrency:
 
 env:
   RUST_TOOLCHAIN: "1.98.1"
-  NODE_VERSION: "26.13.1"
-  BUN_VERSION: "1.4.3"
-  RCLI_SOURCE_REPOSITORY: Backboard-io/Backboard-R-CLI
-  RCLI_SOURCE_REVISION: 51bee17e02344de5fffd89523ce2b73d5042f216
-  TMUX_VERSION: "3.8"
-  TMUX_SHA256: e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e
-  NEXTEST_VERSION: "0.9.152"
-  NEXTEST_PROFILE: farm
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
-  BUN_TESTS_EXCLUDE: scripts/rcli/host.construction.test.ts
-  NODE_TEST_TIMEOUT_MACOS_MS: "60000"
-  FARM_PARTS: >-
-    linux-rust-1 linux-rust-2 linux-rust-3 linux-rust-4 macos-rust-1 macos-rust-2 macos-rust-3
-    windows-rust-1 windows-rust-2 windows-rust-3 linux-node-1 linux-node-2 macos-node-1 linux-bun-1
+  TARGET: x86_64-pc-windows-msvc
+  VERSIONS: nineteen twenty guard-1 guard-2 guard-3
+  NINETEEN: e4afa3bbb3877aeafcd4628c58242235088bdfe9
+  TWENTY: ce1ae2c76d2489e83afcc0b1cafffb1a08da701a
+  GUARD_1: 62fce3711ab5b0914d8492dad8407efab5534e90
+  GUARD_2: 2b99870d74550064e54204c558ee0841ac8d8e83
+  GUARD_3: 149d428080a39834e2ce9351c60ac6a95f31f882
+  ROUNDS: "8"
+  LAST_ROUND_ENDS_MINUTES: "265"
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  build-linux:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
-    strategy:
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - name: Free disk on the Linux runner
-        run: |
-          set -euo pipefail
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
-          df -h /
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install Linux build packages
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  build-macos:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 330
-    strategy:
-      matrix:
-        include:
-          - os: macos
-            runner: macos-15
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - name: Free disk on the macOS runner
-        run: |
-          set -euo pipefail
-          df -h /
-          case "${ANDROID_HOME:-}" in "$HOME"/?*) rm -rf "$ANDROID_HOME" ;; *) echo "no Android SDK under $HOME" ;; esac
-          df -h /
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  build-windows:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
-    strategy:
-      matrix:
-        include:
-          - os: windows
-            runner: windows-2022
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install SQLite for Windows
-        run: |
-          set -euo pipefail
-          vcpkg install sqlite3:x64-windows-static-md
-          {
-            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
-            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
-          } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-linux:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-linux
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+  speed:
+    name: what 20,000 files cost in five versions, machine ${{ matrix.machine }}
+    runs-on: windows-2022
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-            part: 1
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 2
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 3
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 4
-            parts: 4
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
+        machine: [one, two]
     steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Install Linux packages
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-macos:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-macos
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos
-            runner: macos-15
-            part: 1
-            parts: 3
-          - os: macos
-            runner: macos-15
-            part: 2
-            parts: 3
-          - os: macos
-            runner: macos-15
-            part: 3
-            parts: 3
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
+      - name: Install Rust
+        timeout-minutes: 15
         run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install tmux on macOS
-        timeout-minutes: 20
-        run: |
-          set -euo pipefail
-          test "$(uname -m)" = arm64
-          work="$RUNNER_TEMP/tmux"
-          mkdir -p "$work"
-          scripts/release/build-tmux.sh --target aarch64-apple-darwin --work "$work/build" --out "$work/tmux"
-          sudo mkdir -p /usr/local/bin
-          sudo install -m 0755 "$work/tmux" /usr/local/bin/tmux
-          test "$(command -v tmux)" = /usr/local/bin/tmux
-          test "$(tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Select Xcode 26.3, whose git the engine runs
-        run: |
-          set -euo pipefail
-          sudo xcode-select -s /Applications/Xcode_26.3.app
-          git="$(env -i PATH=/usr/bin:/bin /usr/bin/xcrun --find git)"
-          version="$("$git" --version)"
-          echo "engine git $git: $version"
-          IFS=. read -r major minor _ <<< "${version#git version }"
-          (( major > 2 || (major == 2 && minor >= 40) )) || { echo "::error::the engine's landing needs git 2.40 or newer and xcrun finds $version"; exit 1; }
-          echo "confined-step git, which xcode-select does not move: $(/Library/Developer/CommandLineTools/usr/bin/git --version || echo missing)"
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-windows:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-windows
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows
-            runner: windows-2022
-            part: 1
-            parts: 3
-          - os: windows
-            runner: windows-2022
-            part: 2
-            parts: 3
-          - os: windows
-            runner: windows-2022
-            part: 3
-            parts: 3
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install SQLite for Windows
-        run: |
-          set -euo pipefail
-          vcpkg install sqlite3:x64-windows-static-md
-          {
-            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
-            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
-          } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  node:
-    name: Node ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-            part: 1
-            parts: 2
-          - os: linux
-            runner: ubuntu-22.04
-            part: 2
-            parts: 2
-          - os: macos
-            runner: macos-15
-            part: 1
-            parts: 1
-    env:
-      FARM_JUNIT: ${{ github.workspace }}/farm-junit/node.xml
-      FARM_PART: ${{ matrix.os }}-node-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ env.RCLI_SOURCE_REPOSITORY }}
-          ref: ${{ env.RCLI_SOURCE_REVISION }}
-          path: .local-state/tools/rcli-source
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - id: bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Install desktop shell dependencies
-        working-directory: apps/desktop-shell
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install IDE extension dependencies
-        working-directory: apps/ide-extension
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install rcli source dependencies
-        working-directory: .local-state/tools/rcli-source
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Install Rust toolchain
-        run: |
-          set -euo pipefail
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
           echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
-      - name: Fetch Rust dependencies
-        run: cargo fetch --locked
-      - name: Install Linux packages
-        if: matrix.os == 'linux'
+      - name: Tell the machine
+        timeout-minutes: 5
+        shell: powershell
+        run: |
+          Get-CimInstance Win32_Processor | Format-List Name, NumberOfLogicalProcessors
+          Get-Volume | Format-Table DriveLetter, FileSystem, Size, SizeRemaining
+          try { Get-MpComputerStatus | Format-List AntivirusEnabled, RealTimeProtectionEnabled } catch { "no answer about the virus scanner" }
+          fsutil behavior query disablelastaccess
+          exit 0
+      - name: Build each version's helper as it ships, and the same two programs beside it
+        timeout-minutes: 45
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/speed_release.rs" <<'EOF'
+          fn main() {
+              let mut given = std::env::args_os().skip(1);
+              let (profile, container) = (given.next().unwrap(), given.next().unwrap());
+              let container = container.to_str().unwrap();
+              let done = crazyagent_win_sandbox::release(std::path::Path::new(&profile), container);
+              println!("{done:?}");
+              std::process::exit(i32::from(done.is_err()));
+          }
+          EOF
+          cat > "$RUNNER_TEMP/speed_calls.rs" <<'EOF'
+          use std::fs::{self, File, OpenOptions};
+          use std::os::windows::fs::OpenOptionsExt;
+          use std::os::windows::io::AsRawHandle;
+          use std::path::{Path, PathBuf};
+          use std::time::Instant;
+          use windows_sys::Win32::Foundation::FILETIME;
+          use windows_sys::Win32::Security::Authorization::{
+              ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+          };
+          use windows_sys::Win32::Security::{
+              DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, PSECURITY_DESCRIPTOR,
+              SetKernelObjectSecurity,
+          };
+          use windows_sys::Win32::Storage::FileSystem::{
+              FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES,
+              FILE_STANDARD_INFO, FileIdInfo, FileStandardInfo, GetFileInformationByHandleEx,
+              LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, READ_CONTROL, UnlockFileEx,
+              WRITE_DAC,
+          };
+          use windows_sys::Win32::System::IO::OVERLAPPED;
+          use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+
+          const FOLDERS: usize = 200;
+          const IN_ONE: usize = 100;
+          const PASSES: usize = 5;
+
+          fn opened(path: &Path) -> File {
+              OpenOptions::new()
+                  .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES | WRITE_DAC)
+                  .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                  .open(path)
+                  .unwrap()
+          }
+
+          fn processor() -> u64 {
+              let mut times = [FILETIME::default(); 4];
+              let [made, ended, kernel, user] = &mut times;
+              // SAFETY: the four places outlive the call.
+              let told = unsafe { GetProcessTimes(GetCurrentProcess(), made, ended, kernel, user) };
+              assert_ne!(told, 0);
+              let whole = |time: &FILETIME| {
+                  (u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime)) / 10
+              };
+              whole(kernel) + whole(user)
+          }
+
+          fn list(sddl: &str) -> PSECURITY_DESCRIPTOR {
+              let wide: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
+              let mut made: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+              // SAFETY: the text ends in zero and both places outlive the call.
+              let done = unsafe {
+                  ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                      wide.as_ptr(),
+                      SDDL_REVISION_1,
+                      &mut made,
+                      std::ptr::null_mut(),
+                  )
+              };
+              assert_ne!(done, 0);
+              made
+          }
+
+          fn priced(what: &str, files: &[PathBuf], mut step: impl FnMut(&Path, Option<&File>), held: bool) {
+              let mut told = Vec::new();
+              for _ in 0..PASSES {
+                  let (mut wall, mut cpu) = (0, 0);
+                  for some in files.chunks(IN_ONE) {
+                      let open: Vec<File> = some
+                          .iter()
+                          .filter(|_| held)
+                          .map(|path| opened(path))
+                          .collect();
+                      let (began, before) = (Instant::now(), processor());
+                      for (at, path) in some.iter().enumerate() {
+                          step(path, open.get(at));
+                      }
+                      wall += began.elapsed().as_nanos();
+                      cpu += processor() - before;
+                  }
+                  let each = files.len() as f64;
+                  told.push((wall as f64 / each / 1000.0, cpu as f64 / each));
+              }
+              told.sort_by(|one, other| one.0.total_cmp(&other.0));
+              let (wall, _) = told[PASSES / 2];
+              let cpu = told.iter().map(|one| one.1).sum::<f64>() / PASSES as f64;
+              let slowest = told[PASSES - 1].0;
+              println!(
+                  "PRICE {what}: median {wall:.2} us, slowest pass {slowest:.2} us, processor {cpu:.2} us"
+              );
+          }
+
+          fn main() {
+              let top = PathBuf::from(std::env::args_os().nth(1).unwrap());
+              fs::create_dir(&top).unwrap();
+              let mut files = Vec::new();
+              for folder in 0..FOLDERS {
+                  let folder = top.join(format!("folder-{folder}"));
+                  fs::create_dir(&folder).unwrap();
+                  for file in 0..IN_ONE {
+                      let file = folder.join(format!("{file}.txt"));
+                      fs::write(&file, "x").unwrap();
+                      files.push(file);
+                  }
+              }
+              let places = File::create(top.join("places")).unwrap();
+              priced(
+                  "open and close",
+                  &files,
+                  |path, _| drop(opened(path)),
+                  false,
+              );
+              priced(
+                  "read a list",
+                  &files,
+                  |_, held| {
+                      let (mut room, mut needed) = ([0_u64; 128], 0);
+                      // SAFETY: the room is as large as told and both outlive the call.
+                      let read = unsafe {
+                          GetKernelObjectSecurity(
+                              held.unwrap().as_raw_handle(),
+                              DACL_SECURITY_INFORMATION,
+                              room.as_mut_ptr().cast(),
+                              size_of_val(&room) as u32,
+                              &mut needed,
+                          )
+                      };
+                      assert_ne!(read, 0);
+                  },
+                  true,
+              );
+              priced(
+                  "ask for the number of a file",
+                  &files,
+                  |_, held| {
+                      let mut told = FILE_ID_INFO::default();
+                      let size = size_of::<FILE_ID_INFO>() as u32;
+                      let to = (&raw mut told).cast();
+                      // SAFETY: the record outlives the call and is as large as told.
+                      let read = unsafe {
+                          GetFileInformationByHandleEx(held.unwrap().as_raw_handle(), FileIdInfo, to, size)
+                      };
+                      assert_ne!(read, 0);
+                  },
+                  true,
+              );
+              priced(
+                  "ask for the names of a file",
+                  &files,
+                  |_, held| {
+                      let mut told = FILE_STANDARD_INFO::default();
+                      let size = size_of::<FILE_STANDARD_INFO>() as u32;
+                      let (handle, to) = (held.unwrap().as_raw_handle(), (&raw mut told).cast());
+                      // SAFETY: the record outlives the call and is as large as told.
+                      let read = unsafe { GetFileInformationByHandleEx(handle, FileStandardInfo, to, size) };
+                      assert_ne!(read, 0);
+                  },
+                  true,
+              );
+              for (what, flags) in [
+                  ("take and give back a shared place", 0),
+                  ("take and give back a place alone", LOCKFILE_EXCLUSIVE_LOCK),
+              ] {
+                  priced(
+                      what,
+                      &files,
+                      |_, _| {
+                          let mut at = OVERLAPPED::default();
+                          let handle = places.as_raw_handle();
+                          // SAFETY: the file is open and the block outlives both calls.
+                          let done = unsafe {
+                              LockFileEx(handle, flags | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &mut at) != 0
+                                  && UnlockFileEx(handle, 0, 1, 0, &mut at) != 0
+                          };
+                          assert!(done);
+                      },
+                      false,
+                  );
+              }
+              let lists = ["", "(A;ID;FR;;;BG)"].map(|more| {
+                  list(&format!(
+                      "D:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;WD){more}"
+                  ))
+              });
+              let mut turn = 0;
+              priced(
+                  "write a list",
+                  &files,
+                  |_, held| {
+                      let to = lists[turn / FOLDERS / IN_ONE % 2];
+                      turn += 1;
+                      // SAFETY: the list lives as long as the program.
+                      let set = unsafe {
+                          SetKernelObjectSecurity(
+                              held.unwrap().as_raw_handle(),
+                              DACL_SECURITY_INFORMATION,
+                              to,
+                          )
+                      };
+                      assert_ne!(set, 0);
+                  },
+                  true,
+              );
+          }
+          EOF
+          for version in $VERSIONS; do
+            name=$(printf '%s' "$version" | tr 'a-z-' 'A-Z_')
+            sha="${!name}"
+            git fetch --no-tags --depth=1 origin "$sha"
+            [ "$(git rev-parse FETCH_HEAD)" = "$sha" ]
+            at="$RUNNER_TEMP/tree-$version"
+            git worktree add --detach "$at" FETCH_HEAD
+            (cd "$at" && cargo build --release --locked --target "$TARGET" -p crazyagent-win-sandbox --bin crazyagent-win-boundary)
+            mkdir -p "$RUNNER_TEMP/speed/$version"
+            cp "$at/target/$TARGET/release/crazyagent-win-boundary.exe" "$RUNNER_TEMP/speed/$version/"
+            cp "$RUNNER_TEMP/speed_release.rs" "$at/crates/crazyagent-win-sandbox/src/bin/"
+            (cd "$at" && cargo build --release --locked --target "$TARGET" -p crazyagent-win-sandbox --bin speed_release)
+            cp "$at/target/$TARGET/release/speed_release.exe" "$RUNNER_TEMP/speed/$version/"
+            echo "BUILT $version $sha $(git -C "$at" rev-parse HEAD:crates/crazyagent-win-sandbox)"
+          done
+          at="$RUNNER_TEMP/tree-guard-3"
+          cp "$RUNNER_TEMP/speed_calls.rs" "$at/crates/crazyagent-win-sandbox/src/bin/"
+          (cd "$at" && cargo build --release --locked --target "$TARGET" -p crazyagent-win-sandbox --bin speed_calls)
+          cp "$at/target/$TARGET/release/speed_calls.exe" "$RUNNER_TEMP/speed/"
+          sha256sum "$RUNNER_TEMP"/speed/*/*.exe
+      - name: The price of each single call
         timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - name: Install tmux on Linux
-        if: matrix.os == 'linux'
         run: |
           set -euo pipefail
-          sudo chmod go-w /usr/local/bin
-          test -z "$(find /usr/local/bin -maxdepth 0 -perm /022)"
-          work="$RUNNER_TEMP/tmux"
-          prefix="$RUNNER_TEMP/tmux-$TMUX_VERSION"
-          mkdir -p "$work"
-          curl -fsSL --proto '=https' --tlsv1.2 -o "$work/tmux.tar.gz" "https://github.com/tmux/tmux/releases/download/$TMUX_VERSION/tmux-$TMUX_VERSION.tar.gz"
-          echo "$TMUX_SHA256  $work/tmux.tar.gz" | sha256sum -c -
-          tar -xzf "$work/tmux.tar.gz" -C "$work"
-          (cd "$work/tmux-$TMUX_VERSION" && ./configure --prefix="$prefix" && make -j"$(nproc)" && make install)
-          sudo install -m 0755 "$prefix/bin/tmux" /usr/local/bin/tmux
-          test "$(/usr/local/bin/tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Install tmux on macOS
-        if: matrix.os == 'macos'
-        timeout-minutes: 20
-        run: |
-          set -euo pipefail
-          test "$(uname -m)" = arm64
-          work="$RUNNER_TEMP/tmux"
-          mkdir -p "$work"
-          scripts/release/build-tmux.sh --target aarch64-apple-darwin --work "$work/build" --out "$work/tmux"
-          sudo mkdir -p /usr/local/bin
-          sudo install -m 0755 "$work/tmux" /usr/local/bin/tmux
-          test "$(command -v tmux)" = /usr/local/bin/tmux
-          test "$(tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Run this share of the node suites
+          "$RUNNER_TEMP/speed/speed_calls.exe" "$(cygpath -aw "$TEMP")\\walk-calls"
+      - name: The row itself, alone and among the other rows of its program
+        if: ${{ !cancelled() }}
         timeout-minutes: 60
         env:
-          BUN: ${{ steps.bun.outputs.bun-path }}
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          ROW: home_rows::a_home_with_twenty_thousand_files_is_released
+        run: |
+          set +e
+          set -uo pipefail
+          test=(cargo test -p crazyagent-win-sandbox --features test-watch --locked --test boundary)
+          for version in nineteen twenty guard-3; do
+            (cd "$RUNNER_TEMP/tree-$version" && "${test[@]}" --no-run) || exit 1
+          done
+          status=0
+          turn=0
+          for version in nineteen twenty guard-3 guard-3 twenty nineteen; do
+            turn=$((turn + 1))
+            for how in alone among; do
+              said="$RUNNER_TEMP/row-$turn-$how.log"
+              rows=(--nocapture)
+              if [ "$how" = alone ]; then rows=("$ROW" --exact --nocapture); fi
+              began=$SECONDS
+              (cd "$RUNNER_TEMP/tree-$version" && timeout 900 "${test[@]}" -- "${rows[@]}") > "$said" 2>&1
+              echo "ROW $turn $version $how: program exit $? after $((SECONDS - began)) s, $(grep -aE '^test result' "$said")"
+              grep -aoE '(grant and run|release) of 20,000 files.*' "$said" | sed "s/^/ROW $turn $version $how: /" || { echo "::error::the row said nothing in $version $how"; tail -20 "$said"; status=1; }
+            done
+          done
+          exit "$status"
+      - name: All versions in turn, eight rounds
+        if: ${{ !cancelled() }}
+        timeout-minutes: 290
         run: |
           set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          limit=""
-          if [ "$RUNNER_OS" = macOS ]; then limit="--test-timeout=$NODE_TEST_TIMEOUT_MACOS_MS"; fi
-          make test-node BUN="$BUN" NODE_TEST_ARGS="--test-shard=${{ matrix.part }}/${{ matrix.parts }} --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=$FARM_JUNIT $limit"
-      - name: Keep a JUnit report for this part
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="%s wrote no JUnit report"><failure/></testcase></testsuites>\n' "$FARM_PART" > "$FARM_JUNIT"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: farm-junit-${{ env.FARM_PART }}
-          path: ${{ env.FARM_JUNIT }}
-          if-no-files-found: error
-          retention-days: 14
+          cat > "$RUNNER_TEMP/speed.py" <<'EOF'
+          import collections, ctypes, json, os, statistics, subprocess, sys, threading, time
+          from concurrent.futures import ThreadPoolExecutor
+          from ctypes import wintypes as w
 
-  typecheck:
-    name: Bun suites
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
-    env:
-      FARM_JUNIT: ${{ github.workspace }}/farm-junit/bun.xml
-      FARM_PART: linux-bun-1
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ env.RCLI_SOURCE_REPOSITORY }}
-          ref: ${{ env.RCLI_SOURCE_REVISION }}
-          path: .local-state/tools/rcli-source
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - id: bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Install rcli source dependencies
-        if: always()
-        working-directory: .local-state/tools/rcli-source
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Run the Bun suites
-        if: always()
-        env:
-          BUN: ${{ steps.bun.outputs.bun-path }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          make test-bun BUN="$BUN" BUN_TEST_ARGS="--reporter=junit --reporter-outfile=$FARM_JUNIT"
-      - name: Keep a JUnit report for this part
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="%s wrote no JUnit report"><failure/></testcase></testsuites>\n' "$FARM_PART" > "$FARM_JUNIT"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: farm-junit-${{ env.FARM_PART }}
-          path: ${{ env.FARM_JUNIT }}
-          if-no-files-found: error
-          retention-days: 14
+          EXES, MINUTES = sys.argv[1], float(sys.argv[2])
+          ROUNDS = int(sys.argv[3])
+          VERSIONS = sys.argv[4].split()
+          TIP = VERSIONS[-1]
+          SHIPPED = TIP + "+project-line"
+          FOLDERS, IN_ONE, SMALL = 200, 100, 300
+          MORE_ROUNDS = 6
+          PHASES = ("first-grant", "second-start", "release")
+          BEGAN = time.monotonic()
 
-  report:
-    name: Test farm report
-    needs: [build-linux, build-macos, build-windows, rust-linux, rust-macos, rust-windows, node, typecheck]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          pattern: farm-junit-*
-          path: ${{ runner.temp }}/junit
-      - name: Write the summary table
-        env:
-          FARM_NEEDS: ${{ toJSON(needs) }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/junit"
-          node scripts/ci/junit-summary.mjs "$RUNNER_TEMP/junit" | tee -a "$GITHUB_STEP_SUMMARY"
+          kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+
+
+          class Counters(ctypes.Structure):
+              _fields_ = [(name, ctypes.c_ulonglong) for name in (
+                  "reads", "writes", "others", "read_bytes", "written_bytes", "other_bytes")]
+
+
+          class Disk(ctypes.Structure):
+              _fields_ = [(name, ctypes.c_longlong) for name in ("read_bytes", "written_bytes", "read_time", "write_time", "idle_time")]
+              _fields_ += [(name, w.DWORD) for name in ("reads", "writes", "depth", "splits")]
+              _fields_ += [("asked", ctypes.c_longlong), ("number", w.DWORD), ("manager", ctypes.c_wchar * 8)]
+
+
+          kernel.GetProcessTimes.argtypes = [w.HANDLE] + [ctypes.POINTER(w.FILETIME)] * 4
+          kernel.GetProcessIoCounters.argtypes = [w.HANDLE, ctypes.POINTER(Counters)]
+          kernel.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE]
+          kernel.CreateFileW.restype = w.HANDLE
+          kernel.FlushFileBuffers.argtypes = [w.HANDLE]
+          kernel.DeviceIoControl.argtypes = [w.HANDLE, w.DWORD, w.LPVOID, w.DWORD, w.LPVOID, w.DWORD, ctypes.POINTER(w.DWORD), w.LPVOID]
+          kernel.GetLongPathNameW.argtypes = [w.LPCWSTR, w.LPWSTR, w.DWORD]
+
+
+          def long_form(path):
+              room = ctypes.create_unicode_buffer(1024)
+              assert 0 < kernel.GetLongPathNameW(path, room, 1024) < 1024, ctypes.get_last_error()
+              return room.value
+
+
+          TOP = os.path.join(long_form(os.environ["TEMP"]), "walk-speed")
+          SYSTEM = os.path.join(os.environ["SystemRoot"], "System32")
+          VOLUME = kernel.CreateFileW("\\\\.\\" + TOP[:2], 0xC0000000, 7, None, 3, 0, None)
+          assert VOLUME not in (None, ctypes.c_void_p(-1).value), ctypes.get_last_error()
+
+
+          def settled():
+              began = time.perf_counter()
+              assert kernel.FlushFileBuffers(VOLUME), ctypes.get_last_error()
+              return (time.perf_counter() - began) * 1000
+
+
+          def disk():
+              told, size = Disk(), w.DWORD()
+              done = kernel.DeviceIoControl(VOLUME, 0x70020, None, 0, ctypes.byref(told), ctypes.sizeof(told), ctypes.byref(size), None)
+              return (told.writes, told.written_bytes) if done else None
+
+
+          def times(handle):
+              four = [w.FILETIME() for _ in range(4)]
+              assert kernel.GetProcessTimes(handle, *map(ctypes.byref, four)), ctypes.get_last_error()
+              made, ended, system, user = ((one.dwHighDateTime << 32 | one.dwLowDateTime) / 10_000 for one in four)
+              return made, ended, system + user
+
+
+          def calls(handle):
+              told = Counters()
+              assert kernel.GetProcessIoCounters(handle, ctypes.byref(told)), ctypes.get_last_error()
+              return told.reads + told.writes + told.others
+
+
+          def ran(command, folder, said):
+              """Runs a program to its end and gives its time, processor time, calls, idle time and answer."""
+              with open(said, "wb") as out:
+                  program = subprocess.Popen(command, cwd=folder, stdin=subprocess.DEVNULL, stdout=out, stderr=out)
+              handle = int(program._handle)
+              until = time.monotonic() + 600
+              at, before, stalled = time.perf_counter(), (0.0, 0), 0.0
+              while True:
+                  try:
+                      program.wait(0.05)
+                      break
+                  except subprocess.TimeoutExpired:
+                      pass
+                  now, used = time.perf_counter(), (times(handle)[2], calls(handle))
+                  if used[0] == before[0] and used[1] - before[1] < 8:
+                      stalled += (now - at) * 1000
+                  at, before = now, used
+                  if time.monotonic() > until:
+                      program.kill()
+                      program.wait()
+              made, ended, processor = times(handle)
+              told = Counters()
+              counted = told.reads + told.writes + told.others if kernel.GetProcessIoCounters(handle, ctypes.byref(told)) else before[1]
+              with open(said, encoding="utf-8", errors="replace") as file:
+                  words = " ".join(file.read().split())[:300]
+              return dict(wall=ended - made, cpu=processor, calls=counted, stalled=stalled, code=program.returncode, words=words)
+
+
+          def filled(top, folders, in_one):
+              def fill(number):
+                  folder = os.path.join(top, f"folder-{number}")
+                  os.mkdir(folder)
+                  for file in range(in_one):
+                      with open(os.path.join(folder, f"{file}.txt"), "wb") as out:
+                          out.write(b"x")
+              with ThreadPoolExecutor(8) as hands:
+                  list(hands.map(fill, range(folders)))
+
+
+          def lists(files, top):
+              """The access lists of some files as text."""
+              told = []
+              for number, file in enumerate(files):
+                  to = os.path.join(top, f"list-{number}")
+                  subprocess.run([os.path.join(SYSTEM, "icacls.exe"), file, "/save", to, "/q"], check=True, stdout=subprocess.DEVNULL)
+                  with open(to, encoding="utf-16-le") as saved:
+                      told.append(saved.read().splitlines()[1])
+              return told
+
+
+          def named(sddl):
+              return "S-1-15-2-" in sddl
+
+
+          def entries(sddl):
+              return sddl[sddl.index("("):]
+
+
+          class Agent:
+              """One agent of a version: its exe files, its project and its profile."""
+
+              def __init__(self, version, who, top, place, files):
+                  code = version.removesuffix("+project-line")
+                  self.exes = os.path.join(EXES, code)
+                  self.container = f"crazyagent.speed.{code}.{who}"
+                  self.project = os.path.join(top, who, "project")
+                  home, tmp, secret = (os.path.join(top, who, *part) for part in (("agent", "home"), ("agent", "tmp"), ("owner", ".ssh")))
+                  context, self.grants = os.path.join(self.project, "context"), os.path.join(top, "grants")
+                  for folder in (context, home, tmp, secret, self.grants):
+                      os.makedirs(folder, exist_ok=True)
+                  for folder in (context, secret):
+                      with open(os.path.join(folder, "one.txt"), "wb") as out:
+                          out.write(b"x")
+                  self.big = dict(home=home, guard=context)[place]
+                  filled(self.big, files // IN_ONE, IN_ONE)
+                  last = files // IN_ONE - 1
+                  self.some = [os.path.join(self.big, f"folder-{folder}", f"{file}.txt") for folder, file in ((0, 0), (last // 2, 50), (last, 99))]
+                  self.profile, self.said = os.path.join(top, f"{who}.profile"), os.path.join(top, f"{who}.txt")
+                  lines = ["crazyagent-win-boundary 2", f"container {self.container}", f"grants {self.grants}"]
+                  lines += [f"project {self.project}"] if version == SHIPPED else []
+                  lines += [f"write {folder}" for folder in (self.project, home, tmp)]
+                  lines += [f"readonly {context}", f"hidden {secret}", "processes 32", ""]
+                  with open(self.profile, "wb") as out:
+                      out.write("\n".join(lines).encode())
+
+              def goes(self, phase):
+                  if phase == "release":
+                      command = [os.path.join(self.exes, "speed_release.exe"), self.profile, self.container]
+                  else:
+                      command = [os.path.join(self.exes, "crazyagent-win-boundary.exe"), "--profile", self.profile, "--pipes-checked",
+                                 "--", os.path.join(SYSTEM, "cmd.exe"), "/C", "exit", "0"]
+                  return ran(command, self.project, self.said)
+
+
+          wrong = []
+
+
+          def cell(version, place, busy, beside, number, files=FOLDERS * IN_ONE):
+              """One version over new files: a first grant, a second start, a release. Gives the three phases."""
+              top = os.path.join(TOP, f"cell-{number}")
+              os.mkdir(top)
+              subprocess.run([os.path.join(SYSTEM, "icacls.exe"), top, "/reset", "/q"], check=True, stdout=subprocess.DEVNULL)
+              agent = Agent(version, "big", top, place, files)
+              second = Agent(version, "small", top, "home", SMALL) if beside else None
+              before = lists(agent.some, top)
+              spinners = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(os.cpu_count() if busy else 0)]
+              told = {}
+              try:
+                  time.sleep(1 if busy else 0)
+                  settled()
+                  for phase in PHASES:
+                      other = {}
+
+                      def side():
+                          time.sleep(0 if phase == "second-start" else 0.3)
+                          other.update(second.goes(phase))
+
+                      hand = threading.Thread(target=side) if beside else None
+                      written = disk()
+                      if hand:
+                          hand.start()
+                      one = agent.goes(phase)
+                      if hand:
+                          hand.join()
+                      one["settle"] = settled()
+                      after = disk()
+                      one["writes"], one["written"] = (now - then for now, then in zip(after, written)) if after and written else (-1, -1)
+                      if other:
+                          one.update(small=other["wall"], small_code=other["code"])
+                          if other["code"] != 0:
+                              print(f"SECOND AGENT {version} {phase}: exit {other['code']} {other['words']}", flush=True)
+                      now = lists(agent.some, top)
+                      good = not any(map(named, now)) if phase == "release" else all(map(named, now))
+                      if phase == "release" and list(map(entries, now)) != list(map(entries, before)):
+                          print(f"OTHER LIST {version} {place}: {now} was {before}", flush=True)
+                      if one["code"] != 0 or not good:
+                          wrong.append(f"{version} {place} {phase}: exit {one['code']} {one['words']} lists {now} before {before}")
+                          print("WRONG " + wrong[-1], flush=True)
+                      del one["words"]
+                      told[phase] = one
+              finally:
+                  for one in spinners:
+                      one.kill()
+                  for one in spinners:
+                      one.wait()
+              subprocess.run([os.path.join(SYSTEM, "cmd.exe"), "/d", "/c", "rd", "/s", "/q", top], check=False)
+              return told
+
+
+          found = collections.defaultdict(list)
+
+
+          def measured(version, place, busy, beside, turn, number):
+              setting = f"{place}/{'busy' if busy else 'quiet'}/{'beside' if beside else 'alone'}"
+              for phase, one in cell(version, place, busy, beside, number).items():
+                  found[setting, phase, version].append((turn, one))
+                  line = {name: round(value, 1) for name, value in one.items()}
+                  print(f"ROUND {turn} {setting} {phase} {version} {json.dumps(line)}", flush=True)
+
+
+          def middle(some, name):
+              return statistics.median(one[name] for _, one in some if name in one)
+
+
+          def most(some, name):
+              return max(one[name] for _, one in some if name in one)
+
+
+          def summary():
+              pairs = list(zip(VERSIONS, VERSIONS[1:])) + [(VERSIONS[1], TIP), (VERSIONS[0], TIP), (TIP, SHIPPED)]
+              settings = list(dict.fromkeys((setting, phase) for setting, phase, _ in found))
+              print("median/slowest in ms; calls for each of the 20,000 files; waits = no processor time and no calls; "
+                    "settle = the flush of the volume after it", flush=True)
+              for setting, phase in settings:
+                  print(f"\n== {setting} {phase}")
+                  for version in [*VERSIONS, SHIPPED]:
+                      some = found.get((setting, phase, version))
+                      if not some:
+                          continue
+                      line = (f"{version:<20} n={len(some)} time {middle(some, 'wall'):7.0f}/{most(some, 'wall'):7.0f}"
+                              f" cpu {middle(some, 'cpu'):6.0f}/{most(some, 'cpu'):6.0f}"
+                              f" calls {middle(some, 'calls') / FOLDERS / IN_ONE:6.2f}"
+                              f" waits {middle(some, 'stalled'):6.0f}/{most(some, 'stalled'):6.0f}"
+                              f" settle {middle(some, 'settle'):5.0f}/{most(some, 'settle'):5.0f}"
+                              f" disk writes {middle(some, 'writes'):6.0f} of {middle(some, 'written') / 1e6:5.0f} MB")
+                      if any("small" in one for _, one in some):
+                          refused = sum(one.get("small_code", 0) != 0 for _, one in some)
+                          line += f" | second agent {middle(some, 'small'):6.0f}/{most(some, 'small'):6.0f} refused {refused}"
+                      print(line)
+                  for old, new in pairs:
+                      one, other = (dict(found.get((setting, phase, version), [])) for version in (old, new))
+                      rounds = sorted(one.keys() & other.keys())
+                      if not rounds:
+                          continue
+                      for what in ("wall", "cpu"):
+                          ratios = [other[turn][what] / max(one[turn][what], 0.1) for turn in rounds]
+                          up = sum(ratio > 1 for ratio in ratios)
+                          down = sum(ratio < 1 for ratio in ratios)
+                          half = statistics.median(ratios)
+                          needed = len(rounds) * 7 / 8 if len(rounds) >= 8 else len(rounds)
+                          if len(rounds) < 4:
+                              verdict = "too few rounds"
+                          elif half > 1.10 and up >= needed:
+                              verdict = "SLOWER"
+                          elif half < 0.90 and down >= needed:
+                              verdict = "FASTER"
+                          else:
+                              verdict = "no difference shown"
+                          print(f"   {new} against {old}, {what}: x{half:.2f} ({min(ratios):.2f} to {max(ratios):.2f}), "
+                                f"more in {up} of {len(rounds)}: {verdict}")
+
+
+          os.mkdir(TOP)
+          number = 0
+          for version in [*VERSIONS, SHIPPED]:
+              cell(version, "home", False, True, f"warm-{version}", 1_000)
+          if wrong:
+              print(f"::error::{len(wrong)} phases went wrong over a few files, so nothing is measured")
+              sys.exit(1)
+          for version in VERSIONS:
+              cell(version, "guard", False, False, f"warm-guard-{version}", 1_000)
+          guarded = not wrong
+          print(f"{os.cpu_count()} processors, files below {TOP}, disk counters {'there' if disk() else 'missing'}", flush=True)
+
+
+          def in_turn(rounds, settings, versions):
+              """Measures the versions in changing order and stops before a round that does not fit in the time."""
+              global number
+              longest = 0.0
+              for turn in range(rounds):
+                  began = time.monotonic()
+                  if (began - BEGAN + longest) / 60 > MINUTES:
+                      print(f"::warning::only {turn} of {rounds} rounds of {settings} fit into {MINUTES:.0f} minutes")
+                      return
+                  first = turn % len(settings)
+                  for place, busy, beside in settings[first:] + settings[:first]:
+                      shift = turn % len(versions)
+                      order = versions[shift:] + versions[:shift]
+                      for version in order[::-1] if turn % 2 else order:
+                          number += 1
+                          measured(version, place, busy, beside, turn + 1, number)
+                  longest = max(longest, time.monotonic() - began)
+                  print(f"ROUND {turn + 1} took {(time.monotonic() - began) / 60:.1f} minutes", flush=True)
+
+
+          in_turn(ROUNDS, [("home", busy, beside) for busy in (False, True) for beside in (False, True)], VERSIONS)
+          summary()
+          found = collections.defaultdict(list)
+          if guarded:
+              in_turn(MORE_ROUNDS, [("guard", False, False)], VERSIONS)
+          in_turn(MORE_ROUNDS, [("home", False, False)], [TIP, SHIPPED])
+          print("\nfiles below a read-only folder, and the newest version with the project named as it ships")
+          summary()
+          print(f"{len(wrong)} wrong phases")
+          for one in wrong:
+              print(f"::error::{one[:400]}")
+          sys.exit(1 if wrong else 0)
+          EOF
+          python -u "$RUNNER_TEMP/speed.py" "$(cygpath -aw "$RUNNER_TEMP/speed")" "$LAST_ROUND_ENDS_MINUTES" "$ROUNDS" "$VERSIONS"
