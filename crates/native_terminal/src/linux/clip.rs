@@ -1,0 +1,187 @@
+use super::super::codec::COPY_BYTES_MAX;
+
+/// A board of the desktop: the clipboard, which Copy fills and Paste reads, or the primary
+/// selection, which a middle click pastes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Board {
+    Clipboard,
+    Primary,
+}
+
+/// What takes a board's answer: its text, or none when it holds no text.
+pub type Answer = Box<dyn FnOnce(Option<&str>)>;
+
+/// Where the text lives and who knows whether the owner is pressing something.
+pub trait Boards {
+    /// Whether the system is handing over a key or a button the owner just pressed. Output:
+    /// the answer.
+    fn pressing(&self) -> bool;
+
+    /// Asks for a board's text and never waits for it. Inputs: the board and what takes the
+    /// answer, at once or later.
+    fn ask(&self, board: Board, answer: Answer);
+
+    /// Puts text on the clipboard in place of what it held. Input: the text. Output: whether
+    /// it was handed over.
+    fn put(&self, text: &str) -> bool;
+}
+
+/// The boards the views copy to and paste from. Text goes either way only at 1 to
+/// `COPY_BYTES_MAX` bytes.
+pub struct Clip {
+    boards: Box<dyn Boards>,
+}
+
+/// Text as a copy or a paste takes it. Input: the text. Output: whether it is 1 to
+/// `COPY_BYTES_MAX` bytes.
+fn fits(text: &str) -> bool {
+    !text.is_empty() && text.len() <= COPY_BYTES_MAX
+}
+
+impl Clip {
+    /// The views' boards over what holds them. Input: it. Output: the boards.
+    pub fn over(boards: impl Boards + 'static) -> Clip {
+        Clip {
+            boards: Box::new(boards),
+        }
+    }
+
+    /// Puts plain text on the clipboard for the owner's Copy. Input: the text. Output: whether
+    /// it was handed over; empty or oversized text is not.
+    pub fn write(&self, text: &str) -> bool {
+        fits(text) && self.boards.put(text)
+    }
+
+    /// Puts plain text on the clipboard for the page's own Copy command, the same write. Input:
+    /// the text. Output: whether it was handed over.
+    pub fn write_command(&self, text: &str) -> bool {
+        self.write(text)
+    }
+
+    /// Asks a board for its text while the owner's key or click that wants it is being handled,
+    /// and for nothing outside one. Inputs: the board and what takes the text, which is called
+    /// at most once and never with empty or oversized text. Output: whether the board was asked.
+    pub fn read(&self, board: Board, take: impl FnOnce(String) + 'static) -> bool {
+        let pressing = self.boards.pressing();
+        if pressing {
+            self.ask(board, take);
+        }
+        pressing
+    }
+
+    /// Asks the clipboard for its text for the page's own Paste, which the owner clicks in the
+    /// page and which comes as a command, with no key or click of the system's. Input: what
+    /// takes the text, as `read` calls it.
+    pub fn read_command(&self, take: impl FnOnce(String) + 'static) {
+        self.ask(Board::Clipboard, take);
+    }
+
+    fn ask(&self, board: Board, take: impl FnOnce(String) + 'static) {
+        let answer = move |text: Option<&str>| {
+            if let Some(text) = text.filter(|text| fits(text)) {
+                take(text.to_owned());
+            }
+        };
+        self.boards.ask(board, Box::new(answer));
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    /// Boards that hold their answers back until they are told to give them.
+    #[derive(Default)]
+    pub struct Slow {
+        pub pressing: Cell<bool>,
+        pub asked: RefCell<Vec<(Board, Answer)>>,
+        pub held: RefCell<Option<String>>,
+    }
+
+    impl Boards for Rc<Slow> {
+        fn pressing(&self) -> bool {
+            self.pressing.get()
+        }
+
+        fn ask(&self, board: Board, answer: Answer) {
+            self.asked.borrow_mut().push((board, answer));
+        }
+
+        fn put(&self, text: &str) -> bool {
+            *self.held.borrow_mut() = Some(text.to_owned());
+            true
+        }
+    }
+
+    impl Slow {
+        /// Answers the oldest question still open. Input: the text, or none.
+        pub fn answer(&self, text: Option<&str>) {
+            let (_, answer) = self.asked.borrow_mut().remove(0);
+            answer(text);
+        }
+    }
+
+    type Taken = Rc<RefCell<Vec<String>>>;
+
+    fn slow() -> (Rc<Slow>, Clip, Taken) {
+        let slow = Rc::new(Slow::default());
+        let clip = Clip::over(Rc::clone(&slow));
+        (slow, clip, Taken::default())
+    }
+
+    fn into(taken: &Taken) -> impl FnOnce(String) + 'static {
+        let taken = Rc::clone(taken);
+        move |text| taken.borrow_mut().push(text)
+    }
+
+    #[test]
+    fn a_paste_without_an_owner_key_reads_nothing() {
+        let (slow, clip, taken) = slow();
+        for board in [Board::Clipboard, Board::Primary] {
+            assert!(!clip.read(board, into(&taken)), "{board:?} with no key");
+        }
+        assert!(slow.asked.borrow().is_empty(), "no board was asked");
+        slow.pressing.set(true);
+        assert!(clip.read(Board::Clipboard, into(&taken)));
+        slow.pressing.set(false);
+        assert_eq!(slow.asked.borrow().len(), 1);
+        slow.answer(Some("one"));
+        assert_eq!(*taken.borrow(), ["one"]);
+    }
+    #[test]
+    fn the_pages_own_paste_asks_the_clipboard_with_no_key() {
+        let (slow, clip, taken) = slow();
+        clip.read_command(into(&taken));
+        assert_eq!(slow.asked.borrow()[0].0, Board::Clipboard);
+        assert!(taken.borrow().is_empty(), "the answer is not waited for");
+        slow.answer(Some("two"));
+        assert_eq!(*taken.borrow(), ["two"]);
+    }
+
+    #[test]
+    fn text_goes_either_way_at_one_to_the_most_bytes() {
+        let (slow, clip, taken) = slow();
+        slow.pressing.set(true);
+        let most = "x".repeat(COPY_BYTES_MAX);
+        let over = format!("{most}x");
+        for (text, kept) in [
+            (None, false),
+            (Some(""), false),
+            (Some("a"), true),
+            (Some(most.as_str()), true),
+            (Some(over.as_str()), false),
+        ] {
+            assert!(clip.read(Board::Clipboard, into(&taken)));
+            slow.answer(text);
+            let got = taken.borrow_mut().pop();
+            assert_eq!(got.as_deref(), text.filter(|_| kept));
+        }
+        assert!(!clip.write("") && !clip.write(&over));
+        assert_eq!(*slow.held.borrow(), None);
+        assert!(clip.write(&most));
+        assert!(clip.write_command("copied"));
+        assert_eq!(slow.held.borrow().as_deref(), Some("copied"));
+    }
+}
