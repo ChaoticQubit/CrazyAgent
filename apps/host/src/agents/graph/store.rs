@@ -4,7 +4,6 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -65,17 +64,6 @@ impl From<io::Error> for Unplaced {
         }
     }
 }
-
-impl From<rustix::io::Errno> for Unplaced {
-    fn from(error: rustix::io::Errno) -> Self {
-        io::Error::from(error).into()
-    }
-}
-
-const OPEN: OFlags = OFlags::RDONLY
-    .union(OFlags::DIRECTORY)
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::CLOEXEC);
 
 /// What the tool makes beside the graph when an agent runs it: these names, and every one that
 /// starts with [`LEFTOVER_START`].
@@ -253,9 +241,9 @@ impl Store {
         worktree: &Below,
         before: Option<Ended>,
     ) -> Result<bool, Unplaced> {
-        match rustix::fs::mkdirat(worktree, FOLDER, Mode::from_raw_mode(0o755)) {
-            Err(rustix::io::Errno::EXIST) => {}
-            made => made?,
+        match worktree.make_new(FOLDER.as_bytes()) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            made => drop(made?),
         }
         let mut made = Vec::new();
         let filled = filled(kept, graph, worktree, &mut made).map(|()| self.built() == before);
@@ -304,10 +292,11 @@ pub(super) fn has_room(worktree: &Below) -> io::Result<bool> {
 fn filled(
     kept: &Below,
     graph: &File,
-    worktree: &impl std::os::fd::AsFd,
+    worktree: &Below,
     made: &mut Vec<&'static str>,
 ) -> io::Result<()> {
-    let folder = rustix::fs::openat(worktree, FOLDER, OPEN, Mode::empty())?;
+    let folder = worktree.inside(FOLDER.as_bytes())?;
+    let folder = folder.ok_or(ErrorKind::NotFound)?;
     copied(graph, &folder, GRAPH, made)?;
     for name in FILES.into_iter().filter(|name| *name != GRAPH) {
         if let Some(file) = kept.file(name.as_bytes())? {
@@ -436,17 +425,13 @@ fn put_note(below: &Below, name: &str, ended: &Ended) -> io::Result<()> {
 /// The name goes on `made` once the file is there, also when the copy then fails.
 fn copied(
     from: &File,
-    folder: &impl std::os::fd::AsFd,
+    folder: &Below,
     name: &'static str,
     made: &mut Vec<&'static str>,
 ) -> io::Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        use rustix::fs::CloneFlags;
-        if rustix::fs::fclonefileat(from, folder, name, CloneFlags::NOFOLLOW).is_ok() {
-            made.push(name);
-            return Ok(());
-        }
+    if folder.share(from, name.as_bytes()).is_ok() {
+        made.push(name);
+        return Ok(());
     }
     written(from, folder, name, made)
 }
@@ -459,24 +444,14 @@ pub(super) const WRITTEN_BYTES_MAX: u64 = 16 * 1024 * 1024;
 /// then fails. Output: done, or why not, a file over [`WRITTEN_BYTES_MAX`] included.
 pub(super) fn written(
     from: &File,
-    folder: &impl std::os::fd::AsFd,
+    folder: &Below,
     name: &'static str,
     made: &mut Vec<&'static str>,
 ) -> io::Result<()> {
     if from.metadata()?.len() > WRITTEN_BYTES_MAX {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
-    const NEW: OFlags = OFlags::WRONLY
-        .union(OFlags::CREATE)
-        .union(OFlags::EXCL)
-        .union(OFlags::NOFOLLOW)
-        .union(OFlags::CLOEXEC);
-    let mut to = File::from(rustix::fs::openat(
-        folder,
-        name,
-        NEW,
-        Mode::from_raw_mode(0o644),
-    )?);
+    let mut to = folder.create(name.as_bytes())?;
     made.push(name);
     io::copy(&mut from.take(WRITTEN_BYTES_MAX), &mut to).map(|_| ())
 }

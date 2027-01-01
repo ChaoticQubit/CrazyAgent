@@ -90,7 +90,7 @@ const LOOKED: &str = "graph looked at";
 struct Looked {
     choice: Option<String>,
     branch: String,
-    marks: Vec<Option<Mark>>,
+    marks: Marks,
     tip: String,
 }
 
@@ -141,19 +141,27 @@ impl Graphs {
     }
 }
 
+/// The mark of each file that names a branch's commit, none for one that is not there.
+type Marks = [Option<Mark>; 4];
+
 /// The marks of the files that name a branch's commit. Inputs: the project and the branch,
-/// empty for a HEAD on none.
-fn marks(root: &Path, branch: &str) -> Vec<Option<Mark>> {
-    let git = Below::open(&root.join(".git")).ok();
-    let of = |name: &str| match git.as_ref()?.stood(name.as_bytes()) {
-        Ok(Stood::Thing(mark)) => Some(mark),
-        _ => None,
-    };
-    let own = format!("refs/heads/{branch}");
-    ["HEAD", "packed-refs", "reftable/tables.list", own.as_str()]
-        .into_iter()
-        .map(of)
-        .collect()
+/// empty for a HEAD on none. Output: them, or none when one of the files cannot be looked at, so
+/// that no branch reads as unchanged for it.
+fn marks(root: &Path, branch: &str) -> Option<Marks> {
+    let git = Below::open(&root.join(".git")).ok()?;
+    let own = (!branch.is_empty()).then(|| format!("refs/heads/{branch}"));
+    let usual = ["HEAD", "packed-refs", "reftable/tables.list"];
+    let mut marks = Marks::default();
+    for (mark, name) in marks
+        .iter_mut()
+        .zip(usual.into_iter().chain(own.as_deref()))
+    {
+        *mark = match git.stood(name.as_bytes()).ok()? {
+            Stood::Thing(found) => Some(found),
+            Stood::Nothing | Stood::Folder(_) => None,
+        };
+    }
+    Some(marks)
 }
 
 impl AgentCaps {
@@ -177,7 +185,7 @@ impl AgentCaps {
         let choice = Self::landing_of(&self.held(), project).ok()?.branch;
         if let Some(looked) = self.graphs.known().looked.get(project)
             && looked.choice == choice
-            && looked.marks == marks(root, &looked.branch)
+            && marks(root, &looked.branch) == Some(looked.marks)
         {
             return Some(looked.tip.clone());
         }
@@ -197,16 +205,18 @@ impl AgentCaps {
             None => git.id(&Verb::Head),
         }
         .ok()?;
-        let looked = Looked {
-            choice,
-            branch,
-            marks,
-            tip: tip.clone(),
-        };
-        self.graphs
-            .known()
-            .looked
-            .insert(project.to_owned(), looked);
+        if let Some(marks) = marks {
+            let looked = Looked {
+                choice,
+                branch,
+                marks,
+                tip: tip.clone(),
+            };
+            self.graphs
+                .known()
+                .looked
+                .insert(project.to_owned(), looked);
+        }
         Some(tip)
     }
 
