@@ -7,7 +7,7 @@
 
 /** Loaded into the debug shell by `app.mjs`: the app never activates or shows a window.
  * Files in `CA_DRIVE` drive the page: `.js` an async body, `.shot` a snapshot path, `.mouse`
- * "x y" in page pixels and how many ms the button stays down, `.key` typed text, `.type` keys on the terminal view, `.picture` a path for the window, `.responder` which view has the keys, `.views` the
+ * "x y" in page pixels, how many ms the button stays down and `other` when another button is down as it is released, `.key` typed text, `.type` keys on the terminal view, `.picture` a path for the window, `.responder` which view has the keys, `.views` the
  * windows and their native views, `.editortype` keys on the editor view when it has them, `.editormouse` a press on it, `.compose` a path for the page with
  * the editor view drawn on it, `.editorjs` a script in the page of the editor the main window shows,
  * `.stroke` one key with a key code, `.menus` the app menu's titles, `.capture` what the editor
@@ -57,6 +57,11 @@ static void answer(NSString *folder, NSString *stem, id value, NSError *error) {
     [data writeToFile:out atomically:YES];
 }
 
+static NSUInteger pressed;
+
+/** The mouse buttons WebKit counts as down: the driver's own, never those of the owner's mouse. */
+static NSUInteger pressedButtons(id self, SEL name) { return pressed; }
+
 static void button(WKWebView *web, NSEventType type, NSPoint point) {
     NSEvent *event = [NSEvent mouseEventWithType:type location:point modifierFlags:0
         timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:web.window.windowNumber
@@ -70,9 +75,13 @@ static void mouse(WKWebView *web, NSString *text, void (^done)(void)) {
     CGFloat bar = web.safeAreaInsets.top;
     NSPoint point = [web convertPoint:NSMakePoint(at[0].doubleValue, at[1].doubleValue + bar) toView:nil];
     double held = at.count > 2 ? at[2].doubleValue : 0;
+    NSUInteger left = at.count > 3 && [at[3] isEqualToString:@"other"] ? 1 << 1 : 0;
+    pressed = 1;
     button(web, NSEventTypeLeftMouseDown, point);
     void (^up)(void) = ^{
+        pressed = left;
         button(web, NSEventTypeLeftMouseUp, point);
+        pressed = 0;
         done();
     };
     if (held <= 0) up();
@@ -481,6 +490,7 @@ __attribute__((constructor)) static void drive(void) {
     replace(NSWindow.class, @selector(makeKeyAndOrderFront:), (IMP)behind);
     replace(NSWindow.class, @selector(orderFront:), (IMP)behind);
     replace(NSWindow.class, @selector(orderFrontRegardless), (IMP)behindNow);
+    replace(object_getClass(NSEvent.class), @selector(pressedMouseButtons), (IMP)pressedButtons);
     Class boards = object_getClass(NSPasteboard.class);
     SEL byName = @selector(pasteboardWithName:);
     private();

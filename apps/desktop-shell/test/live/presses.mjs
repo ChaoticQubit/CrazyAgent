@@ -7,6 +7,7 @@ import { dispose, home, settled, start, until } from "./harness.mjs";
 /** Counts presses in the real app on a throwaway home: 40 on the Pools page while a setting above
  * the button changes every 3 s, which draws the page again and moves the button. Each keeps the
  * button down for 90 ms as a hand does, and is followed from the pointer to the page's program.
+ * Every fourth is released while another button is down, so its page gets no pointer up.
  * One that is lost or sent twice fails the run. The host can be made to answer late, as on a
  * loaded machine. macOS only: `node apps/desktop-shell/test/live/presses.mjs
  * [busy processes, at most 8] [ms between changes] [ms each answer is late]`. */
@@ -14,6 +15,7 @@ const BUSY_MAX = 8;
 const BUSY_MS_MAX = 120_000;
 const PRESSES = 40;
 const HELD_MS = 90;
+const OTHER_EVERY = 4;
 const TURN_MS = 6_000;
 const busy = Number(process.argv[2] ?? 0);
 const every = Number(process.argv[3] ?? 3_000);
@@ -28,7 +30,7 @@ const load = () => execFileSync("/usr/sbin/sysctl", ["-n", "vm.loadavg"], { enco
 const FOLLOW = `
   const trace = window.trace = { log: [], renders: 0, running: new Map() };
   const note = (kind, detail) => trace.log.push({ at: Math.round(performance.now()), kind, detail });
-  for (const kind of ["pointerdown", "pointerup", "click"]) {
+  for (const kind of ["pointerdown", "mousedown", "pointerup", "click"]) {
     document.addEventListener(kind, (event) => {
       const button = event.target.closest?.("button");
       note(kind, { on: button?.innerText.trim() ?? event.target.className, running: [...trace.running.values()].join() });
@@ -82,20 +84,20 @@ try {
     const label = (await buttons()).includes("Cancel") ? "Cancel" : "New pool";
     const wanted = label === "Cancel" ? "New pool" : "Cancel";
     await app.page(`trace.log.length = 0; return null`);
-    await app.tap(label, ".frame-main", HELD_MS);
+    await app.tap(label, ".frame-main", HELD_MS, at % OTHER_EVERY === 0 ? "other" : "");
     const deadline = Date.now() + TURN_MS;
     const ended = await until("the press to show, or its time to pass", async () =>
       (await buttons()).includes(wanted) ? "turned" : Date.now() >= deadline && "late");
     const turned = ended === "turned";
     const log = await app.page(`return trace.log`);
-    if (log.find(({ kind }) => kind === "pointerdown")?.detail.on !== label) {
+    if (log.find(({ kind }) => kind === "mousedown")?.detail.on !== label) {
       missed += 1;
       assert.ok(missed < PRESSES, "the driver finds the button");
       at -= 1;
       continue;
     }
     if (log.filter(({ kind }) => kind === "act").length > 1) twice += 1;
-    if (turned) times.push(log.findLast(({ kind }) => kind === "rendered").at - log.find(({ kind }) => kind === "pointerdown").at);
+    if (turned) times.push(log.findLast(({ kind }) => kind === "rendered").at - log.find(({ kind }) => kind === "mousedown").at);
     else lost.push({ at, label, log: log.slice(0, 9) });
   }
   const seconds = Math.round((Date.now() - began) / 1000);
