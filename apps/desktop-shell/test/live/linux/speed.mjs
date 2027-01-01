@@ -1,0 +1,200 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import { setTimeout as pause } from "node:timers/promises";
+import { standIn } from "../stand-in.mjs";
+import { settled, until } from "../steps.mjs";
+import { sway, type } from "./desk.mjs";
+import { close, home, installStandIn, kept, logged, processes, start } from "./harness.mjs";
+import { addAccount, addProject, agreeIfAsked, bandAt, box, connected, firstQuestions, folders, intoTerminal, openAgent, startAgent } from "./way.mjs";
+
+/** How long the installed app takes, on the runner as it is and with every processor kept busy:
+ * from its start to a connected page, from Start agent to the first line drawn in the agent's
+ * terminal, from a key to its echo on the screen, and how fast it takes output. `eyes.c` presses
+ * and sees by one clock. Nothing is copied from the page's messages here. X11 only, as sway tells no
+ * program when a pixel changed. `desk.sh x11 <folder> node speed.mjs`. */
+const STARTS = 7;
+const AGENTS = 7;
+const KEYS = 150;
+const FLOODS = 5;
+const LINES = 200_000;
+const GREEN = [20, 200, 60];
+const RED = [220, 40, 40];
+const LONGEST_MS = 60_000;
+const ECHO_MS = 5_000;
+const KEY_EVERY_MS = 45;
+const NS_IN_MS = 1e6;
+assert.equal(sway, false, "the speed run sits at an X11 desk");
+
+const program = join(home, "eyes");
+execFileSync("gcc", ["-std=gnu11", "-D_GNU_SOURCE", "-O2", "-o", program, fileURLToPath(new URL("eyes.c", import.meta.url)), "-lXtst", "-lX11"], { stdio: "inherit" });
+const eyes = spawn(program, [], { stdio: ["pipe", "pipe", "inherit"] });
+const replies = createInterface({ input: eyes.stdout })[Symbol.asyncIterator]();
+
+/** Asks `eyes.c` one question. Output: the time from the press to the sight in ms. */
+async function saw(question) {
+  eyes.stdin.write(`${question}\n`);
+  const { done, value } = await replies.next();
+  assert.ok(!done, `no answer to ${question}`);
+  const [from, to] = value.split(" ").map(Number);
+  assert.ok(to > 0, `nothing came after ${question}`);
+  return (to - from) / NS_IN_MS;
+}
+
+const numbers = [];
+const failed = [];
+/** Keeps what was measured, in the words of the report. Inputs: what, how the runner was, the
+ * readings, their unit and whether more is better. */
+function keep(what, load, readings, unit, more = false) {
+  const sorted = [...readings].sort((a, b) => a - b);
+  const half = sorted.length / 2;
+  const median = sorted.length % 2 === 1 ? sorted[Math.floor(half)] : (sorted[half - 1] + sorted[half]) / 2;
+  const row = { what, load, count: readings.length, median, slowest: more ? sorted[0] : sorted.at(-1), unit };
+  numbers.push(row);
+  console.log(JSON.stringify({ ...row, readings: readings.map((each) => Number(each.toFixed(2))) }));
+}
+
+/** Keeps every processor busy while the work runs. Input: the work. */
+async function busy(work) {
+  const loads = Array.from({ length: availableParallelism() }, () => spawn("/bin/sh", ["-c", "while :; do :; done"], { stdio: "ignore" }));
+  try {
+    await pause(1_000);
+    return await work();
+  } finally {
+    for (const each of loads) each.kill("SIGKILL");
+    await pause(500);
+  }
+}
+
+/** Does one measurement on the quiet runner and then on the busy one; one that fails is told and
+ * the next goes on. Inputs: its name and the work, given how the runner is. */
+async function both(name, work) {
+  for (const load of ["quiet", "busy"]) {
+    try {
+      await (load === "quiet" ? work(load) : busy(() => work(load)));
+    } catch (error) {
+      failed.push(`${name}, ${load}`);
+      console.error(`FAIL ${name}, ${load}\n${error.stack}`);
+    }
+  }
+}
+
+const host = () => processes().find(({ name }) => name.endsWith("/crazyagent-host"));
+
+/** Starts the app with no host running and waits for its page. Output: the app and the ms from the
+ * start of its program until the page said it is connected. */
+async function fromNothing() {
+  const left = host();
+  if (left !== undefined) {
+    process.kill(left.pid);
+    await until("the host ended", () => host() === undefined);
+  }
+  const app = await start();
+  while (!await app.page(`return document.body.innerHTML.includes("Background service running")`)) {
+    assert.ok(process.hrtime.bigint() - app.began < 60_000_000_000n, "the page connected");
+    await pause(5);
+  }
+  return { app, ms: Number(process.hrtime.bigint() - app.began) / NS_IN_MS };
+}
+
+const model = await standIn();
+installStandIn();
+const folder = folders();
+let app = (await fromNothing()).app;
+await firstQuestions(app);
+const project = await addProject(app, folder);
+await addAccount(app, model.url);
+await close(app);
+app = null;
+
+await both("start", async (load) => {
+  const readings = [];
+  for (let each = 0; each < STARTS; each += 1) {
+    const { app: started, ms } = await fromNothing();
+    readings.push(ms);
+    await close(started);
+  }
+  keep("start to a connected page", load, readings, "ms");
+});
+
+app = await start();
+await connected(app);
+await app.go(`#/project/${project}/agents`);
+await app.terminalSays("stand-in ready");
+
+/** Types a line into the terminal in front and waits until its answer is heard. */
+async function submit(line, answer) {
+  await intoTerminal(app);
+  type(`${line}\r`);
+  await app.terminalSays(answer);
+}
+
+await both("key", async (load) => {
+  await submit("begin", "NIGEB");
+  const { at: [x, y] } = await bandAt(app);
+  const readings = [];
+  for (let each = 0; each < KEYS; each += 1) {
+    readings.push(await saw(`key ${"abcdefgh"[each % 8]} ${x} ${y} ${ECHO_MS}`));
+    await pause(KEY_EVERY_MS);
+  }
+  keep("a key to its echo on the screen", load, readings, "ms");
+  await submit("", "said: ");
+});
+
+await both("output", async (load) => {
+  const line = "the quick brown fox jumps over the lazy dog 0123456789 ";
+  const megabytes = Array.from({ length: LINES }, (_, at) => String(at + 1).length + line.length + 3).reduce((sum, each) => sum + each, 0) / 1e6;
+  const readings = [];
+  for (let each = 0; each < FLOODS; each += 1) {
+    await submit("plain", "NIALP");
+    const { at: [x, y] } = await bandAt(app);
+    type(`flood ${LINES}`);
+    await app.terminalSays(`flood ${LINES}`);
+    readings.push(megabytes / (await saw(`enter ${x} ${y} ${GREEN.join(" ")} ${LONGEST_MS}`) / 1000));
+  }
+  keep(`output of ${LINES} lines, ${megabytes.toFixed(1)} MB, until drawn`, load, readings, "MB/s", true);
+});
+
+await both("agent", async (load) => {
+  const readings = [];
+  for (let each = 0; each < AGENTS; each += 1) {
+    await openAgent(app, "Interactive session");
+    await until("the session in front", async () => (await app.page(`return document.querySelector("section.terminal-box")?.getAttribute("aria-label")`)) === "Interactive session");
+    await submit("flood 1", "1 DOOLF");
+    const { name, at: [x, y] } = await bandAt(app);
+    assert.equal(name, "green", "the session's band is not the new agent's");
+    const task = `time ${load} ${each}`;
+    await startAgent(app, task, async () => {
+      const at = await until("Start agent", () => app.page(`
+        const found = [...document.querySelectorAll(".frame-main button")].find((one) => one.innerText.trim() === "Start agent" && !one.disabled);
+        if (found === undefined) return null;
+        found.scrollIntoView({ block: "center" });
+        const { left, top, width, height } = found.getBoundingClientRect();
+        return [left + width / 2, top + height / 2]`));
+      const [ax, ay] = (await app.onScreen(at)).map(Math.round);
+      readings.push(await saw(`click ${ax} ${ay} ${x} ${y} ${RED.join(" ")} ${LONGEST_MS}`));
+    });
+    await app.terminalSays(task.toUpperCase().split("").reverse().join(""));
+    await settled(app);
+    await app.tap("Stop", ".frame-main");
+    await agreeIfAsked(app);
+    await until("the agent stopped", async () => !(await app.page(`return [...document.querySelectorAll(".frame-main button")].some((one) => one.innerText.trim() === "Stop")`)));
+  }
+  keep("Start agent to the first line drawn", load, readings, "ms");
+}).finally(() => box(app).then((at) => console.log(`the terminal is ${at.slice(2).map(Math.round).join("x")} points`)).catch(() => {}));
+
+writeFileSync(join(kept, "speed.json"), JSON.stringify({ numbers, failed }, null, 1));
+writeFileSync(join(kept, "host.log"), logged());
+writeFileSync(join(kept, "speed.md"), `### Speed, X11, no graphics processor, ${availableParallelism()} processors\n\n| what | runner | readings | median | slowest |\n|---|---|---|---|---|\n${numbers
+  .map(({ what, load, count, median, slowest, unit }) => `| ${what} | ${load} | ${count} | ${median.toFixed(1)} ${unit} | ${slowest.toFixed(1)} ${unit} |`).join("\n")}\n${failed.length === 0 ? "" : `\nNot measured: ${failed.join("; ")}\n`}`);
+app.forget();
+app.shell.kill();
+const last = host();
+if (last !== undefined) process.kill(last.pid);
+eyes.kill();
+model.close();
+process.exit(failed.length === 0 ? 0 : 1);

@@ -44,16 +44,16 @@ export function installStandIn() {
  * the name of its program. Output: the processes. */
 export function processes() {
   const groups = [GROUP];
+  const pids = [];
   for (const folder of groups) {
-    for (const entry of readdirSync(folder, { withFileTypes: true })) if (entry.isDirectory()) groups.push(join(folder, entry.name));
-  }
-  return groups.flatMap((folder) => {
     try {
-      return readFileSync(join(folder, "cgroup.procs"), "utf8").split("\n").filter(Boolean).map(Number);
-    } catch {
-      return [];
+      for (const entry of readdirSync(folder, { withFileTypes: true })) if (entry.isDirectory()) groups.push(join(folder, entry.name));
+      pids.push(...readFileSync(join(folder, "cgroup.procs"), "utf8").split("\n").filter(Boolean).map(Number));
+    } catch (error) {
+      if (folder === GROUP || !["ENOENT", "ENODEV"].includes(error.code)) throw error;
     }
-  }).flatMap((pid) => {
+  }
+  return pids.flatMap((pid) => {
     try {
       return [{ pid, name: readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")[0] || readFileSync(`/proc/${pid}/comm`, "utf8").trim() }];
     } catch {
