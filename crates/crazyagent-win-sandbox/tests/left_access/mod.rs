@@ -1,6 +1,8 @@
 #[cfg(feature = "test-watch")]
 mod guarded;
 #[cfg(feature = "test-watch")]
+mod linked;
+#[cfg(feature = "test-watch")]
 mod started;
 
 use super::{Case, case, entries, install, plain, ran, read_sddl, run, without, write_raw};

@@ -163,7 +163,7 @@ fn named(guarded: &[(&Path, Guard)]) -> Vec<Guarded> {
 }
 
 /// Another agent that writes in the project of a case as [`beside`] gives it, and guards some paths there.
-fn mate(case: &Case, container: &str, guarded: &[(&Path, Guard)]) -> PathBuf {
+pub(super) fn mate(case: &Case, container: &str, guarded: &[(&Path, Guard)]) -> PathBuf {
     let path = beside(case, container, &[], &case.project);
     let mut profile = BoundaryProfile::load(&path).unwrap();
     profile.guarded = named(guarded);
@@ -171,7 +171,7 @@ fn mate(case: &Case, container: &str, guarded: &[(&Path, Guard)]) -> PathBuf {
     path
 }
 
-fn lists(paths: &[PathBuf]) -> Vec<String> {
+pub(super) fn lists(paths: &[PathBuf]) -> Vec<String> {
     paths.iter().map(|path| read_sddl(path)).collect()
 }
 
