@@ -1,6 +1,6 @@
 use super::*;
 use crate::layout::HostLayout;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::process::Command;
 

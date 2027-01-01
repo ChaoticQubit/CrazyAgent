@@ -1,20 +1,19 @@
 #[cfg(unix)]
 use super::IGNORE_SCRIPTS;
+use super::{HOST_TARGET, Ran, Recipe, UNPINNED};
 #[cfg(unix)]
-use super::UNPINNED;
-use super::{Ran, Recipe};
-use crate::layout;
+use crate::layout::SetupFolders;
+use crate::layout::{self, HostLayout};
+use kernel_processes::install::Verb;
 #[cfg(unix)]
-use crate::layout::{HostLayout, SetupFolders};
-#[cfg(unix)]
-use kernel_processes::install::{self as kernel_install, InstallPaths, Verb};
+use kernel_processes::install::{self as kernel_install, InstallPaths};
 #[cfg(unix)]
 use std::ffi::OsString;
 #[cfg(unix)]
 use std::fs::{self, File};
+use std::path::Path;
 #[cfg(unix)]
-use std::path::{Path, PathBuf};
-#[cfg(unix)]
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// No layout is recorded, so the executor has no state root.
@@ -29,7 +28,6 @@ const NOT_INSTALLED_HERE: &str = "installer_not_installed_here";
 const NODE_MISSING: &str = "install_node_missing";
 
 /// The prefix lock file cannot be made, checked or held.
-#[cfg(unix)]
 const LOCK_FAILED: &str = "install_lock_failed";
 
 /// The longest one npm run may take before its process group is stopped.
@@ -37,13 +35,10 @@ const LOCK_FAILED: &str = "install_lock_failed";
 const NPM_LIMIT: Duration = Duration::from_secs(15 * 60);
 
 /// The longest wait for the prefix lock: one holder's whole npm run and its placement.
-#[cfg(unix)]
 const LOCK_WAIT: Duration = Duration::from_secs(16 * 60);
 
 /// The first and the longest pause between two tries of the prefix lock.
-#[cfg(unix)]
 const LOCK_PAUSE_MIN: Duration = Duration::from_millis(10);
-#[cfg(unix)]
 const LOCK_PAUSE_MAX: Duration = Duration::from_millis(500);
 
 /// The longest the Rosetta read may take.
@@ -65,12 +60,12 @@ const CODEX_PACKAGE: &str = "@openai/codex";
 /// The executor behind `InstallCaps::HOST`: runs one pinned npm install or update of a
 /// harness CLI with package scripts off, from a fixed environment, in the prefix under the
 /// recorded state root, and for Claude Code places its native binary after a successful
-/// run. Nothing from the call, the process environment or npm's output names a path.
+/// run. On Windows only uv, Node and PowerShell are installed. Nothing from the call, the process environment or npm's output names a path.
 ///
 /// # Errors
 ///
-/// `install_layout_unrecorded` with no recorded layout, `installer_unavailable` on Windows,
-/// `installer_unpinned` for any recipe the pins do not give, `install_setup_unsafe`,
+/// `install_layout_unrecorded` with no recorded layout, `installer_unavailable` on Windows for
+/// what is not installed there, `installer_unpinned` for any recipe the pins do not give, `install_setup_unsafe`,
 /// `install_node_missing`, `installer_not_installed_here` for an update of a package that is
 /// not in the prefix, `install_lock_failed`, the run's own code, or an `install_native_*`
 /// code from the placement.
@@ -78,13 +73,11 @@ pub(crate) fn pinned(recipe: &Recipe) -> Result<Ran, &'static str> {
     let layout = layout::installed_layout().ok_or(LAYOUT_UNRECORDED)?;
     #[cfg(windows)]
     {
-        let _ = (&layout, recipe);
-        Err(installers::UNAVAILABLE)
+        run_archive(&layout, HOST_TARGET, recipe)
     }
     #[cfg(unix)]
     {
-        let target = super::native::HOST_TARGET;
-        run_on(&layout, target, host_translated(target), recipe)
+        run_on(&layout, HOST_TARGET, host_translated(HOST_TARGET), recipe)
     }
 }
 
@@ -93,15 +86,25 @@ pub(crate) fn pinned(recipe: &Recipe) -> Result<Ran, &'static str> {
 ///
 /// # Errors
 ///
-/// `install_layout_unrecorded` with no recorded layout, `installer_unavailable` on Windows,
-/// `installer_unpinned` for any other package, `install_setup_unsafe`, `install_lock_failed`,
+/// `install_layout_unrecorded` with no recorded layout, `installer_unavailable` on Windows for
+/// anything but PowerShell, `installer_unpinned` for any other package, `install_setup_unsafe`, `install_lock_failed`,
 /// or `install_store_unavailable` when a file stayed.
 pub(crate) fn removed(package: &str) -> Result<Ran, &'static str> {
     let layout = layout::installed_layout().ok_or(LAYOUT_UNRECORDED)?;
     #[cfg(windows)]
     {
-        let _ = (&layout, package);
-        Err(installers::UNAVAILABLE)
+        if package != super::programs::POWERSHELL {
+            return Err(installers::UNAVAILABLE);
+        }
+        let setup = layout.setup();
+        setup.prepare()?;
+        let _lock = PrefixLock::take(&setup.prefix_lock)?;
+        super::windows::remove(&setup.setup, super::windows::POWERSHELL_FOLDER)?;
+        Ok(Ran {
+            code: 0,
+            output: b"removed".to_vec(),
+            env: Vec::new(),
+        })
     }
     #[cfg(unix)]
     {
@@ -209,14 +212,16 @@ fn rosetta_translated() -> bool {
     matches!(found, Ok((true, output)) if output.trim_ascii() == b"1")
 }
 
-/// Installs uv or Node from the pinned archive of a target, under the setup lock. Inputs:
-/// the layout, the target triple and the recipe. Output: what ran, `installer_unpinned`
-/// for a recipe that is not the pin's, or the install's code.
-#[cfg(unix)]
+/// Installs uv, Node or PowerShell from the pinned archive of a target, under the setup lock.
+/// Inputs: the layout, the target triple and the recipe. Output: what ran,
+/// `installer_unavailable` for a recipe with no archive, `installer_unpinned` for one that is
+/// not the pin's, or the install's code.
 fn run_archive(layout: &HostLayout, target: &str, recipe: &Recipe) -> Result<Ran, &'static str> {
     let tool = match recipe {
         Recipe::UvRelease { .. } => installers::Installer::Uv,
-        _ => installers::Installer::Node,
+        Recipe::NodeArchive { .. } => installers::Installer::Node,
+        Recipe::PowershellArchive { .. } => installers::Installer::PowerShell,
+        _ => return Err(installers::UNAVAILABLE),
     };
     if installers::recipe(tool, Verb::Install, target)? != *recipe {
         return Err(UNPINNED);
@@ -225,7 +230,14 @@ fn run_archive(layout: &HostLayout, target: &str, recipe: &Recipe) -> Result<Ran
     let setup = layout.setup();
     setup.prepare()?;
     let _lock = PrefixLock::take(&setup.prefix_lock)?;
-    super::archive::install(&setup, recipe, &from)
+    #[cfg(windows)]
+    {
+        super::windows::install(&setup.setup, recipe, &from)
+    }
+    #[cfg(unix)]
+    {
+        super::archive::install(&setup, recipe, &from)
+    }
 }
 
 /// Installs a pinned Python tool of a target, under the setup lock. Inputs: the layout,
@@ -279,7 +291,10 @@ pub(super) fn run_on(
     translated: bool,
     recipe: &Recipe,
 ) -> Result<Ran, &'static str> {
-    if let Recipe::UvRelease { .. } | Recipe::NodeArchive { .. } = recipe {
+    if let Recipe::UvRelease { .. }
+    | Recipe::NodeArchive { .. }
+    | Recipe::PowershellArchive { .. } = recipe
+    {
         return run_archive(layout, target, recipe);
     }
     if let Recipe::UvTool { package, .. } = recipe {
@@ -387,12 +402,13 @@ fn place_claude(
 /// One writer's exclusive hold on the harness prefix, kept in a file outside the prefix. It
 /// is held from before the npm run until after the placement, so no second install or
 /// placement touches the prefix between them. Dropping it releases the lock.
-#[cfg(unix)]
 pub(super) struct PrefixLock {
+    #[cfg(unix)]
     file: File,
+    #[cfg(windows)]
+    _held: layout::InstanceLock,
 }
 
-#[cfg(unix)]
 impl PrefixLock {
     /// Takes the lock, waiting while another holder has it, for at most [`LOCK_WAIT`].
     /// Input: the lock file's path. Output: the lock, or `install_lock_failed`.
@@ -424,6 +440,18 @@ impl PrefixLock {
 
     /// Takes the lock only if it is free. Input: the lock file's path. Output: the lock, or
     /// none while another holder has it, or `install_lock_failed`.
+    #[cfg(windows)]
+    pub(super) fn try_take(path: &Path) -> Result<Option<Self>, &'static str> {
+        match layout::hold(path) {
+            Ok(held) => Ok(Some(PrefixLock { _held: held })),
+            Err(layout::ALREADY_HELD) => Ok(None),
+            Err(_) => Err(LOCK_FAILED),
+        }
+    }
+
+    /// Takes the lock only if it is free. Input: the lock file's path. Output: the lock, or
+    /// none while another holder has it, or `install_lock_failed`.
+    #[cfg(unix)]
     pub(super) fn try_take(path: &Path) -> Result<Option<Self>, &'static str> {
         use rustix::fs::{FlockOperation::NonBlockingLockExclusive, flock};
         let file = own_lock_file(path)?;

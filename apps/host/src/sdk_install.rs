@@ -6,7 +6,6 @@ use sdk::Refusal;
 use sdk::process::{self, InstallRecipe, InstallResult, InstallVerb, Installer, SystemManager};
 use std::ffi::OsString;
 
-#[cfg(unix)]
 const _: () = assert!(kernel_processes::run::OUTPUT_BYTES_MAX == exposure::OUTPUT_MAX);
 
 /// An install call that reached no executor: the engine has none registered for plugins.
@@ -279,7 +278,6 @@ pub(crate) fn bounded(ran: Ran, engine: &[OsString]) -> InstallResult {
     }
 }
 
-#[cfg(unix)]
 mod archive;
 #[cfg(unix)]
 mod context_mode;
@@ -291,6 +289,13 @@ pub mod programs;
 mod running;
 #[cfg(unix)]
 pub(crate) mod uv_tool;
+#[cfg(any(windows, test))]
+mod windows;
+
+#[cfg(unix)]
+use native::HOST_TARGET;
+#[cfg(windows)]
+use windows::HOST_TARGET;
 
 #[cfg(any(unix, windows_agents))]
 pub(crate) use running::lock_within;

@@ -83,12 +83,10 @@ const SETUP_FOLDER: &str = "setup";
 const HARNESSES_FOLDER: &str = "harnesses";
 
 /// The leaf of the pinned Node's folder inside the setup folder.
-#[cfg(unix)]
-const NODE_FOLDER: &str = "node";
+pub(crate) const NODE_FOLDER: &str = "node";
 
 /// The leaf under the setup folder of the pinned uv.
-#[cfg(unix)]
-const UV_FOLDER: &str = "uv";
+pub(crate) const UV_FOLDER: &str = "uv";
 
 /// The leaf of the home folder an install child sees, inside the setup folder.
 #[cfg(unix)]
@@ -103,7 +101,6 @@ const USER_CONFIG: &str = "npmrc-user";
 const GLOBAL_CONFIG: &str = "npmrc-global";
 
 /// The leaf of the file whose exclusive lock serializes the writers of the harness prefix.
-#[cfg(unix)]
 const PREFIX_LOCK: &str = "harnesses.lock";
 
 /// The leaf of the file in the state root whose exclusive lock one host holds for the whole
@@ -111,7 +108,7 @@ const PREFIX_LOCK: &str = "harnesses.lock";
 const INSTANCE_LOCK: &str = "host.lock";
 
 /// The refusal of the instance lock while another host holds it.
-const ALREADY_HELD: &str = "host_already_running";
+pub(crate) const ALREADY_HELD: &str = "host_already_running";
 
 /// The `O_NOFOLLOW` flag in the form `OpenOptionsExt::custom_flags` takes, checked to fit
 /// when the host is built.
@@ -240,15 +237,18 @@ impl HostLayout {
 
     /// The folders and files the host's installs use, all inside the state root. They are
     /// names only: no disk read. Output: the folders and files.
-    #[cfg(unix)]
     pub(crate) fn setup(&self) -> SetupFolders {
         let setup = self.state_root.join(SETUP_FOLDER);
         SetupFolders {
             node: setup.join(NODE_FOLDER),
             uv: setup.join(UV_FOLDER),
+            #[cfg(unix)]
             prefix: setup.join(HARNESSES_FOLDER),
+            #[cfg(unix)]
             home: setup.join(SETUP_HOME_FOLDER),
+            #[cfg(unix)]
             user_config: setup.join(USER_CONFIG),
+            #[cfg(unix)]
             global_config: setup.join(GLOBAL_CONFIG),
             prefix_lock: setup.join(PREFIX_LOCK),
             setup,
@@ -343,7 +343,7 @@ fn hold(path: &Path) -> Result<InstanceLock, &'static str> {
 /// Holds the lock file at a path for this process. Output: the hold,
 /// `host_already_running` or `host_lock_failed`.
 #[cfg(windows)]
-fn hold(path: &Path) -> Result<InstanceLock, &'static str> {
+pub(crate) fn hold(path: &Path) -> Result<InstanceLock, &'static str> {
     use crazyagent_win_sandbox::private;
     let file = match private::file(path, true) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => private::file(path, false),
@@ -372,25 +372,36 @@ fn lock_file(path: &Path) -> Option<fs::File> {
 }
 
 /// Where the host's installs keep their folders and files, each inside the state root.
-#[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SetupFolders {
     pub(crate) setup: PathBuf,
     pub(crate) node: PathBuf,
     /// The folder of the pinned uv.
     pub(crate) uv: PathBuf,
+    #[cfg(unix)]
     pub(crate) prefix: PathBuf,
+    #[cfg(unix)]
     pub(crate) home: PathBuf,
+    #[cfg(unix)]
     pub(crate) user_config: PathBuf,
+    #[cfg(unix)]
     pub(crate) global_config: PathBuf,
     pub(crate) prefix_lock: PathBuf,
 }
 
-#[cfg(unix)]
 impl SetupFolders {
+    /// Makes the setup folder private. Output: done, or `install_setup_unsafe` for one that is
+    /// a link, shared or on a disk that keeps no rights.
+    #[cfg(windows)]
+    pub(crate) fn prepare(&self) -> Result<(), &'static str> {
+        let made = kernel_storage::private_files::make_folder(&self.setup);
+        made.map_err(|_| "install_setup_unsafe")
+    }
+
     /// Makes the setup folder, the prefix and the install home private and checks each, then
     /// makes the two npm config files empty and private. A name that is a link, not a
     /// folder or file, or shared refuses. Output: done, or `install_setup_unsafe`.
+    #[cfg(unix)]
     pub(crate) fn prepare(&self) -> Result<(), &'static str> {
         use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
         const UNSAFE: &str = "install_setup_unsafe";

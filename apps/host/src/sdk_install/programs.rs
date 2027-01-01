@@ -4,6 +4,7 @@ use kernel_processes::finding::{self, FindingSeed, Places};
 use sdk::Refusal;
 use sdk::generated::programs::{Pin, Program, Provide};
 
+use super::HOST_TARGET;
 use crate::layout::{self, HostLayout};
 use crate::sdk_exec::{resolve_in, resolve_program};
 
@@ -11,7 +12,7 @@ use crate::sdk_exec::{resolve_in, resolve_program};
 mod tests;
 
 /// The program names a plugin may ask for.
-pub const PROGRAMS: [&str; 8] = [
+pub const PROGRAMS: [&str; 9] = [
     "claude",
     "codex",
     "node",
@@ -20,7 +21,11 @@ pub const PROGRAMS: [&str; 8] = [
     "graphify",
     "headroom",
     installers::CONTEXT_MODE.id,
+    POWERSHELL,
 ];
+
+/// The id of PowerShell 7, which only Windows has.
+pub const POWERSHELL: &str = "powershell";
 
 /// The tools the installs start only the app's own copy of.
 const OWN_ONLY: [&str; 2] = ["uv", "node"];
@@ -49,13 +54,32 @@ fn probed(program: &Path, seed: FindingSeed) -> Option<String> {
     finding::probe::version(program, || seed)
 }
 
+/// The version of a program in one of [`own_folders`]; on Windows it is read from what the
+/// install wrote beside it, or else from the file, and no program is started.
+fn own_version(program: &Path, seed: FindingSeed) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let _ = seed;
+        super::windows::written_version(program).or_else(|| {
+            let plain = kernel_sandbox::paths::one_spelling(program.to_path_buf());
+            let [major, minor, patch, _] = crazyagent_win_sandbox::file_version(&plain).ok()?;
+            Some(format!("{major}.{minor}.{patch}"))
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        probed(program, seed)
+    }
+}
+
 /// Where the app keeps its own copy of a tool it only ever runs itself. The installs start no
 /// other uv or Node, so a copy the owner installed is never listed as the one they need.
+/// PowerShell 7 is also taken from the computer's own folder for programs, never from `PATH`.
 /// Inputs: the layout and the program. Output: the folders, or none for a program that is
 /// looked for on the whole computer.
 fn own_folders(layout: &HostLayout, program: &str) -> Option<Vec<PathBuf>> {
     let linked = installers::TOOL_PINS.iter().any(|pin| pin.id == program);
-    if !linked && !OWN_ONLY.contains(&program) {
+    if !linked && !OWN_ONLY.contains(&program) && program != POWERSHELL {
         return None;
     }
     #[cfg(unix)]
@@ -64,14 +88,34 @@ fn own_folders(layout: &HostLayout, program: &str) -> Option<Vec<PathBuf>> {
         Some(vec![match program {
             "uv" => setup.uv,
             "node" => setup.node.join("bin"),
+            POWERSHELL => return Some(Vec::new()),
             _ => setup.setup.join(super::uv_tool::PROGRAMS_FOLDER),
         }])
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = layout;
-        Some(Vec::new())
+        use super::windows::{powershell_folders, standing};
+        let setup = layout.setup().setup;
+        Some(match program {
+            "uv" => vec![standing(&setup, layout::UV_FOLDER)],
+            "node" => vec![standing(&setup, layout::NODE_FOLDER)],
+            POWERSHELL => {
+                let programs = crazyagent_win_sandbox::program_files().ok();
+                powershell_folders(&setup, programs, |program| {
+                    crazyagent_win_sandbox::file_version(program).ok()
+                })
+            }
+            _ => Vec::new(),
+        })
     }
+}
+
+/// The PowerShell 7 agents are started with: the app's own, or else the one in the computer's
+/// own folder for programs when it is at least 7.4, each only when nobody else can change it.
+/// Input: the layout. Output: the program's full path, or none, as on macOS and Linux.
+pub(crate) fn powershell(layout: &HostLayout) -> Option<PathBuf> {
+    let found = Programs::of(layout, POWERSHELL).resolved(POWERSHELL);
+    found.into_iter().next().map(|(path, _)| path.into())
 }
 
 impl Programs {
@@ -80,7 +124,7 @@ impl Programs {
         let seed = layout::host_finding_seed(layout);
         let places = crate::search_places::places(layout);
         if let Some(own) = own_folders(layout, program) {
-            return Self::over(places, seed, own, probed);
+            return Self::over(places, seed, own, own_version);
         }
         Self::over_app_folders(layout, places)
     }
@@ -137,12 +181,17 @@ impl Programs {
     /// The files of a program name the folders hold, in folder order, each with how the
     /// host would start it. Input: the name. Output: at most [`FOUND_MAX`], each path once.
     pub(crate) fn resolved(&self, program: &str) -> Vec<(String, finding::Resolved)> {
+        let file = if program == POWERSHELL {
+            "pwsh"
+        } else {
+            program
+        };
         let mut found: Vec<(String, finding::Resolved)> = Vec::new();
         for folder in &self.folders {
             if found.len() == FOUND_MAX {
                 break;
             }
-            let Ok(resolved) = resolve_in(folder, program, &self.places, cfg!(windows)) else {
+            let Ok(resolved) = resolve_in(folder, file, &self.places, cfg!(windows)) else {
                 continue;
             };
             let Some(path) = resolved
@@ -216,44 +265,41 @@ impl HostPrograms {
 /// app does not install and on a target with no pin. A uv tool has no archive, so its hash
 /// is empty: its lock names each wheel's. So is context-mode's, whose pin names two others.
 fn pinned(program: &str) -> Option<Pin> {
-    #[cfg(unix)]
-    {
-        use kernel_processes::install::{InstallRecipe, Verb};
-        let tool = installers::installer(program).ok()?;
-        match installers::recipe(tool, Verb::Install, super::native::HOST_TARGET).ok()? {
-            InstallRecipe::UvRelease {
-                version,
-                target,
-                sha256,
-            }
-            | InstallRecipe::NodeArchive {
-                version,
-                target,
-                sha256,
-            } => Some(Pin {
-                version,
-                target,
-                sha256,
-            }),
-            InstallRecipe::UvTool { version, .. } => Some(Pin {
-                version,
-                target: super::native::HOST_TARGET.to_owned(),
-                sha256: String::new(),
-            }),
-            InstallRecipe::NpmGlobal {
-                package, version, ..
-            } if package == installers::CONTEXT_MODE.package => Some(Pin {
-                version,
-                target: super::native::HOST_TARGET.to_owned(),
-                sha256: String::new(),
-            }),
-            _ => None,
+    use kernel_processes::install::{InstallRecipe, Verb};
+    let tool = installers::installer(program).ok()?;
+    match installers::recipe(tool, Verb::Install, HOST_TARGET).ok()? {
+        InstallRecipe::UvRelease {
+            version,
+            target,
+            sha256,
         }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = program;
-        None
+        | InstallRecipe::NodeArchive {
+            version,
+            target,
+            sha256,
+        }
+        | InstallRecipe::PowershellArchive {
+            version,
+            target,
+            sha256,
+        } => Some(Pin {
+            version,
+            target,
+            sha256,
+        }),
+        InstallRecipe::UvTool { version, .. } => Some(Pin {
+            version,
+            target: HOST_TARGET.to_owned(),
+            sha256: String::new(),
+        }),
+        InstallRecipe::NpmGlobal {
+            package, version, ..
+        } if package == installers::CONTEXT_MODE.package => Some(Pin {
+            version,
+            target: HOST_TARGET.to_owned(),
+            sha256: String::new(),
+        }),
+        _ => None,
     }
 }
 
@@ -280,7 +326,9 @@ impl Provide for HostPrograms {
 
     fn pin(&self, _: &'static str, program: String) -> Result<Option<Pin>, Refusal> {
         known(&program)?;
-        Ok(pinned(&program))
+        let of_computer = program == POWERSHELL
+            && powershell(&self.0).is_some_and(|found| !found.starts_with(self.0.state_root()));
+        Ok(pinned(&program).filter(|_| !of_computer))
     }
 
     fn find(&self, caller: &'static str, program: String) -> Result<Vec<Program>, Refusal> {
