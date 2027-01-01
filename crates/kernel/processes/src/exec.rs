@@ -44,13 +44,6 @@ const DRAIN_TIME: Duration = Duration::from_secs(2);
 /// How long a run that is followed waits for its reader before it goes on without it.
 const FOLLOW_WAIT: Duration = Duration::from_secs(5);
 
-/// How long a run whose job is not empty is left before it is looked at again.
-#[cfg(any(windows, test))]
-const LOOK_AGAIN: Duration = Duration::from_millis(100);
-/// How long a run whose first process ended may have others left before that is told.
-#[cfg(windows)]
-const TELL_AFTER: Duration = Duration::from_secs(30);
-
 /// How far ahead one wait for the exit looks before it waits again.
 const EXIT_WAIT: Duration = Duration::from_secs(3600);
 
@@ -244,8 +237,12 @@ mod memory;
 #[cfg(unix)]
 mod pty;
 mod start_by;
+#[cfg(any(windows, test))]
+mod until_empty;
 #[cfg(unix)]
 pub use pty::TERMINAL_SHIM;
+#[cfg(windows)]
+use until_empty::{TELL_AFTER, tell, until_empty};
 
 /// The most rows or columns of a terminal.
 pub const SIZE_MAX: u16 = 1000;
@@ -1023,33 +1020,6 @@ fn job_ended(life: &mut Life, within: Duration, again: bool) -> bool {
     true
 }
 
-/// Asks whether a run's job is empty until it is, or until its table ends the run, and tells once that
-/// it takes long. Inputs: the run, after how long to tell it and how, and the question, which also ends
-/// what is left.
-#[cfg(any(windows, test))]
-fn until_empty(
-    run: &Run,
-    (after, tell): (Duration, impl FnOnce()),
-    mut empty: impl FnMut() -> bool,
-) {
-    let began = Instant::now();
-    let mut tell = Some(tell);
-    while !empty() {
-        if began.elapsed() >= after
-            && let Some(tell) = tell.take()
-        {
-            tell();
-        }
-        let (output, _) = run
-            .drained
-            .wait_timeout_while(locked(&run.output), LOOK_AGAIN, |output| !output.closed)
-            .unwrap_or_else(PoisonError::into_inner);
-        if output.closed {
-            return;
-        }
-    }
-}
-
 /// Spawns the command with its output pipes and input, and starts the run's readers, writer
 /// and waiter threads, each counted in `threads`. Inputs: the command, whose stdio is reset
 /// after the spawn so it holds no pipe end, what it writes to, what contains it and the
@@ -1463,20 +1433,9 @@ fn waited(run: &Run, mut child: Child, mut watch: ExitWatch) {
         eprintln!("exec_run_ended {ending} pid={pid} after_ms={age}{reason}");
     }
     #[cfg(windows)]
-    {
-        let pid = child.id();
-        let tell = || {
-            let waited = TELL_AFTER.as_secs();
-            eprintln!(
-                "exec_run_goes_on pid={pid}: it ended, and {waited} s later Windows does not say \
-                 that the processes it started have; the run reads as going on until they have or it \
-                 is stopped"
-            );
-        };
-        until_empty(run, (TELL_AFTER, tell), || {
-            job_ended(&mut locked(&run.life), Duration::ZERO, true)
-        });
-    }
+    until_empty(run, (TELL_AFTER, || tell(child.id())), || {
+        job_ended(&mut locked(&run.life), Duration::ZERO, true)
+    });
     #[cfg(any(windows, test))]
     {
         let mut life = locked(&run.life);
