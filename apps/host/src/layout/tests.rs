@@ -1174,6 +1174,10 @@ fn a_runs_hooks_file_is_read_by_its_agents_box_and_never_changed_by_it() {
     write_hooks(&other, "another run's").unwrap();
 
     let text = |path: &Path| path.to_str().unwrap().to_owned();
+    let inside = |path: &Path| {
+        let below = path.strip_prefix(&root).unwrap();
+        text(&Path::new("..").join(below))
+    };
     let words = BoundaryProfile {
         container: CONTAINER.to_owned(),
         capabilities: Vec::new(),
@@ -1208,19 +1212,19 @@ fn a_runs_hooks_file_is_read_by_its_agents_box_and_never_changed_by_it() {
             .unwrap()
     };
 
-    let read = boxed(format!("type {}", text(&file)));
+    let read = boxed(format!("type {}", inside(&file)));
     assert!(read.status.success(), "{read:?}");
     assert_eq!(String::from_utf8_lossy(&read.stdout).trim(), "kept");
     let others = other.join("hooks").join("hooks.json");
-    let unread = boxed(format!("type {}", text(&others)));
+    let unread = boxed(format!("type {}", inside(&others)));
     assert!(!unread.status.success(), "{unread:?}");
     assert!(unread.stdout.is_empty(), "{unread:?}");
     let added = folder.join("hooks").join("added");
     for target in [&file, &added] {
-        let written = boxed(format!("echo changed>{}", text(target)));
+        let written = boxed(format!("echo changed>{}", inside(target)));
         assert!(!written.status.success(), "{written:?}");
     }
-    boxed(format!("del /q {}", text(&file)));
+    boxed(format!("del /q {}", inside(&file)));
     assert_eq!(fs::read_to_string(&file).unwrap(), "kept");
     assert!(!added.exists());
 
