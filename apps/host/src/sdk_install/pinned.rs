@@ -1,37 +1,28 @@
-#[cfg(unix)]
-use super::IGNORE_SCRIPTS;
-use super::{HOST_TARGET, Ran, Recipe, UNPINNED};
-#[cfg(unix)]
-use crate::layout::SetupFolders;
-use crate::layout::{self, HostLayout};
-use kernel_processes::install::Verb;
-#[cfg(unix)]
-use kernel_processes::install::{self as kernel_install, InstallPaths};
-#[cfg(unix)]
+#[cfg(windows)]
+use super::windows::npm_env as base_env;
+use super::{HOST_TARGET, IGNORE_SCRIPTS, Ran, Recipe, UNPINNED};
+use crate::layout::{self, HostLayout, SetupFolders};
+use kernel_processes::install::{self as kernel_install, InstallPaths, InstallResult, Step, Verb};
 use std::ffi::OsString;
 #[cfg(unix)]
 use std::fs::{self, File};
 use std::path::Path;
-#[cfg(unix)]
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// No layout is recorded, so the executor has no state root.
 const LAYOUT_UNRECORDED: &str = "install_layout_unrecorded";
 
 /// An update of a package that is not in the 2.5 harness prefix.
-#[cfg(unix)]
-const NOT_INSTALLED_HERE: &str = "installer_not_installed_here";
+pub(super) const NOT_INSTALLED_HERE: &str = "installer_not_installed_here";
 
 /// The pinned Node's npm is absent or does not resolve inside the pinned Node folder.
-#[cfg(unix)]
-const NODE_MISSING: &str = "install_node_missing";
+pub(super) const NODE_MISSING: &str = "install_node_missing";
 
 /// The prefix lock file cannot be made, checked or held.
 const LOCK_FAILED: &str = "install_lock_failed";
 
 /// The longest one npm run may take before its process group is stopped.
-const NPM_LIMIT: Duration = Duration::from_secs(15 * 60);
+pub(super) const NPM_LIMIT: Duration = Duration::from_secs(15 * 60);
 
 /// The longest one holder of the prefix lock may run programs for.
 const LONGEST_HOLD: Duration = {
@@ -49,14 +40,6 @@ const PLACING: Duration = Duration::from_secs(5 * 60);
 /// The longest wait for the prefix lock: one holder's whole install.
 const LOCK_WAIT: Duration = LONGEST_HOLD.saturating_add(PLACING);
 
-const fn longer(one: Duration, other: Duration) -> Duration {
-    if one.as_secs() > other.as_secs() {
-        one
-    } else {
-        other
-    }
-}
-
 /// The first and the longest pause between two tries of the prefix lock.
 const LOCK_PAUSE_MIN: Duration = Duration::from_millis(10);
 const LOCK_PAUSE_MAX: Duration = Duration::from_millis(500);
@@ -70,30 +53,37 @@ const SYSCTL_LIMIT: Duration = Duration::from_secs(1);
 const SYSCTL: &str = "/usr/sbin/sysctl";
 
 /// The Claude Code wrapper package, the only one whose install ends with a placement.
-#[cfg(unix)]
-const CLAUDE_PACKAGE: &str = "@anthropic-ai/claude-code";
+pub(super) const CLAUDE_PACKAGE: &str = "@anthropic-ai/claude-code";
 
 /// The Codex package.
-#[cfg(unix)]
-const CODEX_PACKAGE: &str = "@openai/codex";
+pub(super) const CODEX_PACKAGE: &str = "@openai/codex";
+
+const fn longer(one: Duration, other: Duration) -> Duration {
+    if one.as_secs() > other.as_secs() {
+        one
+    } else {
+        other
+    }
+}
 
 /// The executor behind `InstallCaps::HOST`: runs one pinned npm install or update of a
 /// harness CLI with package scripts off, from a fixed environment, in the prefix under the
 /// recorded state root, and for Claude Code places its native binary after a successful
-/// run. On Windows only uv, Node and PowerShell are installed. Nothing from the call, the process environment or npm's output names a path.
+/// run. On Windows each CLI has a folder of its own, put in place whole, and the Python tools are
+/// not installed. Nothing from the call, the process environment or npm's output names a path.
 ///
 /// # Errors
 ///
 /// `install_layout_unrecorded` with no recorded layout, `installer_unavailable` on Windows for
 /// what is not installed there, `installer_unpinned` for any recipe the pins do not give, `install_setup_unsafe`,
 /// `install_node_missing`, `installer_not_installed_here` for an update of a package that is
-/// not in the prefix, `install_lock_failed`, the run's own code, or an `install_native_*`
-/// code from the placement.
+/// not in the prefix, `install_lock_failed`, the run's own code, an `install_native_*`
+/// code from the placement, or on Windows `install_in_use` while a program of the tool runs.
 pub(crate) fn pinned(recipe: &Recipe) -> Result<Ran, &'static str> {
     let layout = layout::installed_layout().ok_or(LAYOUT_UNRECORDED)?;
     #[cfg(windows)]
     {
-        run_archive(&layout, HOST_TARGET, recipe)
+        run_on(&layout, HOST_TARGET, recipe)
     }
     #[cfg(unix)]
     {
@@ -107,19 +97,24 @@ pub(crate) fn pinned(recipe: &Recipe) -> Result<Ran, &'static str> {
 /// # Errors
 ///
 /// `install_layout_unrecorded` with no recorded layout, `installer_unavailable` on Windows for
-/// anything but PowerShell, `installer_unpinned` for any other package, `install_setup_unsafe`, `install_lock_failed`,
-/// or `install_store_unavailable` when a file stayed.
+/// anything but PowerShell and context-mode, `installer_unpinned` for any other package,
+/// `install_setup_unsafe`, `install_lock_failed`, `install_store_unavailable` when a file stayed,
+/// or on Windows `install_in_use` while a program of the tool runs.
 pub(crate) fn removed(package: &str) -> Result<Ran, &'static str> {
     let layout = layout::installed_layout().ok_or(LAYOUT_UNRECORDED)?;
     #[cfg(windows)]
     {
-        if package != super::programs::POWERSHELL {
+        let folder = if package == super::programs::POWERSHELL {
+            super::windows::POWERSHELL_FOLDER
+        } else if package == installers::CONTEXT_MODE.package {
+            super::context_mode::SHELF
+        } else {
             return Err(installers::UNAVAILABLE);
-        }
+        };
         let setup = layout.setup();
         setup.prepare()?;
         let _lock = PrefixLock::take(&setup.prefix_lock)?;
-        super::windows::remove(&setup.setup, super::windows::POWERSHELL_FOLDER)?;
+        super::windows::remove(&setup.setup, folder)?;
         Ok(Ran {
             code: 0,
             output: b"removed".to_vec(),
@@ -156,7 +151,6 @@ pub(super) fn remove_on(layout: &HostLayout, package: &str) -> Result<Ran, &'sta
 /// Which CLI a recipe names and whether the pins give exactly this recipe on a target.
 /// Inputs: the recipe and the target triple. Output: the CLI and its package, or the
 /// refusal.
-#[cfg(unix)]
 fn pinned_cli(
     recipe: &Recipe,
     target: &str,
@@ -176,11 +170,18 @@ fn pinned_cli(
     Ok((cli, *verb))
 }
 
-/// The npm of the pinned Node: its path under the setup folder, when that folder is a real
-/// directory and the path resolves to a file inside it. Input: the setup folders. Output: the npm path, or
-/// `install_node_missing`.
+/// How the npm of the pinned Node is started, before npm's own words. Input: the setup folders.
+/// Output: as [`super::windows::npm`].
+#[cfg(windows)]
+pub(super) fn pinned_npm(setup: &SetupFolders) -> Result<Step, &'static str> {
+    super::windows::npm(&setup.setup)
+}
+
+/// How the npm of the pinned Node is started, before npm's own words: its path under the setup
+/// folder, when that folder is a real directory and the path resolves to a file inside it.
+/// Input: the setup folders. Output: the step, or `install_node_missing`.
 #[cfg(unix)]
-pub(super) fn pinned_npm(setup: &SetupFolders) -> Result<PathBuf, &'static str> {
+pub(super) fn pinned_npm(setup: &SetupFolders) -> Result<Step, &'static str> {
     let folder = fs::symlink_metadata(&setup.node).map_err(|_| NODE_MISSING)?;
     if !folder.file_type().is_dir() {
         return Err(NODE_MISSING);
@@ -192,7 +193,58 @@ pub(super) fn pinned_npm(setup: &SetupFolders) -> Result<PathBuf, &'static str> 
     if !file || !real.starts_with(&node) {
         return Err(NODE_MISSING);
     }
-    Ok(npm)
+    Ok(Step {
+        program: npm,
+        args: Vec::new(),
+        env: Vec::new(),
+    })
+}
+
+/// One run of npm. Inputs: how it is started, its own words and what the run adds to the
+/// environment. Output: the step.
+pub(super) fn started(npm: &Step, args: Vec<OsString>, env: Vec<(&'static str, OsString)>) -> Step {
+    Step {
+        program: npm.program.clone(),
+        args: npm.args.iter().cloned().chain(args).collect(),
+        env,
+    }
+}
+
+/// What a run that failed leaves to tell. Input: the run. Output: its exit code with its
+/// standard error, or its standard output when that is empty, and none for a run that did well.
+pub(super) fn said(ran: InstallResult) -> Option<(u32, Vec<u8>)> {
+    let told = if ran.stderr.is_empty() {
+        ran.output
+    } else {
+        ran.stderr
+    };
+    (ran.code != 0).then_some((ran.code, told))
+}
+
+/// The one npm run of a CLI's recipe, as the kernel's template gives it. Inputs: the recipe, how
+/// npm is started and the prefix it installs in. Output: the step, or the template's refusal.
+///
+/// # Panics
+///
+/// When the template gives more than one run or one that does not turn package scripts off.
+pub(super) fn npm_step(recipe: &Recipe, npm: &Step, prefix: &Path) -> Result<Step, &'static str> {
+    let paths = InstallPaths {
+        program: Some(npm.program.with_file_name(kernel_install::NPM)),
+        npm_prefix: Some(prefix.to_path_buf()),
+        ..InstallPaths::default()
+    };
+    let mut built = kernel_install::steps(recipe, &paths)?;
+    assert!(built.len() == 1, "one npm step per recipe");
+    let step = built.remove(0);
+    assert!(
+        step.args
+            .iter()
+            .filter(|arg| *arg == IGNORE_SCRIPTS)
+            .count()
+            == 1,
+        "an npm install runs with --ignore-scripts exactly once"
+    );
+    Ok(started(npm, step.args, step.env))
 }
 
 /// Whether the harness prefix already holds a package. Inputs: the setup folders and the
@@ -284,7 +336,6 @@ fn run_tool(
 /// Installs the pinned context-mode with the pinned Node's npm, under the setup lock. Inputs:
 /// the layout, the target triple and the recipe. Output: what ran, `installer_unpinned` for a
 /// recipe that is not the pin's, or the install's code.
-#[cfg(unix)]
 fn run_context_mode(
     layout: &HostLayout,
     target: &str,
@@ -296,9 +347,30 @@ fn run_context_mode(
     }
     let setup = layout.setup();
     setup.prepare()?;
-    let npm = pinned_npm(&setup)?;
     let _lock = PrefixLock::take(&setup.prefix_lock)?;
-    super::context_mode::install(&setup, &npm, &installers::CONTEXT_MODE, &base_env(&setup))
+    let npm = pinned_npm(&setup)?;
+    #[cfg(unix)]
+    use super::context_mode::install;
+    #[cfg(windows)]
+    use super::context_mode::install_whole as install;
+    install(&setup, &npm, &installers::CONTEXT_MODE, &base_env(&setup))
+}
+
+/// Runs one recipe on Windows with a given layout; [`pinned`] passes the host's own. Inputs: the
+/// layout, the target triple and the recipe. Output: what ran, or the refusal.
+#[cfg(windows)]
+fn run_on(layout: &HostLayout, target: &str, recipe: &Recipe) -> Result<Ran, &'static str> {
+    let Recipe::NpmGlobal { package, .. } = recipe else {
+        return run_archive(layout, target, recipe);
+    };
+    if package == installers::CONTEXT_MODE.package {
+        return run_context_mode(layout, target, recipe);
+    }
+    pinned_cli(recipe, target)?;
+    let setup = layout.setup();
+    setup.prepare()?;
+    let _lock = PrefixLock::take(&setup.prefix_lock)?;
+    super::windows::install_cli(&setup, &pinned_npm(&setup)?, target, recipe)
 }
 
 /// Runs one recipe on a target with a given layout; [`pinned`] passes the host's own.
@@ -332,24 +404,9 @@ pub(super) fn run_on(
     if verb == Verb::Update && !in_prefix(&setup, package_of(cli)) {
         return Err(NOT_INSTALLED_HERE);
     }
-    let paths = InstallPaths {
-        program: Some(npm),
-        npm_prefix: Some(setup.prefix.clone()),
-        ..InstallPaths::default()
-    };
-    let built = kernel_install::steps(recipe, &paths)?;
-    assert!(built.len() == 1, "one npm step per recipe");
-    let step = &built[0];
-    assert!(
-        step.args
-            .iter()
-            .filter(|arg| *arg == IGNORE_SCRIPTS)
-            .count()
-            == 1,
-        "an npm install runs with --ignore-scripts exactly once"
-    );
+    let step = npm_step(recipe, &npm, &setup.prefix)?;
     let base = base_env(&setup);
-    let ran = kernel_install::run(step, &base, &setup.home, NPM_LIMIT)?;
+    let ran = kernel_install::run(&step, &base, &setup.home, NPM_LIMIT)?;
     if ran.code == 0 && cli == installers::Installer::ClaudeCode {
         place_claude(&lock, layout.state_root(), target, translated)?;
     }
@@ -390,9 +447,19 @@ fn package_of(cli: installers::Installer) -> &'static str {
 pub(super) fn base_env(setup: &SetupFolders) -> Vec<(&'static str, OsString)> {
     let mut path = setup.node.join("bin").into_os_string();
     path.push(":/usr/bin:/bin");
-    vec![
+    let mut env = vec![
         ("PATH", path),
         ("HOME", setup.home.clone().into_os_string()),
+    ];
+    env.extend(npm_config(setup));
+    env
+}
+
+/// What every npm run is told beside its own words: no package script, and the app's own two
+/// empty files as the only configuration outside the install. Input: the setup folders. Output:
+/// the pairs.
+pub(super) fn npm_config(setup: &SetupFolders) -> [(&'static str, OsString); 3] {
+    [
         ("npm_config_ignore_scripts", OsString::from("true")),
         (
             "npm_config_userconfig",

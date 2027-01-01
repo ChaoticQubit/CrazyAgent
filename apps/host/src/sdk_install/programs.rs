@@ -138,8 +138,8 @@ impl Programs {
             let setup = layout.setup();
             vec![setup.prefix.join("bin"), setup.node.join("bin"), setup.uv]
         };
-        #[cfg(not(unix))]
-        let mut folders: Vec<PathBuf> = Vec::new();
+        #[cfg(windows)]
+        let mut folders = super::windows::cli_folders(&layout.setup().setup, HOST_TARGET);
         folders.extend(places.folders().iter().cloned());
         Self::over(places, seed, folders, probed)
     }
@@ -235,7 +235,6 @@ impl Programs {
 
 /// The app's own context-mode, when the installed one still passes the checks of its install.
 /// It is a script Node runs, so it is not looked for among the programs a host can start.
-#[cfg(unix)]
 fn own_context_mode(layout: &HostLayout) -> Vec<Program> {
     let pin = &installers::CONTEXT_MODE;
     let found = super::context_mode::installed(&layout.setup(), pin);
@@ -332,7 +331,6 @@ impl Provide for HostPrograms {
     }
 
     fn find(&self, caller: &'static str, program: String) -> Result<Vec<Program>, Refusal> {
-        #[cfg(unix)]
         if program == installers::CONTEXT_MODE.id {
             return Ok(own_context_mode(&self.0));
         }

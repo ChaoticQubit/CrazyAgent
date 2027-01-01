@@ -5,34 +5,36 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(unix)]
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use installers::{IGNORE_SCRIPTS, NpmPin};
+#[cfg(unix)]
 use kernel_processes::finding::permission_fix::tighten_setup;
 use kernel_processes::install::{self as kernel_install, Step};
+#[cfg(unix)]
 use kernel_processes::run::{private_folder, staging_folder};
 use kernel_storage::folder::Below;
 use serde_json::Value;
 use sha2::{Digest as _, Sha512};
 
 use super::Ran;
+use super::pinned::{NPM_LIMIT, said, started};
 use crate::layout::SetupFolders;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 
+#[cfg(unix)]
 const STORE: &str = "install_store_unavailable";
 const INCOMPLETE: &str = "install_tool_missing";
 const TARBALL_MISMATCH: &str = "install_tarball_mismatch";
 const PROGRAM_MISMATCH: &str = "install_program_mismatch";
 
-/// The longest the npm run may take.
-const NPM_LIMIT: Duration = Duration::from_secs(15 * 60);
-
 /// The leaf under the setup folder that holds one folder for each installed version.
-const SHELF: &str = "npm";
+pub(super) const SHELF: &str = "npm";
 const MODULES: &str = "node_modules";
 /// Where npm records the hash of every tarball it unpacked.
 const RECORD: &str = ".package-lock.json";
@@ -40,7 +42,14 @@ const RECORD_BYTES_MAX: u64 = 8 * 1024 * 1024;
 const PROGRAM_BYTES_MAX: u64 = 16 * 1024 * 1024;
 
 fn shelf(setup: &SetupFolders) -> PathBuf {
-    setup.setup.join(SHELF)
+    #[cfg(unix)]
+    {
+        setup.setup.join(SHELF)
+    }
+    #[cfg(windows)]
+    {
+        super::windows::standing(&setup.setup, SHELF)
+    }
 }
 
 fn folder_name(pin: &NpmPin) -> String {
@@ -59,9 +68,10 @@ fn folder_name(pin: &NpmPin) -> String {
 /// `install_tool_missing` when npm ends well and leaves no such package,
 /// `install_tarball_mismatch` or `install_program_mismatch`. A failed install, a nonzero npm
 /// exit included, leaves what was installed before.
+#[cfg(unix)]
 pub(super) fn install(
     setup: &SetupFolders,
-    npm: &Path,
+    npm: &Step,
     pin: &NpmPin,
     env: &[(&'static str, OsString)],
 ) -> Result<Ran, &'static str> {
@@ -105,9 +115,44 @@ pub(super) fn install(
     result
 }
 
+/// Installs a pin as [`install`] does on macOS and Linux, into a new folder that takes the place
+/// of the whole shelf with one rename once [`judged`] passed it. Inputs and output: as there.
+///
+/// # Errors
+///
+/// As [`super::windows::filled`], the run's own code, or the code of a check that failed.
+#[cfg(any(windows, all(test, not(target_os = "linux"))))]
+pub(super) fn install_whole(
+    setup: &SetupFolders,
+    npm: &Step,
+    pin: &NpmPin,
+    env: &[(&'static str, OsString)],
+) -> Result<Ran, &'static str> {
+    use super::windows::{filled, standing};
+    if judged(&standing(&setup.setup, SHELF).join(folder_name(pin)), pin).is_ok() {
+        return Ok(Ran {
+            code: 0,
+            output: b"installed".to_vec(),
+            env: Vec::new(),
+        });
+    }
+    let hidden = env.iter().map(|(_, value)| value.clone()).collect();
+    filled(&setup.setup, SHELF, hidden, |out| {
+        let home = out.join(folder_name(pin));
+        fs::create_dir(&home).map_err(|_| super::archive::STORE)?;
+        let failed = fetch(setup, npm, pin, env, &home)?;
+        if failed.is_none() {
+            super::archive::contained(out)?;
+            judged(&home, pin)?;
+        }
+        Ok(failed)
+    })
+}
+
 /// Removes every installed version. The caller holds the setup lock. Input: the setup
 /// folders. Output: nothing, or `install_setup_unsafe`, or `install_store_unavailable` when
 /// something stayed.
+#[cfg(unix)]
 pub(super) fn remove(setup: &SetupFolders) -> Result<(), &'static str> {
     let shelf = shelf(setup);
     private_folder(&shelf).map_err(|_| "install_setup_unsafe")?;
@@ -117,7 +162,7 @@ pub(super) fn remove(setup: &SetupFolders) -> Result<(), &'static str> {
 /// Runs npm into `staged`. Output: the exit code and what npm said when it failed, or none.
 fn fetch(
     setup: &SetupFolders,
-    npm: &Path,
+    npm: &Step,
     pin: &NpmPin,
     env: &[(&'static str, OsString)],
     staged: &Path,
@@ -135,21 +180,8 @@ fn fetch(
         .map(OsString::from),
     );
     args.push(folder_name(pin).into());
-    let step = Step {
-        program: npm.to_path_buf(),
-        args,
-        env: Vec::new(),
-    };
-    let ran = kernel_install::run(&step, env, &setup.home, NPM_LIMIT)?;
-    if ran.code == 0 {
-        return Ok(None);
-    }
-    let said = if ran.stderr.is_empty() {
-        ran.output
-    } else {
-        ran.stderr
-    };
-    Ok(Some((ran.code, said)))
+    let step = started(npm, args, Vec::new());
+    kernel_install::run(&step, env, &setup.home, NPM_LIMIT).map(said)
 }
 
 /// The installed program of a pin, checked again now, so a file changed since the install is
@@ -206,6 +238,7 @@ fn whole(path: &Path, most: u64) -> Option<Vec<u8>> {
 }
 
 /// Removes every folder on the shelf but the one in use; one that stays costs only disk.
+#[cfg(unix)]
 fn keep_only(shelf: &Path, home: &Path) {
     let Ok(versions) = fs::read_dir(shelf) else {
         return;

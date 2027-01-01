@@ -11,16 +11,16 @@ mod zip_support;
 const TARGET: &str = "x86_64-pc-windows-msvc";
 const NODE_TOP: &str = "node-v1-win-x64";
 
-struct Case {
+pub(super) struct Case {
     base: PathBuf,
-    layout: HostLayout,
-    setup: PathBuf,
+    pub(super) layout: HostLayout,
+    pub(super) setup: PathBuf,
     _scope: LayoutScope,
     _dir: tempfile::TempDir,
 }
 
 impl Case {
-    fn new() -> Case {
+    pub(super) fn new() -> Case {
         let dir = tempfile::tempdir().expect("a temp folder");
         let base = kernel_sandbox::paths::canonical(dir.path()).expect("the temp folder");
         for name in ["home", "data"] {
@@ -54,15 +54,22 @@ impl Case {
         (Source { url, inside }, sha256)
     }
 
-    /// The names in the setup folder.
-    fn names(&self) -> Vec<String> {
+    /// The names of the tools' folders and of what an install works in.
+    pub(super) fn names(&self) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(&self.setup)
             .expect("the setup folder")
             .map(|entry| entry.expect("an entry").file_name().into_string().unwrap())
             .filter(|name| {
-                ["node", "uv", "powershell", STAGING]
-                    .iter()
-                    .any(|at| name.starts_with(at))
+                let tools = [
+                    "node",
+                    "uv",
+                    "powershell",
+                    "claude-code",
+                    "codex",
+                    "npm",
+                    STAGING,
+                ];
+                !name.starts_with("npmrc") && tools.iter().any(|at| name.starts_with(at))
             })
             .collect();
         names.sort();

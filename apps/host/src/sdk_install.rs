@@ -279,10 +279,8 @@ pub(crate) fn bounded(ran: Ran, engine: &[OsString]) -> InstallResult {
 }
 
 mod archive;
-#[cfg(unix)]
 mod context_mode;
 pub mod drain;
-#[cfg(unix)]
 mod manifests;
 #[cfg(unix)]
 mod native;
