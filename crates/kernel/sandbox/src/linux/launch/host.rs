@@ -589,12 +589,12 @@ pub(crate) fn host_kept() -> crate::host::LinuxHost {
     host_within(None)
 }
 
-/// Refuses a policy neither Linux backend starts: one confined to its own worktree, or a
+/// Refuses a policy neither Linux backend starts: one confined to a clone of the project, or a
 /// limited network the sockets setting refuses ([`ProjectSandbox::sockets_refused`]). Input:
 /// the policy. Output: Ok, or the plain `Unavailable` reason.
 pub(super) fn admitted(sandbox: &ProjectSandbox) -> Result<(), SandboxError> {
-    if sandbox.checkout().is_some() || sandbox.clone_root().is_some() {
-        return Err(SandboxError::Unavailable(CONFINED_UNAVAILABLE.into()));
+    if sandbox.clone_root().is_some() {
+        return Err(SandboxError::Unavailable(CLONE_UNAVAILABLE.into()));
     }
     if sandbox.sockets_refused() {
         return Err(SandboxError::Unavailable(LIMITED_NETWORK_OFF.into()));

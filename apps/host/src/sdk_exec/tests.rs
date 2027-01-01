@@ -673,9 +673,8 @@ fn another_plugins_run_answers_unknown() {
 /// The 2.4.4 root is kept from a confined child, through the host's one sandbox entry
 /// point: a root inside the bound project or a worktree inside the root refuses the start
 /// `exec_sandbox_refused`; with the root outside every grant, the child reads a worktree
-/// control file and is refused the root and each 2.4.4 secret file and folder. On Linux,
-/// whose kernel refuses a worktree-confined launch, and on Windows, where the host builds no
-/// agent sandbox, the control read is refused the same.
+/// control file and is refused the root and each 2.4.4 secret file and folder. On Windows,
+/// where the host builds no agent sandbox, the control read is refused the same.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[test]
 fn each_2_4_4_secret_path_read_from_a_confined_child_is_refused() {
@@ -697,7 +696,7 @@ fn each_2_4_4_secret_path_read_from_a_confined_child_is_refused() {
     case.bind(A);
     let control = case.worktree.join("control.txt");
     fs::write(&control, b"control-bytes").unwrap();
-    if cfg!(any(target_os = "linux", windows)) {
+    if cfg!(windows) {
         let started = case.start(A, reading(&case, &control, false));
         assert_eq!(started.err(), Some(failed(SANDBOX_REFUSED)));
         assert_eq!(case.leaves(), (0, 0));
@@ -857,8 +856,7 @@ const TOOLS_GIT: &str = "/Library/Developer/CommandLineTools/usr/bin/git";
 
 /// A launch's agent home holds, in its short temp folder, the agent's own `git` naming the
 /// resolved git, which the agent's search path puts first, so `git` by name runs inside the
-/// sandbox; the folder is removed with the run. On Linux, whose kernel refuses a
-/// worktree-confined launch, the first start is refused `exec_sandbox_refused`.
+/// sandbox; the folder is removed with the run.
 #[cfg(unix)]
 #[test]
 fn a_launch_puts_the_agent_git_copy_of_the_resolved_git_first() {
@@ -871,12 +869,6 @@ fn a_launch_puts_the_agent_git_copy_of_the_resolved_git_first() {
     assert!(git.is_absolute(), "{git:?}");
     #[cfg(target_os = "macos")]
     assert_eq!(git, Path::new(TOOLS_GIT));
-    if cfg!(target_os = "linux") {
-        let started = case.start(A, pipe("cat", &[], &case.worktree));
-        assert_eq!(started.err(), Some(failed(SANDBOX_REFUSED)));
-        assert_eq!(case.leaves(), (0, 0));
-        return;
-    }
     let run = case
         .start(A, pipe("cat", &[], &case.worktree))
         .expect("the cat run starts");

@@ -12,7 +12,9 @@ use crazyagent_plugin_harnesses::launch::Account;
 use crazyagent_plugin_model_access::catalog::NATIVE_MODEL;
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_processes::finding::Places;
+use kernel_sandbox::lines::refusal_code;
 use kernel_sandbox::net::SandboxNetwork;
+use kernel_sandbox::profile::consts::{AGENTS_SUPERVISOR_OFF, LINUX_LIMITED_NETWORK_OFF};
 use kernel_sandbox::settings::{LinuxSockets, LinuxSupervisor};
 use kernel_storage::fs_home::home;
 use rusqlite::{Connection, TransactionBehavior};
@@ -691,8 +693,9 @@ fn the_saved_sandbox_settings_apply_to_each_launch() {
             &layout.profiles().join(format!("{name}.sb")),
             &Default::default(),
         )
-        .expect("installed")
     };
+    let installed = |name: &str| launch(name).expect("installed");
+    let refused = |name: &str| refusal_code(&launch(name).expect_err("refused"));
     save(
         layout.state_root(),
         sandbox::SandboxSettings {
@@ -701,9 +704,13 @@ fn the_saved_sandbox_settings_apply_to_each_launch() {
             linux_strict: sandbox::LinuxStrict::Off,
         },
     );
-    let loose = launch("loose");
-    assert_eq!(loose.linux_supervisor(), LinuxSupervisor::Off);
-    assert_eq!(loose.sandbox().linux_sockets(), LinuxSockets::TcpOnly);
+    if cfg!(target_os = "linux") {
+        assert_eq!(refused("loose"), Some(AGENTS_SUPERVISOR_OFF));
+    } else {
+        let loose = installed("loose");
+        assert_eq!(loose.linux_supervisor(), LinuxSupervisor::Off);
+        assert_eq!(loose.sandbox().linux_sockets(), LinuxSockets::TcpOnly);
+    }
     save(
         layout.state_root(),
         sandbox::SandboxSettings {
@@ -712,7 +719,11 @@ fn the_saved_sandbox_settings_apply_to_each_launch() {
             linux_strict: sandbox::LinuxStrict::Off,
         },
     );
-    let strict = launch("strict");
+    if cfg!(target_os = "linux") {
+        assert_eq!(refused("strict"), Some(LINUX_LIMITED_NETWORK_OFF));
+        return;
+    }
+    let strict = installed("strict");
     assert_eq!(strict.linux_supervisor(), LinuxSupervisor::On);
     assert_eq!(strict.sandbox().linux_sockets(), LinuxSockets::Refuse);
 }

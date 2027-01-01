@@ -1,5 +1,5 @@
 use crate::error::SandboxError;
-use crate::host::LinuxHost;
+use crate::host::{AgentGap, LinuxHost};
 use crate::lines::{
     LINUX_PORTS_ANY_HOST_LINE, LINUX_UNROUTED_ANY_HOST_LINE, LINUX_UNROUTED_LINE,
     linux_unbridged_line,
@@ -173,7 +173,7 @@ fn a_confined_launch_on_the_bubblewrap_backend_is_refused_with_its_own_line() {
     let refused = launch.wrap(&harness).err();
     assert!(
         matches!(&refused, Some(SandboxError::Unavailable(reason))
-            if reason == CONFINED_NEEDS_LANDLOCK),
+            if reason == AgentGap::NoLandlock.reason()),
         "{refused:?}"
     );
 }
@@ -192,7 +192,7 @@ fn a_launch_whose_git_grant_covers_a_protected_path_nothing_holds_is_refused() {
     let refused = launch.wrap(&harness).err();
     assert!(
         matches!(&refused, Some(SandboxError::Unavailable(reason))
-            if reason == CONFINED_UNAVAILABLE),
+            if reason == AgentGap::SupervisorFails.reason()),
         "{refused:?}"
     );
 }
@@ -211,7 +211,7 @@ fn a_confined_launch_with_no_call_supervisor_is_refused_before_its_grants_are_re
     let refused = launch.wrap(&harness).err();
     assert!(
         matches!(&refused, Some(SandboxError::Unavailable(reason))
-            if reason == CONFINED_UNAVAILABLE),
+            if reason == AgentGap::SupervisorFails.reason()),
         "{refused:?}"
     );
 }
@@ -347,7 +347,7 @@ fn a_supervised_clone_launches_with_its_store_held() {
     let refused = unsupervised.wrap(&harness).err();
     assert!(
         matches!(&refused, Some(SandboxError::Unavailable(reason))
-            if reason == CONFINED_UNAVAILABLE),
+            if reason == AgentGap::SupervisorFails.reason()),
         "an unsupervised clone holds nothing: {refused:?}"
     );
 }
@@ -413,7 +413,7 @@ fn a_clone_on_the_bubblewrap_backend_is_refused_with_the_landlock_line() {
     let refused = launch.wrap(&harness).err();
     assert!(
         matches!(&refused, Some(SandboxError::Unavailable(reason))
-            if reason == CONFINED_NEEDS_LANDLOCK),
+            if reason == AgentGap::NoLandlock.reason()),
         "{refused:?}"
     );
 }

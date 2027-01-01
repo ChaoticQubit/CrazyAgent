@@ -43,6 +43,24 @@ perl -mPOSIX -e '
 '
 "#;
 
+/// Starts a process that has left its run as the one of [`DETACH`] has and counts in the file
+/// `beat` for as long as it lives, which tells it is there from outside a process namespace too.
+const BEATING: &str = r#"
+perl -mPOSIX -e '
+    exit 0 if fork();
+    POSIX::setsid() > 0 or POSIX::_exit(1);
+    POSIX::_exit(0) if fork();
+    $SIG{$_} = "IGNORE" for qw(HUP INT TERM QUIT);
+    close STDIN; close STDOUT; close STDERR;
+    for (my $count = 1; ; $count++) {
+        open(my $file, ">", "beat.part") or POSIX::_exit(1);
+        print $file "$count\n"; close $file;
+        rename "beat.part", "beat";
+        select(undef, undef, undef, 0.05);
+    }
+'
+"#;
+
 /// A script that goes to a folder, does `first`, starts the process of [`DETACH`] there and then
 /// waits to be ended.
 fn detaching(folder: &Path, first: &str) -> String {
@@ -398,22 +416,47 @@ echo done
     assert_eq!(runs.kill(OWNER, run), Ok(End::Whole));
 }
 
+/// Where no control group can be made an agent of its own worktree does not start, as its stop
+/// could leave a process, and any other run starts and is not said to have ended whole.
 #[test]
-fn a_run_of_no_control_group_is_never_said_to_have_ended_whole() {
+fn an_agent_of_no_control_group_does_not_start() {
     let ungrouped: Spawn = |command| contained_below(command, None);
     let case = Case::new();
-    for (launch, folder, known) in [
-        (&case.launch, &case.copy, End::Unconfirmed),
-        (&case.plain, &case.site.project, End::Untold),
-    ] {
-        let runs = Runs::contained(ungrouped);
-        let script = "echo here; while :; do sleep 60; done";
-        let run = case.start(&runs, &mut case.wrapped(launch, folder, script));
-        assert!(poll_until(Instant::now() + WAIT, || {
-            runs.read(OWNER, run, 0).unwrap().data == b"here\n"
-        }));
-        assert_eq!(runs.kill(OWNER, run), Ok(known));
-    }
+    let runs = Runs::contained(ungrouped);
+    let mut agent = case.agent("echo started > started");
+    let refused = runs.start(OWNER, &mut agent, case.launch.launcher(), true);
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(!case.copy.join("started").exists());
+    let script = "echo here; while :; do sleep 60; done";
+    let run = case.start(
+        &runs,
+        &mut case.wrapped(&case.plain, &case.site.project, script),
+    );
+    assert!(poll_until(Instant::now() + WAIT, || {
+        runs.read(OWNER, run, 0).unwrap().data == b"here\n"
+    }));
+    assert_eq!(runs.kill(OWNER, run), Ok(End::Untold));
+}
+
+/// The stop of an agent installed as the host installs it ends a process that left its session,
+/// under the process namespace or the control group this machine gives it.
+#[test]
+fn the_stop_of_an_installed_agent_ends_what_it_detached() {
+    delegated();
+    let site = Site::new();
+    let (installed, copy) = site.agent_installed();
+    let runs = Runs::contained(contained);
+    let script = format!("{BEATING}\nwhile :; do sleep 60; done");
+    let mut command = site.wrapped(&installed, &copy, &script);
+    let run = runs
+        .start(OWNER, &mut command, installed.launcher(), true)
+        .unwrap();
+    let beat = || fs::read(copy.join("beat")).unwrap_or_default();
+    let changes =
+        |from: Vec<u8>, within: Duration| poll_until(Instant::now() + within, || beat() != from);
+    assert!(changes(Vec::new(), WAIT) && changes(beat(), WAIT));
+    assert_eq!(runs.kill(OWNER, run), Ok(End::Whole));
+    assert!(!changes(beat(), Duration::from_millis(500)));
 }
 
 #[test]
