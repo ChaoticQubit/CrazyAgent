@@ -48,7 +48,15 @@ pub fn system_folder() -> io::Result<PathBuf> {
 }
 
 /// The folder for programs as Windows itself names it, never read from a variable the user can
-/// set. Output: the folder, or the error.
+/// set. Output: the folder.
+///
+/// # Errors
+///
+/// The error Windows gives when it does not name the folder.
+///
+/// # Panics
+///
+/// Panics for a path longer than Windows holds.
 pub fn program_files() -> io::Result<PathBuf> {
     let mut found: *mut u16 = std::ptr::null_mut();
     // SAFETY: the identifier is a constant, no token is passed, and the answer outlives the call.
@@ -73,7 +81,13 @@ pub fn program_files() -> io::Result<PathBuf> {
 }
 
 /// The version a program file carries in itself, read without starting it. Input: the file's
-/// path. Output: its four numbers, or the I/O error, also for a file that carries none.
+/// path. Output: its four numbers.
+///
+/// # Errors
+///
+/// The system's own for a file that is missing or carries no version,
+/// [`io::ErrorKind::InvalidInput`] for a path with a zero in it, or
+/// [`io::ErrorKind::InvalidData`] for a version that is not whole.
 pub fn file_version(program: &Path) -> io::Result<[u16; 4]> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "no whole file version");
     let mut name: Vec<u16> = program.as_os_str().encode_wide().collect();

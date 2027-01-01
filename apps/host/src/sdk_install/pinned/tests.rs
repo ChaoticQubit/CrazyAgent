@@ -692,7 +692,7 @@ mod windows {
     use std::ffi::OsString;
 
     fn layout(base: &std::path::Path) -> HostLayout {
-        let base = base.to_path_buf();
+        let base = kernel_sandbox::paths::canonical(base).expect("the temp folder");
         let env = move |name: &str| -> Option<OsString> {
             (name == "LOCALAPPDATA").then(|| base.clone().into_os_string())
         };
