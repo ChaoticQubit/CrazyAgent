@@ -392,7 +392,7 @@ fn a_project_shell_reaches_no_more_of_the_state_folder_than_an_agent_in_the_proj
 }
 
 /// The mark changes the launch of a project shell alone: no other policy gets the project whole or
-/// one of the holds and the git guard that come with it.
+/// one of the holds that come with it, and only an agent in a copy its git guard.
 #[test]
 fn no_other_launch_has_the_grants_or_the_holds_of_a_project_shell() {
     let yard = Yard::new();
@@ -409,9 +409,10 @@ fn no_other_launch_has_the_grants_or_the_holds_of_a_project_shell() {
             git_own(sandbox).whole,
         ]
     };
-    for other in [yard.policy(), agent, yard.policy().adding_worktrees()] {
+    for other in [yard.policy(), yard.policy().adding_worktrees()] {
         assert_eq!(has(&other), [false; 3]);
     }
+    assert_eq!(has(&agent), [false, false, true]);
     assert_eq!(has(&yard.shell()), [true; 3]);
 }
 

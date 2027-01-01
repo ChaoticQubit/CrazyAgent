@@ -636,7 +636,7 @@ into() {{ perl -e 'my $name = "made"; opendir(my $d, $ARGV[0]) or die; exit(sysc
 }
 
 /// Copies a folder with its modes and links. Inputs: the folder and the path of its copy.
-fn copied(from: &Path, to: &Path) {
+pub(crate) fn copied(from: &Path, to: &Path) {
     let (ended, said) = ran(Command::new("/bin/cp").arg("-Rp").arg(from).arg(to));
     assert!(ended, "{said}");
 }

@@ -153,7 +153,12 @@ pub const SPELLED: [(char, &str); 11] = [
 /// ignores anywhere in it. Input: one path component. Output: true for such a name; the
 /// agent's own git folders are spelled `.git` exactly ([`GitOwn`]).
 pub fn is_git(name: &OsStr) -> bool {
-    folded(name) == ".git"
+    let bytes = name.as_encoded_bytes();
+    if !bytes.is_ascii() {
+        return folded(name) == ".git";
+    }
+    let end = bytes.iter().rposition(|byte| !b". ".contains(byte));
+    end.is_some_and(|end| bytes[..=end].eq_ignore_ascii_case(b".git"))
 }
 
 /// Spells one name as the loosest filesystem compares it: without the code points a

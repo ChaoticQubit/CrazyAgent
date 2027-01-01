@@ -1198,9 +1198,11 @@ fn clone_store(clone: &Path) -> Held {
 /// them: the top of each working tree it works in, each folder directly inside the engine's
 /// worktree folders (when it adds worktrees) or inside a setup folder, and for a linked worktree
 /// the project's `.git` its admin folder sits in, where Landlock lets it write the admin folder
-/// alone. Input: the policy. Output: the agent's own git folders.
+/// alone. What is in any other `.git` stays as it is for a project shell and for an agent in a copy,
+/// as macOS keeps it, unless it adds worktrees. Input: the policy. Output: the own git folders.
 pub(crate) fn git_own(sandbox: &ProjectSandbox) -> GitOwn {
     let (working, _) = sandbox.git_deny_roots();
+    let copy = sandbox.checkout().is_some() || sandbox.clone_root().is_some();
     let mut kids = Vec::new();
     if sandbox.adds_worktrees() {
         let project = sandbox.project_root();
@@ -1222,7 +1224,7 @@ pub(crate) fn git_own(sandbox: &ProjectSandbox) -> GitOwn {
         trees: working.into_iter().map(Path::to_path_buf).collect(),
         kids,
         exact: common.into_iter().collect(),
-        whole: sandbox.is_project_shell(),
+        whole: sandbox.is_project_shell() || (copy && !sandbox.adds_worktrees()),
     };
     assert!(!own.trees.is_empty());
     assert!(
@@ -1466,6 +1468,8 @@ fn private_tree(hidden: &[PathBuf]) -> Option<&[PathBuf]> {
 mod bus_rows;
 #[cfg(test)]
 mod change_rows;
+#[cfg(test)]
+mod copy_rows;
 #[cfg(test)]
 mod deep_rows;
 #[cfg(test)]

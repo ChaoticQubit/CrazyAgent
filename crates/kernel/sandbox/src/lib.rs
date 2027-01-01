@@ -112,6 +112,10 @@ pub mod toolchains;
 /// plain refusals, the grants folder and the AppContainer name of one agent of one project.
 pub mod windows;
 
+/// What an agent in a copy of its own may do and may not where other repositories lie in it, as
+/// scripts tried for real under the boundary of each system.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod copy_acts;
 #[cfg(test)]
 mod low_ports_tests;
 /// The test agents rows start under the real project profile: a private project, home,
