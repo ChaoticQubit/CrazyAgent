@@ -81,6 +81,13 @@ impl From<Version> for String {
     }
 }
 
+/// The error of a program that did not start. Input: the program. Output: its code as
+/// missing, else `setup_install_failed`.
+#[cfg(unix)]
+fn unstarted(program: &Path) -> InstallError {
+    InstallError(crate::install::missing_program(program).unwrap_or("setup_install_failed"))
+}
+
 /// Runs one setup command with no input and a time limit. Input: the command, the limit,
 /// and whether to keep its standard output, which is only for short version reports;
 /// install output goes nowhere, so it can never fill a pipe. Output: up to 4 KiB of
@@ -105,8 +112,10 @@ pub fn run_bounded(
             Stdio::null()
         });
     #[cfg(unix)]
-    let mut child = crate::spawn_gate::spawn(command.process_group(0))
-        .map_err(|_| InstallError("setup_install_failed"))?;
+    let program = PathBuf::from(command.get_program());
+    #[cfg(unix)]
+    let mut child =
+        crate::spawn_gate::spawn(command.process_group(0)).map_err(|_| unstarted(&program))?;
     #[cfg(windows)]
     let (mut child, _tree) = held(command)?;
     #[cfg(unix)]
@@ -263,8 +272,8 @@ pub fn run_command(mut command: Command, limit: Duration) -> Result<(bool, Vec<u
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .process_group(0);
-    let mut child =
-        crate::spawn_gate::spawn(&mut command).map_err(|_| InstallError("setup_install_failed"))?;
+    let program = PathBuf::from(command.get_program());
+    let mut child = crate::spawn_gate::spawn(&mut command).map_err(|_| unstarted(&program))?;
     let pid = child.id();
     let stdout = child.stdout.take();
     let (finished, read_to_end) = std::sync::mpsc::channel::<()>();
@@ -383,8 +392,8 @@ pub fn run_tails(
         command.env(name, value);
     }
     #[cfg(unix)]
-    let mut child = crate::spawn_gate::spawn(command.process_group(0))
-        .map_err(|_| InstallError("setup_install_failed"))?;
+    let mut child =
+        crate::spawn_gate::spawn(command.process_group(0)).map_err(|_| unstarted(program))?;
     #[cfg(windows)]
     let (mut child, tree) = held(&mut command)?;
     let stdout = Tail::start(child.stdout.take(), most);

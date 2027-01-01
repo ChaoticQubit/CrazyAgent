@@ -94,6 +94,26 @@ fn a_setup_command_keeps_its_report_fails_plainly_and_stops_at_its_limit() {
     assert!(started.elapsed() < Duration::from_secs(10));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_curl_or_tar_that_is_not_there_is_named_by_every_start() {
+    let none = tempfile::tempdir().unwrap();
+    let limit = Duration::from_secs(10);
+    for (name, code) in [
+        ("curl", "curl_missing"),
+        ("tar", "tar_missing"),
+        ("crazyagent-setup", "setup_install_failed"),
+    ] {
+        let program = none.path().join(name);
+        let failed = Some(InstallError(code));
+        let bounded = run_bounded(&mut Command::new(&program), limit, false);
+        assert_eq!(bounded.err(), failed);
+        assert_eq!(run_command(Command::new(&program), limit).err(), failed);
+        let tails = run_tails(&program, &[], &[], none.path(), limit, 64);
+        assert_eq!(tails.err(), failed);
+    }
+}
+
 /// A setup command that exits is heard through one watch armed on the calling thread, not
 /// found by a poll, and its report is kept. The command waits for the arm, so it cannot
 /// exit before its watch arms.
