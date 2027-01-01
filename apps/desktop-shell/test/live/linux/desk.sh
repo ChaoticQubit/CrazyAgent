@@ -25,7 +25,7 @@ unset CARGO_HOME RUSTUP_HOME GITHUB_TOKEN ACTIONS_RUNTIME_TOKEN
 started=()
 trap 'kill "${started[@]}" 2>/dev/null || true' EXIT
 wait_for() {
-  for _ in $(seq 150); do [ -e "$1" ] && return 0; sleep 0.2; done
+  for _ in $(seq 150); do { [ -s "$1" ] || [ -S "$1" ]; } && return 0; sleep 0.2; done
   echo "::error::$system never made $1"
   tail -n 40 "$kept/$system.log"
   exit 1

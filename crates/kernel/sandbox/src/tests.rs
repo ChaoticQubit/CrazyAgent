@@ -475,6 +475,24 @@ fn the_host_reads_and_refusal_codes_live_in_the_kernel() {
     }
 }
 
+/// A harness that looks names up over UDP alone and one that starts through a script nobody can
+/// read are each refused with a code of their own.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_harness_the_network_setting_cannot_hold_is_refused_with_its_own_code() {
+    use crate::error::SandboxError;
+    use crate::lines::refusal_code;
+    use crate::linux::launch::{HARNESS_UNCHECKED, RESOLVER_NEEDS_UDP};
+    use crate::profile::consts::{LINUX_HARNESS_UNCHECKED, LINUX_RESOLVER_NEEDS_UDP};
+    for (reason, code) in [
+        (RESOLVER_NEEDS_UDP, LINUX_RESOLVER_NEEDS_UDP),
+        (HARNESS_UNCHECKED, LINUX_HARNESS_UNCHECKED),
+    ] {
+        let refused = SandboxError::Unavailable(reason.to_owned());
+        assert_eq!(refusal_code(&refused), Some(code));
+    }
+}
+
 /// What a Linux lacks for an agent is asked in one order, a control group only when nothing else
 /// ends what the agent starts, and each answer and each older reason of the same lack is refused
 /// with its own code.
