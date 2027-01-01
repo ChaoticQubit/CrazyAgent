@@ -1,4 +1,5 @@
-use crate::linux::launch::own_git_rows::Site;
+use crate::linux::launch::guard_rows::mounted;
+use crate::linux::launch::own_git_rows::{Site, collected};
 use crate::linux::launch::*;
 use crate::settings::LinuxSupervisor;
 use std::fs;
@@ -141,6 +142,116 @@ if cat "$T/.ssh/id" 2>/dev/null; then echo "read them"; fi
     for launch in &case.launches {
         assert_eq!(case.printed(launch, script), "part\nother\nother\n");
     }
+}
+
+/// Reads each path of its words and prints what it holds, by the name the path has in the row.
+const READS: &str = r#"
+reads() { for path in "$@"; do if text=$(cat "$path" 2>/dev/null); then echo "${path##*/}: $text"; fi; done; }
+"#;
+
+/// A file given by one of its names is read by all of them, a credential's and one outside the folder
+/// included, and a credential with no other name by none.
+#[test]
+fn a_file_with_more_names_is_read_by_each_of_them() {
+    let case = Case::new(&[
+        ("lib/.npmrc", "linked\n"),
+        ("lib/.netrc", "secret\n"),
+        ("part", "part\n"),
+    ]);
+    let outside = case.site.root.join("outside");
+    for name in ["shared", "other"] {
+        fs::write(outside.join(name), format!("{name}\n")).unwrap();
+    }
+    fs::hard_link(case.tool.join("lib/.npmrc"), case.tool.join("lib/plain")).unwrap();
+    fs::hard_link(outside.join("shared"), case.tool.join("given")).unwrap();
+    let script = format!(
+        r#"{READS}
+reads "$T/part" "$T/lib/plain" "$T/lib/.npmrc" "$T/lib/.netrc" "$T/given" "$O/shared" "$O/other"
+for path in "$T/given" "$O/shared" "$T/lib/plain"; do
+    if (echo x > "$path") 2>/dev/null; then echo "wrote $path"; fi
+done"#
+    );
+    for launch in &case.launches {
+        assert_eq!(
+            case.printed(launch, &script),
+            "part: part\nplain: linked\n.npmrc: linked\ngiven: shared\nshared: shared\n"
+        );
+    }
+}
+
+/// What is mounted below a folder given to read is read as the rest of it, but for the credentials in
+/// it; the row mounts it itself, before the launch starts.
+#[test]
+fn what_is_mounted_below_a_folder_is_read_but_for_the_credentials_in_it() {
+    let case = Case::new(&[("part", "part\n"), ("below/own", "covered\n")]);
+    let (place, shown) = (case.tool.join("below"), case.site.root.join("outside"));
+    for (name, text) in [("mounted", "mounted\n"), (".netrc", "secret\n")] {
+        fs::write(shown.join(name), text).unwrap();
+    }
+    let script = format!(
+        r#"T='{}'
+{READS}
+reads "$T/part" "$T/below/own" "$T/below/mounted" "$T/below/.netrc"
+ls -A "$T/below"
+if (echo x > "$T/below/mounted") 2>/dev/null; then echo wrote; fi
+:"#,
+        case.tool.display()
+    );
+    let [_, alone] = &case.launches;
+    let mut command = mounted(&case.site, alone, &script, [&shown, &place]);
+    let (ended, printed, said) = collected(&mut command);
+    assert!(ended, "{printed}{said}");
+    assert_eq!(
+        printed, "part: part\nmounted: mounted\n.netrc\nmounted\n",
+        "{said}"
+    );
+}
+
+/// A folder given to read that holds the project gives nothing of a folder hidden in the project,
+/// while the rest of both is read.
+#[test]
+fn a_folder_that_holds_a_hidden_folder_gives_nothing_of_it() {
+    let site = Site::new();
+    for (path, text) in [
+        ("beside/part", "part\n"),
+        ("project/plain/other", "other\n"),
+        ("project/plain/secret/key", "secret\n"),
+    ] {
+        let path = site.root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let read = site
+        .agent()
+        .allow_extra_reads(std::slice::from_ref(&site.root));
+    let (sandbox, skipped) = read.unwrap();
+    assert_eq!(skipped, 0);
+    let launch = site.supervised(sandbox.hide(&site.project.join("plain/secret")).unwrap());
+    let nested = matches!(launch.backend(), LinuxBackend::Nested { .. });
+    assert!(nested, "no nest here: {:?}", launch.backend());
+    let script = format!(
+        r#"T="${{P%/*}}"
+{READS}
+reads "$T/beside/part" "$P/kept.txt" "$P/plain/other" "$P/plain/secret/key"
+ls -A "$T/beside" "$P/plain/secret" 2>/dev/null | grep -v '^/'
+:"#
+    );
+    let (ended, printed, said) = site.run(&launch, &site.project, &script);
+    assert!(ended, "{printed}{said}");
+    assert!(!printed.contains("key"), "{printed}");
+    assert_eq!(
+        printed.split_whitespace().collect::<Vec<_>>(),
+        [
+            "part:",
+            "part",
+            "kept.txt:",
+            "kept",
+            "other:",
+            "other",
+            "part"
+        ],
+        "{said}"
+    );
 }
 
 /// A folder with more files than a process may hold open is given, and one past the bound is left
