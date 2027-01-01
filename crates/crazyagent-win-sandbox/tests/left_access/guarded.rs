@@ -1,0 +1,436 @@
+use super::super::home_rows::to_junction;
+use super::super::write_raw;
+use super::super::{Case, case, case_in, entries, icacls, install, output, plain, ran, read_sddl};
+use super::sid_of;
+use super::started::{ENDS, as_windows, beside, say, starting, succeeds};
+use crazyagent_win_sandbox::profile::{Guard, Guarded};
+use crazyagent_win_sandbox::request::REFUSED_EXIT;
+use crazyagent_win_sandbox::{private, release};
+use std::fs::{self, File, OpenOptions};
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, WAIT_OBJECT_0};
+use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED;
+use windows_sys::Win32::System::IO::{
+    CancelIoEx, DeviceIoControl, GetOverlappedResult, OVERLAPPED,
+};
+use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+
+/// How long a start or a release may take that nothing stops.
+const SOON: Duration = Duration::from_secs(60);
+const READS: u32 = 1;
+const HANDLES: u32 = 2;
+const WRITES: u32 = 4;
+
+/// What Windows is asked with for a lock and what it answers: each of them whole, in place until the
+/// request ended.
+struct Request {
+    overlapped: OVERLAPPED,
+    input: [u32; 3],
+    output: [u32; 6],
+}
+
+/// A lock a program has on a file, which Windows asks it to give back when another one comes, and which it
+/// never gives back before it is dropped.
+struct Locked {
+    file: File,
+    asked: OwnedHandle,
+    request: Box<Request>,
+}
+
+impl Locked {
+    /// Inputs: the file and what the lock is for, of [`READS`], [`HANDLES`] and [`WRITES`].
+    fn on(path: &Path, level: u32) -> Self {
+        const FSCTL_REQUEST_OPLOCK: u32 = 0x0009_0240;
+        const VERSION_AND_LENGTH: u32 = 1 | (12 << 16);
+        const ASKS: u32 = 1;
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OVERLAPPED)
+            .open(path)
+            .unwrap();
+        // SAFETY: the call takes no pointer that is not null.
+        let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        assert!(!event.is_null());
+        // SAFETY: the call above gave this handle, and nothing else owns it.
+        let asked = unsafe { OwnedHandle::from_raw_handle(event) };
+        let mut request = Box::new(Request {
+            overlapped: OVERLAPPED {
+                hEvent: event,
+                ..OVERLAPPED::default()
+            },
+            input: [VERSION_AND_LENGTH, level, ASKS],
+            output: [0; 6],
+        });
+        // SAFETY: the file and the event are open, and the boxed request stays where it is until `drop`
+        // has seen the call end.
+        let granted = unsafe {
+            DeviceIoControl(
+                file.as_raw_handle(),
+                FSCTL_REQUEST_OPLOCK,
+                request.input.as_ptr().cast(),
+                12,
+                request.output.as_mut_ptr().cast(),
+                24,
+                std::ptr::null_mut(),
+                &raw mut request.overlapped,
+            )
+        };
+        let error = std::io::Error::last_os_error();
+        assert!(
+            granted == 0 && error.raw_os_error() == Some(ERROR_IO_PENDING.cast_signed()),
+            "the lock is held: {granted} {error}"
+        );
+        Self {
+            file,
+            asked,
+            request,
+        }
+    }
+
+    /// Whether Windows asks for the lock within a time.
+    fn is_asked_for(&self, within: Duration) -> bool {
+        let time = u32::try_from(within.as_millis()).unwrap();
+        // SAFETY: the event stays open for the call.
+        unsafe { WaitForSingleObject(self.asked.as_raw_handle(), time) == WAIT_OBJECT_0 }
+    }
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        let mut got = 0;
+        // SAFETY: the file is open, and the request is the one it was asked with; the second call returns
+        // once Windows uses it no more.
+        unsafe {
+            CancelIoEx(
+                self.file.as_raw_handle(),
+                &raw const self.request.overlapped,
+            );
+            GetOverlappedResult(
+                self.file.as_raw_handle(),
+                &raw const self.request.overlapped,
+                &mut got,
+                1,
+            );
+        }
+    }
+}
+
+/// Runs a helper that has to end in time. Output: how long it took, or what it said, none when it did not
+/// end and was killed.
+fn in_time(mut helper: Command) -> Result<Duration, Option<String>> {
+    let began = Instant::now();
+    let said = tempfile::NamedTempFile::new().unwrap();
+    let mut child = helper
+        .args(ENDS)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(said.reopen().unwrap())
+        .spawn()
+        .unwrap();
+    while began.elapsed() < SOON {
+        if let Some(status) = child.try_wait().unwrap() {
+            let told = String::from_utf8_lossy(&fs::read(said.path()).unwrap()).into_owned();
+            return match status.success() {
+                true => Ok(began.elapsed()),
+                false => Err(Some(told)),
+            };
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child.kill().unwrap();
+    std::thread::spawn(move || child.wait());
+    Err(None)
+}
+
+fn guards(case: &Case, guarded: &[(&Path, Guard)]) {
+    let mut profile = case.base.clone();
+    let guarded = guarded.iter().map(|(path, guard)| Guarded {
+        path: plain(path),
+        guard: *guard,
+    });
+    profile.guarded = guarded.collect();
+    install(case, &profile);
+}
+
+fn lists(paths: &[PathBuf]) -> Vec<String> {
+    paths.iter().map(|path| read_sddl(path)).collect()
+}
+
+/// A program keeps locks on a file in a guarded folder, on a guarded file and on one the agent may write,
+/// and never gives them back. The agent starts and is released in the time it takes without them, an agent
+/// of another project starts beside it, and each list is what it would be.
+#[test]
+fn a_lock_on_a_file_stops_no_start_and_no_release() {
+    const CONTAINER: &str = "crazyagent.test.guarded.locked";
+    const APART: &str = "crazyagent.test.guarded.apart";
+    let case = case(CONTAINER);
+    let context = case.project.join("context");
+    let readme = case.project.join("readme.txt");
+    let own = case.project.join("own.txt");
+    fs::write(&own, "own\r\n").unwrap();
+    guards(
+        &case,
+        &[(&context, Guard::ReadOnly), (&readme, Guard::ReadOnly)],
+    );
+    let apart = case.outside.join("project");
+    fs::create_dir(&apart).unwrap();
+    let other = beside(&case, APART, &[], &apart);
+    let paths = [context.join("brief.md"), readme, own];
+    let before = lists(&paths);
+    succeeds(starting(&case.profile, &case.project, None));
+    let given = lists(&paths);
+    release(&case.profile, CONTAINER).unwrap();
+    assert_eq!(lists(&paths), before);
+    assert!(
+        given
+            .iter()
+            .zip(&before)
+            .all(|(given, before)| given != before)
+    );
+
+    let locks = || {
+        paths
+            .each_ref()
+            .map(|path| Locked::on(path, READS | HANDLES | WRITES))
+    };
+    let held = locks();
+    let started = in_time(starting(&case.profile, &case.project, None));
+    let beside = in_time(starting(&other, &apart, None));
+    let turn = private::between_changes(Duration::from_secs(10), || Ok(()));
+    drop(held);
+    say(&format!(
+        "beside locks: {started:?}, another project {beside:?}"
+    ));
+    assert!(
+        started.is_ok() && beside.is_ok() && turn.is_ok(),
+        "{turn:?}"
+    );
+    assert_eq!(lists(&paths), given);
+
+    let held = locks();
+    let (done, ended) = mpsc::channel();
+    let (released, late) = std::thread::scope(|scope| {
+        scope.spawn(|| done.send(release(&case.profile, CONTAINER)).unwrap());
+        let released = ended.recv_timeout(SOON);
+        let late = matches!(released, Err(RecvTimeoutError::Timeout));
+        drop(held);
+        (released, late)
+    });
+    assert!(
+        !late,
+        "a release waits for the program that keeps the locks"
+    );
+    released.unwrap().unwrap();
+    assert_eq!(lists(&paths), before);
+    release(&other, APART).unwrap();
+}
+
+/// Right after a start looked at a guarded path, and before it writes, a folder on the way to it is moved
+/// off and a junction to another place comes there. A lock on the file the record of the guarded paths is
+/// written to, which is between the two, holds the start meanwhile. What the junction leads to keeps its
+/// list, and the agent starts with its guard or not at all.
+#[test]
+fn a_junction_that_comes_between_two_looks_leads_no_guard_elsewhere() {
+    const CONTAINER: &str = "crazyagent.test.guarded.swapped";
+    let case = case(CONTAINER);
+    let way = case.project.join("way");
+    let (guarded, aside) = (way.join("kept"), case.project.join("aside"));
+    let elsewhere = case.outside.join("elsewhere");
+    for folder in [&guarded, &elsewhere.join("kept")] {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join("file.txt"), "x").unwrap();
+    }
+    guards(&case, &[(&guarded, Guard::ReadOnly)]);
+    let theirs = [
+        elsewhere.clone(),
+        elsewhere.join("kept"),
+        elsewhere.join("kept").join("file.txt"),
+    ];
+    let before = lists(&theirs);
+    let staged = case.grants.join("protected.dacls-new");
+    fs::write(&staged, "").unwrap();
+    let lock = Locked::on(&staged, READS | HANDLES | WRITES);
+    let (started, moved) = std::thread::scope(|scope| {
+        let start = scope.spawn(|| in_time(starting(&case.profile, &case.project, None)));
+        let asked = lock.is_asked_for(SOON);
+        let moved = fs::rename(&way, &aside);
+        if moved.is_ok() {
+            fs::create_dir(&way).unwrap();
+            to_junction(&way, &plain(&elsewhere)).unwrap();
+        }
+        drop(lock);
+        let started = start.join().unwrap();
+        assert!(asked, "the start writes the record: {started:?}");
+        (started, moved)
+    });
+    say(&format!(
+        "a junction between two looks: {started:?}, moved {moved:?}"
+    ));
+    assert_eq!(lists(&theirs), before, "nothing changes where it leads");
+    match (started, moved) {
+        (Ok(_), Err(_)) => assert!(entries(&guarded).contains(&sid_of(CONTAINER))),
+        (Err(Some(told)), Ok(())) => assert!(told.contains("start it again"), "{told}"),
+        other => panic!("{other:?}"),
+    }
+    if aside.exists() {
+        fs::remove_dir(&way).unwrap();
+        fs::rename(&aside, &way).unwrap();
+    }
+    succeeds(starting(&case.profile, &case.project, None));
+    let cut = |path: &Path| entries(path).starts_with("D:P");
+    assert!(cut(&guarded), "{}", entries(&guarded));
+    release(&case.profile, CONTAINER).unwrap();
+    assert!(!cut(&guarded), "{}", entries(&guarded));
+}
+
+/// A junction is on the way to a guarded path from the beginning. Where it leads to a place the agent is
+/// not granted, nothing changes there; where it leads into a folder the agent may write in, the agent is
+/// refused.
+#[test]
+fn a_guard_behind_a_junction_changes_nothing_where_that_leads() {
+    const CONTAINER: &str = "crazyagent.test.guarded.behind";
+    let case = case(CONTAINER);
+    let way = case.project.join("way");
+    let elsewhere = case.outside.join("elsewhere");
+    let inside = case.project.join("inside");
+    for folder in [&elsewhere, &inside] {
+        fs::create_dir_all(folder.join("kept")).unwrap();
+        fs::write(folder.join("kept").join("file.txt"), "x").unwrap();
+    }
+    fs::create_dir(&way).unwrap();
+    guards(&case, &[(&way.join("kept"), Guard::ReadOnly)]);
+    let theirs = [
+        elsewhere.clone(),
+        elsewhere.join("kept"),
+        elsewhere.join("kept").join("file.txt"),
+    ];
+    let before = lists(&theirs);
+    to_junction(&way, &plain(&elsewhere)).unwrap();
+    succeeds(starting(&case.profile, &case.project, None));
+    assert_eq!(lists(&theirs), before);
+    release(&case.profile, CONTAINER).unwrap();
+    assert_eq!(lists(&theirs), before);
+
+    fs::remove_dir(&way).unwrap();
+    fs::create_dir(&way).unwrap();
+    to_junction(&way, &plain(&inside)).unwrap();
+    let refused = output(starting(&case.profile, &case.project, None), &ENDS);
+    assert_eq!(
+        refused.status.code(),
+        Some(i32::from(REFUSED_EXIT)),
+        "{}",
+        ran(&refused)
+    );
+    assert!(ran(&refused).contains("behind a link"), "{}", ran(&refused));
+    release(&case.profile, CONTAINER).unwrap();
+}
+
+/// What lies below a guarded folder follows it as Windows would have it, also what its owner has as whoever
+/// made it and after a start that was stopped in between, and has its own list back when the guard ends, with
+/// the entry of an agent that goes on.
+#[test]
+fn what_lies_below_a_guard_follows_it_and_has_its_list_back() {
+    const GUARDS: &str = "crazyagent.test.guarded.follows";
+    const OTHER: &str = "crazyagent.test.guarded.goes-on";
+    let case = case(GUARDS);
+    icacls(&case.project, &["/grant", "*S-1-3-0:(OI)(CI)(IO)(F)"]);
+    let context = case.project.join("context");
+    let deep = context.join("notes").join("deep");
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("file.txt"), "x").unwrap();
+    let paths = [
+        context.join("brief.md"),
+        context.join("notes"),
+        deep.clone(),
+        deep.join("file.txt"),
+    ];
+    let first = lists(&paths);
+    let other = beside(&case, OTHER, &[], &case.project);
+    succeeds(starting(&other, &case.project, None));
+    let with_other = lists(&paths);
+    assert!(with_other.iter().all(|list| list.contains(&sid_of(OTHER))));
+
+    let stopped = output(
+        starting(&case.profile, &case.project, Some("stopped")),
+        &ENDS,
+    );
+    assert!(!stopped.status.success(), "{}", ran(&stopped));
+    succeeds(starting(&case.profile, &case.project, None));
+    let guarded = lists(&paths);
+    for list in &guarded {
+        say(&format!("below a guard: {list}"));
+        assert!(list.contains(&sid_of(GUARDS)), "{list}");
+    }
+    assert!(
+        guarded
+            .iter()
+            .zip(&with_other)
+            .all(|(now, then)| now != then)
+    );
+    as_windows(&context, &paths);
+
+    release(&case.profile, GUARDS).unwrap();
+    assert_eq!(lists(&paths), with_other);
+    as_windows(&context, &paths);
+    release(&other, OTHER).unwrap();
+    assert_eq!(lists(&paths), first);
+}
+
+/// The same below a folder whose lists never said what they inherited: each comes back byte for byte.
+#[test]
+fn lists_that_never_said_what_they_inherited_come_back_from_a_guard() {
+    const CONTAINER: &str = "crazyagent.test.guarded.plain";
+    let case = case_in(CONTAINER, false);
+    let context = case.project.join("context");
+    let paths = [
+        context.clone(),
+        context.join("brief.md"),
+        case.project.clone(),
+    ];
+    let before = lists(&paths);
+    for _ in 0..2 {
+        succeeds(starting(&case.profile, &case.project, None));
+        assert!(
+            lists(&paths)
+                .iter()
+                .zip(&before)
+                .all(|(now, then)| now != then)
+        );
+        release(&case.profile, CONTAINER).unwrap();
+        assert_eq!(lists(&paths), before);
+    }
+}
+
+/// A file in a guarded folder lets every packaged program write, and its list cannot be changed: the agent
+/// is not started, the file is named, and once its list can be changed the agent starts.
+#[test]
+fn a_file_that_lets_an_agent_do_more_than_its_guard_refuses_the_start() {
+    const CONTAINER: &str = "crazyagent.test.guarded.open";
+    let case = case(CONTAINER);
+    let brief = case.project.join("context").join("brief.md");
+    let before = entries(&brief);
+    let fixed = "(A;;0x1200a9;;;OW)(A;;0x1200a9;;;SY)(A;ID;0x1301bf;;;AC)";
+    write_raw(&brief, &format!("D:ARAI{fixed}"));
+    let refused = output(starting(&case.profile, &case.project, None), &ENDS);
+    let told = ran(&refused);
+    say(&format!("a file that lets an agent do more: {told}"));
+    assert_eq!(
+        refused.status.code(),
+        Some(i32::from(REFUSED_EXIT)),
+        "{told}"
+    );
+    assert!(
+        told.contains("do more than it may") && told.contains("brief.md"),
+        "{told}"
+    );
+    fs::remove_file(&brief).unwrap();
+    fs::write(&brief, "brief\r\n").unwrap();
+    succeeds(starting(&case.profile, &case.project, None));
+    release(&case.profile, CONTAINER).unwrap();
+    assert_eq!(entries(&brief), before);
+}

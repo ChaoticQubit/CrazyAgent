@@ -1487,7 +1487,7 @@ fn releasing_keeps_an_access_list_the_owner_changed_and_drops_only_the_agents_en
 }
 
 #[test]
-fn releasing_under_a_parent_without_auto_inheritance_keeps_the_access() {
+fn releasing_under_a_parent_without_auto_inheritance_brings_every_list_back() {
     let case = case_in("crazyagent.test.explicit", false);
     let context = case.project.join("context");
     let written = [
@@ -1548,4 +1548,5 @@ fn releasing_under_a_parent_without_auto_inheritance_keeps_the_access() {
         before.iter().map(|line| access(line)).collect::<Vec<_>>(),
         "each path grants the access it did before\n{report}"
     );
+    assert_eq!(after, before, "each path has the list it had\n{report}");
 }

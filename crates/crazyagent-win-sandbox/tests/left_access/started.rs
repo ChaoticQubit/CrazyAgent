@@ -1,7 +1,7 @@
 use super::super::home_rows::{naming, to_junction};
 use super::super::{
-    Case, agent, boundary, case, entries, icacls, install, output, plain, ran, run, system,
-    write_raw,
+    Case, agent, boundary, case, entries, icacls, install, output, plain, ran, read_sddl, run,
+    system, write_raw,
 };
 use super::{run_in_worktree, sid_of};
 use crazyagent_win_sandbox::places::CAPABILITY;
@@ -18,26 +18,26 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const FAILING: &str = "CRAZYAGENT_TEST_FAILING";
-/// Has Windows hand a root's entry on, as it does for a list that is set by its path.
-const BY_WINDOWS: &str = "windows";
+/// Names a helper built from earlier code, which the costs are measured against.
+const BEFORE: &str = "CRAZYAGENT_TEST_HELPER_BEFORE";
 const STOPPED_EXIT: i32 = 86;
 const LONG: Duration = Duration::from_secs(120);
-const ENDS: [&str; 3] = ["/C", "exit", "0"];
+pub(super) const ENDS: [&str; 3] = ["/C", "exit", "0"];
 
 /// Prints a line that shows in the log of a run whose rows all pass, too.
-fn say(line: &str) {
+pub(super) fn say(line: &str) {
     let mut log = std::io::stderr();
     writeln!(log, "{line}").unwrap();
 }
 
-/// The helper that runs an agent of some profile, its handing on left to Windows when `how` says so.
-fn starting(profile: &Path, cwd: &Path, how: Option<&str>) -> Command {
+/// The helper that runs an agent of some profile and fails in the way `how` names.
+pub(super) fn starting(profile: &Path, cwd: &Path, how: Option<&str>) -> Command {
     let mut helper = agent(profile, cwd, &system("cmd.exe"));
     helper.envs(how.map(|how| (FAILING, how)));
     helper
 }
 
-fn succeeds(helper: Command) {
+pub(super) fn succeeds(helper: Command) {
     let done = output(helper, &ENDS);
     assert!(done.status.success(), "{}", ran(&done));
     let told = String::from_utf8_lossy(&done.stderr).into_owned();
@@ -46,9 +46,37 @@ fn succeeds(helper: Command) {
     }
 }
 
+/// Has Windows pass the list of a folder on to all that lies below it once more, as it does for each change
+/// by the path, and refuses when that changes one of some lists: they were not what Windows gives. A list
+/// that is none of Windows' is put right by it, which shows that it looks. Inputs: the folder and what
+/// lies below it, a file first.
+pub(super) fn as_windows(folder: &Path, below: &[PathBuf]) {
+    const GUESTS: &str = "*S-1-5-32-546";
+    let passes = || {
+        icacls(folder, &["/grant", &format!("{GUESTS}:(OI)(CI)(R)")]);
+        icacls(folder, &["/remove:g", GUESTS]);
+    };
+    let lists = || -> Vec<String> { below.iter().map(|path| entries(path)).collect() };
+    let marked = |sddl: &str| sddl.replacen("AI(", "ARAI(", 1);
+    let (own, given) = (read_sddl(folder), lists());
+    passes();
+    let by_windows = lists();
+    for ((path, given), by_windows) in below.iter().zip(&given).zip(&by_windows) {
+        assert_eq!(given, by_windows, "{}", path.display());
+    }
+    write_raw(&below[0], &marked("D:AI(A;ID;FA;;;SY)(A;ID;FR;;;WD)"));
+    assert_ne!(lists(), given);
+    passes();
+    assert_eq!(lists(), given, "Windows puts a wrong list right");
+    if read_sddl(folder) != own {
+        write_raw(folder, &marked(&own));
+    }
+    assert_eq!(read_sddl(folder), own);
+}
+
 /// Another agent beside the one of a case, which guards nothing, with a home of its own. Inputs: the
 /// case, its container and the roots it reads and writes. Output: its profile.
-fn beside(case: &Case, container: &str, reads: &[&Path], writes: &Path) -> PathBuf {
+pub(super) fn beside(case: &Case, container: &str, reads: &[&Path], writes: &Path) -> PathBuf {
     let home = case.home.with_file_name(format!("home-of-{container}"));
     fs::create_dir(&home).unwrap();
     let mut profile = case.base.clone();
@@ -121,19 +149,15 @@ fn what_a_start_hands_on_is_what_windows_would() {
 
     let lists = || -> Vec<String> { all.iter().map(|path| entries(path)).collect() };
     let before = lists();
-    let given = [None, Some(BY_WINDOWS)].map(|how| {
-        succeeds(starting(&case.profile, &case.project, how));
-        let given = lists();
-        release(&case.profile, CONTAINER).unwrap();
-        assert_eq!(lists(), before, "{how:?}");
-        given
-    });
-    let [handed, by_windows] = given;
+    succeeds(starting(&case.profile, &case.project, None));
+    let handed = lists();
     assert_ne!(handed, before);
-    for ((path, handed), by_windows) in all.iter().zip(&handed).zip(&by_windows) {
+    for (path, handed) in all.iter().zip(&handed) {
         say(&format!("{}: {handed}", path.display()));
-        assert_eq!(handed, by_windows, "{}", path.display());
     }
+    as_windows(&case.project, &all);
+    release(&case.profile, CONTAINER).unwrap();
+    assert_eq!(lists(), before);
 }
 
 /// A start that was stopped when its root had the entry and nothing below it yet is finished by the
@@ -274,8 +298,7 @@ fn under<T>(loaded: bool, step: impl FnOnce() -> T) -> T {
 
 /// What a start costs over a worktree of 20,000 files: the agent itself, another one in a project of
 /// its own and another one in the same project, each started as soon as the first one begins, with the
-/// handing on left to Windows and without, quiet and with every processor busy. All times are printed.
-/// An agent of another project does not wait for the first one's files.
+/// helper of earlier code and with this one, quiet and with every processor busy. All times are printed.
 #[test]
 #[ignore = "measures for minutes, which every start of this user beside it holds up"]
 fn what_a_start_over_many_files_costs_it_and_the_ones_beside_it() {
@@ -310,14 +333,21 @@ fn what_a_start_over_many_files_costs_it_and_the_ones_beside_it() {
         succeeds(helper);
         began.elapsed()
     };
+    let earlier = std::env::var_os(BEFORE).expect("the helper to measure against is named");
+    let started = |profile: &Path, cwd: &Path, earlier: Option<&std::ffi::OsString>| {
+        let now = starting(profile, cwd, None);
+        let Some(earlier) = earlier else { return now };
+        let mut helper = Command::new(earlier);
+        helper.args(now.get_args()).current_dir(cwd);
+        helper
+    };
     for loaded in [false, true] {
-        let mut waited = Vec::new();
-        for (way, how) in [("before", Some(BY_WINDOWS)), ("after", None)] {
+        for (way, how) in [("before", Some(&earlier)), ("after", None)] {
             for (place, container, profile) in &others {
                 let (own, others) = under(loaded, || {
                     std::thread::scope(|scope| {
                         let first =
-                            scope.spawn(|| timed(starting(&case.profile, &case.project, how)));
+                            scope.spawn(|| timed(started(&case.profile, &case.project, how)));
                         let begun = Wait::lasting(LONG)
                             .answer(|| Ok::<_, ()>(record.exists().then_some(())));
                         assert_eq!(begun, Ok(Some(())), "the first one begins");
@@ -326,7 +356,7 @@ fn what_a_start_over_many_files_costs_it_and_the_ones_beside_it() {
                         } else {
                             &case.project
                         };
-                        let other = timed(starting(profile, cwd, how));
+                        let other = timed(started(profile, cwd, how));
                         (first.join().unwrap(), other)
                     })
                 });
@@ -334,14 +364,10 @@ fn what_a_start_over_many_files_costs_it_and_the_ones_beside_it() {
                     "start over 20,000 files, {way}, every processor busy {loaded}: {own:.2?}, and \
                      an agent of {place} started right after it {others:.2?}"
                 ));
-                if *container == APART {
-                    waited.push(others);
-                }
                 release(profile, container).unwrap();
                 release(&case.profile, FIRST).unwrap();
             }
         }
-        assert!(loaded || waited[1] < waited[0], "{waited:?}");
     }
 }
 
