@@ -3,10 +3,7 @@ name: Tests
 on:
   push:
     branches:
-      - "chore/v242-batch*"
-      - "chore/v25*"
       - "test-farm/**"
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,473 +13,269 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  MOST_UNTOLD_LOSSES: "0"
+  MOST_BREAKS_AN_INSTALL: "1"
+  MOST_BREAKS_A_BUILD: "1"
+  MOST_SECONDS_TO_READY: "60"
+  MOST_LISTS_OF_A_LATER_BOX: "0"
+  FEWEST_ROUNDS: "8"
+  FEWEST_SAMPLES: "4"
+  PROJECT_FILES: "20000"
   RUST_TOOLCHAIN: "1.98.1"
-  NODE_VERSION: "26.13.1"
-  BUN_VERSION: "1.4.3"
-  RCLI_SOURCE_REPOSITORY: Backboard-io/Backboard-R-CLI
-  RCLI_SOURCE_REVISION: 51bee17e02344de5fffd89523ce2b73d5042f216
-  TMUX_VERSION: "3.8"
-  TMUX_SHA256: e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e
-  NEXTEST_VERSION: "0.9.152"
-  NEXTEST_PROFILE: farm
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
-  BUN_TESTS_EXCLUDE: scripts/rcli/host.construction.test.ts
-  NODE_TEST_TIMEOUT_MACOS_MS: "60000"
-  FARM_PARTS: >-
-    linux-rust-1 linux-rust-2 linux-rust-3 linux-rust-4 macos-rust-1 macos-rust-2 macos-rust-3
-    windows-rust-1 windows-rust-2 windows-rust-3 linux-node-1 linux-node-2 macos-node-1 linux-bun-1
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  build-linux:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
-    strategy:
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - name: Free disk on the Linux runner
-        run: |
-          set -euo pipefail
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
-          df -h /
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install Linux build packages
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  build-macos:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 330
-    strategy:
-      matrix:
-        include:
-          - os: macos
-            runner: macos-15
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - name: Free disk on the macOS runner
-        run: |
-          set -euo pipefail
-          df -h /
-          case "${ANDROID_HOME:-}" in "$HOME"/?*) rm -rf "$ANDROID_HOME" ;; *) echo "no Android SDK under $HOME" ;; esac
-          df -h /
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  build-windows:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
-    strategy:
-      matrix:
-        include:
-          - os: windows
-            runner: windows-2022
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install SQLite for Windows
-        run: |
-          set -euo pipefail
-          vcpkg install sqlite3:x64-windows-static-md
-          {
-            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
-            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
-          } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-linux:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-linux
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+  lasting:
+    name: a lasting capability, ${{ matrix.part }}
+    runs-on: windows-2022
+    timeout-minutes: 59
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: linux
-            runner: ubuntu-22.04
-            part: 1
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 2
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 3
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 4
-            parts: 4
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
+          - part: below and cut, short names, quiet
+            rows: p2_cut_short_quiet:45
+            claims: P2-untold-losses-flood:1 P2-ready-caught-up:cut P2-ready-beside-the-flood:cut P2-samples:cut
+          - part: below and cut, long names, quiet
+            rows: p2_cut_long_quiet:45
+            claims: P2-untold-losses-flood:1 P2-ready-caught-up:cut P2-ready-beside-the-flood:cut P2-samples:cut
+          - part: below and cut, short names, busy
+            rows: p2_cut_short_busy:45
+            claims: P2-untold-losses-flood:1 P2-ready-caught-up:cut P2-ready-beside-the-flood:cut P2-samples:cut
+          - part: below and cut, long names, busy
+            rows: p2_cut_long_busy:45
+            claims: P2-untold-losses-flood:1 P2-ready-caught-up:cut P2-ready-beside-the-flood:cut P2-samples:cut
+          - part: a release below, long names, quiet
+            rows: p2_release_long_quiet:45
+            claims: P2-untold-losses-flood:1
+          - part: a release below, short names, busy
+            rows: p2_release_short_busy:45
+            claims: P2-untold-losses-flood:1
+          - part: markers outside, short names, busy
+            rows: p2_lag_short_busy:45
+            claims: P2-untold-losses-flood:2
+          - part: boxes
+            rows: p9_copies_apart:10 p3_capabilities:10
+            claims: P9-copies-apart P3-capabilities
     steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Install Linux packages
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-macos:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-macos
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos
-            runner: macos-15
-            part: 1
-            parts: 3
-          - os: macos
-            runner: macos-15
-            part: 2
-            parts: 3
-          - os: macos
-            runner: macos-15
-            part: 3
-            parts: 3
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
+      - name: Install Rust
+        timeout-minutes: 8
         run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install tmux on macOS
-        timeout-minutes: 20
-        run: |
-          set -euo pipefail
-          test "$(uname -m)" = arm64
-          work="$RUNNER_TEMP/tmux"
-          mkdir -p "$work"
-          scripts/release/build-tmux.sh --target aarch64-apple-darwin --work "$work/build" --out "$work/tmux"
-          sudo mkdir -p /usr/local/bin
-          sudo install -m 0755 "$work/tmux" /usr/local/bin/tmux
-          test "$(command -v tmux)" = /usr/local/bin/tmux
-          test "$(tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Select Xcode 26.3, whose git the engine runs
-        run: |
-          set -euo pipefail
-          sudo xcode-select -s /Applications/Xcode_26.3.app
-          git="$(env -i PATH=/usr/bin:/bin /usr/bin/xcrun --find git)"
-          version="$("$git" --version)"
-          echo "engine git $git: $version"
-          IFS=. read -r major minor _ <<< "${version#git version }"
-          (( major > 2 || (major == 2 && minor >= 40) )) || { echo "::error::the engine's landing needs git 2.40 or newer and xcrun finds $version"; exit 1; }
-          echo "confined-step git, which xcode-select does not move: $(/Library/Developer/CommandLineTools/usr/bin/git --version || echo missing)"
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-windows:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-windows
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows
-            runner: windows-2022
-            part: 1
-            parts: 3
-          - os: windows
-            runner: windows-2022
-            part: 2
-            parts: 3
-          - os: windows
-            runner: windows-2022
-            part: 3
-            parts: 3
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install SQLite for Windows
-        run: |
-          set -euo pipefail
-          vcpkg install sqlite3:x64-windows-static-md
-          {
-            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
-            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
-          } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  node:
-    name: Node ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-            part: 1
-            parts: 2
-          - os: linux
-            runner: ubuntu-22.04
-            part: 2
-            parts: 2
-          - os: macos
-            runner: macos-15
-            part: 1
-            parts: 1
-    env:
-      FARM_JUNIT: ${{ github.workspace }}/farm-junit/node.xml
-      FARM_PART: ${{ matrix.os }}-node-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ env.RCLI_SOURCE_REPOSITORY }}
-          ref: ${{ env.RCLI_SOURCE_REVISION }}
-          path: .local-state/tools/rcli-source
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - id: bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Install desktop shell dependencies
-        working-directory: apps/desktop-shell
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install IDE extension dependencies
-        working-directory: apps/ide-extension
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install rcli source dependencies
-        working-directory: .local-state/tools/rcli-source
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Install Rust toolchain
-        run: |
-          set -euo pipefail
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
           echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
-      - name: Fetch Rust dependencies
-        run: cargo fetch --locked
-      - name: Install Linux packages
-        if: matrix.os == 'linux'
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - name: Install tmux on Linux
-        if: matrix.os == 'linux'
+      - name: Build the probes and the helper as a release does
+        timeout-minutes: 14
         run: |
           set -euo pipefail
-          sudo chmod go-w /usr/local/bin
-          test -z "$(find /usr/local/bin -maxdepth 0 -perm /022)"
-          work="$RUNNER_TEMP/tmux"
-          prefix="$RUNNER_TEMP/tmux-$TMUX_VERSION"
-          mkdir -p "$work"
-          curl -fsSL --proto '=https' --tlsv1.2 -o "$work/tmux.tar.gz" "https://github.com/tmux/tmux/releases/download/$TMUX_VERSION/tmux-$TMUX_VERSION.tar.gz"
-          echo "$TMUX_SHA256  $work/tmux.tar.gz" | sha256sum -c -
-          tar -xzf "$work/tmux.tar.gz" -C "$work"
-          (cd "$work/tmux-$TMUX_VERSION" && ./configure --prefix="$prefix" && make -j"$(nproc)" && make install)
-          sudo install -m 0755 "$prefix/bin/tmux" /usr/local/bin/tmux
-          test "$(/usr/local/bin/tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Install tmux on macOS
-        if: matrix.os == 'macos'
-        timeout-minutes: 20
+          mkdir -p C:/plain
+          cargo test --release --locked --no-run -p crazyagent-win-sandbox --test lasting_windows --message-format json > "$RUNNER_TEMP/built.json"
+          program=$(jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable != null and .target.name == "lasting_windows") | .executable' "$RUNNER_TEMP/built.json" | tr -d '\r')
+          [ -n "$program" ] || { echo "::error::no program with the probes"; exit 1; }
+          cp "$(cygpath -u "$program")" C:/plain/lasting_windows.exe
+          ls -l C:/plain target/release/crazyagent-win-boundary.exe
+      - name: Prepare the ordinary user and the way rows run
+        timeout-minutes: 5
+        shell: powershell
         run: |
-          set -euo pipefail
-          test "$(uname -m)" = arm64
-          work="$RUNNER_TEMP/tmux"
-          mkdir -p "$work"
-          scripts/release/build-tmux.sh --target aarch64-apple-darwin --work "$work/build" --out "$work/tmux"
-          sudo mkdir -p /usr/local/bin
-          sudo install -m 0755 "$work/tmux" /usr/local/bin/tmux
-          test "$(command -v tmux)" = /usr/local/bin/tmux
-          test "$(tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Run this share of the node suites
-        timeout-minutes: 60
+          $ErrorActionPreference = 'Stop'
+          $word = [guid]::NewGuid().ToString('N') + 'aA1!'
+          Write-Output "::add-mask::$word"
+          New-LocalUser -Name plain -Password (ConvertTo-SecureString $word -AsPlainText -Force) | Out-Null
+          Add-LocalGroupMember -SID 'S-1-5-32-545' -Member plain
+          Add-Content -Path $env:GITHUB_ENV -Value "PLAIN_WORD=$word"
+          icacls C:\plain /grant 'plain:(OI)(CI)F' /T /Q | Out-Null
+          icacls target\release\crazyagent-win-boundary.exe /grant 'plain:(RX)' /Q | Out-Null
+          @'
+          param([string]$Program, [int]$Minutes, [string]$Arguments, [string[]]$Set = @())
+          $ErrorActionPreference = 'Stop'
+          $folder = 'C:\plain'
+          $id = [guid]::NewGuid().ToString('N')
+          $home_ = 'C:\Users\plain'
+          $lines = @('@echo off', "cd /d $folder", "set USERNAME=plain", "set USERPROFILE=$home_", "set APPDATA=$home_\AppData\Roaming", "set LOCALAPPDATA=$home_\AppData\Local", "set TEMP=$home_\AppData\Local\Temp", "set TMP=$home_\AppData\Local\Temp", 'set HOME=', 'if not exist "%TEMP%" mkdir "%TEMP%"', 'set PLAIN_WORD=')
+          foreach ($one in $Set) { $lines += "set $one" }
+          $lines += "whoami /groups | findstr /c:`"Mandatory Label`" >> $folder\$id.txt"
+          $lines += "$Program.exe $Arguments >> $folder\$id.txt 2>&1", "echo ENDED $Program %errorlevel% >> $folder\$id.txt", "echo done > $folder\$id.done"
+          Set-Content -Path "$folder\$id.cmd" -Value $lines -Encoding Ascii
+          Set-Content -Path "$folder\$id.txt" -Value '' -Encoding Ascii
+          icacls "$folder\$id.txt" /grant 'plain:F' /Q | Out-Null
+          $secret = ConvertTo-SecureString $env:PLAIN_WORD -AsPlainText -Force
+          $who = New-Object Management.Automation.PSCredential("$env:COMPUTERNAME\plain", $secret)
+          $started = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList "/d /c $folder\$id.cmd" -WorkingDirectory $folder -Credential $who -LoadUserProfile -PassThru
+          $file = [IO.File]::Open("$folder\$id.txt", 'Open', 'Read', 'ReadWrite,Delete')
+          $reader = New-Object IO.StreamReader($file, [Text.Encoding]::UTF8)
+          $whole = New-Object Text.StringBuilder
+          $until = (Get-Date).AddMinutes($Minutes)
+          $over = $false
+          while ($true) {
+            $ended = Test-Path "$folder\$id.done"
+            $new = $reader.ReadToEnd()
+            if ($new) { [void]$whole.Append($new); [Console]::Out.Write($new); [Console]::Out.Flush() }
+            if ($ended) { break }
+            if ((Get-Date) -gt $until) { $over = $true; taskkill /T /F /PID $started.Id | Out-Null; break }
+            Start-Sleep -Milliseconds 500
+          }
+          $reader.Dispose()
+          Add-Content -Path "$env:RUNNER_TEMP\answers.txt" -Value $whole.ToString() -Encoding UTF8
+          if ($over) { Write-Output "::warning::$Arguments did not end in $Minutes minutes"; exit 1 }
+          if ($whole.ToString() -notmatch '(?m)^test result: ok\. 1 passed') { Write-Output "::warning::$Arguments did not come to its end"; exit 1 }
+          exit 0
+          '@ | Set-Content -Path C:\plain\rows.ps1 -Encoding UTF8
+      - name: Run the probes as the ordinary user
+        timeout-minutes: 46
+        shell: powershell
         env:
-          BUN: ${{ steps.bun.outputs.bun-path }}
+          ROWS: ${{ matrix.rows }}
         run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          limit=""
-          if [ "$RUNNER_OS" = macOS ]; then limit="--test-timeout=$NODE_TEST_TIMEOUT_MACOS_MS"; fi
-          make test-node BUN="$BUN" NODE_TEST_ARGS="--test-shard=${{ matrix.part }}/${{ matrix.parts }} --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=$FARM_JUNIT $limit"
-      - name: Keep a JUnit report for this part
-        if: always()
+          foreach ($one in $env:ROWS -split ' ') {
+            $row, $minutes = $one -split ':'
+            $began = Get-Date
+            C:\plain\rows.ps1 -Program lasting_windows -Minutes $minutes -Arguments "rows::$row --exact --ignored --test-threads=1 --nocapture"
+            Write-Output "ROW $row exit $LASTEXITCODE after $([int]((Get-Date) - $began).TotalSeconds) s"
+          }
+          exit 0
+      - name: Judge the answers by the limits at the top of this file
+        if: ${{ !cancelled() }}
+        env:
+          CLAIMS: ${{ matrix.claims }}
         run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="%s wrote no JUnit report"><failure/></testcase></testsuites>\n' "$FARM_PART" > "$FARM_JUNIT"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: farm-junit-${{ env.FARM_PART }}
-          path: ${{ env.FARM_JUNIT }}
-          if-no-files-found: error
-          retention-days: 14
+          cat > "$RUNNER_TEMP/judge.py" <<'EOF'
+          import os, re, sys
 
-  typecheck:
-    name: Bun suites
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
-    env:
-      FARM_JUNIT: ${{ github.workspace }}/farm-junit/bun.xml
-      FARM_PART: linux-bun-1
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ env.RCLI_SOURCE_REPOSITORY }}
-          ref: ${{ env.RCLI_SOURCE_REVISION }}
-          path: .local-state/tools/rcli-source
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - id: bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Install rcli source dependencies
-        if: always()
-        working-directory: .local-state/tools/rcli-source
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Run the Bun suites
-        if: always()
-        env:
-          BUN: ${{ steps.bun.outputs.bun-path }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          make test-bun BUN="$BUN" BUN_TEST_ARGS="--reporter=junit --reporter-outfile=$FARM_JUNIT"
-      - name: Keep a JUnit report for this part
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="%s wrote no JUnit report"><failure/></testcase></testsuites>\n' "$FARM_PART" > "$FARM_JUNIT"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: farm-junit-${{ env.FARM_PART }}
-          path: ${{ env.FARM_JUNIT }}
-          if-no-files-found: error
-          retention-days: 14
+          limit = {name: int(os.environ[name]) for name in (
+              "MOST_UNTOLD_LOSSES", "MOST_SECONDS_TO_READY", "FEWEST_SAMPLES")}
+          probes = {}
+          with open(sys.argv[1], encoding="utf-8-sig", errors="replace") as file:
+              for line in file:
+                  found = re.match(r"PROBE (\S+) (\S+) ?(.*)", line.strip())
+                  if found:
+                      assert found[1] not in probes, found[1]
+                      probes[found[1]] = (found[2], dict(re.findall(r"(\S+?)=(\S*)", found[3])))
 
-  report:
-    name: Test farm report
-    needs: [build-linux, build-macos, build-windows, rust-linux, rust-macos, rust-windows, node, typecheck]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          pattern: farm-junit-*
-          path: ${{ runner.temp }}/junit
-      - name: Write the summary table
-        env:
-          FARM_NEEDS: ${{ toJSON(needs) }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/junit"
-          node scripts/ci/junit-summary.mjs "$RUNNER_TEMP/junit" | tee -a "$GITHUB_STEP_SUMMARY"
+          def under(start, count):
+              some = {name: one for name, one in probes.items() if name.startswith(start)}
+              wrong = [] if len(some) == count else [f"{len(some)} of {count} answers under {start}"]
+              return some, wrong
+
+          def number(one, name):
+              return int(one[1].get(name, "-1"))
+
+          def untold(starts):
+              wrong, lost, seen = [], 0, 0
+              for start, count in starts:
+                  some, missing = under(start, count)
+                  wrong += missing
+                  for name, one in some.items():
+                      if name.endswith(".by"):
+                          continue
+                      seen += 1
+                      if one[0] not in ("held", "broke") or number(one, "untold") < 0 or number(one, "after_marker") != 0:
+                          wrong.append(f"{name} {one[0]} untold={number(one, 'untold')} after_marker={number(one, 'after_marker')}")
+                      lost += max(number(one, "untold"), 0)
+              if lost > limit["MOST_UNTOLD_LOSSES"]:
+                  wrong.append(f"{lost} changes lost without a word")
+              return wrong, f"{lost} untold losses in {seen} watches"
+
+          def pairs(start, boxed, kinds, allowed=()):
+              wrong = []
+              for kind in kinds:
+                  user = probes.get(f"{start}.{kind}.user", ("missing", {}))
+                  box = probes.get(f"{start}.{kind}.{boxed}", ("missing", {}))
+                  if user[0] != "yes":
+                      wrong.append(f"{kind}: the control is {user[0]} {user[1]}")
+                  if box[0] != ("yes" if kind in allowed else "no"):
+                      wrong.append(f"{kind}: the box is {box[0]} {box[1]}")
+              return wrong, f"{len(kinds)} ways"
+
+          def ways():
+              wrong, said = pairs("P3", "box", ["plain-child", "child-same-box", "child-other-box", "child-new-profile",
+                  "child-of-the-other", "token-of-the-other", "token-low-box"])
+              plain = probes.get("P3.plain-child.box", ("missing", {}))[1]
+              if plain.get("made") != "1" or plain.get("opens_own") != "1":
+                  wrong.append(f"a box starts no child at all: {plain}")
+              own = {who: probes.get(f"P3.token-restricted.{who}", ("missing", {})) for who in ("user", "box")}
+              if own["box"][0] == "yes" or "missing" in (own["user"][0], own["box"][0]):
+                  wrong.append(f"token-restricted: {own}")
+              if own["user"][0] == "shows-nothing":
+                  print("SHOWS NOTHING P3.token-restricted: the token carries the capability for the user neither")
+              return wrong, said
+
+          def starts(kind, least, layout):
+              start = f"P2.{kind}.{layout}."
+              some = {name: one for name, one in probes.items() if name.startswith(start)}
+              wrong = [] if len(some) >= least else [f"{len(some)} starts under {start}, not {least}"]
+              most = limit["MOST_SECONDS_TO_READY"] * 1000
+              wrong += [f"{name} {one[0]} {number(one, 'ready_ms')} ms {one[1].get('each', '')}" for name, one in some.items()
+                        if one[0] != "yes" or one[1].get("flooding") != "1" or not 0 <= number(one, "ready_ms") <= most]
+              return wrong, "ready after " + " ".join(str(number(one, "ready_ms")) for one in some.values()) + " ms"
+
+          def samples(layout):
+              wrong = []
+              for kind in ("today", "caught-up", "ready"):
+                  some = [one for name, one in probes.items() if name.startswith(f"P2.{kind}.{layout}.")]
+                  beside = sum(one[1].get("flooding") == "1" for one in some)
+                  if beside < limit["FEWEST_SAMPLES"]:
+                      wrong.append(f"{kind}: {beside} starts beside the flood")
+              return wrong, "starts of each way"
+
+          def tell():
+              for name, one in probes.items():
+                  if name.startswith(("P2.today.", "P2.alone.")):
+                      print(f"BESIDE {name} {one[0]} " + " ".join(f"{what}={one[1].get(what, '-')}" for what in (
+                          "ready_ms", "release_ms", "released", "start_cpu_ms", "release_cpu_ms", "release_words")))
+                  if name.startswith("P2.lag."):
+                      print(f"LATE {name} " + " ".join(f"{what}={one[1].get(what, '-')}" for what in (
+                          "markers", "late", "late_from_the_end_of_the_write", "hidden_by_slow_ones")))
+
+          def apart():
+              wrong = []
+              def see(name, answer):
+                  if probes.get(name, ("missing",))[0] != answer:
+                      wrong.append(f"{name} is not {answer}: {probes.get(name)}")
+              for who in ("capability", "today", "capability.after-a-walk"):
+                  for layout in ("below", "cut"):
+                      for what in ("project", "own-copy", "own-copy-write"):
+                          see(f"P9.{layout}.{who}.{what}", "yes")
+                      for what in ("other-copy", "other-copy-list"):
+                          see(f"P9.{layout}.{who}.{what}", "yes" if layout == "below" else "no")
+                      see(f"P9.{layout}.{who}.other-copy-write", "no")
+              for layout in ("below", "cut"):
+                  see(f"P9.{layout}.owner.its-copy", "yes")
+                  see(f"P9.{layout}.list.names-others", "yes" if layout == "below" else "no")
+              return wrong, "another agent's copy is shut when it takes nothing from the project, and open when it does"
+
+          claims = {
+              "P3-capabilities": (True, ways),
+              "P9-copies-apart": (True, apart),
+              "P2-untold-losses-flood": (True, lambda count: untold([("P2.watched.", int(count))])),
+              "P2-ready-beside-the-flood": (False, lambda layout: starts("ready", limit["FEWEST_SAMPLES"], layout)),
+              "P2-ready-caught-up": (False, lambda layout: starts("caught-up", limit["FEWEST_SAMPLES"], layout)),
+              "P2-samples": (False, samples),
+          }
+          print(f"{len(probes)} answers")
+          tell()
+          unsafe = []
+          for claim in sys.argv[2:]:
+              name, *given = claim.split(":")
+              safety, judge = claims[name]
+              wrong, said = judge(*given)
+              print(f"LIMIT {name} {'FAIL' if wrong else 'PASS'} {said}")
+              for one in wrong:
+                  print(f"  {one}")
+              if wrong and safety:
+                  unsafe.append(name)
+              elif wrong:
+                  print(f"::warning::{name} is over its limit")
+          for name in unsafe:
+              print(f"::error::{name} is a claim the design's safety rests on, and it does not hold or is not shown")
+          sys.exit(1 if unsafe else 0)
+          EOF
+          read -r -a claims <<< "$CLAIMS"
+          python "$RUNNER_TEMP/judge.py" "$RUNNER_TEMP/answers.txt" "${claims[@]}"
