@@ -3,8 +3,8 @@ use crate::grant_words;
 use crate::linux::places::{Places, fixed_place, granted_place, held_roots};
 use crate::tool_tree::{self, ENTRIES_MAX, Found, READING};
 use ::landlock::{
-    ABI, Access, AccessFs, AccessNet, BitFlags, NetPort, PathBeneath, RestrictionStatus, Ruleset,
-    RulesetAttr, RulesetCreated, RulesetCreatedAttr, RulesetError, Scope, make_bitflags,
+    ABI, Access, AccessFs, AccessNet, BitFlags, NetPort, PathBeneath, PathFd, RestrictionStatus,
+    Ruleset, RulesetAttr, RulesetCreated, RulesetCreatedAttr, RulesetError, Scope, make_bitflags,
 };
 use crazyagent_linux_supervisor::filter::{self, Calls, Insn, Rule};
 use crazyagent_linux_supervisor::rules::{GitOwn, Held, Node, Reach};
@@ -464,13 +464,21 @@ fn restricted(
 
 /// Adds a second Landlock layer that keeps signals and abstract Unix sockets inside the
 /// agent's domain, so the agent cannot signal the engine, its tmux server or other agents.
-/// Linux before 6.12 has no scopes: there the layer holds nothing and the first layer's
-/// boundary stands alone. No input. Output: the status, or the ruleset error.
-pub(super) fn scope_signals() -> Result<RestrictionStatus, RulesetError> {
+/// Every layer refuses a link or a rename between two folders unless one of its own rules
+/// allows it, so this one allows it everywhere and leaves the judgement to the first layer.
+/// Linux before 6.12 has no scopes: there the first layer's boundary stands alone. No input.
+/// Output: the status, full only where the kernel has scopes, or the reason the layer
+/// could not be made.
+pub(super) fn scope_signals() -> Result<RestrictionStatus, String> {
+    let text = |error: RulesetError| error.to_string();
+    let everywhere = PathFd::new("/").map_err(|error| error.to_string())?;
     Ruleset::default()
-        .scope(Scope::from_all(SCOPE_ABI))?
-        .create()?
-        .restrict_self()
+        .handle_access(AccessFs::Refer)
+        .and_then(|layer| layer.scope(Scope::from_all(SCOPE_ABI)))
+        .and_then(Ruleset::create)
+        .and_then(|layer| layer.add_rule(PathBeneath::new(everywhere, AccessFs::Refer)))
+        .and_then(RulesetCreated::restrict_self)
+        .map_err(text)
 }
 
 /// Installs the seccomp filter that agents, slirp4netns ([`egress::confine_slirp`]) and their

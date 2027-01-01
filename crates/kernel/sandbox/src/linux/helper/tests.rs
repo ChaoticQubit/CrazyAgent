@@ -678,3 +678,25 @@ fn the_call_supervisor_probes_stand_alone() {
     };
     assert_eq!(Bridge::fits(None, &probe), Ok(()));
 }
+
+/// The layer that scopes signals judges no file act: under it alone a file is linked and moved into
+/// another folder, a folder too, on a kernel with scopes and on one without.
+#[test]
+fn the_scope_layer_links_and_moves_files_between_folders() {
+    let temp = tempfile::tempdir().unwrap();
+    let at = |name: &str| temp.path().join(name);
+    for folder in ["from/tree", "to"] {
+        fs::create_dir_all(at(folder)).unwrap();
+    }
+    fs::write(at("from/file"), "x\n").unwrap();
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            let status = scope_signals().unwrap();
+            println!("scopes: {:?}", status.ruleset);
+            fs::hard_link(at("from/file"), at("to/link")).unwrap();
+            fs::rename(at("from/file"), at("to/file")).unwrap();
+            fs::rename(at("from/tree"), at("to/tree")).unwrap();
+        });
+    });
+    assert!(at("to/tree").is_dir() && at("to/link").is_file());
+}

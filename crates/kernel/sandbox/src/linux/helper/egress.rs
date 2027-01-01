@@ -601,7 +601,7 @@ pub(super) fn confine_slirp(child: u32) -> Result<[OwnedFd; 2], String> {
             status.ruleset
         ));
     }
-    super::scope_signals().map_err(refused)?;
+    super::scope_signals()?;
     super::refuse_sockets(false, false)?;
     Ok([user.into(), net.into()])
 }
