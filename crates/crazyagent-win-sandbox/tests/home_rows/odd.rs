@@ -12,7 +12,7 @@ use std::process::Command;
 const LONG: Duration = Duration::from_secs(60);
 const TO_CHANGE: u32 = 0x0006_0080;
 const TO_LIST: u32 = 0x1;
-const FOLDER_TOO: u32 = 0x0200_0000;
+const BACKUP_SEMANTICS: u32 = 0x0200_0000;
 
 /// The two sides of a container's name in a row: its SID as bytes and as text.
 fn named(container: &str) -> (Vec<u8>, String) {
@@ -43,9 +43,12 @@ fn access_list(path: &Path) -> String {
     text.split("S:").next().unwrap().to_owned()
 }
 
-/// Whether this account may change a file's access list, as Windows answers an open that asks for it.
+/// Whether this account may change a file's access list, as Windows answers an open that asks for it
+/// the way a release does, so that the rights a backup is given count.
 fn may_change(file: &Path) -> bool {
-    match fs::OpenOptions::new().access_mode(TO_CHANGE).open(file) {
+    let mut asks = fs::OpenOptions::new();
+    let asks = asks.access_mode(TO_CHANGE).custom_flags(BACKUP_SEMANTICS);
+    match asks.open(file) {
         Ok(_) => true,
         Err(error) => {
             assert_eq!(error.kind(), ErrorKind::PermissionDenied, "{error}");
@@ -133,7 +136,7 @@ fn a_folder_another_program_holds_stays_recorded_until_it_is_let_go() {
 
     let mut asks = fs::OpenOptions::new();
     let asks = asks.access_mode(TO_LIST).share_mode(0);
-    let holds = asks.custom_flags(FOLDER_TOO).open(&folder).unwrap();
+    let holds = asks.custom_flags(BACKUP_SEMANTICS).open(&folder).unwrap();
     for _ in 0..2 {
         let left = stays(release(&case.profile, CONTAINER));
         assert_eq!(left, (1, plain(&folder), false));
@@ -160,11 +163,12 @@ fn an_agents_file_that_shuts_its_owner_out_or_lets_everyone_in_is_told() {
     let [open, shut, bare] =
         ["open.txt", "shut.txt", "bare.txt"].map(|name| case.project.join(name));
     let both = |rights: &str| format!("D:P(A;;FA;;;{agent})(A;;{rights};;;OW)");
+    let closed = format!("{}(A;;FR;;;{owner})", both("FR"));
     let acts = acts(
         &case,
         &[
             format!("file|{}|{}(A;;FA;;;{owner})", plain(&open), both("FA")),
-            format!("file|{}|{}(A;;FR;;;{owner})", plain(&shut), both("FR")),
+            format!("file|{}|{closed}", plain(&shut)),
             format!("file|{}|D:NO_ACCESS_CONTROL", plain(&bare)),
         ],
         || {},
@@ -178,8 +182,8 @@ fn an_agents_file_that_shuts_its_owner_out_or_lets_everyone_in_is_told() {
     if changes {
         say("this account may change the shut file's list: only the file with no list is told");
         assert_eq!((count, first, away), (1, plain(&bare), false));
-        let read = format!("D:P(A;;FR;;;OW)(A;;FA;;;{owner})");
-        assert_eq!(access_list(&shut), as_saved(&case, &read));
+        let left = without(&closed, &agent);
+        assert_eq!(access_list(&shut), as_saved(&case, &left));
     } else {
         say("this account may not change the shut file's list: it is told too");
         assert_eq!((count, away), (2, false));
@@ -203,7 +207,7 @@ fn what_an_agent_wrote_for_later_agents_is_taken_back() {
     fs::remove_dir(&case.home).unwrap();
     let above = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(FOLDER_TOO)
+        .custom_flags(BACKUP_SEMANTICS)
         .open(case.home.parent().unwrap())
         .unwrap();
     drop(private::make_home_at(&above, case.home.file_name().unwrap()).unwrap());
