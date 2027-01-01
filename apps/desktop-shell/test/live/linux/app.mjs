@@ -27,6 +27,7 @@ let app = null;
 let project = null;
 let before = null;
 let seen = { task: false, menu: false };
+let worded = false;
 let endMix = () => {};
 
 /** The app open and connected, and nothing that a failed step left over its page. */
@@ -37,14 +38,6 @@ async function open() {
   await connected(app);
   return "the app started anew";
 }
-/** The host at work with no window. */
-async function shut() {
-  const made = processes().some(({ name }) => name.endsWith("/crazyagent-host")) ? null : await open();
-  if (app === null || app.ended()) return made;
-  await clear(app);
-  await close(app);
-  return "the window closed";
-}
 const ownProject = () => {
   const { id, made } = projectOf(folder, "first");
   project = id;
@@ -52,7 +45,7 @@ const ownProject = () => {
 };
 const ready = [open, answered];
 const withProject = [...ready, ownProject];
-const withAccount = [...withProject, () => account(model.url)];
+const withAccount = [...withProject, () => account(model.url), () => supervisor("on")];
 const withAgent = [...withAccount, () => agent(project, TASK)];
 /** One agent's terminal in front, a line that a failed step left in it taken back. Input: the agent's
  * name. Output: what does it. */
@@ -71,7 +64,16 @@ async function spoken() {
   await intoTerminal(app);
   type(`${PASTED}y\r`);
   await app.terminalSays(said(`${PASTED}y`));
+  worded = true;
   return "the words typed into the agent's terminal";
+}
+/** The window closed over an agent whose terminal has the pasted words. */
+async function closed() {
+  if (app?.ended() && worded) return null;
+  const made = [];
+  for (const need of [...withAgent, spoken]) made.push(await need());
+  await close(app);
+  return [...made.filter((each) => each !== null), "the window closed"].join("; ");
 }
 
 /** Tries one step, keeps a picture of its end and, when it failed, all that tells why. Inputs: its
@@ -220,6 +222,7 @@ await step("the terminal's menu opens at the pointer and its Paste works", [...w
   key("Return");
   await app.terminalSays(said(`${PASTED}y`));
   seen.menu = true;
+  worded = true;
 });
 await step("no menu of the web view over the page", withProject, async () => {
   await app.go(`#/project/${project}/overview`);
@@ -241,7 +244,7 @@ await step("an access level that does not run here is not offered", withProject,
   const offered = await app.page(`return [...document.querySelectorAll(".frame-main button.ui-card")].map((each) => each.innerText.trim().split("\\n")[0]).join(", ")`);
   assert.ok(!/Own branch|Full access/u.test(offered), offered);
 });
-await step("a refused sandbox says why and what to do", [...withAccount, () => supervisor("on")], async () => {
+await step("a refused sandbox says why and what to do", withAccount, async () => {
   await supervise("Off");
   await app.go(`#/project/${project}/agents`);
   await startAgent(app, "this one is refused");
@@ -271,7 +274,7 @@ await step("the window closes and only the host and its agents stay", [...withAg
   assert.ok(left.some((name) => name.endsWith("/crazyagent-host")), "the host stays");
   assert.ok(left.some((name) => /perl|claude/u.test(name)), "the agents stay");
 });
-await step("the window opens again with the terminal still there", [shut, ...withAgent.slice(1)], async () => {
+await step("the window opens again with the terminal still there", [closed], async () => {
   app = await start();
   await connected(app);
   await app.go(`#/project/${project}/agents`);
