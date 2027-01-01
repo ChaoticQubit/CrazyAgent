@@ -126,6 +126,27 @@ fn held(file: &Path, share: u32) -> File {
     options.open(file).expect("held")
 }
 
+/// Requires a file held with nothing shared to be closed to this account, for an open with the flag
+/// that opens folders too and for one without. Input: the file.
+fn keeps_this_account_out(file: &Path) {
+    let another = |flags| {
+        let mut options = OpenOptions::new();
+        options.read(true).share_mode(SHARE_ALL).custom_flags(flags);
+        options
+            .open(file)
+            .err()
+            .and_then(|error| error.raw_os_error())
+    };
+    let kept_out = [another(0), another(FOLDERS_TOO)];
+    assert_eq!(
+        kept_out,
+        [Some(32); 2],
+        "the hold itself keeps nobody out; when only the second open passes, this process has the \
+         right to back files up switched on, as an administrator's from Git's shell has, and the \
+         row belongs to an ordinary user"
+    );
+}
+
 fn stopped_at<T: std::fmt::Debug>(done: io::Result<T>, path: &str, open: bool) {
     let error = done.expect_err(path);
     let stopped = Stopped::of(&error).unwrap_or_else(|| panic!("{path}: {error:?}"));
@@ -405,16 +426,7 @@ fn a_file_kept_from_every_reader_is_named_and_can_still_be_looked_at() {
     let case = Case::new();
     let file = case.write("alone.txt", "alone");
     let handle = held(&file, 0);
-    let another = |flags| {
-        let mut options = OpenOptions::new();
-        options.read(true).share_mode(SHARE_ALL).custom_flags(flags);
-        options
-            .open(&file)
-            .err()
-            .and_then(|error| error.raw_os_error())
-    };
-    let kept_out = [another(0), another(FOLDERS_TOO)];
-    assert_eq!(kept_out, [Some(32); 2], "the hold itself keeps nobody out");
+    keeps_this_account_out(&file);
     stopped_at(case.below.file(b"alone.txt"), "alone.txt", true);
     assert_eq!(case.mark("alone.txt").size(), 5);
     drop(handle);
@@ -986,7 +998,12 @@ fn a_file_another_program_keeps_to_itself_is_looked_at_and_not_taken_for_absent(
     let case = Case::new();
     let file = case.write("alone.txt", "alone");
     let handle = held(&file, 0);
+    keeps_this_account_out(&file);
     stopped_at(case.below.plain(b"alone.txt"), "alone.txt", true);
+    for by_path in [plain(&file), linked(&file)] {
+        let told = by_path.as_ref().err().and_then(io::Error::raw_os_error);
+        assert_eq!(told, Some(32), "{by_path:?}");
+    }
     let found = case
         .below
         .look(b"alone.txt")
@@ -1040,23 +1057,77 @@ fn a_name_windows_would_respell_is_refused_by_every_step_in_a_held_folder() {
     }
     for name in ["a.", "a ", "nul", "COM1.log", "a:stream", "a\\b", "a?"] {
         let name = name.as_bytes();
-        for refused in [
+        let name_shown = name.escape_ascii();
+        refused_for_its_name(
             below.inside(name).map(drop),
-            below.plain(name).map(drop),
-            below.look(name).map(drop),
+            &format!("inside {name_shown}"),
+        );
+        refused_for_its_name(below.plain(name), &format!("plain {name_shown}"));
+        refused_for_its_name(below.look(name), &format!("look {name_shown}"));
+        refused_for_its_name(
             below.make_new(name).map(drop),
-            path_of(name).map(drop),
-            plain(
-                &case
-                    .at("x")
-                    .with_file_name(str::from_utf8(name).expect("text")),
-            )
-            .map(drop),
-        ] {
-            assert_eq!(kind(refused), ErrorKind::InvalidInput, "{name:?}");
-        }
+            &format!("make {name_shown}"),
+        );
+        refused_for_its_name(path_of(name), &format!("path of {name_shown}"));
     }
     assert_eq!(below.entries().expect("listed").len(), 1);
+}
+
+/// Requires a step to be refused before Windows was asked. Inputs: what it gave and its name.
+fn refused_for_its_name<T: std::fmt::Debug>(done: io::Result<T>, step: &str) {
+    let own =
+        |error: &io::Error| (error.kind(), error.raw_os_error()) == (ErrorKind::InvalidInput, None);
+    assert!(done.as_ref().is_err_and(own), "{step}: {done:?}");
+}
+
+fn no_open_by_path(path: &Path) {
+    refused_for_its_name(plain(path), &format!("plain {path:?}"));
+    refused_for_its_name(linked(path), &format!("linked {path:?}"));
+    refused_for_its_name(look(path), &format!("look {path:?}"));
+    refused_for_its_name(Below::open(path).map(drop), &format!("open {path:?}"));
+}
+
+#[test]
+fn a_path_that_ends_in_a_name_windows_would_respell_opens_nothing() {
+    let case = Case::new();
+    let file = case.write("a", "whole");
+    case.write("d/in.txt", "in");
+    let at = |name: &str| PathBuf::from(format!("{}\\{name}", text(case.top.path())));
+    fs::write(at("a:stream"), "hidden").expect("a stream");
+    for (name, read) in [
+        ("a.", "whole"),
+        ("a ", "whole"),
+        ("a::$DATA", "whole"),
+        ("a:stream", "hidden"),
+    ] {
+        let found = fs::read_to_string(at(name));
+        let found = found.unwrap_or_else(|error| panic!("Windows opens no {name:?}: {error:?}"));
+        assert_eq!(found, read, "{name:?}");
+        no_open_by_path(&at(name));
+    }
+    let folder = fs::metadata(at("d.")).expect("Windows reads it as the folder");
+    assert!(folder.is_dir());
+    for name in ["d.", "d::$INDEX_ALLOCATION", "nul", "COM1.log", "a?"] {
+        no_open_by_path(&at(name));
+    }
+    plain(&file).expect("its own name");
+    linked(&file).expect("its own name");
+    assert_eq!(look(&file).expect("looked at").expect("there").size, 5);
+    Below::open(&at("d")).expect("its own name");
+}
+
+#[test]
+fn a_name_with_a_drive_letter_joined_to_a_folder_opens_nothing_on_that_drive() {
+    let case = Case::new();
+    let joined = case.top.path().join("a:stream");
+    assert_eq!(joined, Path::new("a:stream"), "the folder is gone from it");
+    no_open_by_path(&joined);
+    let root = case.top.path().ancestors().last().expect("a root");
+    let drive = text(root).trim_end_matches('\\');
+    no_open_by_path(Path::new(drive));
+    let top = look(root).expect("looked at").expect("there");
+    assert_eq!(top.kind, Kind::Folder, "{root:?}");
+    Below::open(root).expect("the root of a drive");
 }
 
 #[test]
