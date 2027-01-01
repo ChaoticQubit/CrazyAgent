@@ -14,7 +14,7 @@ use super::super::clip::desktop::Desktop;
 use super::super::clip::tests::Slow;
 use super::super::clip::{Board, Clip};
 use super::super::surface_tests::{SCREENS, Stage, System, pump_until, run, run_for};
-use super::{PASTE_WAIT, Signals};
+use super::{LEFT, MIDDLE, PASTE_WAIT, Signals};
 use crate::event::{MouseKind, ViewEvent};
 use crate::pane::{Action, Input, Pane};
 
@@ -75,6 +75,12 @@ impl Seen {
             ViewEvent::Copy => {
                 let text = self.pane.borrow().copy(false).expect("a selection");
                 assert!(self.clip.write(&text), "the board takes a copy");
+                return;
+            }
+            ViewEvent::Selected => {
+                if let Ok(text) = self.pane.borrow().copy(false) {
+                    self.clip.select(&text);
+                }
                 return;
             }
             ViewEvent::Mouse {
@@ -361,11 +367,7 @@ impl Owner {
             app: app.spawn().expect("a clipboard's app"),
             _text: folder,
         };
-        let started = Instant::now();
-        while held(system, Board::Clipboard).as_deref() != Some(text) {
-            let waited = started.elapsed();
-            assert!(waited < Duration::from_secs(10), "{text:?} on no clipboard");
-        }
+        until_held(system, Board::Clipboard, text);
         owner
     }
 
@@ -436,6 +438,21 @@ fn held(system: System, board: Board) -> Option<String> {
     held.then(|| std::fs::read_to_string(&file).expect("the text"))
 }
 
+/// Waits until another app pastes a text from a board. Inputs: the system, the board and the
+/// text with no line break at its end.
+fn until_held(system: System, board: Board, text: &str) {
+    let started = Instant::now();
+    loop {
+        let found = held(system, board);
+        if found.as_deref().map(str::trim_end) == Some(text) {
+            return;
+        }
+        let waited = started.elapsed();
+        let soon = waited < Duration::from_secs(10);
+        assert!(soon, "{board:?} holds {found:?} and not {text:?}");
+    }
+}
+
 fn board_name(board: Board) -> &'static str {
     match board {
         Board::Clipboard => "clipboard",
@@ -443,9 +460,9 @@ fn board_name(board: Board) -> &'static str {
     }
 }
 
-/// An event of the left button or of a key that GTK never handed over itself. Inputs: the
-/// widget it is for, its type and its point or key.
-fn made(on: &gtk::Widget, kind: EventType, at: (f64, f64), key: u32) -> gdk::Event {
+/// An event of a button or of a key that GTK never handed over itself. Inputs: the widget it is
+/// for, its type, its point and its button or key.
+fn made(on: &gtk::Widget, kind: EventType, at: (f64, f64), code: u32) -> gdk::Event {
     let event = gdk::Event::new(kind);
     let window = on.window().expect("a window of its own");
     let raw: *mut gdk::ffi::GdkEvent = event.to_glib_none().0;
@@ -454,15 +471,27 @@ fn made(on: &gtk::Widget, kind: EventType, at: (f64, f64), key: u32) -> gdk::Eve
     unsafe {
         (*raw).any.window = window.to_glib_full();
         if kind == EventType::KeyPress {
-            (*raw).key.keyval = key;
+            (*raw).key.keyval = code;
             (*raw).key.state = gdk::ffi::GDK_CONTROL_MASK | gdk::ffi::GDK_SHIFT_MASK;
         } else {
-            (*raw).button.button = 1;
+            (*raw).button.button = code;
             (*raw).button.x = at.0;
             (*raw).button.y = at.1;
         }
     }
     event
+}
+
+/// Clicks by way of GTK's own loop, which takes the events for the pointer's. Inputs: the page,
+/// the button and the point.
+fn click_by_gtk(page: &gtk::DrawingArea, button: u32, at: (f64, f64)) {
+    let seat = page.display().default_seat().expect("a seat");
+    let pointer = seat.pointer().expect("a pointer");
+    for kind in [EventType::ButtonPress, EventType::ButtonRelease] {
+        let mut event = made(page.upcast_ref(), kind, at, button);
+        event.set_device(Some(&pointer));
+        gtk::main_do_event(&mut event);
+    }
 }
 
 #[test]
@@ -779,6 +808,93 @@ fn a_middle_click_is_the_programs_while_it_reads_the_mouse_and_else_pastes() {
 }
 
 #[test]
+fn a_selection_by_the_owners_mouse_is_the_primary_selection() {
+    let row = "a_selection_by_the_owners_mouse_is_the_primary_selection";
+    let Some(stage) = Stage::set(row, &[System::X11]) else {
+        return;
+    };
+    let clip = Rc::new(Clip::over(Desktop));
+    let (signals, seen) = open(&stage, &clip, BOX);
+    let hands = Hands::new();
+    hands.focus(&stage.window);
+    let on_primary = |text| until_held(System::X11, Board::Primary, text);
+    let still = |text: &str, why: &str| {
+        run_for(QUIET);
+        let found = held(System::X11, Board::Primary);
+        assert_eq!(found.as_deref(), Some(text), "{why}");
+    };
+    fill(System::X11, Board::Clipboard, "kept");
+    seen.prints(b"hello world\r\nsecond line");
+    let first = (115, 90);
+    let second = ((102, 110), (157, 110));
+    let settings = gtk::Settings::default().expect("settings");
+    settings.set_gtk_double_click_time(5_000);
+    hands.click(1, first);
+    hands.click(1, first);
+    on_primary("hello");
+    hands.click(1, first);
+    on_primary("hello world");
+    settings.set_gtk_double_click_time(200);
+    run_for(QUIET);
+    hands.drag(1, second.0, second.1);
+    on_primary("second");
+
+    fill(System::X11, Board::Primary, "another app's");
+    seen.prints(b"\x1b]52;p;c3RvbGVu\x07\x1b]52;s;c3RvbGVu\x07\x1b[2;1Hthird");
+    still("another app's", "no output is a selection");
+    seen.prints(b"\x1b[?1000h\x1b[?1002h\x1b[?1006h");
+    seen.says_who_reads_the_mouse(&signals);
+    hands.drag(1, second.0, second.1);
+    seen.gets(b"\x1b[<0;1;2M\x1b[<32;6;2M\x1b[<0;6;2m");
+    still("another app's", "the program got that drag");
+    let shift = hands.code("Shift_L");
+    hands.key(shift, true);
+    run_for(QUIET);
+    hands.drag(1, (102, 90), (147, 90));
+    on_primary("hello");
+    hands.key(shift, false);
+    seen.prints(b"\x1b[?1000l\x1b[?1002l");
+    seen.says_who_reads_the_mouse(&signals);
+    fill(System::X11, Board::Primary, "another app's");
+    hands.click(1, first);
+    still("another app's", "a click selects nothing");
+    seen.gets_nothing("selecting types nothing");
+    until_held(System::X11, Board::Clipboard, "kept");
+}
+
+#[test]
+fn a_selected_word_pastes_with_the_middle_button_on_every_desktop() {
+    let row = "a_selected_word_pastes_with_the_middle_button_on_every_desktop";
+    let Some(stage) = Stage::set(row, &SCREENS) else {
+        return;
+    };
+    let shared = stage.system != System::Weston;
+    let clip = Rc::new(Clip::over(Desktop));
+    let (signals, seen) = open(&stage, &clip, BOX);
+    let mut tool = None;
+    if shared {
+        sit(&stage, &signals);
+        fill(stage.system, Board::Clipboard, "kept");
+        let stay = Duration::from_secs(6);
+        tool = strokes(stage.system, &[(&[], "a")], stay);
+        seen.gets(b"a");
+    }
+    seen.prints(b"hello world");
+    for _ in 0..2 {
+        click_by_gtk(&stage.page, LEFT, (115.0, 90.0));
+    }
+    assert_eq!(seen.selected().as_deref(), Some("hello"));
+    if shared {
+        until_held(stage.system, Board::Primary, "hello");
+        until_held(stage.system, Board::Clipboard, "kept");
+    }
+    click_by_gtk(&stage.page, MIDDLE, (115.0, 90.0));
+    seen.gets(b"hello");
+    tool.into_iter()
+        .for_each(|tool| assert!(end(tool).success()));
+}
+
+#[test]
 fn an_answer_after_the_focus_moved_or_the_view_went_types_nothing() {
     let row = "an_answer_after_the_focus_moved_or_the_view_went_types_nothing";
     let Some(stage) = Stage::set(row, &SCREENS) else {
@@ -809,7 +925,7 @@ fn an_answer_after_the_focus_moved_or_the_view_went_types_nothing() {
     seen.says_who_reads_the_mouse(&signals);
     ask();
     for kind in [EventType::ButtonPress, EventType::ButtonRelease] {
-        let click = made(stage.page.upcast_ref(), kind, (115.0, 90.0), 0);
+        let click = made(stage.page.upcast_ref(), kind, (115.0, 90.0), LEFT);
         stage.page.event(&click);
     }
     assert!(seen.sent.borrow().is_empty(), "the reports wait");
@@ -898,7 +1014,7 @@ fn a_panic_in_the_host_closes_the_views_input_and_stays_out_of_gtk() {
     let signals = Signals::new(&stage.window, page, clip, tell).expect("its input");
     signals.place(BOX).expect("a place");
     signals.show(true);
-    let click = made(page, EventType::ButtonPress, (115.0, 90.0), 0);
+    let click = made(page, EventType::ButtonPress, (115.0, 90.0), LEFT);
     page.event(&click);
     assert_eq!(heard.get(), 1, "the press reached the host");
     assert!(signals.inner.closed.get());

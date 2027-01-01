@@ -336,8 +336,9 @@ impl Inner {
         };
         let place = ticket.place();
         if !question(self.typing(ticket)) {
-            self.give_up(place);
+            self.seat.borrow_mut().give_up(place);
         }
+        self.send_ready();
         if self.seat.borrow().waits_for(place) {
             let view = Rc::downgrade(self);
             glib::timeout_add_local_once(PASTE_WAIT, move || {
@@ -409,6 +410,10 @@ impl Inner {
             Route::Page => return Propagation::Proceed,
             Route::Held => {}
             Route::Tell(event) => self.pass(event),
+            Route::Select(release) => {
+                self.pass(release);
+                self.send(ViewEvent::Selected);
+            }
             Route::Press(event) => {
                 self.take_keyboard();
                 self.pass(event);

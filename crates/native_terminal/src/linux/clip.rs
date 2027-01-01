@@ -1,7 +1,7 @@
 use super::super::codec::COPY_BYTES_MAX;
 
 /// A board of the desktop: the clipboard, which Copy fills and Paste reads, or the primary
-/// selection, which a middle click pastes.
+/// selection, which selecting with the mouse fills and a middle click pastes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Board {
     Clipboard,
@@ -17,13 +17,16 @@ pub trait Boards {
     /// the answer.
     fn pressing(&self) -> bool;
 
+    /// Whether the system is handing over a button the owner just let go of. Output: the answer.
+    fn letting_go(&self) -> bool;
+
     /// Asks for a board's text and never waits for it. Inputs: the board and what takes the
     /// answer, at once or later.
     fn ask(&self, board: Board, answer: Answer);
 
-    /// Puts text on the clipboard in place of what it held. Input: the text. Output: whether
-    /// it was handed over.
-    fn put(&self, text: &str) -> bool;
+    /// Puts text on a board in place of what it held. Inputs: the board and the text. Output:
+    /// whether it was handed over.
+    fn put(&self, board: Board, text: &str) -> bool;
 }
 
 /// The boards the views copy to and paste from. Text goes either way only at 1 to
@@ -49,7 +52,15 @@ impl Clip {
     /// Puts plain text on the clipboard for the owner's Copy. Input: the text. Output: whether
     /// it was handed over; empty or oversized text is not.
     pub fn write(&self, text: &str) -> bool {
-        fits(text) && self.boards.put(text)
+        fits(text) && self.boards.put(Board::Clipboard, text)
+    }
+
+    /// Puts the text the owner selected with the mouse on the primary selection, while the
+    /// button that ended the selection is being handled and never else. Input: the text. Output:
+    /// whether it was handed over; empty or oversized text is not. A Wayland compositor with no
+    /// primary selection keeps it from other apps, and the views of this one still paste it.
+    pub fn select(&self, text: &str) -> bool {
+        self.boards.letting_go() && fits(text) && self.boards.put(Board::Primary, text)
     }
 
     /// Puts plain text on the clipboard for the page's own Copy command, the same write. Input:
@@ -100,9 +111,16 @@ pub mod desktop {
         matches!(kind, EventType::KeyPress | EventType::ButtonPress)
     }
 
-    /// Whether GTK is handing over such an event now. Output: the answer.
-    fn pressing() -> bool {
-        gtk::current_event().is_some_and(|event| presses(event.event_type()))
+    /// The type of the event GTK is handing over now. Output: it, or none outside one.
+    fn now() -> Option<EventType> {
+        gtk::current_event().map(|event| event.event_type())
+    }
+
+    fn atom(board: Board) -> gdk::Atom {
+        match board {
+            Board::Clipboard => gdk::SELECTION_CLIPBOARD,
+            Board::Primary => gdk::SELECTION_PRIMARY,
+        }
     }
 
     /// Whether the desktop's own setting lets a middle click paste. Output: the answer, yes
@@ -116,44 +134,60 @@ pub mod desktop {
 
     impl Boards for Desktop {
         fn pressing(&self) -> bool {
-            pressing()
+            now().is_some_and(presses)
+        }
+
+        fn letting_go(&self) -> bool {
+            now() == Some(EventType::ButtonRelease)
         }
 
         fn ask(&self, board: Board, answer: Answer) {
-            let atom = match board {
-                Board::Clipboard => gdk::SELECTION_CLIPBOARD,
-                Board::Primary if middle_click_pastes() => gdk::SELECTION_PRIMARY,
-                Board::Primary => return answer(None),
-            };
-            gtk::Clipboard::get(&atom).request_text(move |_, text| {
+            if board == Board::Primary && !middle_click_pastes() {
+                return answer(None);
+            }
+            gtk::Clipboard::get(&atom(board)).request_text(move |_, text| {
                 caught((), || answer(text));
             });
         }
 
-        fn put(&self, text: &str) -> bool {
-            gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD).set_text(text);
+        fn put(&self, board: Board, text: &str) -> bool {
+            gtk::Clipboard::get(&atom(board)).set_text(text);
             true
         }
     }
 
-    /// A clipboard in process memory and an empty primary selection.
+    /// A clipboard and a primary selection in process memory.
     #[derive(Default)]
     pub struct Private {
-        held: RefCell<Option<String>>,
+        clipboard: RefCell<Option<String>>,
+        primary: RefCell<Option<String>>,
+    }
+
+    impl Private {
+        fn held(&self, board: Board) -> &RefCell<Option<String>> {
+            match board {
+                Board::Clipboard => &self.clipboard,
+                Board::Primary => &self.primary,
+            }
+        }
     }
 
     impl Boards for Private {
         fn pressing(&self) -> bool {
-            pressing()
+            now().is_some_and(presses)
+        }
+
+        fn letting_go(&self) -> bool {
+            now() == Some(EventType::ButtonRelease)
         }
 
         fn ask(&self, board: Board, answer: Answer) {
-            let held = self.held.borrow().clone();
-            answer(held.as_deref().filter(|_| board == Board::Clipboard));
+            let held = self.held(board).borrow().clone();
+            answer(held.as_deref());
         }
 
-        fn put(&self, text: &str) -> bool {
-            *self.held.borrow_mut() = Some(text.to_owned());
+        fn put(&self, board: Board, text: &str) -> bool {
+            *self.held(board).borrow_mut() = Some(text.to_owned());
             true
         }
     }
@@ -199,11 +233,15 @@ pub mod desktop {
             let into = Rc::clone(&taken);
             clip.read_command(move |text| *into.borrow_mut() = text);
             assert_eq!(taken.borrow().as_deref(), Some("one"));
-            let primary = Rc::new(RefCell::new(Some("unanswered".to_owned())));
-            let into = Rc::clone(&primary);
-            let answer = move |text: Option<&str>| *into.borrow_mut() = text.map(str::to_owned);
-            Private::default().ask(Board::Primary, Box::new(answer));
-            assert_eq!(*primary.borrow(), None);
+            let private = Private::default();
+            assert!(private.put(Board::Primary, "two"));
+            for (board, holds) in [(Board::Primary, Some("two")), (Board::Clipboard, None)] {
+                let held = Rc::new(RefCell::new(Some("unanswered".to_owned())));
+                let into = Rc::clone(&held);
+                let answer = move |text: Option<&str>| *into.borrow_mut() = text.map(str::to_owned);
+                private.ask(board, Box::new(answer));
+                assert_eq!(held.borrow().as_deref(), holds, "{board:?}");
+            }
         }
     }
 }
@@ -218,8 +256,9 @@ pub mod tests {
     #[derive(Default)]
     pub struct Slow {
         pub pressing: Cell<bool>,
+        pub letting_go: Cell<bool>,
         pub asked: RefCell<Vec<(Board, Answer)>>,
-        pub held: RefCell<Option<String>>,
+        pub held: RefCell<Option<(Board, String)>>,
     }
 
     impl Boards for Rc<Slow> {
@@ -227,12 +266,16 @@ pub mod tests {
             self.pressing.get()
         }
 
+        fn letting_go(&self) -> bool {
+            self.letting_go.get()
+        }
+
         fn ask(&self, board: Board, answer: Answer) {
             self.asked.borrow_mut().push((board, answer));
         }
 
-        fn put(&self, text: &str) -> bool {
-            *self.held.borrow_mut() = Some(text.to_owned());
+        fn put(&self, board: Board, text: &str) -> bool {
+            *self.held.borrow_mut() = Some((board, text.to_owned()));
             true
         }
     }
@@ -304,6 +347,21 @@ pub mod tests {
         assert_eq!(*slow.held.borrow(), None);
         assert!(clip.write(&most));
         assert!(clip.write_command("copied"));
-        assert_eq!(slow.held.borrow().as_deref(), Some("copied"));
+        let held = Some((Board::Clipboard, "copied".to_owned()));
+        assert_eq!(*slow.held.borrow(), held);
+    }
+
+    #[test]
+    fn a_selection_goes_on_the_primary_board_only_as_the_owner_lets_go_of_a_button() {
+        let (slow, clip, _) = slow();
+        slow.pressing.set(true);
+        assert!(!clip.select("word"), "no button went up");
+        slow.letting_go.set(true);
+        assert!(!clip.select(""));
+        assert!(!clip.select(&"x".repeat(COPY_BYTES_MAX + 1)));
+        assert_eq!(*slow.held.borrow(), None);
+        assert!(clip.select("word"));
+        let held = Some((Board::Primary, "word".to_owned()));
+        assert_eq!(*slow.held.borrow(), held);
     }
 }

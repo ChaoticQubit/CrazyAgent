@@ -30,13 +30,14 @@ pub struct At {
 }
 
 /// Where a pointer event goes: on to the page, to the view with nothing to tell, to the view's
-/// host, or to the view that takes the keyboard first and then tells its host or pastes the
-/// primary selection.
+/// host, to its host as the release that ends a selection, or to the view that takes the keyboard
+/// first and then tells its host or pastes the primary selection.
 #[derive(Debug, PartialEq)]
 pub enum Route {
     Page,
     Held,
     Tell(ViewEvent),
+    Select(ViewEvent),
     Press(ViewEvent),
     Paste,
 }
@@ -57,7 +58,8 @@ impl Ticket {
 
 /// What one view may take of its window's input: its box on the page and whether it shows,
 /// whether it has the keyboard and its window too, the press it holds, whether its program reads
-/// the mouse and the left press it holds, where the middle button it holds for the program was
+/// the mouse, whether the left press it holds went to that and with Shift, and whether it moved
+/// since, where the middle button it holds for the program was
 /// last, the questions it waits for and the line behind them.
 #[derive(Debug)]
 pub struct Seat {
@@ -69,6 +71,8 @@ pub struct Seat {
     mouse: Mouse,
     reads: bool,
     reported: bool,
+    shift: bool,
+    dragged: bool,
     middle: Option<(f64, f64)>,
     line: Line,
     open: Rc<()>,
@@ -87,6 +91,8 @@ impl Seat {
             mouse: Mouse::default(),
             reads: false,
             reported: false,
+            shift: false,
+            dragged: false,
             middle: None,
             line: Line::default(),
             open: Rc::new(()),
@@ -254,6 +260,8 @@ impl Seat {
         match button {
             LEFT => {
                 self.reported = self.reads && !at.shift;
+                self.shift = at.shift;
+                self.dragged = false;
                 let px = (at.point.0.round() as i32, at.point.1.round() as i32);
                 let press = self.mouse.press(at.time_ms, px, point, at.shift, limits);
                 Route::Press(press)
@@ -280,7 +288,8 @@ impl Seat {
         }
     }
 
-    /// The pointer moving. Input: where. Output: the route.
+    /// The pointer moving. A left drag keeps the Shift of its press, so that it goes to one place
+    /// to its end. Input: where. Output: the route.
     pub fn moved(&mut self, at: At) -> Route {
         let Some((rect, _)) = self.area().zip(self.pressing) else {
             return Route::Page;
@@ -296,11 +305,14 @@ impl Seat {
                 point,
             });
         }
-        let moved = self.mouse.moved(point, at.shift);
+        let moved = self.mouse.moved(point, self.shift);
+        self.dragged |= moved.is_some();
         moved.map_or(Route::Held, Route::Tell)
     }
 
-    /// A button going up. Inputs: the button and where. Output: the route.
+    /// A button going up, which ends a selection when it is the left one after a drag or the
+    /// second or third click of a run, unless those went to the program. Inputs: the button and
+    /// where. Output: the route.
     pub fn release(&mut self, button: u32, at: At) -> Route {
         let Some((rect, pressing)) = self.area().zip(self.pressing) else {
             return Route::Page;
@@ -316,8 +328,15 @@ impl Seat {
                 point,
             });
         }
-        let released = self.mouse.release(point, at.shift);
-        released.map_or(Route::Held, Route::Tell)
+        let Some(released) = self.mouse.release(point, self.shift) else {
+            return Route::Held;
+        };
+        let run = matches!(released, ViewEvent::Mouse { clicks: 2.., .. });
+        if !self.reported && (run || self.dragged) {
+            Route::Select(released)
+        } else {
+            Route::Tell(released)
+        }
     }
 
     /// The wheel or two fingers over the view, whoever has the keyboard. Inputs: where and how
@@ -511,7 +530,11 @@ mod tests {
             assert_eq!(seat.press(LEFT, inside, false, LIMITS), Route::Press(press));
             assert_eq!(seat.repeat(), Route::Held);
             let release = mouse(MouseKind::Release, (10.0, 20.0), false, clicks);
-            assert_eq!(seat.release(LEFT, inside), Route::Tell(release));
+            let route = match clicks {
+                1 => Route::Tell(release),
+                _ => Route::Select(release),
+            };
+            assert_eq!(seat.release(LEFT, inside), route, "{clicks} clicks");
         }
         assert_eq!(seat.repeat(), Route::Page);
         assert_eq!(seat.moved(inside), Route::Page, "no button is down");
@@ -525,13 +548,13 @@ mod tests {
             seat.press(LEFT, shifted, false, LIMITS),
             Route::Press(press)
         );
-        let drag = mouse(MouseKind::Drag, (-80.0, 320.0), false, 1);
+        let drag = mouse(MouseKind::Drag, (-80.0, 320.0), true, 1);
         assert_eq!(seat.moved(outside), Route::Tell(drag));
         assert_eq!(seat.moved(outside), Route::Held, "the same point again");
         assert_eq!(seat.press(RIGHT, outside, true, LIMITS), Route::Held);
         assert_eq!(seat.release(RIGHT, outside), Route::Held);
-        let release = mouse(MouseKind::Release, (-80.0, 320.0), false, 1);
-        assert_eq!(seat.release(LEFT, outside), Route::Tell(release));
+        let release = mouse(MouseKind::Release, (-80.0, 320.0), true, 1);
+        assert_eq!(seat.release(LEFT, outside), Route::Select(release));
         assert_eq!(seat.release(LEFT, outside), Route::Page);
     }
 
@@ -604,7 +627,7 @@ mod tests {
             };
             assert_eq!(seat.in_line(&press), waits, "{reads} {at:?}");
             seat.reads(!reads);
-            let Route::Tell(release) = seat.release(LEFT, at) else {
+            let (Route::Tell(release) | Route::Select(release)) = seat.release(LEFT, at) else {
                 panic!("a release expected");
             };
             assert_eq!(
@@ -618,6 +641,51 @@ mod tests {
         };
         assert!(seat.in_line(&wheel) && seat.in_line(&key()));
         assert!(!seat.in_line(&ViewEvent::Focus(true)));
+    }
+
+    #[test]
+    fn a_drag_ends_a_selection_unless_the_program_got_it() {
+        let inside = at(110.0, 100.0);
+        let shifted = At {
+            shift: true,
+            ..inside
+        };
+        for (reads, from, selects) in [
+            (false, inside, true),
+            (true, shifted, true),
+            (true, inside, false),
+        ] {
+            let mut seat = seat();
+            seat.reads(reads);
+            for moves in [true, false] {
+                let pressed = seat.press(LEFT, from, false, LIMITS);
+                assert!(matches!(pressed, Route::Press(_)));
+                if moves {
+                    assert!(matches!(seat.moved(at(150.0, 100.0)), Route::Tell(_)));
+                }
+                let released = seat.release(LEFT, at(150.0, 100.0));
+                let selected = matches!(released, Route::Select(_));
+                assert_eq!(selected, selects, "{reads} {from:?} {moves}");
+            }
+        }
+        let mut seat = seat();
+        for moves in [false, true] {
+            assert!(matches!(
+                seat.press(LEFT, inside, false, LIMITS),
+                Route::Press(_)
+            ));
+            if moves {
+                assert!(matches!(seat.moved(at(150.0, 100.0)), Route::Tell(_)));
+                assert!(seat.lost().is_some(), "cut short");
+                assert_eq!(seat.release(LEFT, inside), Route::Page);
+            } else {
+                let released = seat.release(LEFT, inside);
+                assert!(
+                    matches!(released, Route::Tell(_)),
+                    "a click selects nothing"
+                );
+            }
+        }
     }
 
     #[test]

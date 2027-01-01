@@ -879,6 +879,13 @@ impl Native {
                 }
                 Action::Nothing
             }
+            #[cfg(target_os = "linux")]
+            ViewEvent::Selected => {
+                if let Ok(text) = entry.pane.copy(false) {
+                    let _ = clip.select(&text);
+                }
+                Action::Nothing
+            }
             #[cfg(windows)]
             ViewEvent::CopyKey(input) => copy_key(&mut entry.pane, clip, input),
             #[cfg(windows)]
