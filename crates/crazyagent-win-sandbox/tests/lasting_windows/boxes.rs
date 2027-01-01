@@ -7,7 +7,7 @@ use super::{
 };
 use crazyagent_win_sandbox::container_sid;
 use crazyagent_win_sandbox::file_id;
-use crazyagent_win_sandbox::profile::{BoundaryProfile, Capability, check_path};
+use crazyagent_win_sandbox::profile::{BoundaryProfile, Capability, Guard, Guarded, check_path};
 use crazyagent_win_sandbox::release;
 use crazyagent_win_sandbox::wait::Wait;
 use std::collections::HashMap;
@@ -121,8 +121,8 @@ pub fn plain(path: &Path) -> String {
 }
 
 /// What to do at each file and folder of a walk: its path, whether it is a folder and whether it is
-/// the top one. A folder comes before what is in it.
-type Visit<'a> = &'a (dyn Fn(&Path, bool, bool) + Sync);
+/// the top one. A folder comes before what is in it. Output: whether the walk goes into a folder.
+type Visit<'a> = &'a (dyn Fn(&Path, bool, bool) -> bool + Sync);
 
 /// Goes through a folder with everything below it on every processor. Links are not followed. Inputs:
 /// the folder, what is asked at each folder before it goes on, and what is done at each file.
@@ -158,8 +158,7 @@ pub fn each(top: &Path, on: &(dyn Fn() -> bool + Sync), visit: Visit<'_>) -> boo
             drop(guard);
             let goes_on = on();
             let mut folders = Vec::new();
-            if goes_on {
-                visit(&folder, true, folder == top);
+            if goes_on && visit(&folder, true, folder == top) {
                 let found: Vec<_> = fs::read_dir(&folder)
                     .map(|found| found.flatten().collect())
                     .unwrap_or_default();
@@ -228,11 +227,12 @@ pub fn on_disk(top: &Path) -> HashMap<Place, i64> {
         let last = path.file_name().unwrap();
         let above = path.parent().unwrap();
         if top || last == MARKS || above.ends_with(MARKS) {
-            return;
+            return true;
         }
         let name = last.encode_wide().flat_map(u16::to_le_bytes).collect();
         let (folder, id) = (id_at(above).unwrap(), id_at(path).unwrap());
         found.lock().unwrap().insert((folder, name), id);
+        true
     });
     found.into_inner().unwrap()
 }
@@ -327,15 +327,17 @@ pub struct Walked {
 
 /// Places an entry on a folder and everything below it, as Windows would pass it on, and takes a
 /// retired one off in the same pass. A folder gets it before it is listed, so a file made meanwhile
-/// has it, too. Inputs: the folder, the entries and what is asked before each folder.
+/// has it, too. What takes nothing from above is left with all below it, as the product's walk does at a
+/// start. Inputs: the folder, the entries and what is asked before each folder.
 pub fn walk(top: &Path, giving: Giving<'_>, on: &(dyn Fn() -> bool + Sync)) -> Walked {
     let began = Instant::now();
     let (changed, vanished) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let (refused, refusal) = (AtomicUsize::new(0), AtomicU32::new(0));
     let whole = each(top, on, &|path, folder, top| {
         match change(path, folder, top, giving) {
-            Ok(true) => changed.fetch_add(1, Ordering::Relaxed),
-            Ok(false) => 0,
+            Ok(Changed::Cut) => return false,
+            Ok(Changed::Yes) => changed.fetch_add(1, Ordering::Relaxed),
+            Ok(Changed::No) => 0,
             Err(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => {
                 vanished.fetch_add(1, Ordering::Relaxed)
             }
@@ -344,6 +346,7 @@ pub fn walk(top: &Path, giving: Giving<'_>, on: &(dyn Fn() -> bool + Sync)) -> W
                 refused.fetch_add(1, Ordering::Relaxed)
             }
         };
+        true
     });
     Walked {
         took: began.elapsed(),
@@ -355,22 +358,52 @@ pub fn walk(top: &Path, giving: Giving<'_>, on: &(dyn Fn() -> bool + Sync)) -> W
     }
 }
 
-fn change(path: &Path, folder: bool, top: bool, giving: Giving<'_>) -> Result<bool, u32> {
+/// Whether a walk changed a list, or came to one that takes nothing from above.
+enum Changed {
+    Yes,
+    No,
+    Cut,
+}
+
+/// Changes the list of one file or folder of a walk. Output: what became of it, or Windows' error.
+fn change(path: &Path, folder: bool, top: bool, giving: Giving<'_>) -> Result<Changed, u32> {
     let file = opened(path, READ_CONTROL | WRITE_DAC, 0)?;
     let Some((list, cut)) = list_of(&file)? else {
-        return Ok(false);
+        return Ok(Changed::No);
     };
     if cut && !top {
-        return Ok(false);
+        return Ok(Changed::Cut);
     }
     let flags = if folder { PASSED_ON } else { 0 } | if top { 0 } else { INHERITED };
     let entry = giving
         .given
         .map(|(sid, rights)| Entry { sid, rights, flags });
     match with_entry(&list, giving.gone, entry) {
-        None => Ok(false),
-        Some(list) => give_list(&file, &list, cut).map(|()| true),
+        None => Ok(Changed::No),
+        Some(list) => give_list(&file, &list, cut).map(|()| Changed::Yes),
     }
+}
+
+/// Gives a new folder a list of its own that takes nothing from above and lets in this user, the system
+/// and administrators alone.
+pub fn apart(folder: &Path) {
+    const EVERYTHING: u32 = 0x001F_01FF;
+    const SYSTEM: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];
+    const ADMINISTRATORS: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 32, 2, 0, 0];
+    // SAFETY: the handle of this process is always live and is not closed.
+    let user = token_of(unsafe { GetCurrentProcess() }, TOKEN_QUERY).unwrap();
+    let user = user_of(&user).unwrap();
+    let mut list = vec![2, 0, 8, 0, 0, 0, 0, 0];
+    for sid in [&user[..], &SYSTEM, &ADMINISTRATORS] {
+        let entry = Entry {
+            sid,
+            rights: EVERYTHING,
+            flags: PASSED_ON,
+        };
+        list = with_entry(&list, None, Some(entry)).unwrap();
+    }
+    let file = opened(folder, READ_CONTROL | WRITE_DAC, 0).unwrap();
+    give_list(&file, &list, true).unwrap();
 }
 
 /// Gives an entry to a folder with everything below it and expects that to work.
@@ -622,6 +655,35 @@ impl Agent {
     /// Makes one that was never there. Inputs: the folder for homes, profiles and records, the roots
     /// it reads and writes beside its home, and its capabilities.
     pub fn new(top: &Path, reads: &[&Path], writes: &[&Path], with: &[Capability]) -> Self {
+        Self::guarded(top, reads, writes, with, &[])
+    }
+
+    /// Makes one with the profile the host gives an agent that works in its own checkout: it reads the
+    /// whole project, writes its checkout, that one's folder in `.git` and the objects, and the paths
+    /// the host protects are named. It lacks the agents' own capability, which lets a box of these
+    /// rows into the project without its container. Inputs: the folder for homes, profiles and
+    /// records, the project and the three folders it writes.
+    pub fn product(top: &Path, project: &Path, writes: &[PathBuf; 3]) -> Self {
+        let guarded = [
+            project.join(r".crazyagent\context"),
+            project.join(r".crazyagent\instructions.md"),
+            project.join(r".git\hooks"),
+            project.join(r".git\config"),
+            project.join(r".git\modules"),
+            writes[1].join("modules"),
+        ];
+        let writes = writes.each_ref().map(PathBuf::as_path);
+        let with = [Capability::InternetClient];
+        Self::guarded(top, &[project], &writes, &with, &guarded)
+    }
+
+    fn guarded(
+        top: &Path,
+        reads: &[&Path],
+        writes: &[&Path],
+        with: &[Capability],
+        guarded: &[PathBuf],
+    ) -> Self {
         let container = new_name();
         let home = top.join("homes").join(&container);
         let [grants, profiles] = ["grants", "profiles"].map(|name| top.join(name));
@@ -636,7 +698,13 @@ impl Agent {
             read_roots: reads.iter().map(|path| plain(path)).collect(),
             opened: Vec::new(),
             write_roots,
-            guarded: Vec::new(),
+            guarded: guarded
+                .iter()
+                .map(|path| Guarded {
+                    path: plain(path),
+                    guard: Guard::ReadOnly,
+                })
+                .collect(),
             active_processes: 32,
             grants: plain(&grants),
         };
@@ -681,6 +749,34 @@ impl Agent {
         self.released().expect("a release");
     }
 
+    /// Has a program of its own take the agent's access back, so that what it uses can be counted and it
+    /// can be ended. What it says goes where [`Agent::said`] tells.
+    pub fn releasing(&self) -> Child {
+        let order = format!("order=release|{}|{}", plain(&self.profile), self.container);
+        Command::new(std::env::current_exe().unwrap())
+            .args(ROW)
+            .arg(order)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(File::create(self.said()).unwrap())
+            .spawn()
+            .unwrap()
+    }
+
+    /// Runs [`child`] in this agent's box. Output: its answer, none for any other end.
+    pub fn answer(&self, order: &str) -> Option<u32> {
+        let mut helper = self.child(order);
+        let ended = helper.stdin(Stdio::null()).stdout(Stdio::null()).status();
+        let code = ended.unwrap().code()?.cast_unsigned();
+        code.checked_sub(ANSWERED).filter(|code| *code < ANSWERED)
+    }
+
+    /// The file the helper writes down in what it granted this agent.
+    pub fn record(&self) -> PathBuf {
+        let grants = self.profile.parent().unwrap().with_file_name("grants");
+        grants.join(format!("container-{}.grants", self.container))
+    }
+
     /// Takes the agent's access back. Output: Ok, or the helper's reason.
     pub fn released(&self) -> Result<(), String> {
         release(Path::new(&plain(&self.profile)), &self.container)
@@ -688,6 +784,9 @@ impl Agent {
             .map_err(|why| format!("{why:?}"))
     }
 }
+
+/// The exit code of a program of [`Agent::releasing`] that took all back.
+pub const RELEASED: i32 = ANSWERED as i32 + 1;
 
 /// The exit code of a program of [`read_by`] that came to its end.
 pub const ENDS: i32 = 5;
@@ -735,12 +834,17 @@ pub fn ended(mut helper: Child, agent: &Agent) -> (Option<i32>, String) {
         helper.kill().unwrap();
         helper.wait().unwrap();
     }
+    (status.and_then(|status| status.code()), words_of(agent))
+}
+
+/// What the last program of an agent said on its error output, in one word.
+pub fn words_of(agent: &Agent) -> String {
     let said = fs::read(agent.said()).unwrap_or_default();
     let words: Vec<&str> = str::from_utf8(&said)
         .unwrap_or("not-in-utf-8")
         .split_whitespace()
         .collect();
-    (status.and_then(|status| status.code()), words.join("_"))
+    words.join("_")
 }
 
 /// The arguments that have this program run [`child`] alone.
@@ -770,6 +874,14 @@ fn child() {
             .filter(|at| File::open(format!(r"{folder}\{at}\file.txt")).is_ok())
             .count() as u32,
         ["write", file] => u32::from(fs::write(file, "written").is_ok()),
+        ["list", folder] => u32::from(fs::read_dir(folder).is_ok()),
+        ["release", profile, container] => match release(Path::new(profile), container) {
+            Ok(()) => 1,
+            Err(why) => {
+                eprintln!("{why:?}");
+                0
+            }
+        },
         ["ways", answer, rest @ ..] => {
             let lines = ways(rest);
             u32::from(fs::write(answer, lines.join("\n")).is_ok())
@@ -876,14 +988,14 @@ impl Flood {
     }
 }
 
-/// Makes and renames files as fast as it can until a file `stop` is in the home, or for 25 minutes. Each thread has a
+/// Makes and renames files as fast as it can until a file `stop` is in the home, or for 48 minutes. Each thread has a
 /// folder of its own, below folders with the longest names Windows takes when `long` is set. The file
 /// `made` then has each thread's number, its steps and how often Windows refused one.
 fn flood(copy: &Path, threads: usize, files: u32, long: bool, home: &Path) -> u32 {
     const PATH_UNITS: usize = 30_000;
     const PART: usize = 240;
     let (stop, beat) = (home.join("stop"), home.join("beat"));
-    let until = Instant::now() + Duration::from_secs(1_500);
+    let until = Instant::now() + Duration::from_secs(2_900);
     let one = |worker: usize| {
         let mut folder = copy.join(format!("t{worker}"));
         fs::create_dir(&folder).unwrap();

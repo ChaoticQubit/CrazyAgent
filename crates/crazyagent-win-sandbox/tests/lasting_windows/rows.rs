@@ -1,61 +1,60 @@
 use super::boxes::{
-    ANY_PACKAGE, Agent, ENDS, Flood, Giving, How, READS, Started, WRITES, Walked, container, each,
-    ended, grant, id_at, links, list_at, named, new_capability, on_disk, pipe_of, plain, reach,
-    read_by, shut, sids, start, walk, ways, ways_order,
+    Agent, ENDS, Flood, Giving, How, READS, RELEASED, WRITES, Walked, apart, container, each,
+    ended, grant, list_at, named, new_capability, on_disk, pipe_of, plain, reach, read_by, sids,
+    start, walk, ways, ways_order, words_of,
 };
 use super::watch::{
-    Busy, Did, For, Hand, Lag, Left, MARK_LIMIT, Marked, Sign, TO_CHANGE, Told, Watch, Work,
-    busy_with, event, last_error, many, opened, opened_by_id, pause, place_of, recycled, set,
-    under,
+    Busy, Did, Followed, For, Hand, Lag, Left, MARK_LIMIT, Marked, Sign, Spent, Told, Watch, Work,
+    busy_with, event, followed, getting_ready, many, pause, set, spent, tools, under,
 };
-use super::{Account, Change, REMOVED, names_kind, thirds};
+use super::{Account, Change, largest_of, names_kind};
+use crazyagent_win_sandbox::container_sid;
 use crazyagent_win_sandbox::places::CAPABILITY;
+use crazyagent_win_sandbox::private::between_changes;
 use crazyagent_win_sandbox::profile::Capability;
 use crazyagent_win_sandbox::wait::Wait;
-use std::fs::{self, File, OpenOptions};
-use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::AsRawHandle;
+use std::fmt::Write;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_DISPOSITION_INFO, FILE_READ_DATA, FileDispositionInfo, SetFileInformationByHandle,
-};
 
 const PROJECT_FILES: usize = 20_000;
 /// The sizes of a buffer that are tried, the largest first.
 const BUFFERS: [usize; 5] = [256 << 20, 64 << 20, 16 << 20, 1 << 20, 64 << 10];
-const SETTLES: Duration = Duration::from_secs(60);
+pub const SETTLES: Duration = Duration::from_secs(60);
 
 /// Prints one answer on a line of its own.
-fn probe(name: &str, answer: &str, numbers: &str) {
+pub fn probe(name: &str, answer: &str, numbers: &str) {
     println!("\nPROBE {name} {answer} {numbers}");
 }
 
-fn yes(answer: bool) -> &'static str {
+pub fn yes(answer: bool) -> &'static str {
     if answer { "yes" } else { "no" }
 }
 
-fn millis(time: Duration) -> u128 {
+pub fn millis(time: Duration) -> u128 {
     time.as_millis()
 }
 
 /// A new folder that stays when the row ends; its path is the one Windows gives.
-fn fresh() -> PathBuf {
+pub fn fresh() -> PathBuf {
     let made = tempfile::tempdir().unwrap().keep();
     made.canonicalize().unwrap()
 }
 
-const fn load(loaded: bool) -> &'static str {
+pub const fn load(loaded: bool) -> &'static str {
     if loaded { "busy" } else { "quiet" }
 }
 
-/// Where the agents' copies are: below the project that is watched, or beside it.
+/// Where the agents' copies are: below the project that is watched, where the product has them, or there
+/// in a folder that takes nothing from the project, or beside it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Layout {
     Below,
+    BelowAndCut,
     Outside,
 }
 
@@ -65,6 +64,7 @@ impl Layout {
     const fn name(self) -> &'static str {
         match self {
             Self::Below => "below",
+            Self::BelowAndCut => "cut",
             Self::Outside => "outside",
         }
     }
@@ -81,17 +81,27 @@ struct Site {
 
 impl Site {
     fn new(layout: Layout) -> Self {
+        Self::of(layout, PROJECT_FILES)
+    }
+
+    fn of(layout: Layout, files: usize) -> Self {
         let top = fresh();
         let project = top.join("project");
-        let copy = match layout {
-            Layout::Below => project.join("copies"),
-            Layout::Outside => top.join("copies"),
-        }
-        .join("one");
         fs::create_dir(&project).unwrap();
-        many(&project, PROJECT_FILES);
+        many(&project, files);
         let entry = new_capability();
         let placed = grant(&project, &entry, READS);
+        let state = project.join(".crazyagent");
+        fs::create_dir(&state).unwrap();
+        if layout == Layout::BelowAndCut {
+            apart(&state);
+        }
+        fs::create_dir(state.join("context")).unwrap();
+        let copies = match layout {
+            Layout::Below | Layout::BelowAndCut => state.join("worktrees"),
+            Layout::Outside => top.join("copies"),
+        };
+        let copy = copies.join("one");
         fs::create_dir_all(&copy).unwrap();
         grant(&copy, &new_capability(), WRITES);
         Self {
@@ -101,6 +111,22 @@ impl Site {
             entry,
             placed,
         }
+    }
+
+    /// Makes what an agent of the product writes: a whole checkout beside the first copy, its folder in
+    /// `.git` and the objects. Output: the three folders.
+    fn checkout(&self) -> [PathBuf; 3] {
+        let git = self.project.join(".git");
+        let own = self.copy.with_file_name("own");
+        let (admin, objects) = (git.join("worktrees").join("own"), git.join("objects"));
+        for folder in [&git.join("hooks"), &git.join("modules"), &own, &objects] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        fs::create_dir_all(admin.join("modules")).unwrap();
+        fs::write(git.join("config"), "").unwrap();
+        many(&own, PROJECT_FILES);
+        many(&objects, 1_000);
+        [own, admin, objects]
     }
 }
 
@@ -222,7 +248,7 @@ fn held_back(buffer: usize, files: usize) -> Result<(Told, Account, Duration), u
 }
 
 /// The largest buffer with which a watch opens and holds reports back.
-fn largest() -> usize {
+pub fn largest() -> usize {
     BUFFERS
         .into_iter()
         .find(|size| {
@@ -277,6 +303,7 @@ fn p2_controls() {
     each(&site.project, &|| true, &|path, _, _| {
         let kind = list_at(path).is_some_and(|list| names_kind(&list, 3));
         lacking.fetch_add(usize::from(!kind), Ordering::Relaxed);
+        true
     });
     probe(
         "P2.control.walk",
@@ -290,7 +317,14 @@ fn p2_controls() {
     );
     let mut entry = site.entry.clone();
     let longest = Duration::from_secs(60);
-    let ready = getting_ready(&site, &mut entry, largest(), longest, &|| true);
+    let ready = getting_ready(
+        &site.top,
+        &site.project,
+        &mut entry,
+        largest(),
+        longest,
+        &|| true,
+    );
     probe(
         "P2.control.start-alone",
         yes(ready.after.is_some()),
@@ -461,156 +495,6 @@ fn cargo(target: &Path) -> Result<(), String> {
     Err(format!("{ended:?}: {last:?}"))
 }
 
-/// How a start went that had to retire its capability, walk and watch again.
-struct Ready {
-    after: Option<Duration>,
-    tries: u32,
-    broke_in_walk: u32,
-    late: u32,
-    not_opened: usize,
-    first_break: Option<Duration>,
-    walks: Vec<Duration>,
-    boxed: Duration,
-    lost: String,
-    each: Vec<String>,
-}
-
-impl Ready {
-    fn numbers(&self) -> String {
-        let shown = |time: Option<Duration>| time.map_or(-1, |time| millis(time).cast_signed());
-        format!(
-            "ready_ms={} tries={} broke_during_walk={} late_marks={} not_opened={} \
-             first_break_ms={} last_walk_ms={} longest_walk_ms={} box_ms={} last_reason={} \
-             each={}",
-            shown(self.after),
-            self.tries,
-            self.broke_in_walk,
-            self.late,
-            self.not_opened,
-            shown(self.first_break),
-            shown(self.walks.last().copied()),
-            shown(self.walks.iter().max().copied()),
-            millis(self.boxed),
-            self.lost,
-            self.each.join(","),
-        )
-    }
-}
-
-/// Starts an agent whose capability was just retired: a new capability, a new watch before the walk,
-/// the walk with the old entry taken off in the same pass, a marker, and then a box that reads a
-/// project file by the capability alone. A break at any point begins it anew. A marker that is late is
-/// waited for, and that time is not counted. Inputs: the site, the old entry, which becomes the new
-/// one, the buffer, how long tries begin, half of when a walk is given up, and whether what runs beside
-/// it still does. Output: how it went.
-fn getting_ready(
-    site: &Site,
-    retired: &mut Vec<u8>,
-    buffer: usize,
-    longest: Duration,
-    beside: &(dyn Fn() -> bool + Sync),
-) -> Ready {
-    let began = Instant::now();
-    let program = tools(&site.top);
-    let mut ready = Ready {
-        after: None,
-        tries: 0,
-        broke_in_walk: 0,
-        late: 0,
-        not_opened: 0,
-        first_break: None,
-        walks: Vec::new(),
-        boxed: Duration::ZERO,
-        lost: "none".into(),
-        each: Vec::new(),
-    };
-    let mut measured = Duration::ZERO;
-    while began.elapsed() < longest {
-        ready.tries += 1;
-        let next = new_capability();
-        let watch = Watch::open(&site.project, buffer, For::Names, None).unwrap();
-        let root = id_at(&site.project);
-        let giving = Giving {
-            gone: Some(retired),
-            given: Some((&next, READS)),
-        };
-        let walked = walk(&site.project, giving, &|| {
-            watch.breaks() == 0 && began.elapsed() < longest * 2
-        });
-        ready.walks.push(walked.took);
-        *retired = next;
-        ready.each.push(format!("walk-{}", millis(walked.took)));
-        if watch.breaks() > 0 {
-            ready.broke_in_walk += 1;
-            ready.first_break.get_or_insert(began.elapsed());
-            ready.lost = "a-break-during-the-walk".into();
-            continue;
-        }
-        if !walked.whole {
-            ready.lost = "no-end-of-the-walk".into();
-            break;
-        }
-        if walked.refused > 0 {
-            ready.lost = format!("{}-files-not-changed-{}", walked.refused, walked.refusal);
-        }
-        let lag = watch.lag(LAG_ENDS);
-        let (marked, back) = match lag.back {
-            Marked::Reported(took) => (took, "reported"),
-            Marked::Broke => (began.elapsed(), "broke"),
-            Marked::Late => (LAG_ENDS, "never"),
-        };
-        ready.each.push(format!("marker-{back}-{}", millis(marked)));
-        if lag.back == Marked::Broke {
-            ready.first_break.get_or_insert(began.elapsed());
-            ready.lost = "a-break-at-the-marker".into();
-            continue;
-        }
-        if marked > MARK_LIMIT {
-            measured += marked - MARK_LIMIT;
-            ready.late += 1;
-            ready.lost = "a-late-marker".into();
-            continue;
-        }
-        let boxing = Instant::now();
-        let (_, package) = container();
-        let file = plain(&site.project.join("folder-7").join("7.txt"));
-        let opens = start(
-            &program,
-            &format!("open|{file}"),
-            How::Boxed(&package, &[retired.as_slice()]),
-        )
-        .map(|child| child.answer());
-        ready.boxed = boxing.elapsed();
-        let works = beside();
-        let same = id_at(&site.project) == root;
-        let told = watch.close();
-        ready.not_opened += told.left.refused;
-        if opens != Ok(Some(1)) || !same || !works {
-            ready.lost = format!("box-{opens:?}-same-{same}-beside-{works}").replace(' ', "");
-            continue;
-        }
-        if told.left.refused > 0 || !told.seen.breaks.is_empty() {
-            ready.lost = "a-break-as-the-box-started".into();
-            continue;
-        }
-        ready.after = Some(began.elapsed() - measured);
-        break;
-    }
-    ready
-}
-
-/// This program in a folder that every packaged program can read. Input: the folder it comes in.
-fn tools(top: &Path) -> PathBuf {
-    let folder = top.join("tools");
-    let program = folder.join("probe.exe");
-    if !program.is_file() {
-        fs::create_dir_all(&folder).unwrap();
-        grant(&folder, &ANY_PACKAGE, READS);
-        fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
-    }
-    program
-}
-
 /// How a start gets its access: as the helper gives it today; by a capability whose entry was placed
 /// before, once the watch has caught up; or by a new one after a walk, since the old one was retired.
 #[derive(Clone, Copy)]
@@ -620,93 +504,283 @@ enum Way {
     Retired,
 }
 
-/// The longest wait for a start of today's and for a marker that is only measured.
+/// The longest wait for a start of today's, for taking its access back and for a marker that is only
+/// measured.
 const START_ENDS: Duration = Duration::from_secs(180);
-const LAG_ENDS: Duration = Duration::from_secs(60);
+const RELEASE_ENDS: Duration = Duration::from_secs(300);
+pub const LAG_ENDS: Duration = Duration::from_secs(60);
 
 #[test]
 #[ignore = "a probe of Windows that runs for minutes in a job of its own"]
-fn p2_flood_short_quiet() {
-    floods(false, false);
+fn p2_cut_short_quiet() {
+    cut_cell(false, false);
 }
 
 #[test]
 #[ignore = "a probe of Windows that runs for minutes in a job of its own"]
-fn p2_flood_long_quiet() {
-    floods(true, false);
+fn p2_cut_long_quiet() {
+    cut_cell(true, false);
 }
 
 #[test]
 #[ignore = "a probe of Windows that runs for minutes in a job of its own"]
-fn p2_flood_short_busy() {
-    floods(false, true);
+fn p2_cut_short_busy() {
+    cut_cell(false, true);
 }
 
-/// A project that is watched and carries a lasting entry, and then a box that floods its copy. The three
-/// ways to start are measured before the flood and in turn beside it.
-fn floods(long: bool, loaded: bool) {
-    let buffer = largest();
-    for layout in Layout::BOTH {
+#[test]
+#[ignore = "a probe of Windows that runs for minutes in a job of its own"]
+fn p2_cut_long_busy() {
+    cut_cell(true, true);
+}
+
+#[test]
+#[ignore = "a probe of Windows that runs for minutes in a job of its own"]
+fn p2_release_long_quiet() {
+    release_cell(true, false);
+}
+
+#[test]
+#[ignore = "a probe of Windows that runs for minutes in a job of its own"]
+fn p2_release_short_busy() {
+    release_cell(false, true);
+}
+
+/// What the starts of one cell share: the site with the three folders an agent writes there, the watch
+/// that was there before the flood, the buffer of a new one and the name of the lines.
+struct Cell {
+    site: Site,
+    writes: [PathBuf; 3],
+    watch: Watch,
+    buffer: usize,
+    long: bool,
+    label: String,
+}
+
+impl Cell {
+    fn new(layout: Layout, long: bool, loaded: bool, more: &str) -> Self {
         let site = Site::new(layout);
-        let kind = if long { "long-names" } else { "short-names" };
-        let label = format!("{}.{kind}.{}", layout.name(), load(loaded));
+        let writes = site.checkout();
         grant(&site.project, &CAPABILITY, READS);
-        let watch = Watch::open(&site.project, buffer, For::Names, None).unwrap();
-        under(loaded, || beside(&site, watch, buffer, long, &label));
+        let kind = if long { "long-names" } else { "short-names" };
+        let buffer = largest();
+        Self {
+            watch: Watch::open(&site.project, buffer, For::Names, None).unwrap(),
+            label: format!("{}.{kind}.{}{more}", layout.name(), load(loaded)),
+            site,
+            writes,
+            buffer,
+            long,
+        }
     }
 }
 
-fn beside(site: &Site, watch: Watch, buffer: usize, long: bool, label: &str) {
-    const SECOND_BEGINS: Duration = Duration::from_secs(6 * 60);
+/// The copies lie below the project in a folder that takes nothing from it: four starts of each way
+/// beside a flood in one of them, in turn.
+fn cut_cell(long: bool, loaded: bool) {
+    const ROUNDS: usize = 4;
+    const LAST_BEGINS: Duration = Duration::from_secs(25 * 60);
+    let cell = Cell::new(Layout::BelowAndCut, long, loaded, "");
     let ways = [Way::Today, Way::CaughtUp, Way::Retired];
-    let mut entry = site.entry.clone();
-    for way in ways {
-        begun(site, &watch, buffer, &mut entry, way, None, label);
+    under(loaded, || {
+        let mut entry = cell.site.entry.clone();
+        for way in ways {
+            begun(&cell, &mut entry, way, None, RELEASE_ENDS);
+        }
+        beside(cell, 10, |cell, flood, began| {
+            for round in 1..=ROUNDS {
+                if began.elapsed() > LAST_BEGINS {
+                    break;
+                }
+                for at in 0..ways.len() {
+                    let way = ways[if round % 2 == 1 {
+                        at
+                    } else {
+                        ways.len() - 1 - at
+                    }];
+                    begun(cell, &mut entry, way, Some((flood, round)), RELEASE_ENDS);
+                }
+            }
+        });
+    });
+}
+
+/// The copies lie where the product has them: what today's helper does while it takes an agent's access
+/// back beside a flood, and how long the agent of another project waits meanwhile.
+fn release_cell(long: bool, loaded: bool) {
+    const GROWS: Duration = Duration::from_secs(3 * 60);
+    const ENDS: Duration = Duration::from_secs(900);
+    let cell = Cell::new(Layout::Below, long, loaded, "");
+    let next_door = cell.site.top.join("next-door");
+    fs::create_dir(&next_door).unwrap();
+    many(&next_door, 2_000);
+    under(loaded, || {
+        let mut entry = cell.site.entry.clone();
+        begun(&cell, &mut entry, Way::Today, None, ENDS);
+        let alone = [(); 3].map(|()| neighbour(&cell.site.top, &next_door));
+        beside(cell, 10, |cell, flood, began| {
+            begun(cell, &mut entry, Way::Today, Some((flood, 1)), ENDS);
+            pause(GROWS.saturating_sub(began.elapsed()));
+            let going = AtomicBool::new(true);
+            let met = std::thread::scope(|scope| {
+                let top = &cell.site.top;
+                let met = scope.spawn(|| {
+                    let mut met = Vec::new();
+                    while going.load(Ordering::Relaxed) {
+                        met.push((began.elapsed(), neighbour(top, &next_door)));
+                        pause(Duration::from_secs(1));
+                    }
+                    met
+                });
+                let ends = Busy(&going);
+                begun(cell, &mut entry, Way::Today, Some((flood, 2)), ENDS);
+                drop(ends);
+                met.join().unwrap()
+            });
+            let most = |of: fn(&Neighbour) -> Duration, some: &[Neighbour]| {
+                some.iter().map(|one| millis(of(one))).max().unwrap_or(0)
+            };
+            let beside: Vec<Neighbour> = met.iter().map(|(_, one)| *one).collect();
+            let (starts, turns) = (|one: &Neighbour| one.start, |one: &Neighbour| one.turn);
+            probe(
+                &format!("P2.next-door.{}", cell.label),
+                "counted",
+                &format!(
+                    "starts={} not_started={} unclean={} slowest_start_ms={} slowest_turn_ms={} \
+                     alone_slowest_start_ms={} alone_slowest_turn_ms={}",
+                    beside.len(),
+                    beside.iter().filter(|one| !one.reads).count(),
+                    beside.iter().filter(|one| !one.clean).count(),
+                    most(starts, &beside),
+                    most(turns, &beside),
+                    most(starts, &alone),
+                    most(turns, &alone),
+                ),
+            );
+            let shown: Vec<String> = met
+                .iter()
+                .map(|(at, one)| {
+                    let (at, start) = (at.as_secs(), millis(one.start));
+                    format!("{at}s:{start}/{}", millis(one.turn))
+                })
+                .collect();
+            println!("NEXT-DOOR {} {}", cell.label, shown.join(" "));
+        });
+    });
+}
+
+/// How long the start of an agent of another project took, whether it read its file, how long the turn
+/// took that each start needs, and whether that one was had and the access was taken back.
+#[derive(Clone, Copy)]
+struct Neighbour {
+    start: Duration,
+    turn: Duration,
+    reads: bool,
+    clean: bool,
+}
+
+fn neighbour(top: &Path, project: &Path) -> Neighbour {
+    let asked = Instant::now();
+    let had = between_changes(START_ENDS, || Ok(())).is_ok();
+    let turn = asked.elapsed();
+    let agent = Agent::new(top, &[project], &[], &[]);
+    let file = project.join("folder-7").join("7.txt");
+    let (helper, text, start) = read_by(&agent, &file, START_ENDS);
+    ended(helper, &agent);
+    let clean = agent.released().is_ok();
+    Neighbour {
+        start,
+        turn,
+        reads: text == "x",
+        clean: had && clean,
     }
-    let flood = Flood::new(&site.top, &site.copy, long);
+}
+
+/// The copies lie outside and the machine is busy: ten minutes of markers beside the flood alone, and ten
+/// beside the flood and starts in turn.
+#[test]
+#[ignore = "a probe of Windows that runs for minutes in a job of its own"]
+fn p2_lag_short_busy() {
+    const LASTS: Duration = Duration::from_secs(10 * 60);
+    for starts in [false, true] {
+        let more = if starts { ".with-starts" } else { ".alone" };
+        let cell = Cell::new(Layout::Outside, false, true, more);
+        under(true, || {
+            let mut entry = cell.site.entry.clone();
+            beside(cell, 10, |cell, flood, began| {
+                let mut round = 1;
+                while starts && began.elapsed() < LASTS {
+                    for way in [Way::Today, Way::CaughtUp, Way::Retired] {
+                        begun(cell, &mut entry, way, Some((flood, round)), RELEASE_ENDS);
+                    }
+                    round += 1;
+                }
+                pause(LASTS.saturating_sub(began.elapsed()));
+            });
+        });
+    }
+}
+
+/// The worker that moves files out of the project while markers are made.
+const MOVER: usize = 62;
+
+/// Floods one copy, has a marker made each half second and files moved out of the project all the time,
+/// and does some work meanwhile. Prints how late the watch was and what it was told. Inputs: the cell,
+/// in how many parts of the time the slowest marker is told, and the work, which gets the flood and when
+/// it began.
+fn beside(cell: Cell, parts: usize, work: impl FnOnce(&Cell, &Flood, Instant)) {
+    let site = &cell.site;
+    let (from, away) = (site.project.join("leaves"), site.top.join("away"));
+    fs::create_dir(&from).unwrap();
+    fs::create_dir(&away).unwrap();
+    let flood = Flood::new(&site.top, &site.copy, cell.long);
     let began = Instant::now();
     let going = AtomicBool::new(true);
-    let (lags, flooding) = std::thread::scope(|scope| {
+    let (done, refusals) = (AtomicUsize::new(0), AtomicU32::new(0));
+    let (lags, moved, flooding) = std::thread::scope(|scope| {
+        let moved = scope.spawn(|| {
+            let mut hand = Hand {
+                worker: MOVER,
+                next: 0,
+                made: Vec::new(),
+                done: &done,
+                refused: &refusals,
+            };
+            while going.load(Ordering::Relaxed) {
+                let file = hand.file(&from);
+                hand.away(&file, &away);
+                pause(Duration::from_millis(50));
+            }
+            hand.made
+        });
         let lags = scope.spawn(|| {
             let mut lags = Vec::new();
             while going.load(Ordering::Relaxed) {
-                lags.push((began.elapsed(), watch.lag(LAG_ENDS)));
-                pause(Duration::from_millis(500));
+                let (at, before) = (began.elapsed(), done.load(Ordering::Acquire));
+                lags.push((at, before, cell.watch.lag(LAG_ENDS)));
+                pause(Duration::from_millis(500).saturating_sub(began.elapsed() - at));
             }
             lags
         });
         let ends = Busy(&going);
-        for round in 1..=2 {
-            if round == 2 && began.elapsed() > SECOND_BEGINS {
-                break;
-            }
-            for at in 0..ways.len() {
-                let way = ways[if round == 1 { at } else { ways.len() - 1 - at }];
-                begun(
-                    site,
-                    &watch,
-                    buffer,
-                    &mut entry,
-                    way,
-                    Some((&flood, round)),
-                    label,
-                );
-            }
-        }
+        work(&cell, &flood, began);
         let flooding = flood.goes_on();
         drop(ends);
-        (lags.join().unwrap(), flooding)
+        (lags.join().unwrap(), moved.join().unwrap(), flooding)
     });
     let lasted = began.elapsed();
-    lagged(&lags, label);
     let all = flood.end();
     let catching = Instant::now();
-    let settled = watch.settled(SETTLES);
+    let settled = cell.watch.settled(SETTLES);
     let caught = catching.elapsed();
-    let told = watch.close();
-    let (made, steps, refused) = all.unwrap_or_default();
     let counts = site.copy.starts_with(&site.project);
-    let judged = judged(&told, if counts { &made } else { &[] }, &[]);
+    let Cell { watch, label, .. } = cell;
+    let told = watch.close();
+    lagged(&told, &lags, &moved, parts, &label);
+    let (made, steps, refused) = all.unwrap_or_default();
+    let mut judged = judged(&told, if counts { &made } else { &[] }, &[]);
+    judged.account += told.seen.account(MOVER, &moved);
+    judged.behind = hidden(&told, &lags, &moved);
     let answer = match (flooding && steps > 0, settled) {
         (true, true) => held(&told),
         (false, _) => "unproven",
@@ -716,83 +790,111 @@ fn beside(site: &Site, watch: Watch, buffer: usize, long: bool, label: &str) {
         &format!("P2.watched.{label}"),
         answer,
         &format!(
-            "{} lasted_ms={} steps={steps} refused_steps={refused} caught_up_ms={}",
+            "{} lasted_ms={} steps={steps} refused_steps={refused} caught_up_ms={} moved_away={}",
             numbers(&told, &judged, 0),
             millis(lasted),
             millis(caught),
+            moved.len() / 2,
         ),
     );
 }
 
-/// How long each marker took while the flood went on, and whether the last ones took longer than the
-/// first. Inputs: when each was made with how it came back, and the name of the line.
-fn lagged(lags: &[(Duration, Lag)], label: &str) {
-    let times: Vec<u128> = lags
+/// How many moves were done before a marker was begun and reported after it, over all markers that came
+/// back. One that was never reported is counted with the losses.
+fn hidden(told: &Told, lags: &[(Duration, usize, Lag)], moved: &[Change]) -> usize {
+    let back = lags
         .iter()
-        .map(|(_, lag)| match lag.back {
-            Marked::Reported(took) => millis(took),
-            Marked::Broke | Marked::Late => millis(LAG_ENDS),
+        .filter(|(_, _, lag)| matches!(lag.back, Marked::Reported(_)));
+    back.map(|(_, before, lag)| told.seen.behind(MOVER, &moved[..*before], lag.number))
+        .sum()
+}
+
+/// How long each marker took while the flood went on: in all, until its file was made, and from then
+/// until its report was worked off, with the slowest of each part of the time. Inputs: what the watch was
+/// told, when each marker was begun with how many moves were done and how it came back, the moves, the
+/// number of parts and the name of the line.
+fn lagged(
+    told: &Told,
+    lags: &[(Duration, usize, Lag)],
+    moved: &[Change],
+    parts: usize,
+    label: &str,
+) {
+    let times: Vec<[u128; 3]> = lags
+        .iter()
+        .map(|(_, _, lag)| {
+            let all = match lag.back {
+                Marked::Reported(took) => took,
+                Marked::Broke | Marked::Late => LAG_ENDS,
+            };
+            [all, lag.wrote, all.saturating_sub(lag.wrote)].map(millis)
         })
         .collect();
-    let mut sorted = times.clone();
-    sorted.sort_unstable();
-    let most = |middle: bool| {
-        let at = if middle {
-            sorted.len() / 2
-        } else {
-            sorted.len() - 1
-        };
-        sorted[at]
+    let late = |which: usize| {
+        let late = times.iter().filter(|one| one[which] > millis(MARK_LIMIT));
+        late.count()
     };
-    let late = times.iter().filter(|took| **took > millis(MARK_LIMIT));
     let never = lags
         .iter()
-        .filter(|(_, lag)| !matches!(lag.back, Marked::Reported(_)));
-    let wrote = lags.iter().map(|(_, lag)| millis(lag.wrote)).max();
-    let [first, second, third] = thirds(&times);
-    probe(
-        &format!("P2.lag.{label}"),
-        "counted",
-        &format!(
-            "markers={} late={} never={} median_ms={} slowest_ms={} slowest_of_thirds_ms={first}/{second}/{third} \
-             slowest_to_make_ms={}",
-            times.len(),
-            late.count(),
-            never.count(),
-            most(true),
-            most(false),
-            wrote.unwrap_or(0),
-        ),
+        .filter(|(_, _, lag)| !matches!(lag.back, Marked::Reported(_)));
+    let slow: Vec<(Duration, usize, Lag)> = lags
+        .iter()
+        .filter(|(_, _, lag)| lag.wrote > MARK_LIMIT)
+        .copied()
+        .collect();
+    let mut line = format!(
+        "markers={} late={} never={} late_from_the_end_of_the_write={} hidden_by_slow_ones={}",
+        times.len(),
+        late(0),
+        never.count(),
+        late(2),
+        hidden(told, &slow, moved),
     );
-    let every = lags.len().div_ceil(60);
+    for (which, name) in ["all", "make", "report"].into_iter().enumerate() {
+        let mut some: Vec<u128> = times.iter().map(|one| one[which]).collect();
+        let most = largest_of(&some, parts);
+        let most: Vec<String> = most.iter().map(u128::to_string).collect();
+        some.sort_unstable();
+        write!(
+            line,
+            " {name}_median_ms={} {name}_slowest_ms={} {name}_slowest_of_parts_ms={}",
+            some[some.len() / 2],
+            some[some.len() - 1],
+            most.join("/")
+        )
+        .unwrap();
+    }
+    probe(&format!("P2.lag.{label}"), "counted", &line);
+    let every = lags.len().div_ceil(120);
     let shown: Vec<String> = lags
         .iter()
         .zip(&times)
         .step_by(every)
-        .map(|((at, lag), took)| format!("{}s:{took}/{}", at.as_secs(), millis(lag.wrote)))
+        .map(|((at, _, _), [_, make, report])| format!("{}s:{make}+{report}", at.as_secs()))
         .collect();
     println!("LAGS {label} {}", shown.join(" "));
 }
 
-/// Starts in one way and prints how long it took. Inputs: the site, the watch that was there before the
-/// flood, the buffer of a new one, the entry a retired capability left, the way, the flood with the round
-/// when there is one, and the name of the lines.
+/// Starts in one way and prints how long it took. Inputs: the cell, the entry a retired capability left,
+/// the way, the flood with the round when there is one, and the longest time today's helper gets to take
+/// access back.
 fn begun(
-    site: &Site,
-    watch: &Watch,
-    buffer: usize,
+    cell: &Cell,
     entry: &mut Vec<u8>,
     way: Way,
     flood: Option<(&Flood, usize)>,
-    label: &str,
+    release_ends: Duration,
 ) {
     const TRIES_BEGIN: Duration = Duration::from_secs(120);
+    let Cell {
+        site, watch, label, ..
+    } = cell;
     let steps = flood.map_or(0, |(flood, _)| flood.beat());
     let goes_on = || flood.is_none_or(|(flood, _)| flood.goes_on());
-    let (kind, reads, with): (&str, Vec<&Path>, &[Capability]) = match way {
-        Way::Today => ("today", vec![&site.project], &[]),
-        Way::CaughtUp => ("caught-up", Vec::new(), &[Capability::AgentPlaces]),
-        Way::Retired => ("ready", Vec::new(), &[]),
+    let kind = match way {
+        Way::Today => "today",
+        Way::CaughtUp => "caught-up",
+        Way::Retired => "ready",
     };
     let name = match flood {
         Some((_, round)) => format!("P2.{kind}.{label}.{round}"),
@@ -804,198 +906,193 @@ fn begun(
             u8::from(flooding && flood.is_some())
         )
     };
-    if matches!(way, Way::Retired) {
-        let ready = getting_ready(site, entry, buffer, TRIES_BEGIN, &goes_on);
-        let flooding = goes_on();
-        let answer = match ready.after {
-            _ if !flooding => "unproven",
-            Some(_) => "yes",
-            None => "never",
-        };
-        let line = format!("{} {}", ready.numbers(), about(flooding));
-        return probe(&name, answer, &line);
-    }
-    for at in 1..=if matches!(way, Way::CaughtUp) { 3 } else { 1 } {
-        let lag = matches!(way, Way::CaughtUp).then(|| watch.lag(LAG_ENDS));
-        let marked = lag.map_or(Duration::ZERO, |lag| match lag.back {
-            Marked::Reported(took) => took,
-            Marked::Broke | Marked::Late => LAG_ENDS,
-        });
-        let agent = Agent::new(&site.top, &reads, &[], with);
-        let file = site.project.join("folder-7").join("7.txt");
-        let (helper, text, took) = read_by(&agent, &file, START_ENDS);
-        let (code, words) = ended(helper, &agent);
-        let releasing = Instant::now();
-        let released = agent.released();
-        let gone = releasing.elapsed();
-        let flooding = goes_on();
-        let answer = match text.as_str() {
-            _ if !flooding => "unproven",
-            _ if watch.breaks() > 0 => "broke",
-            "x" if marked > MARK_LIMIT => "late",
-            "x" if code == Some(ENDS) => "yes",
-            _ => "no",
-        };
-        probe(
-            &format!("{name}.{at}"),
-            answer,
-            &format!(
-                "ready_ms={} marker_ms={} to_make_it_ms={} helper_ms={} release_ms={} released={} text={text} \
-                 code={code:?} {} words={words}",
-                millis(marked + took),
-                millis(marked),
-                lag.map_or(0, |lag| millis(lag.wrote)),
-                millis(took),
-                millis(gone),
-                u8::from(released.is_ok()),
-                about(flooding),
-            ),
-        );
-    }
-}
-
-/// Where a file is moved to.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Goal {
-    Outside,
-    Below,
-    Bin,
-    /// A second name is made outside and then the first one is deleted.
-    Linked,
-}
-
-/// Every move out of a deep folder is reported with a number that opens the file where it is now, and
-/// with it what a moved folder holds.
-#[test]
-#[ignore = "a probe of Windows that runs for minutes in a job of its own"]
-fn p1_moves() {
-    const ROUNDS: usize = 10;
-    let buffer = largest();
-    let cases = [
-        ("file.outside", false, Goal::Outside),
-        ("file.below", false, Goal::Below),
-        ("file.bin", false, Goal::Bin),
-        ("file.linked", false, Goal::Linked),
-        ("folder.outside", true, Goal::Outside),
-        ("folder.below", true, Goal::Below),
-        ("folder.bin", true, Goal::Bin),
-    ];
-    let mut turn = 0;
-    for bins in [false, true] {
-        for (loaded, (what, folder, goal)) in [false, true]
-            .into_iter()
-            .flat_map(|loaded| cases.map(|case| (loaded, case)))
-            .filter(|(_, (_, _, goal))| (*goal == Goal::Bin) == bins)
-        {
-            let (mut good, mut declined, mut why) = (0, 0, String::from("none"));
-            under(loaded, || {
-                for _ in 0..ROUNDS {
-                    turn += 1;
-                    match moved(buffer, folder, goal, turn) {
-                        Moved::Good => good += 1,
-                        Moved::Declined(code) => {
-                            declined += 1;
-                            why = format!("shell-{code}");
-                        }
-                        Moved::Bad(reason) => why = reason.replace(' ', "-"),
-                    }
-                }
-            });
-            let answer = if good == ROUNDS {
-                "yes"
-            } else if good + declined == ROUNDS {
-                "unproven"
-            } else {
-                "no"
+    let file = site.project.join("folder-7").join("7.txt");
+    match way {
+        Way::Today => {
+            let agent = Agent::product(&site.top, &site.project, &cell.writes);
+            let (helper, text, took) = read_by(&agent, &file, START_ENDS);
+            let used = spent(&helper);
+            let (code, words) = ended(helper, &agent);
+            let back = followed(agent.releasing(), release_ends, &agent.record());
+            let flooding = goes_on();
+            let answer = match text.as_str() {
+                _ if !flooding => "unproven",
+                "x" if code == Some(ENDS) => "yes",
+                _ => "no",
+            };
+            let last = back
+                .used
+                .last()
+                .map_or_else(Spent::default, |(_, used)| *used);
+            probe(
+                &name,
+                answer,
+                &format!(
+                    "ready_ms={} start_cpu_ms={} start_calls={} release_ms={} release_cpu_ms={} \
+                     release_calls={} released={} text={text} code={code:?} release_code={:?} {} \
+                     words={words} release_words={}",
+                    millis(took),
+                    millis(used.cpu),
+                    used.calls,
+                    millis(back.took),
+                    millis(last.cpu),
+                    last.calls,
+                    u8::from(back.code == Some(RELEASED)),
+                    back.code,
+                    about(flooding),
+                    words_of(&agent),
+                ),
+            );
+            told_back(&name, &back);
+        }
+        Way::CaughtUp => {
+            let lag = watch.lag(LAG_ENDS);
+            let marked = match lag.back {
+                Marked::Reported(took) => took,
+                Marked::Broke | Marked::Late => LAG_ENDS,
+            };
+            let agent = Agent::new(&site.top, &[], &[], &[Capability::AgentPlaces]);
+            let (helper, text, took) = read_by(&agent, &file, START_ENDS);
+            let (code, words) = ended(helper, &agent);
+            let released = agent.released();
+            let flooding = goes_on();
+            let answer = match text.as_str() {
+                _ if !flooding => "unproven",
+                _ if watch.breaks() > 0 => "broke",
+                "x" if marked > MARK_LIMIT => "late",
+                "x" if code == Some(ENDS) => "yes",
+                _ => "no",
             };
             probe(
-                &format!("P1.{what}.{}", load(loaded)),
+                &name,
                 answer,
-                &format!("good={good} declined={declined} of={ROUNDS} last_reason={why}"),
+                &format!(
+                    "ready_ms={} marker_ms={} to_make_it_ms={} helper_ms={} released={} text={text} \
+                     code={code:?} {} words={words}",
+                    millis(marked + took),
+                    millis(marked),
+                    millis(lag.wrote),
+                    millis(took),
+                    u8::from(released.is_ok()),
+                    about(flooding),
+                ),
             );
         }
+        Way::Retired => {
+            let ready = getting_ready(
+                &site.top,
+                &site.project,
+                entry,
+                cell.buffer,
+                TRIES_BEGIN,
+                &goes_on,
+            );
+            let flooding = goes_on();
+            let answer = match ready.after {
+                _ if !flooding => "unproven",
+                Some(_) => "yes",
+                None => "never",
+            };
+            let line = format!("{} {}", ready.numbers(), about(flooding));
+            probe(&name, answer, &line);
+        }
     }
 }
 
-/// How one move went: as claimed, not at all because the shell did not use its bin, or otherwise.
-enum Moved {
-    Good,
-    Declined(i32),
-    Bad(String),
-}
-
-fn moved(buffer: usize, folder: bool, goal: Goal, turn: usize) -> Moved {
-    let top = fresh();
-    let project = top.join("project");
-    let deep = project.join(r"a\b\c\d\e\f");
-    let (outside, below) = (top.join("outside"), project.join("other"));
-    for one in [&deep, &outside, &below] {
-        fs::create_dir_all(one).unwrap();
+/// Prints what taking access back used in each of twenty parts of its time, as processor time and calls
+/// to files in each second, and when the record of the agent was written. A steady number of calls is a
+/// walk; none is a wait.
+fn told_back(name: &str, back: &Followed) {
+    let every = back.used.len().div_ceil(20).max(1);
+    let (mut before, mut shown) = ((Duration::ZERO, Spent::default()), Vec::new());
+    for part in back.used.chunks(every) {
+        let (at, used) = part[part.len() - 1];
+        let seconds = (at - before.0).as_secs_f64().max(0.001);
+        let calls = used.calls.saturating_sub(before.1.calls) as f64 / seconds;
+        let cpu = used.cpu.saturating_sub(before.1.cpu).as_secs_f64() / seconds;
+        shown.push(format!("{:.1}s:{cpu:.2}/{calls:.0}", at.as_secs_f64()));
+        before = (at, used);
     }
-    let old = deep.join(format!("one-{turn}"));
-    if folder {
-        fs::create_dir(&old).unwrap();
-        fs::write(old.join("inner.txt"), "inner").unwrap();
-    } else {
-        fs::write(&old, "one").unwrap();
-    }
-    let volume = opened(&project, 0, 0).unwrap();
-    let watch = Watch::open(&project, buffer, For::Moves, None).unwrap();
-    let to = match goal {
-        Goal::Outside | Goal::Linked => outside.join("new"),
-        Goal::Below | Goal::Bin => below.join("new"),
-    };
-    let steady = |step: &dyn Fn() -> std::io::Result<()>| {
-        let done = Wait::lasting(SETTLES).answer(|| Ok::<_, ()>(step().ok()));
-        done.unwrap().is_some()
-    };
-    match goal {
-        Goal::Outside | Goal::Below => {
-            if !steady(&|| fs::rename(&old, &to)) {
-                return Moved::Bad("the move was refused".into());
-            }
-        }
-        Goal::Linked => {
-            if !steady(&|| fs::hard_link(&old, &to)) || !steady(&|| fs::remove_file(&old)) {
-                return Moved::Bad("the second name was refused".into());
-            }
-        }
-        Goal::Bin => {
-            let said = recycled(&old);
-            if said != 0 || old.exists() {
-                return Moved::Declined(said);
-            }
-        }
-    }
-    if !watch.settled(SETTLES) {
-        return Moved::Bad("no marker came back".into());
-    }
-    let told = watch.close();
-    let left = old.strip_prefix(&project).unwrap();
-    let Some(report) = told
-        .kept
+    let records: Vec<String> = back
+        .records
         .iter()
-        .find(|report| report.action == REMOVED && report.path == left)
-    else {
-        return Moved::Bad(format!("not reported among {}", told.kept.len()));
-    };
-    let file = match opened_by_id(&volume, report.id, TO_CHANGE) {
-        Ok(file) => file,
-        Err((code, _)) if goal == Goal::Bin && code == 87 => return Moved::Declined(0),
-        Err((code, status)) => return Moved::Bad(format!("not opened {code} {status:#x}")),
-    };
-    let now = place_of(&file).unwrap();
-    let right = if goal == Goal::Bin {
-        let place = now.to_string_lossy().to_lowercase();
-        place.contains(r"\$recycle.bin\")
-    } else {
-        now == to
-    };
-    let held = !folder || fs::read(now.join("inner.txt")).is_ok_and(|read| read == b"inner");
-    if right && held {
-        Moved::Good
-    } else {
-        Moved::Bad(format!("found at {}", now.display()))
+        .map(|(at, long)| format!("{:.1}s:{long:?}", at.as_secs_f64()))
+        .collect();
+    println!(
+        "RELEASE {name} {} record {}",
+        shown.join(" "),
+        records.join(" ")
+    );
+}
+
+/// Two agents of one project, each with a copy, and a start of today's helper: an agent never comes to
+/// the other one's copy by what lets it into the project when the copies take nothing from there. Where
+/// they do, as in the product, the same calls succeed, which shows that the row can tell.
+#[test]
+#[ignore = "a probe of Windows that runs for minutes in a job of its own"]
+fn p9_copies_apart() {
+    for layout in [Layout::Below, Layout::BelowAndCut] {
+        let site = Site::of(layout, 200);
+        let second = site.copy.with_file_name("two");
+        fs::create_dir(&second).unwrap();
+        for copy in [&site.copy, &second] {
+            fs::write(copy.join("own.txt"), "own").unwrap();
+        }
+        grant(&site.project, &CAPABILITY, READS);
+        let places = [Capability::AgentPlaces];
+        let agents = [&site.copy, &second].map(|copy| Agent::new(&site.top, &[], &[copy], &places));
+        let today = Agent::new(&site.top, &[&site.project], &[&site.copy], &[]);
+        let files = [
+            ("project", site.project.join("folder-1").join("7.txt")),
+            ("own-copy", site.copy.join("own.txt")),
+            ("other-copy", second.join("own.txt")),
+            ("context", site.project.join(r".crazyagent\context\one.txt")),
+        ];
+        fs::write(&files[3].1, "context").unwrap();
+        let theirs = plain(&files[2].1);
+        let owner = agents[1].answer(&format!("open|{theirs}"));
+        for (when, who, agent) in [
+            ("", "capability", &agents[0]),
+            ("", "today", &today),
+            (".after-a-walk", "capability", &agents[0]),
+        ] {
+            if !when.is_empty() {
+                let next = new_capability();
+                let giving = Giving {
+                    gone: Some(&site.entry),
+                    given: Some((&next, READS)),
+                };
+                assert!(walk(&site.project, giving, &|| true).whole);
+                grant(&site.project, &CAPABILITY, READS);
+            }
+            let name = format!("P9.{}.{who}{when}", layout.name());
+            let tell = |what: &str, order: String| {
+                let answer = agent.answer(&order);
+                let said = answer.map_or("unproven", |answer| yes(answer == 1));
+                probe(
+                    &format!("{name}.{what}"),
+                    said,
+                    &format!("answer={answer:?}"),
+                );
+            };
+            for (what, file) in &files {
+                tell(what, format!("open|{}", plain(file)));
+            }
+            tell("other-copy-list", format!("list|{}", plain(&second)));
+            tell("other-copy-write", format!("write|{theirs}"));
+            tell("own-copy-write", format!("write|{}", plain(&files[1].1)));
+        }
+        let name = format!("P9.{}.owner.its-copy", layout.name());
+        probe(&name, yes(owner == Some(1)), &format!("answer={owner:?}"));
+        let list = list_at(&files[2].1).unwrap();
+        let others = [&agents[0], &today].map(|agent| container_sid(&agent.container).unwrap());
+        let named = |sid: &[u8]| list.windows(sid.len()).any(|part| part == sid);
+        let any = named(&CAPABILITY) || others.iter().any(|sid| named(sid));
+        probe(
+            &format!("P9.{}.list.names-others", layout.name()),
+            yes(any),
+            "",
+        );
     }
 }
 
@@ -1069,8 +1166,13 @@ fn p3_capabilities() {
     );
     for line in &user {
         let what = line.split(' ').next().unwrap();
-        let works = value(line, "opens") == "1";
-        probe(&format!("P3.{what}.user"), yes(works), line);
+        let opens = value(line, "opens") == "1";
+        let shown = what.starts_with("note.")
+            || what == "plain-child"
+            || value(line, "carries") == "1"
+            || !opens;
+        let works = if shown { yes(opens) } else { "shows-nothing" };
+        probe(&format!("P3.{what}.user"), works, line);
         let boxed = said
             .lines()
             .find(|line| line.split(' ').next() == Some(what))
@@ -1079,6 +1181,8 @@ fn p3_capabilities() {
         let tried = value(boxed, "tried") == "1";
         let answer = if got {
             "yes"
+        } else if !shown {
+            "shows-nothing"
         } else if tried {
             "no"
         } else {
@@ -1273,6 +1377,7 @@ fn container_entries(project: &Path) -> usize {
     each(project, &|| true, &|path, _, _| {
         let named = list_at(path).is_some_and(|list| names_kind(&list, 2));
         found.fetch_add(usize::from(named), Ordering::Relaxed);
+        true
     });
     found.into_inner()
 }
@@ -1327,143 +1432,5 @@ fn p5_starts() {
                 );
             }
         }
-    }
-}
-
-/// A box tries to give a file it may only read a second name in its copy, by its name and by handles
-/// with few rights; the ordinary user does the same, and the box with a file of its own.
-#[test]
-#[ignore = "a probe of Windows that runs for minutes in a job of its own"]
-fn p6_second_names() {
-    let top = fresh();
-    let program = tools(&top);
-    let (reads, writes) = (new_capability(), new_capability());
-    let (project, copy) = (top.join("project"), top.join("copy"));
-    for (folder, sid, rights) in [(&project, &reads, READS), (&copy, &writes, WRITES)] {
-        fs::create_dir(folder).unwrap();
-        grant(folder, sid, rights);
-    }
-    let (file, own) = (project.join("file.txt"), copy.join("own.txt"));
-    fs::write(&file, "project").unwrap();
-    let (_, package) = container();
-    let boxed = |order: &str| -> Option<u32> {
-        let started: Started =
-            start(&program, order, How::Boxed(&package, &[&reads, &writes])).unwrap();
-        started.answer()
-    };
-    let wrote = boxed(&format!("write|{}", plain(&own)));
-    probe("P6.writes-by-capability", yes(wrote == Some(1)), "");
-    if !own.exists() {
-        fs::write(&own, "own").unwrap();
-    }
-    let mut all = vec![("user", links(&[&plain(&file), &plain(&copy), "user"]))];
-    for (who, of) in [("box", &file), ("own-file", &own)] {
-        let answer = copy.join(format!("answer-{who}"));
-        boxed(&format!(
-            "link|{}|{}|{}|{who}",
-            plain(&answer),
-            plain(of),
-            plain(&copy)
-        ));
-        let said = fs::read_to_string(&answer).unwrap_or_default();
-        all.push((who, said.lines().map(str::to_owned).collect()));
-    }
-    for (who, lines) in all {
-        if lines.is_empty() {
-            probe(&format!("P6.{who}"), "unproven", "");
-        }
-        for line in lines {
-            let words: Vec<&str> = line.split(' ').collect();
-            let (name, error) = (format!("P6.{}.{who}", words[0]), words[2]);
-            probe(&name, words[1], &format!("error={error}"));
-        }
-    }
-}
-
-/// One box with fifty capabilities opens fifty folders, and with one fewer it opens one fewer.
-#[test]
-#[ignore = "a probe of Windows that runs for minutes in a job of its own"]
-fn p7_fifty_capabilities() {
-    const MOST: usize = 50;
-    let top = fresh();
-    let program = tools(&top);
-    let all: Vec<Vec<u8>> = (0..MOST)
-        .map(|at| {
-            let (sid, folder) = (new_capability(), top.join("many").join(at.to_string()));
-            fs::create_dir_all(&folder).unwrap();
-            grant(&folder, &sid, READS);
-            fs::write(folder.join("file.txt"), "one").unwrap();
-            sid
-        })
-        .collect();
-    let all: Vec<&[u8]> = all.iter().map(Vec::as_slice).collect();
-    let (_, package) = container();
-    let order = format!("count|{}|{MOST}", plain(&top.join("many")));
-    for count in [1, MOST - 1, MOST] {
-        let began = Instant::now();
-        let started = start(&program, &order, How::Boxed(&package, &all[..count]));
-        let opened = started.map(|started| started.answer());
-        probe(
-            &format!("P7.{count}"),
-            yes(opened == Ok(Some(count as u32))),
-            &format!("opened={opened:?} took_ms={}", millis(began.elapsed())),
-        );
-    }
-}
-
-/// A file that is gone, one that is being deleted, one that is refused and one that another program
-/// holds are told apart when they are opened by their numbers.
-#[test]
-#[ignore = "a probe of Windows that runs for minutes in a job of its own"]
-fn p8_four_answers() {
-    let top = fresh();
-    let volume = opened(&top, 0, 0).unwrap();
-    let files = ["gone", "ending", "refused", "held", "plain"].map(|name| {
-        let file = top.join(name);
-        fs::write(&file, name).unwrap();
-        (name, id_at(&file).unwrap(), file)
-    });
-    fs::remove_file(&files[0].2).unwrap();
-    let _open = File::open(&files[1].2).unwrap();
-    let ending = opened(&files[1].2, DELETE, 0).unwrap();
-    let gone = FILE_DISPOSITION_INFO { DeleteFile: true };
-    // SAFETY: the handle is live and the structure has the size that is told.
-    let set = unsafe {
-        SetFileInformationByHandle(
-            ending.as_raw_handle(),
-            FileDispositionInfo,
-            (&raw const gone).cast(),
-            size_of::<FILE_DISPOSITION_INFO>() as u32,
-        )
-    };
-    assert_ne!(set, 0, "{}", last_error());
-    drop(ending);
-    shut(&files[2].2);
-    let _held = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .share_mode(0)
-        .open(&files[3].2)
-        .unwrap();
-    for (way, rights) in [
-        ("to-read", FILE_READ_DATA),
-        ("to-change-its-list", TO_CHANGE),
-    ] {
-        let mut answers: Vec<(u32, i32)> = files
-            .iter()
-            .map(|(_, id, _)| opened_by_id(&volume, *id, rights).map_or_else(|no| no, |_| (0, 0)))
-            .collect();
-        let line: Vec<String> = files
-            .iter()
-            .zip(&answers)
-            .map(|((name, ..), (code, status))| format!("{name}={code}/{status:#x}"))
-            .collect();
-        answers.sort_unstable();
-        answers.dedup();
-        probe(
-            &format!("P8.{way}"),
-            yes(answers.len() == files.len()),
-            &format!("different={} {}", answers.len(), line.join(" ")),
-        );
     }
 }

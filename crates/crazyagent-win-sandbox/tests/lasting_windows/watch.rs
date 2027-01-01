@@ -1,4 +1,8 @@
-use super::boxes::plain;
+use super::boxes::{
+    ANY_PACKAGE, Giving, How, READS, Started, WRITES, container, grant, id_at, links,
+    new_capability, plain, shut, start, walk,
+};
+use super::rows::{LAG_ENDS, SETTLES, fresh, largest, load, millis, probe, yes};
 use super::{
     ACTION_AT, ADDED, Change, FOLDER_AT, ID_AT, MARKER, MODIFIED, Model, NAME_AT, NAME_BYTES_AT,
     REMOVED, Report, Seen, came, each_report, name, went,
@@ -6,12 +10,14 @@ use super::{
 use crazyagent_win_sandbox::wait::Wait;
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::mem::offset_of;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
+use std::process::Child;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
@@ -19,22 +25,25 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
-    ERROR_INVALID_PARAMETER, ERROR_IO_PENDING, ERROR_NOTIFY_ENUM_DIR, INVALID_HANDLE_VALUE,
-    NTSTATUS, STATUS_DELETE_PENDING, WAIT_OBJECT_0,
+    ERROR_INVALID_PARAMETER, ERROR_IO_PENDING, ERROR_NOTIFY_ENUM_DIR, FILETIME,
+    INVALID_HANDLE_VALUE, NTSTATUS, STATUS_DELETE_PENDING, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED,
-    FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0, FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE,
-    FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_SECURITY,
-    FILE_NOTIFY_EXTENDED_INFORMATION, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FileIdType, GetFinalPathNameByHandleW, OPEN_EXISTING, OpenFileById,
-    READ_CONTROL, ReadDirectoryChangesExW, ReadDirectoryNotifyExtendedInformation, WRITE_DAC,
+    CreateFileW, DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED, FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0,
+    FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE, FILE_NOTIFY_CHANGE_DIR_NAME,
+    FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_SECURITY, FILE_NOTIFY_EXTENDED_INFORMATION,
+    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FileDispositionInfo, FileIdType, GetFinalPathNameByHandleW, OPEN_EXISTING, OpenFileById,
+    READ_CONTROL, ReadDirectoryChangesExW, ReadDirectoryNotifyExtendedInformation,
+    SetFileInformationByHandle, WRITE_DAC,
 };
 use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
+    CreateEventW, GetProcessIoCounters, GetProcessTimes, INFINITE, IO_COUNTERS, SetEvent,
+    WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::{
     FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW,
@@ -684,6 +693,76 @@ pub fn processors() -> usize {
 
 const HANDS: usize = 4;
 
+/// What a program used so far: the time of processors and its calls to files.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Spent {
+    pub cpu: Duration,
+    pub calls: u64,
+}
+
+/// Inputs: a program that was started. Output: what it used, nothing when Windows does not say.
+pub fn spent(program: &Child) -> Spent {
+    let (mut made, mut ended) = (FILETIME::default(), FILETIME::default());
+    let (mut kernel, mut user) = (FILETIME::default(), FILETIME::default());
+    let mut calls = IO_COUNTERS::default();
+    let process = program.as_raw_handle();
+    // SAFETY: the process handle is live and every place for an answer outlives the calls.
+    let told = unsafe {
+        GetProcessTimes(process, &mut made, &mut ended, &mut kernel, &mut user) != 0
+            && GetProcessIoCounters(process, &mut calls) != 0
+    };
+    if !told {
+        return Spent::default();
+    }
+    let hundreds = [kernel, user]
+        .map(|time| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime));
+    Spent {
+        cpu: Duration::from_nanos(hundreds.iter().sum::<u64>() * 100),
+        calls: calls.ReadOperationCount + calls.WriteOperationCount + calls.OtherOperationCount,
+    }
+}
+
+/// A program from its start to its end: how long it took, whether it came to its end, what it had used
+/// at each half second, and when the record of the agent was another one.
+pub struct Followed {
+    pub took: Duration,
+    pub code: Option<i32>,
+    pub used: Vec<(Duration, Spent)>,
+    pub records: Vec<(Duration, Option<usize>)>,
+}
+
+/// Follows a program and ends it when it takes too long. Inputs: the program, the longest time and the
+/// record that it changes.
+pub fn followed(mut program: Child, limit: Duration, record: &Path) -> Followed {
+    let began = Instant::now();
+    let (mut used, mut records) = (Vec::new(), Vec::new());
+    let size = || fs::read(record).ok().map(|text| text.len());
+    records.push((Duration::ZERO, size()));
+    let status = loop {
+        let status = Wait::lasting(Duration::from_millis(500)).answer(|| program.try_wait());
+        let status = status.unwrap();
+        used.push((began.elapsed(), spent(&program)));
+        let now = size();
+        if records.last().is_some_and(|(_, last)| *last != now) {
+            records.push((began.elapsed(), now));
+        }
+        if status.is_some() {
+            break status;
+        }
+        if began.elapsed() > limit {
+            program.kill().unwrap();
+            program.wait().unwrap();
+            break None;
+        }
+    };
+    Followed {
+        took: began.elapsed(),
+        code: status.and_then(|status| status.code()),
+        used,
+        records,
+    }
+}
+
 /// Waits that long.
 pub fn pause(time: Duration) {
     let over = Wait::lasting(time).answer(|| Ok::<Option<()>, ()>(None));
@@ -739,6 +818,12 @@ impl Hand<'_> {
         let to = folder.join(name(self.worker, number));
         self.step(&[went(*old), came(number)], || fs::rename(from, &to));
         (number, to)
+    }
+
+    /// Moves a file to where no watch is.
+    pub fn away(&mut self, (old, from): &(u32, PathBuf), folder: &Path) {
+        let to = folder.join(name(self.worker, *old));
+        self.step(&[went(*old)], || fs::rename(from, &to));
     }
 
     fn deleted(&mut self, (old, path): &(u32, PathBuf)) {
@@ -875,4 +960,438 @@ pub fn busy_with(work: Work, copy: &Path, watches: &[&Watch]) -> (Did, Vec<Vec<S
         };
         (did, signs)
     })
+}
+
+/// How a start went that had to retire its capability, walk and watch again.
+pub struct Ready {
+    pub after: Option<Duration>,
+    tries: u32,
+    broke_in_walk: u32,
+    late: u32,
+    not_opened: usize,
+    first_break: Option<Duration>,
+    walks: Vec<Duration>,
+    boxed: Duration,
+    lost: String,
+    each: Vec<String>,
+}
+
+impl Ready {
+    pub fn numbers(&self) -> String {
+        let shown = |time: Option<Duration>| time.map_or(-1, |time| millis(time).cast_signed());
+        format!(
+            "ready_ms={} tries={} broke_during_walk={} late_marks={} not_opened={} \
+             first_break_ms={} last_walk_ms={} longest_walk_ms={} box_ms={} last_reason={} \
+             each={}",
+            shown(self.after),
+            self.tries,
+            self.broke_in_walk,
+            self.late,
+            self.not_opened,
+            shown(self.first_break),
+            shown(self.walks.last().copied()),
+            shown(self.walks.iter().max().copied()),
+            millis(self.boxed),
+            self.lost,
+            self.each.join(","),
+        )
+    }
+}
+
+/// Starts an agent whose capability was just retired: a new capability, a new watch before the walk,
+/// the walk with the old entry taken off in the same pass, a marker, and then a box that reads a
+/// project file by the capability alone. A break at any point begins it anew. A marker that is late is
+/// waited for, and that time is not counted. Inputs: the folder for the program, the project, the old entry, which becomes the new
+/// one, the buffer, how long tries begin, half of when a walk is given up, and whether what runs beside
+/// it still does. Output: how it went.
+pub fn getting_ready(
+    top: &Path,
+    project: &Path,
+    retired: &mut Vec<u8>,
+    buffer: usize,
+    longest: Duration,
+    beside: &(dyn Fn() -> bool + Sync),
+) -> Ready {
+    let began = Instant::now();
+    let program = tools(top);
+    let mut ready = Ready {
+        after: None,
+        tries: 0,
+        broke_in_walk: 0,
+        late: 0,
+        not_opened: 0,
+        first_break: None,
+        walks: Vec::new(),
+        boxed: Duration::ZERO,
+        lost: "none".into(),
+        each: Vec::new(),
+    };
+    let mut measured = Duration::ZERO;
+    while began.elapsed() < longest {
+        ready.tries += 1;
+        let next = new_capability();
+        let watch = Watch::open(project, buffer, For::Names, None).unwrap();
+        let root = id_at(project);
+        let giving = Giving {
+            gone: Some(retired),
+            given: Some((&next, READS)),
+        };
+        let walked = walk(project, giving, &|| {
+            watch.breaks() == 0 && began.elapsed() < longest * 2
+        });
+        ready.walks.push(walked.took);
+        *retired = next;
+        ready.each.push(format!("walk-{}", millis(walked.took)));
+        if watch.breaks() > 0 {
+            ready.broke_in_walk += 1;
+            ready.first_break.get_or_insert(began.elapsed());
+            ready.lost = "a-break-during-the-walk".into();
+            continue;
+        }
+        if !walked.whole {
+            ready.lost = "no-end-of-the-walk".into();
+            break;
+        }
+        if walked.refused > 0 {
+            ready.lost = format!("{}-files-not-changed-{}", walked.refused, walked.refusal);
+        }
+        let lag = watch.lag(LAG_ENDS);
+        let (marked, back) = match lag.back {
+            Marked::Reported(took) => (took, "reported"),
+            Marked::Broke => (began.elapsed(), "broke"),
+            Marked::Late => (LAG_ENDS, "never"),
+        };
+        ready.each.push(format!("marker-{back}-{}", millis(marked)));
+        if lag.back == Marked::Broke {
+            ready.first_break.get_or_insert(began.elapsed());
+            ready.lost = "a-break-at-the-marker".into();
+            continue;
+        }
+        if marked > MARK_LIMIT {
+            measured += marked - MARK_LIMIT;
+            ready.late += 1;
+            ready.lost = "a-late-marker".into();
+            continue;
+        }
+        let boxing = Instant::now();
+        let (_, package) = container();
+        let file = plain(&project.join("folder-7").join("7.txt"));
+        let opens = start(
+            &program,
+            &format!("open|{file}"),
+            How::Boxed(&package, &[retired.as_slice()]),
+        )
+        .map(|child| child.answer());
+        ready.boxed = boxing.elapsed();
+        let works = beside();
+        let same = id_at(project) == root;
+        let told = watch.close();
+        ready.not_opened += told.left.refused;
+        if opens != Ok(Some(1)) || !same || !works {
+            ready.lost = format!("box-{opens:?}-same-{same}-beside-{works}").replace(' ', "");
+            continue;
+        }
+        if told.left.refused > 0 || !told.seen.breaks.is_empty() {
+            ready.lost = "a-break-as-the-box-started".into();
+            continue;
+        }
+        ready.after = Some(began.elapsed() - measured);
+        break;
+    }
+    ready
+}
+
+/// This program in a folder that every packaged program can read. Input: the folder it comes in.
+pub fn tools(top: &Path) -> PathBuf {
+    let folder = top.join("tools");
+    let program = folder.join("probe.exe");
+    if !program.is_file() {
+        fs::create_dir_all(&folder).unwrap();
+        grant(&folder, &ANY_PACKAGE, READS);
+        fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    }
+    program
+}
+
+/// Where a file is moved to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Goal {
+    Outside,
+    Below,
+    Bin,
+    /// A second name is made outside and then the first one is deleted.
+    Linked,
+}
+
+/// Every move out of a deep folder is reported with a number that opens the file where it is now, and
+/// with it what a moved folder holds.
+#[test]
+#[ignore = "a probe of Windows that runs for minutes in a job of its own"]
+fn p1_moves() {
+    const ROUNDS: usize = 10;
+    let buffer = largest();
+    let cases = [
+        ("file.outside", false, Goal::Outside),
+        ("file.below", false, Goal::Below),
+        ("file.bin", false, Goal::Bin),
+        ("file.linked", false, Goal::Linked),
+        ("folder.outside", true, Goal::Outside),
+        ("folder.below", true, Goal::Below),
+        ("folder.bin", true, Goal::Bin),
+    ];
+    let mut turn = 0;
+    for bins in [false, true] {
+        for (loaded, (what, folder, goal)) in [false, true]
+            .into_iter()
+            .flat_map(|loaded| cases.map(|case| (loaded, case)))
+            .filter(|(_, (_, _, goal))| (*goal == Goal::Bin) == bins)
+        {
+            let (mut good, mut declined, mut why) = (0, 0, String::from("none"));
+            under(loaded, || {
+                for _ in 0..ROUNDS {
+                    turn += 1;
+                    match moved(buffer, folder, goal, turn) {
+                        Moved::Good => good += 1,
+                        Moved::Declined(code) => {
+                            declined += 1;
+                            why = format!("shell-{code}");
+                        }
+                        Moved::Bad(reason) => why = reason.replace(' ', "-"),
+                    }
+                }
+            });
+            let answer = if good == ROUNDS {
+                "yes"
+            } else if good + declined == ROUNDS {
+                "unproven"
+            } else {
+                "no"
+            };
+            probe(
+                &format!("P1.{what}.{}", load(loaded)),
+                answer,
+                &format!("good={good} declined={declined} of={ROUNDS} last_reason={why}"),
+            );
+        }
+    }
+}
+
+/// How one move went: as claimed, not at all because the shell did not use its bin, or otherwise.
+enum Moved {
+    Good,
+    Declined(i32),
+    Bad(String),
+}
+
+fn moved(buffer: usize, folder: bool, goal: Goal, turn: usize) -> Moved {
+    let top = fresh();
+    let project = top.join("project");
+    let deep = project.join(r"a\b\c\d\e\f");
+    let (outside, below) = (top.join("outside"), project.join("other"));
+    for one in [&deep, &outside, &below] {
+        fs::create_dir_all(one).unwrap();
+    }
+    let old = deep.join(format!("one-{turn}"));
+    if folder {
+        fs::create_dir(&old).unwrap();
+        fs::write(old.join("inner.txt"), "inner").unwrap();
+    } else {
+        fs::write(&old, "one").unwrap();
+    }
+    let volume = opened(&project, 0, 0).unwrap();
+    let watch = Watch::open(&project, buffer, For::Moves, None).unwrap();
+    let to = match goal {
+        Goal::Outside | Goal::Linked => outside.join("new"),
+        Goal::Below | Goal::Bin => below.join("new"),
+    };
+    let steady = |step: &dyn Fn() -> std::io::Result<()>| {
+        let done = Wait::lasting(SETTLES).answer(|| Ok::<_, ()>(step().ok()));
+        done.unwrap().is_some()
+    };
+    match goal {
+        Goal::Outside | Goal::Below => {
+            if !steady(&|| fs::rename(&old, &to)) {
+                return Moved::Bad("the move was refused".into());
+            }
+        }
+        Goal::Linked => {
+            if !steady(&|| fs::hard_link(&old, &to)) || !steady(&|| fs::remove_file(&old)) {
+                return Moved::Bad("the second name was refused".into());
+            }
+        }
+        Goal::Bin => {
+            let said = recycled(&old);
+            if said != 0 || old.exists() {
+                return Moved::Declined(said);
+            }
+        }
+    }
+    if !watch.settled(SETTLES) {
+        return Moved::Bad("no marker came back".into());
+    }
+    let told = watch.close();
+    let left = old.strip_prefix(&project).unwrap();
+    let Some(report) = told
+        .kept
+        .iter()
+        .find(|report| report.action == REMOVED && report.path == left)
+    else {
+        return Moved::Bad(format!("not reported among {}", told.kept.len()));
+    };
+    let file = match opened_by_id(&volume, report.id, TO_CHANGE) {
+        Ok(file) => file,
+        Err((code, _)) if goal == Goal::Bin && code == 87 => return Moved::Declined(0),
+        Err((code, status)) => return Moved::Bad(format!("not opened {code} {status:#x}")),
+    };
+    let now = place_of(&file).unwrap();
+    let right = if goal == Goal::Bin {
+        let place = now.to_string_lossy().to_lowercase();
+        place.contains(r"\$recycle.bin\")
+    } else {
+        now == to
+    };
+    let held = !folder || fs::read(now.join("inner.txt")).is_ok_and(|read| read == b"inner");
+    if right && held {
+        Moved::Good
+    } else {
+        Moved::Bad(format!("found at {}", now.display()))
+    }
+}
+
+/// A box tries to give a file it may only read a second name in its copy, by its name and by handles
+/// with few rights; the ordinary user does the same, and the box with a file of its own.
+#[test]
+#[ignore = "a probe of Windows that runs for minutes in a job of its own"]
+fn p6_second_names() {
+    let top = fresh();
+    let program = tools(&top);
+    let (reads, writes) = (new_capability(), new_capability());
+    let (project, copy) = (top.join("project"), top.join("copy"));
+    for (folder, sid, rights) in [(&project, &reads, READS), (&copy, &writes, WRITES)] {
+        fs::create_dir(folder).unwrap();
+        grant(folder, sid, rights);
+    }
+    let (file, own) = (project.join("file.txt"), copy.join("own.txt"));
+    fs::write(&file, "project").unwrap();
+    let (_, package) = container();
+    let boxed = |order: &str| -> Option<u32> {
+        let started: Started =
+            start(&program, order, How::Boxed(&package, &[&reads, &writes])).unwrap();
+        started.answer()
+    };
+    let wrote = boxed(&format!("write|{}", plain(&own)));
+    probe("P6.writes-by-capability", yes(wrote == Some(1)), "");
+    if !own.exists() {
+        fs::write(&own, "own").unwrap();
+    }
+    let mut all = vec![("user", links(&[&plain(&file), &plain(&copy), "user"]))];
+    for (who, of) in [("box", &file), ("own-file", &own)] {
+        let answer = copy.join(format!("answer-{who}"));
+        boxed(&format!(
+            "link|{}|{}|{}|{who}",
+            plain(&answer),
+            plain(of),
+            plain(&copy)
+        ));
+        let said = fs::read_to_string(&answer).unwrap_or_default();
+        all.push((who, said.lines().map(str::to_owned).collect()));
+    }
+    for (who, lines) in all {
+        if lines.is_empty() {
+            probe(&format!("P6.{who}"), "unproven", "");
+        }
+        for line in lines {
+            let words: Vec<&str> = line.split(' ').collect();
+            let (name, error) = (format!("P6.{}.{who}", words[0]), words[2]);
+            probe(&name, words[1], &format!("error={error}"));
+        }
+    }
+}
+
+/// One box with fifty capabilities opens fifty folders, and with one fewer it opens one fewer.
+#[test]
+#[ignore = "a probe of Windows that runs for minutes in a job of its own"]
+fn p7_fifty_capabilities() {
+    const MOST: usize = 50;
+    let top = fresh();
+    let program = tools(&top);
+    let all: Vec<Vec<u8>> = (0..MOST)
+        .map(|at| {
+            let (sid, folder) = (new_capability(), top.join("many").join(at.to_string()));
+            fs::create_dir_all(&folder).unwrap();
+            grant(&folder, &sid, READS);
+            fs::write(folder.join("file.txt"), "one").unwrap();
+            sid
+        })
+        .collect();
+    let all: Vec<&[u8]> = all.iter().map(Vec::as_slice).collect();
+    let (_, package) = container();
+    let order = format!("count|{}|{MOST}", plain(&top.join("many")));
+    for count in [1, MOST - 1, MOST] {
+        let began = Instant::now();
+        let started = start(&program, &order, How::Boxed(&package, &all[..count]));
+        let opened = started.map(|started| started.answer());
+        probe(
+            &format!("P7.{count}"),
+            yes(opened == Ok(Some(count as u32))),
+            &format!("opened={opened:?} took_ms={}", millis(began.elapsed())),
+        );
+    }
+}
+
+/// A file that is gone, one that is being deleted, one that is refused and one that another program
+/// holds are told apart when they are opened by their numbers.
+#[test]
+#[ignore = "a probe of Windows that runs for minutes in a job of its own"]
+fn p8_four_answers() {
+    let top = fresh();
+    let volume = opened(&top, 0, 0).unwrap();
+    let files = ["gone", "ending", "refused", "held", "plain"].map(|name| {
+        let file = top.join(name);
+        fs::write(&file, name).unwrap();
+        (name, id_at(&file).unwrap(), file)
+    });
+    fs::remove_file(&files[0].2).unwrap();
+    let _open = File::open(&files[1].2).unwrap();
+    let ending = opened(&files[1].2, DELETE, 0).unwrap();
+    let gone = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: the handle is live and the structure has the size that is told.
+    let set = unsafe {
+        SetFileInformationByHandle(
+            ending.as_raw_handle(),
+            FileDispositionInfo,
+            (&raw const gone).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    };
+    assert_ne!(set, 0, "{}", last_error());
+    drop(ending);
+    shut(&files[2].2);
+    let _held = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(&files[3].2)
+        .unwrap();
+    for (way, rights) in [
+        ("to-read", FILE_READ_DATA),
+        ("to-change-its-list", TO_CHANGE),
+    ] {
+        let mut answers: Vec<(u32, i32)> = files
+            .iter()
+            .map(|(_, id, _)| opened_by_id(&volume, *id, rights).map_or_else(|no| no, |_| (0, 0)))
+            .collect();
+        let line: Vec<String> = files
+            .iter()
+            .zip(&answers)
+            .map(|((name, ..), (code, status))| format!("{name}={code}/{status:#x}"))
+            .collect();
+        answers.sort_unstable();
+        answers.dedup();
+        probe(
+            &format!("P8.{way}"),
+            yes(answers.len() == files.len()),
+            &format!("different={} {}", answers.len(), line.join(" ")),
+        );
+    }
 }

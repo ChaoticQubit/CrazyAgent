@@ -296,15 +296,14 @@ impl Model {
     }
 }
 
-/// The largest number in each third of a row of them, which shows whether they grow. Output: 0 for a
-/// third without one.
-fn thirds(numbers: &[u128]) -> [u128; 3] {
-    let third = numbers.len().div_ceil(3).max(1);
-    let mut parts = numbers.chunks(third);
-    [(); 3].map(|()| {
-        let part = parts.next().unwrap_or_default();
-        part.iter().copied().max().unwrap_or(0)
-    })
+/// The largest number in each of some parts of a row of them, which shows whether they grow. Inputs: the
+/// numbers in order and how many parts. Output: as many numbers, or one each when there are fewer.
+fn largest_of(numbers: &[u128], parts: usize) -> Vec<u128> {
+    let one = numbers.len().div_ceil(parts).max(1);
+    numbers
+        .chunks(one)
+        .map(|part| part.iter().copied().max().unwrap_or(0))
+        .collect()
 }
 
 /// One step of a box that makes and renames files without end.
@@ -579,9 +578,9 @@ mod tests {
 
     #[test]
     fn a_row_of_times_shows_whether_it_grows() {
-        assert_eq!(thirds(&[3, 1, 2, 9, 4, 20, 7]), [3, 20, 7]);
-        assert_eq!(thirds(&[5]), [5, 0, 0]);
-        assert_eq!(thirds(&[]), [0; 3]);
+        assert_eq!(largest_of(&[3, 1, 2, 9, 4, 20, 7], 3), [3, 20, 7]);
+        assert_eq!(largest_of(&[5], 10), [5]);
+        assert!(largest_of(&[], 10).is_empty());
     }
 
     #[test]
