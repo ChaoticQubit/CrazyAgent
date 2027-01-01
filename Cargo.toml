@@ -80,6 +80,12 @@ opt-level = 3
 [profile.test.package.crazyagent-kernel-sandbox]
 opt-level = 3
 
+[profile.dev.package.crazyagent-linux-supervisor]
+opt-level = 3
+
+[profile.test.package.crazyagent-linux-supervisor]
+opt-level = 3
+
 [profile.dev.package.crazyagent-kernel-security]
 opt-level = 3
 
