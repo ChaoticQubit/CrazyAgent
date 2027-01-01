@@ -1020,6 +1020,31 @@ fn confirming(
     Ok((child, Some(Box::new(Confirming))))
 }
 
+/// A run whose job does not empty is asked about until it does, and no longer once its table ends it.
+#[test]
+fn a_job_is_looked_at_until_it_is_empty_or_the_run_is_stopped() {
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let id = started(&runs, owner, "echo");
+    let run = runs.found(owner, id).expect("a run");
+    let mut asked = 0;
+    until_empty(&run, || {
+        asked += 1;
+        asked == 3
+    });
+    assert_eq!(asked, 3);
+    let (began, begun) = std::sync::mpsc::channel();
+    let waits = std::thread::spawn(move || {
+        until_empty(&run, || {
+            let _ = began.send(());
+            false
+        });
+    });
+    begun.recv().expect("it asks");
+    runs.stop(owner, id).expect("stopped");
+    waits.join().expect("the stop ends the wait");
+}
+
 #[test]
 fn a_run_says_what_is_known_of_its_processes_however_it_ended() {
     let alone = if cfg!(unix) { End::Untold } else { End::Whole };

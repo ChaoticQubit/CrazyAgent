@@ -5,7 +5,7 @@ use crate::project_policy::LaunchPaths;
 use crate::start_checks::{self, PROGRAM_REPLACEABLE, PROGRAM_SECOND_NAME};
 use kernel_exec_cap::{ENV_ALLOWED, ENV_REFUSED, OUTSIDE_GRANT, UNCONFINED_REFUSED, WRAP_REFUSED};
 use kernel_processes::exec::{
-    CLEANUP_UNCONFIRMED, End, INPUT_CLOSED, INPUT_FULL, NOT_CONFINED, NOT_TERMINAL, Owner,
+    CLEANUP_UNCONFIRMED, INPUT_CLOSED, INPUT_FULL, NOT_CONFINED, NOT_TERMINAL, Owner,
     POSITION_INVALID, RUN_ENDED, RUN_UNKNOWN, RUNS_FULL, RunId, Runs, SPAWN_FAILED,
     WRITE_TOO_LARGE,
 };
@@ -439,12 +439,6 @@ impl ExecCaps {
         }
         stopped
     }
-
-    /// Whether a run that ended may have a process left, which only a job tells for sure. Inputs:
-    /// the run's owner and id.
-    fn may_go_on(&self, owner: Owner, id: RunId) -> bool {
-        cfg!(windows) && self.runs.end(owner, id) == Ok(End::Unconfirmed)
-    }
 }
 
 impl exec::Provide for ExecCaps {
@@ -520,10 +514,9 @@ impl exec::Provide for ExecCaps {
         let owner = self.held().owner(caller);
         let id = RunId(run.kernel_id());
         let read = self.runs.read(owner, id, from);
-        let done = read.as_ref().map_or_else(
-            |code| *code == RUN_UNKNOWN,
-            |out| out.ended && !self.may_go_on(owner, id),
-        );
+        let done = read
+            .as_ref()
+            .map_or_else(|code| *code == RUN_UNKNOWN, |out| out.ended);
         let live = if done {
             self.held().take(owner, id)
         } else {

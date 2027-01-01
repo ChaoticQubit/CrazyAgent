@@ -44,6 +44,10 @@ const DRAIN_TIME: Duration = Duration::from_secs(2);
 /// How long a run that is followed waits for its reader before it goes on without it.
 const FOLLOW_WAIT: Duration = Duration::from_secs(5);
 
+/// How long a run whose job is not empty is left before it is looked at again.
+#[cfg(any(windows, test))]
+const LOOK_AGAIN: Duration = Duration::from_millis(100);
+
 /// How far ahead one wait for the exit looks before it waits again.
 const EXIT_WAIT: Duration = Duration::from_secs(3600);
 
@@ -994,14 +998,7 @@ fn end_group(life: &mut Life) {
         };
     }
     #[cfg(windows)]
-    if let Some(tree) = life.tree.take() {
-        if !framed::emptied(|| tree.ended(), framed::EMPTY_WITHIN) {
-            life.end = End::Unconfirmed;
-            life.tree = Some(tree);
-        } else if again || life.end == End::Untold {
-            life.end = End::Whole;
-        }
-    }
+    job_ended(life, framed::EMPTY_WITHIN, again);
     #[cfg(unix)]
     if life.reaped {
         return;
@@ -1012,6 +1009,40 @@ fn end_group(life: &mut Life) {
     }
     #[cfg(unix)]
     crate::run::signal_group(life.group, rustix::process::Signal::KILL);
+}
+
+/// Ends a run's job, when it is not known to be empty, and looks whether it is. Inputs: the run's
+/// process hold, how long it may take and whether it was asked before. Output: whether no process of
+/// the run is left.
+#[cfg(windows)]
+fn job_ended(life: &mut Life, within: Duration, again: bool) -> bool {
+    let Some(tree) = life.tree.take() else {
+        return true;
+    };
+    if !framed::emptied(|| tree.ended(), within) {
+        life.end = End::Unconfirmed;
+        life.tree = Some(tree);
+        return false;
+    }
+    if again || life.end == End::Untold {
+        life.end = End::Whole;
+    }
+    true
+}
+
+/// Asks whether a run's job is empty until it is, or until its table ends the run. Inputs: the run and
+/// the question, which also ends what is left.
+#[cfg(any(windows, test))]
+fn until_empty(run: &Run, mut empty: impl FnMut() -> bool) {
+    while !empty() {
+        let (output, _) = run
+            .drained
+            .wait_timeout_while(locked(&run.output), LOOK_AGAIN, |output| !output.closed)
+            .unwrap_or_else(PoisonError::into_inner);
+        if output.closed {
+            return;
+        }
+    }
 }
 
 /// Spawns the command with its output pipes and input, and starts the run's readers, writer
@@ -1386,7 +1417,8 @@ fn written(run: &Run, stdin: &mut ChildStdin, chunk: &[u8]) -> bool {
 
 /// Waits for the leader's exit, ends what is left of its group or job, reaps it, gives the
 /// output `DRAIN_TIME` to reach its end, half of it at the pace of a reader that follows it,
-/// then records how it ended. A leader someone else
+/// then records how it ended, on Windows once its job is empty, too, so nobody reads that a run
+/// ended which may have a process left, unless its table ended it. A leader someone else
 /// reaped has its group left alone, since the number may name another one by now. A run that
 /// ended without an exit code, and was not ended by its table, is named on stderr with its
 /// process number, its age and, on macOS, the program that sent the signal and what the run's
@@ -1415,10 +1447,6 @@ fn waited(run: &Run, mut child: Child, mut watch: ExitWatch) {
         end_group(&mut life);
         let reaped = Ending::of(watch.reap(&mut child));
         life.reaped = true;
-        #[cfg(any(windows, test))]
-        if !life.may_run() {
-            drop(life.kept.take());
-        }
         let ending = unseen.map_or(reaped, Ending::WatchFailed);
         if matches!(ending, Ending::ReapFailed(_) | Ending::WatchFailed(_)) {
             life.unseen();
@@ -1428,6 +1456,17 @@ fn waited(run: &Run, mut child: Child, mut watch: ExitWatch) {
     if ending.code().is_none() && !ended_here {
         let (pid, age) = (child.id(), began.elapsed().as_millis());
         eprintln!("exec_run_ended {ending} pid={pid} after_ms={age}{reason}");
+    }
+    #[cfg(windows)]
+    until_empty(run, || {
+        job_ended(&mut locked(&run.life), Duration::ZERO, true)
+    });
+    #[cfg(any(windows, test))]
+    {
+        let mut life = locked(&run.life);
+        if !life.may_run() {
+            drop(life.kept.take());
+        }
     }
     run.exited.store(true, Ordering::Release);
     {
