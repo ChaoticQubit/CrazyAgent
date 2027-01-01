@@ -1481,4 +1481,6 @@ mod scratch_rows;
 #[cfg(test)]
 mod shell_rows;
 #[cfg(test)]
+mod shell_speed_rows;
+#[cfg(test)]
 mod tests;

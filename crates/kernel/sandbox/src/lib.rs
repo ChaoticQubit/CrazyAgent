@@ -123,7 +123,7 @@ pub mod marked;
 mod poll_support;
 /// What a project's own shell may do and may not, as scripts tried for real under the boundary of
 /// each system.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod shell_acts;
 #[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
 pub mod test_agent;

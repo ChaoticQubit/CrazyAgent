@@ -4,6 +4,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Stdio;
 
+mod acts;
 mod shared_index;
 
 const PROJECT: &str = "alpha";
