@@ -14,7 +14,7 @@ use tauri::{WebviewUrl, WebviewWindowBuilder};
 use super::a11y::BUILT;
 use super::host_rows::{QUIET, Terminal, opening};
 use super::rows::ROOM;
-use super::signals::tests::{Hands, TOOL_WAIT, press};
+use super::signals::tests::{Hands, Plugged, TOOL_WAIT, press};
 use super::surface_tests::{SCREENS, STEP_WAIT, Stage, System, pump_until, run_for};
 use crate::host::{self, Command as Call, Ending, Fed, Feeder, OUTPUT_BYTES_MAX, WIRE_MAX};
 
@@ -26,30 +26,6 @@ const FLOOD: Duration = Duration::from_secs(2);
 
 /// The most events one telling sends: three of the text, one of the cursor, one of the selection.
 const EVENTS_A_TELLING: usize = 5;
-
-/// How long the keyboard a row plugs in under sway stays at most, longer than the row takes.
-const PLUGGED: Duration = Duration::from_secs(120);
-
-/// A keyboard under sway, which has none of its own and gives no window the keyboard without one. It
-/// presses Shift once, which types nothing, and is unplugged as it is dropped.
-struct Plugged(Child);
-
-impl Plugged {
-    fn new() -> Plugged {
-        let (wait, stay) = (TOOL_WAIT.as_millis(), PLUGGED.as_millis());
-        let mut tool = Command::new("wtype");
-        tool.args(["-s", &wait.to_string(), "-k", "Shift_L"]);
-        tool.args(["-s", &stay.to_string()]);
-        Plugged(tool.stdin(Stdio::null()).spawn().expect("wtype"))
-    }
-}
-
-impl Drop for Plugged {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
 
 /// A screen reader's stand-in: a program of its own, which knows this one by its process id alone.
 struct Outside {
