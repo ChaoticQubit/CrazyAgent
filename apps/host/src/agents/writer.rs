@@ -2,6 +2,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use kernel_sandbox::policy::AgentAccess;
+#[cfg(unix)]
 use rustix::time::{ClockId, clock_gettime};
 use serde::{Deserialize, Serialize};
 
@@ -84,6 +85,7 @@ pub(crate) fn boot() -> Option<&'static str> {
 }
 
 /// How long ago this computer started, the time it slept included.
+#[cfg(unix)]
 pub(crate) fn since_boot() -> Duration {
     #[cfg(target_os = "macos")]
     const SINCE_BOOT: ClockId = ClockId::Monotonic;
@@ -92,6 +94,9 @@ pub(crate) fn since_boot() -> Duration {
     let since = clock_gettime(SINCE_BOOT);
     Duration::from_secs(u64::try_from(since.tv_sec).unwrap_or(0))
 }
+
+#[cfg(windows)]
+pub(crate) use crazyagent_win_sandbox::since_boot;
 
 #[cfg(target_os = "macos")]
 fn read_boot() -> Option<String> {
@@ -105,7 +110,12 @@ fn read_boot() -> Option<String> {
     (read.status.success() && !text.is_empty()).then_some(text)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn read_boot() -> Option<String> {
+    crazyagent_win_sandbox::boot_id()
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 fn read_boot() -> Option<String> {
     let text = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
     let text = text.trim().to_owned();
