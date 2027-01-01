@@ -541,6 +541,26 @@ pub(crate) fn trial_adapter() -> String {
     named.unwrap_or_default().join(", ")
 }
 
+/// Test builds only: closes every view as its page would and then leaves the state as the app's
+/// exit does, so the end of a row's thread drops no device. A close that panics has the state left
+/// all the same, and panics on unless the row panics already. It runs on GTK's thread.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn trial_end() {
+    let closed = std::panic::catch_unwind(|| {
+        let _ = with_native(|native| {
+            for page in native.table.pages() {
+                let _ = native.dismiss(page);
+            }
+        });
+    });
+    leave();
+    if let Err(panic) = closed
+        && !std::thread::panicking()
+    {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 /// Leaves every native view as it is for the ending process to reclaim: dropped later, while
 /// the thread's locals are torn down, a view's release aborts the app. Runs on the main thread
 /// as the app exits. Inputs and output: none.

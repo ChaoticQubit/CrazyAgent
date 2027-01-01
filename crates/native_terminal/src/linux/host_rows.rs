@@ -17,7 +17,7 @@ use super::rows::{Look, ROOM, pictures, style};
 use super::seat::{LEFT, RIGHT};
 use super::signals::tests::{Hands, TOOL_WAIT, made, press};
 use super::surface::UNAVAILABLE;
-use super::surface_tests::{SCREENS, Stage, System, bare, pump_until, run_for};
+use super::surface_tests::{SCREENS, Stage, System, again, bare, named, pump_until, run_for};
 use crate::host::{
     self, Command, Ending, Fed, Feeder, NativeEvent, OUTPUT_BYTES_MAX, Open, Opened, WIRE_MAX, Wire,
 };
@@ -45,6 +45,9 @@ const SECRET: &str = "kept-from-the-page";
 /// The cells a row fills with a colour.
 const WIDE: usize = 10;
 
+/// Set in the copy of this program in which a row fails on purpose.
+const FAILS: &str = "NATIVE_TERMINAL_FAILS";
+
 /// How long a row waits before it says that nothing came.
 const QUIET: Duration = Duration::from_millis(500);
 
@@ -55,6 +58,14 @@ struct Terminal {
     heard: Arc<Mutex<Vec<String>>>,
     wire: RefCell<mpsc::Receiver<Wire>>,
     feeder: Arc<Feeder>,
+}
+
+/// The output that fills the first cells of the screen with a colour and leaves a word, and the
+/// cursor after it, behind them. Input: the colour. Output: what a program prints.
+fn filling(color: Rgb) -> String {
+    let Rgb { r, g, b } = color;
+    let room = " ".repeat(WIDE);
+    format!("\x1b[H\x1b[48;2;{r};{g};{b}m{room}\x1b[0m {SECRET}")
 }
 
 /// What a page asks as it opens a terminal. Inputs: where its events go and where its typing goes.
@@ -117,10 +128,7 @@ impl Terminal {
 
     /// Prints a row of cells in a colour at the top of the screen, and a word after them.
     fn fills(&self, color: Rgb) {
-        let Rgb { r, g, b } = color;
-        let room = " ".repeat(WIDE);
-        let line = format!("\x1b[H\x1b[48;2;{r};{g};{b}m{room}\x1b[0m {SECRET}");
-        self.prints(line.as_bytes());
+        self.prints(filling(color).as_bytes());
     }
 
     fn ask(&self, call: Command) -> Result<(), &'static str> {
@@ -415,6 +423,29 @@ fn a_computer_that_can_draw_nothing_refuses_an_open_and_holds_nothing() {
 }
 
 #[test]
+fn a_row_that_fails_with_a_view_open_ends_with_its_own_words() {
+    let row = "a_row_that_fails_with_a_view_open_ends_with_its_own_words";
+    if std::env::var_os(FAILS).is_some() {
+        let stage = Stage::set(row, &SCREENS).expect("a display");
+        let terminal = Terminal::open(&stage).expect("a terminal");
+        draws_with(&stage);
+        terminal.fills(FIRST);
+        terminal.shows(&stage, "filled", FIRST);
+        panic!("failed on purpose");
+    }
+    if !named().is_some_and(|system| SCREENS.contains(&system)) {
+        return;
+    }
+    let mut copy = again(&format!("linux::host_rows::{row}"));
+    let end = copy.env(FAILS, "1").output().expect("the copy's end");
+    let text = String::from_utf8_lossy(&end.stderr);
+    eprint!("{text}");
+    assert_eq!(end.status.code(), Some(101), "a failed row, not an abort");
+    assert_eq!(text.matches("panicked at").count(), 1, "its one panic");
+    assert!(text.contains("failed on purpose"));
+}
+
+#[test]
 fn an_open_in_a_window_off_screen_is_refused_as_that() {
     let row = "an_open_in_a_window_off_screen_is_refused_as_that";
     let Some(stage) = Stage::set(row, &SCREENS) else {
@@ -544,11 +575,9 @@ fn the_apps_own_webview_gets_a_terminal_over_its_page() {
     let opened = opens.join().expect("the open").expect("a terminal");
     draws_with(&stage);
 
-    let Rgb { r, g, b } = FIRST;
-    let room = " ".repeat(WIDE);
     let output = Fed::Output {
         view: opened.view,
-        bytes: format!("\x1b[48;2;{r};{g};{b}m{room}\x1b[0m\x1b[6n").into_bytes(),
+        bytes: format!("{}\x1b[6n", filling(FIRST)).into_bytes(),
         dropped: 0,
         quiet: false,
     };
