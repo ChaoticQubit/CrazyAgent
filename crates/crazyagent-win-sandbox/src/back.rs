@@ -75,6 +75,14 @@ pub enum Within {
     Away,
 }
 
+/// Whether something stands for another place or holds nothing of its own: a link, a junction, or a folder with
+/// a tag that forbids it to hold files. What another program only keeps in its own way, as a file of a cloud
+/// drive, is none of these. Inputs: its attributes and, for a reparse point, its tag.
+pub fn leads_elsewhere(attributes: u32, tag: u32) -> bool {
+    let holds = attributes & DIRECTORY == 0 || tag & MAY_HOLD != 0;
+    attributes & REPARSE_POINT != 0 && (tag & STANDS_FOR_ANOTHER != 0 || !holds)
+}
+
 /// Whether a walk goes into something, by its attributes and, for a reparse point, its tag. A folder
 /// with a tag that neither stands for another place nor forbids it to hold files is gone into, unless
 /// that would fetch it. Inputs: both, as Windows gives them for the open object itself.
@@ -82,8 +90,7 @@ pub fn goes_in(attributes: u32, tag: u32) -> Within {
     if attributes & DIRECTORY == 0 {
         return Within::Ends;
     }
-    let reparse = attributes & REPARSE_POINT != 0;
-    if reparse && (tag & STANDS_FOR_ANOTHER != 0 || tag & MAY_HOLD == 0) {
+    if leads_elsewhere(attributes, tag) {
         return Within::Ends;
     }
     if attributes & (RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0 {
@@ -282,6 +289,21 @@ mod tests {
             (linked | RECALL_ON_OPEN, JUNCTION, Within::Ends),
         ] {
             assert_eq!(goes_in(attributes, tag), wanted, "{attributes:x} {tag:x}");
+        }
+        for (attributes, tag, wanted) in [
+            (0x20, 0, false),
+            (DIRECTORY, 0, false),
+            (linked, JUNCTION, true),
+            (linked, SYMLINK, true),
+            (linked, ANOTHER_PROGRAMS_FILE, true),
+            (linked, ONEDRIVE, false),
+            (linked | RECALL_ON_OPEN, ONEDRIVE, false),
+            (REPARSE_POINT, SYMLINK, true),
+            (REPARSE_POINT, ONEDRIVE, false),
+            (REPARSE_POINT, ANOTHER_PROGRAMS_FILE, false),
+        ] {
+            let told = leads_elsewhere(attributes, tag);
+            assert_eq!(told, wanted, "{attributes:x} {tag:x}");
         }
     }
 

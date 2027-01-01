@@ -63,6 +63,7 @@ use windows_sys::Win32::Foundation::GetLastError;
 /// reason, a Windows call that failed at a named step with its error code, an access list
 /// that could not be read or changed, with the path it belongs to (V244-WIN-NPM), or a read
 /// root the grant around it does not reach, with its path (V244-WIN-NESTED-READ-ROOT), or a
+/// protected path that is a link or lies behind one the agent could go around by, with its path, or a
 /// folder above the agent's own that could not be opened for it to pass, with its path, or the
 /// folder of the lock all helpers of this user share, when it cannot be used. `Running` refuses a
 /// release while a helper runs the agent. `Stays` says how many files and folders still let in an
@@ -84,6 +85,7 @@ pub enum BoundaryError {
         code: u32,
     },
     Unreached(String),
+    Linked(String),
     Way {
         path: String,
         why: Blocked,
@@ -127,6 +129,12 @@ impl fmt::Display for BoundaryError {
             Self::Unreached(path) => write!(
                 f,
                 "agent not started: app containers cannot read the read root {path}, and the grant on the folder around it does not reach it"
+            ),
+            Self::Linked(path) => write!(
+                f,
+                "agent not started: the protected path {path} is a link or lies behind a link, so it \
+                 cannot be protected; put the real file or folder there instead of the link, or take it out \
+                 of the folders this agent may write in, and start the agent again"
             ),
             Self::Way { path, why } => write!(
                 f,

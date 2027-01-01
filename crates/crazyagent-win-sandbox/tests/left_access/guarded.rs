@@ -293,45 +293,56 @@ fn a_junction_that_comes_between_two_looks_leads_no_guard_elsewhere() {
     assert!(!cut(&guarded), "{}", entries(&guarded));
 }
 
-/// A junction is on the way to a guarded path from the beginning. Where it leads to a place the agent is
-/// not granted, nothing changes there; where it leads into a folder the agent may write in, the agent is
-/// refused.
+/// A guarded path in a folder the agent may write in lies behind a junction, or is one. Wherever that leads,
+/// into such a folder or out of it, the agent could put a folder of its own in the junction's place: it is
+/// refused with the path named, nothing changes where the junction leads, and with a real folder there it
+/// starts and may not write in it.
 #[test]
 fn a_guard_behind_a_junction_changes_nothing_where_that_leads() {
     const CONTAINER: &str = "crazyagent.test.guarded.behind";
     let case = case(CONTAINER);
     let way = case.project.join("way");
+    let kept = way.join("kept");
     let elsewhere = case.outside.join("elsewhere");
     let inside = case.project.join("inside");
     for folder in [&elsewhere, &inside] {
         fs::create_dir_all(folder.join("kept")).unwrap();
         fs::write(folder.join("kept").join("file.txt"), "x").unwrap();
     }
-    fs::create_dir(&way).unwrap();
-    guards(&case, &[(&way.join("kept"), Guard::ReadOnly)]);
-    let theirs = [
-        elsewhere.clone(),
-        elsewhere.join("kept"),
-        elsewhere.join("kept").join("file.txt"),
-    ];
-    let before = lists(&theirs);
-    to_junction(&way, &plain(&elsewhere)).unwrap();
-    succeeds(starting(&case.profile, &case.project, None));
-    assert_eq!(lists(&theirs), before);
-    release(&case.profile, CONTAINER).unwrap();
-    assert_eq!(lists(&theirs), before);
-
-    fs::remove_dir(&way).unwrap();
-    fs::create_dir(&way).unwrap();
-    to_junction(&way, &plain(&inside)).unwrap();
-    let refused = output(starting(&case.profile, &case.project, None), &ENDS);
-    assert_eq!(
-        refused.status.code(),
-        Some(i32::from(REFUSED_EXIT)),
-        "{}",
-        ran(&refused)
+    guards(&case, &[(&kept, Guard::ReadOnly)]);
+    let places = [&elsewhere, &inside].map(|folder| {
+        let file = folder.join("kept").join("file.txt");
+        [folder.clone(), folder.join("kept"), file]
+    });
+    let before = places.each_ref().map(|place| lists(place));
+    for target in [&elsewhere, &inside] {
+        for (link, leads) in [(&way, target.clone()), (&kept, target.join("kept"))] {
+            fs::create_dir_all(link).unwrap();
+            to_junction(link, &plain(&leads)).unwrap();
+            let refused = output(starting(&case.profile, &case.project, None), &ENDS);
+            let told = ran(&refused);
+            say(&format!("a protected path behind a junction: {told}"));
+            assert_eq!(
+                refused.status.code(),
+                Some(i32::from(REFUSED_EXIT)),
+                "{told}"
+            );
+            assert!(
+                told.contains("behind a link") && told.contains(&plain(&kept)),
+                "{told}"
+            );
+            assert_eq!(places.each_ref().map(|place| lists(place)), before);
+            fs::remove_dir(link).unwrap();
+        }
+        fs::remove_dir(&way).unwrap();
+    }
+    fs::create_dir_all(&kept).unwrap();
+    let file = kept.join("new.txt");
+    let wrote = output(
+        starting(&case.profile, &case.project, None),
+        &["/C", "echo", "x", ">", &plain(&file)],
     );
-    assert!(ran(&refused).contains("behind a link"), "{}", ran(&refused));
+    assert!(!file.exists(), "{}", ran(&wrote));
     release(&case.profile, CONTAINER).unwrap();
 }
 

@@ -4,19 +4,19 @@ use super::name::final_name;
 use super::private::{self, info, nt_open_list, segment};
 use super::walk::{self, Stopped};
 use super::{BoundaryError, Words, access_list, left};
-use crate::back::{Within, goes_in};
+use crate::back::leads_elsewhere;
 use crate::handed::uncut;
 use crate::name::same_in_any_case;
 use crate::plan::{same, within};
-use crate::profile::BoundaryProfile;
+use crate::profile::{BoundaryProfile, Guard};
 use std::ffi::OsStr;
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
 use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FileAttributeTagInfo, READ_CONTROL,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_READ_ATTRIBUTES, FileAttributeTagInfo, READ_CONTROL,
 };
 
 const READS: &str = "read an access list";
@@ -97,7 +97,7 @@ pub(super) fn guarded(path: &str, roots: &[&str]) -> Result<Place, BoundaryError
         if tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
             return Ok(Place::Missing);
         }
-        if goes_in(tag.FileAttributes, tag.ReparseTag) == Within::Ends {
+        if leads_elsewhere(tag.FileAttributes, tag.ReparseTag) {
             return Ok(Place::Link);
         }
         way.push(next);
@@ -112,7 +112,7 @@ fn opened(path: &str, above: File, name: &OsStr, way: Vec<File>) -> Result<Place
     };
     let tag: FILE_ATTRIBUTE_TAG_INFO =
         info(&held, FileAttributeTagInfo).map_err(|error| failed(READS, path, &error))?;
-    if tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+    if leads_elsewhere(tag.FileAttributes, tag.ReparseTag) {
         return Ok(Place::Link);
     }
     Ok(Place::There(Spot {
@@ -242,45 +242,62 @@ pub(super) fn present(path: &str, roots: &[&str]) -> bool {
     !matches!(guarded(path, roots), Ok(Place::Missing | Place::Link))
 }
 
-/// Refuses a profile with a protected path behind a link or junction that leads into a folder the agent may
-/// write in, where no entry on the path itself would keep the agent off what it stands for. Input: the
-/// profile. Output: Ok, or the refusal or the failed look.
+/// Refuses, by name, a profile with a protected path that is a link or junction or lies behind one, where no
+/// entry on the path itself would keep the agent off what it stands for: one in a folder the agent may write
+/// in, since the agent may put something else in its place wherever it leads, and one that leads into such a
+/// folder, or a hidden one into any folder the agent is granted. Input: the profile. Output: Ok, or the
+/// refusal or the failed look.
 pub(super) fn straight(profile: &BoundaryProfile) -> Result<(), BoundaryError> {
-    const ASTRAY: BoundaryError = BoundaryError::Refused(
-        "a protected path lies behind a link that leads into a folder this agent may write in",
-    );
     let roots = profile.roots();
     for item in &profile.guarded {
-        let (around, _) = item.path.rsplit_once('\\').expect("a path has a folder");
-        if !matches!(guarded(around, &roots)?, Place::Link) {
+        let path = item.path.as_str();
+        if !matches!(guarded(path, &roots)?, Place::Link) {
             continue;
         }
-        let parts: Vec<&str> = around.split('\\').collect();
-        let mut leads = None;
-        for end in (1..=parts.len()).rev() {
-            leads = followed(&parts[..end].join("\\"))?;
-            if leads.is_some() {
-                break;
-            }
+        let linked = || BoundaryError::Linked(path.to_owned());
+        let writes = profile.write_roots.iter().map(String::as_str);
+        if writes.clone().any(|root| within(path, root)) {
+            return Err(linked());
         }
-        for root in &profile.write_roots {
-            let granted = followed(root)?;
-            if let (Some(leads), Some(granted)) = (&leads, &granted)
-                && lies_in(leads, granted)
-            {
-                return Err(ASTRAY);
+        let leads = leads_to(path)?.ok_or_else(linked)?;
+        let granted: Vec<&str> = match item.guard {
+            Guard::ReadOnly => writes.collect(),
+            Guard::Hidden => roots.clone(),
+        };
+        for root in granted {
+            if followed(root)?.is_some_and(|root| lies_in(&leads, &root)) {
+                return Err(linked());
             }
         }
     }
     Ok(())
 }
 
+/// The name of what a path behind a link leads to, or of the deepest folder there that is present. Input: the
+/// path. Output: the name, none when a link on the way leads to nothing.
+fn leads_to(path: &str) -> Result<Option<Vec<u16>>, BoundaryError> {
+    let mut path = path;
+    loop {
+        if let Some(leads) = followed(path)? {
+            return Ok(Some(leads));
+        }
+        let Some((above, _)) = path.rsplit_once('\\') else {
+            return Ok(None);
+        };
+        if fs::symlink_metadata(path).is_ok() {
+            return Ok(None);
+        }
+        path = above;
+    }
+}
+
 /// The name of what a path leads to, every link on the way followed, none when nothing is there.
 fn followed(path: &str) -> Result<Option<Vec<u16>>, BoundaryError> {
+    let whole = if path.contains('\\') { "" } else { "\\" };
     let opened = OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(format!("{path}\\"));
+        .open(format!("{path}{whole}"));
     match opened {
         Ok(opened) => final_name(&opened)
             .map(Some)
