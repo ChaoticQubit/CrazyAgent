@@ -5,6 +5,7 @@ use kernel_security::exposure;
 use sdk::Refusal;
 use sdk::process::{self, InstallRecipe, InstallResult, InstallVerb, Installer, SystemManager};
 use std::ffi::OsString;
+use std::path::PathBuf;
 
 const _: () = assert!(kernel_processes::run::OUTPUT_BYTES_MAX == exposure::OUTPUT_MAX);
 
@@ -72,7 +73,7 @@ impl InstallCaps {
     pub const HOST: InstallCaps = InstallCaps {
         executor: Some(pinned::pinned),
         remover: Some(pinned::removed),
-        engine: engine_values,
+        engine: host_values,
     };
 
     /// A provider over one executor whose output is redacted against no engine value, so
@@ -255,19 +256,50 @@ fn engine_values() -> Vec<OsString> {
         .collect()
 }
 
+/// What no install output of the host may carry: [`engine_values`], and the owner's home and the
+/// setup folder, each also as the path its links lead to. Output: the values.
+fn host_values() -> Vec<OsString> {
+    let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let home = std::env::var_os(home).map(PathBuf::from);
+    let setup = crate::layout::installed_layout().map(|layout| layout.setup().setup);
+    let mut values = engine_values();
+    for folder in home.into_iter().chain(setup) {
+        values.extend(kernel_sandbox::paths::canonical(&folder).map(PathBuf::into_os_string));
+        values.push(folder.into_os_string());
+    }
+    values
+}
+
+/// The ways programs write a value: as it is, and for one with backslashes, as a path of Windows
+/// has, also with each of them doubled and with forward slashes. Input: the value. Output: them.
+fn spellings(value: &[u8]) -> Vec<Vec<u8>> {
+    let mut all = vec![value.to_vec()];
+    if value.contains(&b'\\') {
+        let with = |slash: &[u8]| {
+            value
+                .split(|byte| *byte == b'\\')
+                .collect::<Vec<_>>()
+                .join(slash)
+        };
+        all.extend([with(br"\\"), with(b"/")]);
+    }
+    all
+}
+
 /// The output a plugin sees: at most `exposure::OUTPUT_MAX` bytes read, every run value and
-/// engine value redacted, then cut to `exposure::OUTPUT_MAX` again, since a redaction can
-/// grow it. A full kept tail may have lost its front and any output its back, so the part
-/// of a value either cut left is redacted too. Inputs: what ran and the engine values.
-/// Output: the result.
+/// engine value redacted in each of its [`spellings`], then cut to `exposure::OUTPUT_MAX`
+/// again, since a redaction can grow it. A full kept tail may have lost its front and any output
+/// its back, so the part of a value either cut left is redacted too. Inputs: what ran and the
+/// engine values. Output: the result.
 pub(crate) fn bounded(ran: Ran, engine: &[OsString]) -> InstallResult {
     let read = &ran.output[..ran.output.len().min(exposure::OUTPUT_MAX)];
-    let values: Vec<&[u8]> = ran
+    let values: Vec<Vec<u8>> = ran
         .env
         .iter()
         .chain(engine)
-        .map(|value| value.as_encoded_bytes())
+        .flat_map(|value| spellings(value.as_encoded_bytes()))
         .collect();
+    let values: Vec<&[u8]> = values.iter().map(Vec::as_slice).collect();
     let front = ran.output.len() >= exposure::OUTPUT_MAX;
     let mut output = exposure::redact_edges(read, &[], &values, front, true);
     output.truncate(exposure::OUTPUT_MAX);
@@ -279,9 +311,9 @@ pub(crate) fn bounded(ran: Ran, engine: &[OsString]) -> InstallResult {
 }
 
 mod archive;
-#[cfg(unix)]
 mod context_mode;
 pub mod drain;
+mod manifests;
 #[cfg(unix)]
 mod native;
 mod pinned;

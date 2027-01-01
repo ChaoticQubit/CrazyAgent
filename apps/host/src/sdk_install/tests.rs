@@ -480,6 +480,27 @@ fn run_and_engine_values_are_redacted() {
     );
 }
 
+/// A path is hidden however a program writes it: as it is, with each backslash doubled as in
+/// JSON, and with forward slashes as Node and npm do.
+#[test]
+fn a_hidden_path_is_hidden_in_every_way_it_is_written() {
+    let text = concat!(
+        r#"{"path":"C:\\Users\\Al Bo\\setup\\a"}, C:/Users/Al Bo/setup/b, "#,
+        r"C:\Users\Al Bo\setup\c, C:\Users\d",
+    );
+    let ran = Ran {
+        code: 1,
+        output: text.into(),
+        env: vec![r"C:\Users\Al Bo\setup".into()],
+    };
+    let shown = String::from_utf8(bounded(ran, &[]).output).expect("text");
+    let wanted = concat!(
+        r#"{"path":"[REDACTED]\\a"}, [REDACTED]/b, "#,
+        r"[REDACTED]\c, C:\Users\d",
+    );
+    assert_eq!(shown, wanted);
+}
+
 /// An output read past `OUTPUT_MAX`, and one a redaction grows past it, are each cut to
 /// `OUTPUT_MAX`.
 #[test]

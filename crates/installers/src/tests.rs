@@ -27,15 +27,15 @@ fn hex64(text: &str) -> bool {
 }
 
 /// Every recipe the table answers passes the kernel's validation: every installer but
-/// PowerShell on macOS and Linux, and uv, Node and PowerShell on Windows, for either verb.
+/// PowerShell on macOS and Linux, and all but the Python tools on Windows, for either verb.
 #[test]
 fn every_pinned_recipe_passes_the_kernel_validation() {
-    let on_windows = [Installer::Uv, Installer::Node, Installer::PowerShell];
+    let python = [Installer::Graphify, Installer::Headroom];
     for installer in INSTALLERS {
         for verb in VERBS {
             for target in TARGETS {
                 let offered = if WINDOWS_TARGETS.contains(&target) {
-                    on_windows.contains(&installer)
+                    !python.contains(&installer)
                 } else {
                     installer != Installer::PowerShell
                 };
@@ -356,7 +356,7 @@ fn the_npm_recipes_of_both_clis_carry_ignore_scripts() {
         ),
         (Installer::Codex, "@openai/codex", CODEX_VERSION),
     ] {
-        for target in UNIX_TARGETS {
+        for target in TARGETS {
             for verb in VERBS {
                 let Ok(InstallRecipe::NpmGlobal {
                     package: named,
@@ -402,7 +402,7 @@ fn each_cli_runs_npm_with_ignore_scripts_once() {
             .into_iter()
             .map(OsString::from)
             .collect();
-        for target in UNIX_TARGETS {
+        for target in TARGETS {
             for verb in VERBS {
                 let pinned = recipe(installer, verb, target).unwrap();
                 let built = steps(&pinned, &paths).unwrap();

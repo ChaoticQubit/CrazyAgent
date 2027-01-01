@@ -1,5 +1,7 @@
+use std::ffi::{OsStr, OsString};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use std::{fs, iter};
 
 use kernel_processes::install::system_env;
@@ -8,6 +10,13 @@ use kernel_storage::folder::{Below, Stood, Stopped};
 use super::archive::{OUT, PWSH, STORE, Source, UNPACK_FAILED, unpacked};
 use super::{Ran, Recipe};
 use crate::layout::{NODE_FOLDER, UV_FOLDER};
+
+mod npm_tools;
+#[cfg(windows)]
+pub(super) use npm_tools::{cli_folders, install_cli, npm, npm_env};
+
+/// The code of a change that was not made because a program of the tool runs.
+pub(super) const IN_USE: &str = "install_in_use";
 
 /// The target triple of this host.
 #[cfg(windows)]
@@ -33,8 +42,19 @@ const ASIDE: &str = ".old";
 const VERSION_FILE: &str = "crazyagent-version.txt";
 const VERSION_BYTES_MAX: u64 = 64;
 
+/// What Windows answers for a file another program has open in a way that shuts others out.
+const SHARING_VIOLATION: i32 = if cfg!(windows) { 32 } else { i32::MAX };
+
 /// How often a folder is renamed again while another program has a file in it open.
 const MOVES: usize = 5;
+
+/// How long a program of a tool may still run before a change of the tool is refused, which is
+/// more than asking one for its version takes, and how often that is looked at.
+const USE_WAIT: Duration = Duration::from_secs(5);
+const USE_STEP: Duration = Duration::from_millis(100);
+
+/// What an npm run that failed ended with and said, none for one that did well.
+type Failed = Option<(u32, Vec<u8>)>;
 
 /// Downloads and checks one pinned archive, then puts it in the place of the one before as a
 /// whole folder with its version written in it. The caller holds the setup lock. An install
@@ -68,17 +88,110 @@ pub(super) fn install(setup: &Path, recipe: &Recipe, from: &Source) -> Result<Ra
     })
 }
 
+/// Fills a new folder and puts it in the place of a tool's folder whole. The caller holds the
+/// setup lock. An install that ends at any moment leaves the old tool or the new one, and the
+/// next one clears what it left. Inputs: the private setup folder, the leaf of the tool's folder,
+/// the values to keep out of what is told beside the new folder's path, and what fills and checks the folder it is given.
+/// Output: what ran; a failed run keeps the old tool.
+///
+/// # Errors
+///
+/// The code of the filling, `install_in_use` while a program of the old tool runs, or
+/// `install_store_unavailable`, each with the old tool kept.
+pub(super) fn filled(
+    setup: &Path,
+    name: &str,
+    mut hidden: Vec<OsString>,
+    fill: impl FnOnce(&Path) -> Result<Failed, &'static str>,
+) -> Result<Ran, &'static str> {
+    settled(setup, name).map_err(|error| stayed(&error))?;
+    let new = format!("{STAGING}/{OUT}");
+    let out = setup.join(STAGING).join(OUT);
+    hidden.push(out.clone().into_os_string());
+    let placed = unused(setup, name)
+        .and_then(|()| fs::create_dir(&out).map_err(|_| STORE))
+        .and_then(|()| fill(&out))
+        .and_then(|failed| {
+            if failed.is_none() {
+                unused(setup, name)?;
+                swapped(setup, &new, name).map_err(|error| stayed(&error))?;
+            }
+            Ok(failed)
+        });
+    let _ = cleared(setup);
+    let (code, output) = placed?.unwrap_or_else(|| (0, b"installed".to_vec()));
+    Ok(Ran {
+        code,
+        output,
+        env: hidden,
+    })
+}
+
+/// Waits a while for the programs in a tool's folder to end. Inputs: the setup folder and the
+/// leaf of the tool's folder. Output: nothing when none runs, or `install_in_use`. A script that
+/// another program runs is not seen.
+fn unused(setup: &Path, name: &str) -> Result<(), &'static str> {
+    let until = Instant::now() + USE_WAIT;
+    while runs(&setup.join(name)) {
+        if Instant::now() >= until {
+            return Err(IN_USE);
+        }
+        std::thread::sleep(USE_STEP);
+    }
+    Ok(())
+}
+
+/// Whether Windows refuses to open a program below a folder to write, as it does while the
+/// program runs. Nothing is written. Input: the folder.
+fn runs(folder: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => runs(&path),
+            Ok(kind) if kind.is_file() && is_program(&path) => fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .is_err_and(|error| error.raw_os_error() == Some(SHARING_VIOLATION)),
+            _ => false,
+        }
+    })
+}
+
+fn is_program(path: &Path) -> bool {
+    path.extension().and_then(OsStr::to_str).is_some_and(|end| {
+        ["exe", "dll", "node"]
+            .iter()
+            .any(|one| end.eq_ignore_ascii_case(one))
+    })
+}
+
+/// The code of a folder that could not be put away or in its place.
+fn stayed(error: &io::Error) -> &'static str {
+    if Stopped::of(error).is_some() {
+        IN_USE
+    } else {
+        STORE
+    }
+}
+
 /// Takes a tool of the app's own away whole. The caller holds the setup lock. Inputs: the
-/// private setup folder and the leaf of the tool's folder. Output: nothing, also when there is
-/// none, or `install_store_unavailable` when it or a file of it stayed.
+/// private setup folder and the leaf of the tool's folder. Output: nothing once the tool is out of
+/// its place, also when there was none and when a file of it cannot be deleted yet, which the next
+/// install or removal clears; `install_in_use` while a program of it runs or
+/// `install_store_unavailable`, each with the tool kept.
 pub(super) fn remove(setup: &Path, name: &str) -> Result<(), &'static str> {
+    unused(setup, name)?;
     settled(setup, name)
         .and_then(|()| match stands(setup, name)? {
             true => moved(setup, name, &format!("{STAGING}/gone")),
             false => Ok(()),
         })
-        .and_then(|()| cleared(setup))
-        .map_err(|_| STORE)
+        .map_err(|error| stayed(&error))?;
+    let _ = cleared(setup);
+    Ok(())
 }
 
 /// The folder a tool of the app's own is in: its place, or beside it where an install that
@@ -162,7 +275,7 @@ fn swapped(setup: &Path, new: &str, name: &str) -> io::Result<()> {
 
 /// Removes the folder an install worked in with everything in it. Input: the setup folder.
 fn cleared(setup: &Path) -> io::Result<()> {
-    Below::open(setup)?.remove_all_own(STAGING.as_bytes())
+    Below::open(setup)?.remove_whole_own(STAGING.as_bytes())
 }
 
 /// Whether a folder stands at a path. Inputs: the setup folder and the path in it. Output: the

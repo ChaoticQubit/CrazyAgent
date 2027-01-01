@@ -343,11 +343,12 @@ const DRAIN_TIME: Duration = Duration::from_secs(2);
 const CHUNK_BYTES: usize = 8192;
 const _: () = assert!(CHUNK_BYTES <= OUTPUT_BYTES_MAX);
 
-/// How one program run ended: whether it exited with success, and the last bytes of its
-/// standard output and of its standard error.
+/// How one program run ended: whether it exited with success, the last bytes of its standard
+/// output and of its standard error, and whether its standard output was read to its end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tails {
     pub success: bool,
+    pub ended: bool,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
 }
@@ -404,12 +405,13 @@ pub fn run_tails(
     drop(tree);
     let _ = child.kill();
     let _ = child.wait();
-    let (stdout, stderr) = (stdout.taken(), stderr.taken());
+    let ((stdout, ended), (stderr, _)) = (stdout.taken(), stderr.taken());
     assert!(stdout.len() <= most);
     assert!(stderr.len() <= most);
     let success = success.ok_or(InstallError("setup_timeout"))?;
     Ok(Tails {
         success,
+        ended,
         stdout,
         stderr,
     })
@@ -460,10 +462,10 @@ fn waited(child: &mut std::process::Child, limit: Duration) -> Option<std::proce
 }
 
 /// The last bytes of one output pipe, read on its own thread so a chatty program never
-/// blocks on a full pipe. `done` answers when the pipe reached its end.
+/// blocks on a full pipe. `done` answers once reading stopped, with whether that was the end.
 struct Tail {
     kept: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
-    done: std::sync::mpsc::Receiver<()>,
+    done: std::sync::mpsc::Receiver<bool>,
     most: usize,
 }
 
@@ -478,17 +480,16 @@ impl Tail {
             let into = kept.clone();
             let reader = std::thread::Builder::new().name("crazyagent-install-output".into());
             let _ = reader.spawn(move || {
-                follow(pipe, &into, most);
-                let _ = sender.send(());
+                let _ = sender.send(follow(pipe, &into, most));
             });
         }
         Self { kept, done, most }
     }
 
     /// Waits at most [`DRAIN_TIME`] for the pipe's end, then takes what was kept so far.
-    /// Output: the last bytes.
-    fn taken(self) -> Vec<u8> {
-        let _ = self.done.recv_timeout(DRAIN_TIME);
+    /// Output: the last bytes, and whether the pipe reached its end.
+    fn taken(self) -> (Vec<u8>, bool) {
+        let ended = self.done.recv_timeout(DRAIN_TIME) == Ok(true);
         let mut kept = self
             .kept
             .lock()
@@ -498,20 +499,21 @@ impl Tail {
             bytes.drain(..bytes.len() - self.most);
         }
         assert!(bytes.len() <= self.most);
-        bytes
+        (bytes, ended)
     }
 }
 
 /// Reads a pipe to its end into a shared buffer that never holds more than twice the kept
-/// size. Inputs: the pipe, the buffer and the kept size.
-fn follow(mut pipe: impl Read, into: &std::sync::Mutex<Vec<u8>>, most: usize) {
+/// size. Inputs: the pipe, the buffer and the kept size. Output: whether the end was reached,
+/// false for a pipe that could not be read.
+fn follow(mut pipe: impl Read, into: &std::sync::Mutex<Vec<u8>>, most: usize) -> bool {
     let mut chunk = [0_u8; CHUNK_BYTES];
     loop {
         let read = match pipe.read(&mut chunk) {
-            Ok(0) => break,
+            Ok(0) => return true,
             Ok(read) => read,
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
+            Err(_) => return false,
         };
         let mut kept = into
             .lock()

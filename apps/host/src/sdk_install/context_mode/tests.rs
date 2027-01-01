@@ -193,7 +193,7 @@ impl Case {
     }
 
     fn install(&self, pin: &NpmPin) -> Result<(u32, String), &'static str> {
-        let npm = self.setup().node.join("bin/npm");
+        let npm = super::super::pinned::pinned_npm(&self.setup()).expect("npm");
         let env = super::super::pinned::base_env(&self.setup());
         install(&self.setup(), &npm, pin, &env)
             .map(|ran| (ran.code, String::from_utf8_lossy(&ran.output).into_owned()))

@@ -29,6 +29,14 @@ const UNPACK_LIMIT: Duration = Duration::from_secs(5 * 60);
 const VERSION_LIMIT: Duration = Duration::from_secs(30);
 const DOWNLOAD_GRACE: u64 = 60;
 
+/// The longest the programs of one archive's install may take together.
+pub(super) const LONGEST: Duration = Duration::from_secs(
+    kernel_install::LARGE_DOWNLOAD_SECS
+        + DOWNLOAD_GRACE
+        + 2 * UNPACK_LIMIT.as_secs()
+        + VERSION_LIMIT.as_secs(),
+);
+
 /// The folder inside the staging folder an archive is unpacked in.
 pub(super) const OUT: &str = "out";
 
@@ -231,7 +239,7 @@ pub(super) fn unpacked(
 /// Refuses an unpacked tree that holds anything but folders, plain files and, but on Windows,
 /// links that resolve inside it. Input: the tree's top folder. Output: nothing, or
 /// `install_unpack_failed`.
-fn contained(top: &Path) -> Result<(), &'static str> {
+pub(super) fn contained(top: &Path) -> Result<(), &'static str> {
     let real = fs::canonicalize(top).map_err(|_| UNPACK_FAILED)?;
     let mut pending = vec![real.clone()];
     while let Some(folder) = pending.pop() {

@@ -11,16 +11,16 @@ mod zip_support;
 const TARGET: &str = "x86_64-pc-windows-msvc";
 const NODE_TOP: &str = "node-v1-win-x64";
 
-struct Case {
+pub(super) struct Case {
     base: PathBuf,
-    layout: HostLayout,
-    setup: PathBuf,
+    pub(super) layout: HostLayout,
+    pub(super) setup: PathBuf,
     _scope: LayoutScope,
     _dir: tempfile::TempDir,
 }
 
 impl Case {
-    fn new() -> Case {
+    pub(super) fn new() -> Case {
         let dir = tempfile::tempdir().expect("a temp folder");
         let base = kernel_sandbox::paths::canonical(dir.path()).expect("the temp folder");
         for name in ["home", "data"] {
@@ -54,15 +54,22 @@ impl Case {
         (Source { url, inside }, sha256)
     }
 
-    /// The names in the setup folder.
-    fn names(&self) -> Vec<String> {
+    /// The names of the tools' folders and of what an install works in.
+    pub(super) fn names(&self) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(&self.setup)
             .expect("the setup folder")
             .map(|entry| entry.expect("an entry").file_name().into_string().unwrap())
             .filter(|name| {
-                ["node", "uv", "powershell", STAGING]
-                    .iter()
-                    .any(|at| name.starts_with(at))
+                let tools = [
+                    "node",
+                    "uv",
+                    "powershell",
+                    "claude-code",
+                    "codex",
+                    "npm",
+                    STAGING,
+                ];
+                !name.starts_with("npmrc") && tools.iter().any(|at| name.starts_with(at))
             })
             .collect();
         names.sort();
@@ -274,6 +281,23 @@ fn an_install_that_ended_at_any_moment_leaves_one_whole_tool() {
     assert_eq!(case.names(), [STAGING, "node"]);
 }
 
+/// What an ended install left is cleared however deep its folders are in each other.
+#[cfg(windows)]
+#[test]
+fn a_leftover_of_any_depth_is_cleared() {
+    let case = Case::new();
+    case.lay("download/out", b"half");
+    let out = case.setup.join(STAGING).join("out");
+    let mut at = Below::open(&out).expect("the leftover");
+    for _ in 0..1100 {
+        at = at.make_new(b"d").expect("one more folder");
+    }
+    drop(at);
+    settled(&case.setup, "node").expect("settled");
+    assert_eq!(case.names(), [STAGING]);
+    assert_eq!(fs::read_dir(case.setup.join(STAGING)).unwrap().count(), 0);
+}
+
 /// A new folder that cannot take the place leaves the old tool where it was.
 #[test]
 fn a_rename_that_fails_puts_the_old_tool_back() {
@@ -301,6 +325,47 @@ fn a_removal_takes_the_whole_tool() {
     let refused = remove(&case.setup, "powershell");
     assert_eq!(refused, Err("install_store_unavailable"));
     assert_eq!(fs::read(case.setup.join("powershell")).unwrap(), b"mine");
+}
+
+/// A tool whose folder left its place is removed, also when a file of it cannot be deleted yet:
+/// it is found no more, and the next step that works there clears the rest.
+#[cfg(unix)]
+#[test]
+fn a_tool_out_of_its_place_is_removed_though_a_file_of_it_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let case = Case::new();
+    case.lay("powershell/closed", b"one");
+    let closed = |at: &str, mode| {
+        let at = case.setup.join(at).join("closed");
+        fs::set_permissions(at, fs::Permissions::from_mode(mode)).expect("its mode");
+    };
+    closed("powershell", 0o500);
+    assert_eq!(remove(&case.setup, "powershell"), Ok(()));
+    assert_eq!(case.names(), [STAGING]);
+    closed("download/gone", 0o700);
+    assert_eq!(remove(&case.setup, "powershell"), Ok(()));
+    assert!(case.names().is_empty());
+}
+
+/// A version file that is missing, too long, no text or more than one plain version tells none.
+#[test]
+fn only_a_plain_version_file_tells_a_version() {
+    let case = Case::new();
+    case.lay("codex", b"one");
+    let program = case.setup.join("codex/codex.exe");
+    assert_eq!(written_version(&program), None);
+    let long = format!("1.0.{}", "1".repeat(100));
+    for (text, told) in [
+        (&b"1.0.1"[..], Some("1.0.1")),
+        (b"", None),
+        (b"1.0.1\n", None),
+        (b"1.0.1 and more", None),
+        (b"1.0.\xff", None),
+        (long.as_bytes(), None),
+    ] {
+        fs::write(case.setup.join("codex").join(VERSION_FILE), text).expect("written");
+        assert_eq!(written_version(&program).as_deref(), told, "{text:?}");
+    }
 }
 
 /// PowerShell 7 is the app's own, then the one in the computer's folder for programs, which

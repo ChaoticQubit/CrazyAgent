@@ -301,17 +301,23 @@ pub fn run(
     cwd: &Path,
     limit: std::time::Duration,
 ) -> Result<super::InstallResult, &'static str> {
-    run_up_to(step, base, cwd, limit, crate::run::OUTPUT_BYTES_MAX)
+    let ran = run_up_to(step, base, cwd, limit, crate::run::OUTPUT_BYTES_MAX)?;
+    Ok(super::InstallResult {
+        code: u32::from(!ran.success),
+        output: ran.stdout,
+        stderr: ran.stderr,
+    })
 }
 
-/// As [`run`], keeping the last `most` bytes of each stream.
+/// As [`run`], keeping the last `most` bytes of each stream. Output: the exit and both tails, or
+/// the run's code.
 fn run_up_to(
     step: &Step,
     base: &[(&str, OsString)],
     cwd: &Path,
     limit: std::time::Duration,
     most: usize,
-) -> Result<super::InstallResult, &'static str> {
+) -> Result<crate::run::Tails, &'static str> {
     assert!(step.program.is_absolute());
     assert!(cwd.is_absolute());
     let env: Vec<(&str, OsString)> = base
@@ -324,11 +330,7 @@ fn run_up_to(
         .map_err(|crate::run::InstallError(code)| code)?;
     assert!(ran.stdout.len() <= most);
     assert!(ran.stderr.len() <= most);
-    Ok(super::InstallResult {
-        code: u32::from(!ran.success),
-        output: ran.stdout,
-        stderr: ran.stderr,
-    })
+    Ok(ran)
 }
 
 /// Runs the step that lists a zip archive, as [`run`] does, and refuses the archive when it
@@ -343,8 +345,8 @@ pub fn check_names(
     limit: std::time::Duration,
 ) -> Result<(), &'static str> {
     let listed = run_up_to(step, base, cwd, limit, LISTING_BYTES_MAX)?;
-    let whole = listed.code == 0 && listed.output.len() < LISTING_BYTES_MAX;
-    (whole && held_names(&listed.output))
+    let whole = listed.success && listed.ended && listed.stdout.len() < LISTING_BYTES_MAX;
+    (whole && held_names(&listed.stdout))
         .then_some(())
         .ok_or(TEMPLATE_MISMATCH)
 }

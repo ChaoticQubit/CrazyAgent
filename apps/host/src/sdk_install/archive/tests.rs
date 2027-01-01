@@ -234,7 +234,7 @@ fn the_installed_node_tree_gives_the_npm_runner_its_npm() {
     from.inside = "node-top".to_owned();
     install(&case.setup, &node(&sha256), &from).expect("installed");
     let found = super::super::pinned::pinned_npm(&case.setup).expect("npm");
-    assert_eq!(found, case.setup.node.join("bin/npm"));
+    assert_eq!(found.program, case.setup.node.join("bin/npm"));
 
     symlink("/bin/sh", tree.join("bin/out")).expect("a link out");
     let (mut from, sha256) = case.archive("n", "node-top/bin/node", "v26.13.1");

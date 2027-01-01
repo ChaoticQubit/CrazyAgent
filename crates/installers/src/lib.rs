@@ -200,11 +200,11 @@ pub fn installer(id: &str) -> Result<Installer, &'static str> {
 }
 
 /// The pinned recipe of one installer and verb on one target: uv, Node and, on Windows,
-/// PowerShell download their pinned archive for either verb. On macOS and Linux a Python tool
-/// installs its [`ToolPin`], and the two CLIs and context-mode run npm with their pinned
-/// version and [`IGNORE_SCRIPTS`]; on Windows these are not offered. Inputs: the installer,
-/// the verb and the target triple. Output: a recipe the kernel validates, or
-/// [`TARGET_UNKNOWN`] or [`UNAVAILABLE`].
+/// PowerShell download their pinned archive for either verb. The two CLIs and context-mode run
+/// npm with their pinned version and [`IGNORE_SCRIPTS`]. On macOS and Linux a Python tool
+/// installs its [`ToolPin`]; on Windows these are not offered. Inputs: the installer, the verb
+/// and the target triple. Output: a recipe the kernel validates, or [`TARGET_UNKNOWN`] or
+/// [`UNAVAILABLE`].
 pub fn recipe(
     installer: Installer,
     verb: Verb,
@@ -221,15 +221,11 @@ pub fn recipe(
             .map(|(_, sha256)| (*sha256).to_owned())
             .ok_or(UNAVAILABLE)
     };
-    let npm = |package: &str, version: &str| {
-        (!windows)
-            .then(|| InstallRecipe::NpmGlobal {
-                package: package.to_owned(),
-                version: version.to_owned(),
-                verb,
-                flags: vec![IGNORE_SCRIPTS.to_owned()],
-            })
-            .ok_or(UNAVAILABLE)
+    let npm = |package: &str, version: &str| InstallRecipe::NpmGlobal {
+        package: package.to_owned(),
+        version: version.to_owned(),
+        verb,
+        flags: vec![IGNORE_SCRIPTS.to_owned()],
     };
     let tool = |pin: &ToolPin| {
         (!windows)
@@ -257,11 +253,11 @@ pub fn recipe(
             target: target.to_owned(),
             sha256: pinned(&POWERSHELL_SHA256)?,
         },
-        Installer::ClaudeCode => npm("@anthropic-ai/claude-code", CLAUDE_CODE_VERSION)?,
-        Installer::Codex => npm("@openai/codex", CODEX_VERSION)?,
+        Installer::ClaudeCode => npm("@anthropic-ai/claude-code", CLAUDE_CODE_VERSION),
+        Installer::Codex => npm("@openai/codex", CODEX_VERSION),
         Installer::Graphify => tool(&GRAPHIFY)?,
         Installer::Headroom => tool(&HEADROOM)?,
-        Installer::ContextMode => npm(CONTEXT_MODE.package, CONTEXT_MODE.version)?,
+        Installer::ContextMode => npm(CONTEXT_MODE.package, CONTEXT_MODE.version),
     };
     assert_eq!(validate(&recipe), Ok(()));
     Ok(recipe)

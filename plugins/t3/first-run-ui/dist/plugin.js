@@ -1325,6 +1325,8 @@ const WORDS                              = new Map([
   ["install_installer_missing", "CrazyAgent has nothing to install this one with yet. Install Node.js first."],
   ["setup_no_installer", "Install this one yourself."],
   ["install_uv_missing", "Install uv from this page first."],
+  ["install_node_missing", "Install Node.js from this page first."],
+  ["install_in_use", "It's in use right now, so CrazyAgent kept the one you have. Close it and try again."],
 ]);
 
 const started = new Map                       ();
@@ -1375,7 +1377,7 @@ const __m9 = (() => {
 const { last, queued } = __m6;
 const { remove, run, status } = __m4;
 const { actionable, button, clean, el, heading, row, stack, text } = __m5;
-const { job, jobLines, refusalWords } = __m8;
+const { codeWords, job, jobLines, refusalWords } = __m8;
 const NAMES                              = new Map([["uv", "uv"], ["node", "Node.js"], ["graphify", "graphify"], ["headroom", "headroom"], ["context-mode", "context-mode"], ["git", "git"], ["powershell", "PowerShell 7"]]);
 const STATUS_ONLY = "git";
 const POWERSHELL = "powershell";
@@ -1385,7 +1387,9 @@ const toolName = (id        )         => NAMES.get(id) ?? clean(id);
 
 const STALL_MS = 20 * 60 * 1000;
 const ALREADY_UNDER_WAY = "installer_queued";
+const IN_USE = ["install_in_use", " because it's in use"]         ;
 const CAUSES                              = new Map([
+  IN_USE,
   ["install_uv_missing", " because uv isn't installed"],
   ["install_installer_missing", " because Node.js isn't installed"],
   ["install_node_missing", " because Node.js isn't installed"],
@@ -1394,6 +1398,7 @@ const CAUSES                              = new Map([
 ]);
 
 const POWERSHELL_CAUSES                              = new Map([
+  IN_USE,
   ["install_download_failed", " because the download didn't finish"],
   ["install_checksum_mismatch", " because the download isn't the release CrazyAgent checked"],
   ["install_unpack_failed", " because the download couldn't be unpacked"],
@@ -1488,7 +1493,9 @@ function removal(id        , found     )         {
     return [text(line, "muted")];
   }
   return [
-    ...(found.ended?.ok === false ? [text(`Couldn't remove ${toolName(id)}.`, "danger")] : []),
+    ...(found.ended?.ok === false
+      ? [text(`Couldn't remove ${toolName(id)}${found.ended.code === IN_USE[0] ? IN_USE[1] : ""}.`, "danger")]
+      : []),
     row(button("Remove", `remove:${id}`)),
   ];
 }
@@ -1526,6 +1533,7 @@ async function card(host      , one      , waiting                          , ea
       ]
       : []),
     ...(!present && one.id === STATUS_ONLY ? [text("Install git yourself.", "muted")] : []),
+    ...(!present && !one.installable && one.id !== STATUS_ONLY ? [text(codeWords("installer_unavailable"), "muted")] : []),
     ...(busy ? jobLines(found) : []),
     ...(failed ? [text(failedWords(toolName(one.id), found?.ended?.code ?? null), "danger")] : []),
     ...(missing && each && waiting !== null && !busy ? [row(button("Install", `tool:${one.id}`))] : []),

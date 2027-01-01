@@ -780,6 +780,16 @@ impl Below {
         }
     }
 
+    /// Removes a folder of the host's own with everything in it, as [`Self::remove_all_own`],
+    /// which has no bound on the tree here.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::remove_all_own`].
+    pub fn remove_whole_own(&self, path: &[u8]) -> io::Result<()> {
+        self.remove_all_own(path)
+    }
+
     /// Removes the folder at a path and those in it that hold no file, and no file.
     pub fn remove_empty_all(&self, path: &[u8]) {
         for (name, _) in self.names(path).unwrap_or_default() {
