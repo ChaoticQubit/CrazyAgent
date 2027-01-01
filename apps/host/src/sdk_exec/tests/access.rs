@@ -1,6 +1,6 @@
 use super::*;
 use crate::sdk_exec::release::release;
-use crate::sdk_exec::{CLEANUP_UNCONFIRMED, Leaves, Live, RunId, held_once, run_key};
+use crate::sdk_exec::{Leaves, Live, RunId, held_once, run_key};
 use crazyagent_win_sandbox::{container_sid, dacl, private};
 use kernel_sandbox::net::SandboxNetwork;
 use kernel_sandbox::profile::ProjectSandbox;
@@ -44,11 +44,11 @@ fn records(case: &Case) -> usize {
 
 /// Installs the box of a run with the host's own hooks as the kernel does, confined to the
 /// worktree and with no network, without the agent's tool folders.
-fn installed(case: &Case, leaves: &Leaves) -> InstalledSandbox {
+fn installed(binding: &RunBinding, leaves: &Leaves) -> InstalledSandbox {
     let (home, tmp) = (&leaves.home, leaves.folder.join("tmp"));
     let none = SandboxNetwork::Only(Vec::new());
-    let sandbox = ProjectSandbox::new(&HOST_HOOKS, &case.project, home, &tmp, none)
-        .and_then(|sandbox| sandbox.confine_to_worktree(&case.worktree))
+    let sandbox = ProjectSandbox::new(&HOST_HOOKS, &binding.project_root, home, &tmp, none)
+        .and_then(|sandbox| sandbox.confine_to_worktree(&binding.worktree))
         .expect("the run's box");
     let (calls, strict) = (LinuxSupervisor::On, LinuxStrict::Off);
     InstalledSandbox::install(sandbox, &leaves.profile, calls, strict).expect("installed")
@@ -65,20 +65,33 @@ fn reserved(case: &Case) -> Leaves {
 /// Starts a program in the box of [`installed`]. The provider has its files made and starts it, and
 /// does not hold the run.
 fn started(case: &Case, program: &str, args: &[&str]) -> (RunId, Live) {
-    let leaves = reserved(case);
-    let installed = installed(case, &leaves);
-    let live = Live { leaves, installed };
-    let binding = RunBinding {
+    started_in(case, &bound(case), program, args)
+}
+
+/// The case's own project and worktree.
+fn bound(case: &Case) -> RunBinding {
+    RunBinding {
         project_root: case.project.clone(),
         worktree: case.worktree.clone(),
         paths: LaunchPaths::default(),
-    };
-    let launch = pipe(program, args, &case.worktree);
+    }
+}
+
+fn started_in(case: &Case, binding: &RunBinding, program: &str, args: &[&str]) -> (RunId, Live) {
+    let leaves = reserved(case);
+    let installed = installed(binding, &leaves);
+    let live = Live { leaves, installed };
+    let launch = pipe(program, args, &binding.worktree);
     let words = case.caps.found(program).expect("a program of Windows");
     let id = case
         .caps
-        .spawned(&binding, &launch, &case.worktree, &words, &live);
+        .spawned(binding, &launch, &binding.worktree, &words, &live);
     (id.expect("the run starts"), live)
+}
+
+/// Waits until nothing goes on for the runs that ended.
+fn settled(case: &Case) {
+    assert!(case.caps.later.idle(WAIT), "the runs that ended are done");
 }
 
 fn granted(case: &Case, live: &Live) {
@@ -103,6 +116,7 @@ fn a_run_that_ended_has_no_access_left() {
 
     let run = Run::from_kernel(id.0);
     case.stop(A, run).expect("stopped");
+    settled(&case);
     assert!(!is_listed(&case.worktree, &container));
     assert!(folders.iter().all(|path| !path.exists()), "{folders:?}");
     assert_eq!((records(&case), case.leaves()), (0, (0, 0)));
@@ -112,6 +126,7 @@ fn a_run_that_ended_has_no_access_left() {
     held_once(&mut case.caps.held().runs, id.0, live);
     let (_, code) = case.output(A, Run::from_kernel(id.0));
     assert!(code.is_some(), "it ended by itself");
+    settled(&case);
     assert!(!is_listed(&case.worktree, &container));
     assert_eq!((records(&case), case.leaves()), (0, (0, 0)));
 }
@@ -150,6 +165,7 @@ fn no_run_stopped_while_it_gets_its_access_keeps_any() {
         assert!(granted, "run {run}: {} gets no entry", shows.display());
 
         let stopped = case.stop(A, Run::from_kernel(id.0));
+        settled(&case);
         let left: Vec<_> = folders
             .iter()
             .map(|folder| (folder, held_on(folder, &container)))
@@ -189,7 +205,7 @@ fn a_run_found_dead_at_the_next_start_is_released() {
 fn a_start_that_failed_halfway_has_no_access_left() {
     let case = Case::new();
     let leaves = reserved(&case);
-    installed(&case, &leaves);
+    installed(&bound(&case), &leaves);
     assert!(fs::metadata(&leaves.profile).expect("there").len() > 0);
     assert!(torn_down(&leaves.folder, &leaves.profile));
     assert_eq!((records(&case), case.leaves()), (0, (0, 0)));
@@ -203,9 +219,10 @@ fn a_start_that_failed_halfway_has_no_access_left() {
     }
 }
 
-/// A release that cannot get its turn is told, and the next run of any agent does it.
+/// A release that cannot get its turn is not done again before a later run, which nobody has to wait
+/// for it, but at the next start of the host.
 #[test]
-fn a_release_that_failed_is_done_before_the_next_run() {
+fn a_release_that_failed_is_done_at_the_next_start_of_the_host() {
     let case = Case::new();
     let (id, live) = started(&case, STAYS, &[]);
     granted(&case, &live);
@@ -213,41 +230,132 @@ fn a_release_that_failed_is_done_before_the_next_run() {
     let late = private::between_changes(WAIT, || {
         let Live { leaves, .. } = &live;
         let released = release(&leaves.profile, Duration::ZERO);
+        assert_eq!(released, Release::Failed(None));
         Ok(removed_after(released, &leaves.folder, &leaves.profile))
     });
     assert!(!late.expect("the turn"));
     assert!(has(&case, &live));
-    assert!(records(&case) > 0);
+    let kept = records(&case);
+    assert!(kept > 0);
 
-    let released = poll_until(Instant::now() + WAIT, || {
-        let next = reserved(&case);
-        assert!(torn_down(&next.folder, &next.profile));
-        !has(&case, &live)
-    });
-    assert!(released, "a later run releases it");
+    let next = reserved(&case);
+    assert!(torn_down(&next.folder, &next.profile));
+    assert!(has(&case, &live), "a later run does not do it");
+    assert_eq!(records(&case), kept);
+
+    assert_eq!(sweep_leftovers(&case.caps.layout), 0);
+    assert!(!has(&case, &live));
     assert_eq!((records(&case), case.leaves()), (0, (0, 0)));
 }
 
-/// A stop whose release cannot get its turn says so, as the run still has its access, and the next run
-/// of any agent takes it.
+/// A stop, and a read of a run that ended by itself, answer once its processes have ended, also while
+/// nobody can take its access back; that is done as soon as somebody can, with nobody asking again.
 #[test]
-fn a_stop_says_when_the_access_is_not_gone() {
+fn a_run_is_ended_before_its_access_is_gone() {
+    const AT_ONCE: Duration = Duration::from_secs(2);
     let case = Case::new();
     let (id, live) = started(&case, STAYS, &[]);
     granted(&case, &live);
-    let container = container(&live);
+    let stays = container(&live);
     held_once(&mut case.caps.held().runs, id.0, live);
-    let stopped = private::between_changes(WAIT, || Ok(case.stop(A, Run::from_kernel(id.0))));
-    let code = CLEANUP_UNCONFIRMED.to_owned();
-    assert_eq!(stopped.expect("the turn"), Err(Refusal::Failed { code }));
-    assert!(is_listed(&case.worktree, &container));
-
-    let released = poll_until(Instant::now() + WAIT, || {
-        let next = reserved(&case);
-        assert!(torn_down(&next.folder, &next.profile));
-        !is_listed(&case.worktree, &container)
+    let (other, live) = started(&case, STAND_IN, &["where.exe"]);
+    granted(&case, &live);
+    let ends = container(&live);
+    let ended = poll_until(Instant::now() + WAIT, || {
+        let owner = live.leaves.owner;
+        case.caps.runs.read(owner, other, 0).expect("reads").ended
     });
-    assert!(released, "a later run releases it");
+    assert!(ended, "the second one ends by itself");
+    held_once(&mut case.caps.held().runs, other.0, live);
+
+    let held = private::between_changes(WAIT, || {
+        let began = Instant::now();
+        assert_eq!(case.stop(A, Run::from_kernel(id.0)), Ok(()));
+        let read = case.read(A, Run::from_kernel(other.0), 0);
+        assert!(read.expect("read").ended);
+        assert_eq!(case.stop(A, Run::from_kernel(other.0)), Ok(()));
+        assert!(began.elapsed() < AT_ONCE, "{:?}", began.elapsed());
+        assert!(!case.caps.later.idle(Duration::ZERO), "it goes on");
+        Ok([&stays, &ends].map(|sid| is_listed(&case.worktree, sid)))
+    });
+    assert_eq!(held.expect("the turn"), [true, true]);
+    settled(&case);
+    assert!(
+        ![&stays, &ends]
+            .map(|sid| is_listed(&case.worktree, sid))
+            .contains(&true)
+    );
+    assert_eq!((records(&case), case.leaves()), (0, (0, 0)));
+}
+
+/// A worktree with a very large folder. Its run's stop answers at once, another agent starts, runs
+/// and ends in a project of its own while the large folder is still gone through, and the worktree can
+/// be removed meanwhile.
+#[test]
+fn a_very_large_worktree_holds_up_neither_its_stop_nor_another_agent() {
+    const FILES: usize = 40_000;
+    const AT_ONCE: Duration = Duration::from_secs(2);
+    let case = Case::new();
+    let other = case.project.with_file_name("other");
+    let other = RunBinding {
+        worktree: linked_worktree(&other),
+        project_root: other,
+        paths: LaunchPaths::default(),
+    };
+    let large = case.worktree.join("large");
+    fs::create_dir(&large).expect("a folder");
+    let began = Instant::now();
+    for file in 0..FILES {
+        fs::write(large.join(format!("{file}.txt")), b"").expect("a file");
+    }
+    let made = began.elapsed();
+    let record = |sid: &[u8], live: &Live| {
+        assert_eq!(container(live), sid);
+        let sandbox = live.installed.sandbox();
+        let name = container_for(sandbox.project_root(), sandbox.agent_home());
+        let grants = case.caps.layout.state_root().join(GRANTS_FOLDER);
+        grants.join(format!("container-{name}.grants"))
+    };
+    let began = Instant::now();
+    let (id, live) = started(&case, STAND_IN, &["where.exe"]);
+    let first = container(&live);
+    let first_record = record(&first, &live);
+    held_once(&mut case.caps.held().runs, id.0, live);
+    let owner = case.caps.held().owner(A);
+    let ran = poll_until(Instant::now() + WAIT, || {
+        case.caps.runs.read(owner, id, 0).expect("reads").ended
+    });
+    assert!(ran, "the run over the large folder ends");
+    let granted = began.elapsed();
+
+    let began = Instant::now();
+    case.stop(A, Run::from_kernel(id.0)).expect("stopped");
+    let answered = began.elapsed();
+    assert!(answered < AT_ONCE, "the stop took {answered:?}");
+    assert!(first_record.exists(), "its release goes on");
+
+    let (id, live) = started_in(&case, &other, STAND_IN, &["where.exe"]);
+    let ran = poll_until(Instant::now() + WAIT, || {
+        case.caps.runs.read(owner, id, 0).expect("reads").ended
+    });
+    let second = began.elapsed();
+    let code = case.caps.runs.read(owner, id, 0).expect("reads").exit_code;
+    assert!(ran && code == Some(0), "the second agent runs: {code:?}");
+    assert!(
+        first_record.exists(),
+        "the second agent ended after {second:?}, when the first one's release was done"
+    );
+    held_once(&mut case.caps.held().runs, id.0, live);
+    case.stop(A, Run::from_kernel(id.0)).expect("stopped");
+
+    fs::remove_dir_all(&case.worktree).expect("the worktree goes while it is gone through");
+    settled(&case);
+    println!(
+        "{FILES} files: made in {made:?}, grant and run {granted:?}, stop {answered:?}, second \
+         agent ended after {second:?}, all done after {:?}",
+        began.elapsed()
+    );
+    assert!(!first_record.exists());
     assert_eq!((records(&case), case.leaves()), (0, (0, 0)));
 }
 

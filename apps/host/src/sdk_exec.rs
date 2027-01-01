@@ -5,7 +5,7 @@ use crate::project_policy::LaunchPaths;
 use crate::start_checks::{self, PROGRAM_REPLACEABLE, PROGRAM_SECOND_NAME};
 use kernel_exec_cap::{ENV_ALLOWED, ENV_REFUSED, OUTSIDE_GRANT, UNCONFINED_REFUSED, WRAP_REFUSED};
 use kernel_processes::exec::{
-    CLEANUP_UNCONFIRMED, INPUT_CLOSED, INPUT_FULL, NOT_CONFINED, NOT_TERMINAL, Owner,
+    CLEANUP_UNCONFIRMED, End, INPUT_CLOSED, INPUT_FULL, NOT_CONFINED, NOT_TERMINAL, Owner,
     POSITION_INVALID, RUN_ENDED, RUN_UNKNOWN, RUNS_FULL, RunId, Runs, SPAWN_FAILED,
     WRITE_TOO_LARGE,
 };
@@ -121,7 +121,9 @@ pub struct RunBinding {
 
 /// The `exec` provider: it starts a plugin's pipe or git launch inside the host's installed
 /// sandbox with its own profile file and agent folders, serves the run's output, input and
-/// stop to the plugin that started it, and removes the run's files when the run is done.
+/// stop to the plugin that started it, and removes the run's files when the run is done. On Windows,
+/// where a run's access is taken off each file it had, that goes on by itself after the call that
+/// ended the run.
 pub struct ExecCaps {
     layout: HostLayout,
     places: Places,
@@ -129,6 +131,8 @@ pub struct ExecCaps {
     runs: Runs,
     seq: AtomicU64,
     held: Mutex<Held>,
+    #[cfg(windows)]
+    later: release::later::Later,
     #[cfg(test)]
     unconfined: bool,
     #[cfg(test)]
@@ -210,6 +214,8 @@ impl ExecCaps {
             runs: Runs::contained(kernel_sandbox::profile::warden::contained),
             seq: AtomicU64::new(1),
             held: Mutex::new(Held::default()),
+            #[cfg(windows)]
+            later: release::later::Later::default(),
             #[cfg(test)]
             unconfined: false,
             #[cfg(test)]
@@ -281,10 +287,8 @@ impl ExecCaps {
 
     /// Makes a run's files: the profile file with no follow and no reuse, then the run folder
     /// and its home and temp folders; a name taken removes what this call made. Inputs: the
-    /// run key and its owner. Output: the files, or `LAUNCH_TAKEN`. Runs whose release failed are
-    /// released first, when no other agent is starting or ending.
+    /// run key and its owner. Output: the files, or `LAUNCH_TAKEN`.
     pub(crate) fn reserve(&self, key: &str, owner: Owner) -> Result<Leaves, &'static str> {
-        release::left(&self.layout, Duration::ZERO);
         let profile = self.layout.profiles().join(format!("exec-{key}.sb"));
         let folder = self.layout.agents().join(key);
         let mut options = fs::OpenOptions::new();
@@ -383,9 +387,8 @@ impl ExecCaps {
         kernel_exec_cap::start(&self.runs, live.leaves.owner, confined)
     }
 
-    /// Removes the files of each run of an owner that the run table no longer knows, which
-    /// it drops when it makes room for a new run. Inputs: the table and the owner.
-    /// Output: none.
+    /// Finishes each run of an owner that the run table no longer knows, which it drops when it
+    /// makes room for a new run ([`Self::finish`]). Inputs: the table and the owner. Output: none.
     fn evicted(&self, held: &mut Held, owner: Owner) {
         let gone: Vec<u64> = held
             .runs
@@ -398,9 +401,49 @@ impl ExecCaps {
             .collect();
         for id in gone {
             if let Some(live) = held.take(owner, RunId(id)) {
-                ended(live);
+                self.finish(live);
             }
         }
+    }
+
+    /// Takes back the access of a run whose processes have all ended and removes its files, on
+    /// Windows after this has answered, one run after the other. Input: the run.
+    fn finish(&self, live: Live) {
+        #[cfg(windows)]
+        {
+            #[cfg(test)]
+            let layout = self.layout.clone();
+            self.later.add(move || {
+                #[cfg(test)]
+                let _scope = crate::layout::LayoutScope::enter(&layout);
+                ended(live, release::AFTER_IT);
+            });
+        }
+        #[cfg(not(windows))]
+        ended(live, release::AT_ITS_END);
+    }
+
+    /// Ends a run and finishes it ([`Self::finish`]). On Windows one whose processes are not known
+    /// to have ended keeps its access and its files for the next start of the host. Inputs: the
+    /// run's owner and id. Output: none once every process of it has ended, which says nothing of
+    /// its access, else a code of [`Runs::stop`].
+    fn halt(&self, owner: Owner, id: RunId) -> Result<(), &'static str> {
+        let stopped = self.runs.stop(owner, id);
+        let live = self.held().take(owner, id);
+        if let Some(live) = live {
+            if cfg!(windows) && stopped == Err(CLEANUP_UNCONFIRMED) {
+                eprintln!("exec_run_kept_for_next_start cause=processes_not_ended");
+            } else {
+                self.finish(live);
+            }
+        }
+        stopped
+    }
+
+    /// Whether a run that ended may have a process left, which only a job tells for sure. Inputs:
+    /// the run's owner and id.
+    fn may_go_on(&self, owner: Owner, id: RunId) -> bool {
+        cfg!(windows) && self.runs.end(owner, id) == Ok(End::Unconfirmed)
     }
 }
 
@@ -467,22 +510,27 @@ impl exec::Provide for ExecCaps {
                 Ok(Run::from_kernel(id.0))
             }
             Err(code) => {
-                ended(live);
+                self.finish(live);
                 Err(refusal(code))
             }
         }
     }
 
     fn read(&self, caller: &'static str, run: Run, from: u64) -> Result<Output, Refusal> {
-        let mut held = self.held();
-        let owner = held.owner(caller);
+        let owner = self.held().owner(caller);
         let id = RunId(run.kernel_id());
         let read = self.runs.read(owner, id, from);
-        let done = read
-            .as_ref()
-            .map_or_else(|code| *code == RUN_UNKNOWN, |out| out.ended);
-        if done && let Some(live) = held.take(owner, id) {
-            ended(live);
+        let done = read.as_ref().map_or_else(
+            |code| *code == RUN_UNKNOWN,
+            |out| out.ended && !self.may_go_on(owner, id),
+        );
+        let live = if done {
+            self.held().take(owner, id)
+        } else {
+            None
+        };
+        if let Some(live) = live {
+            self.finish(live);
         }
         let out = read.map_err(refusal)?;
         Ok(Output {
@@ -509,27 +557,27 @@ impl exec::Provide for ExecCaps {
     }
 
     fn stop(&self, caller: &'static str, run: Run) -> Result<(), Refusal> {
-        let mut held = self.held();
-        let owner = held.owner(caller);
-        let id = RunId(run.kernel_id());
-        let stopped = self.runs.stop(owner, id);
-        let released = held.take(owner, id).is_none_or(ended);
-        stopped.map_err(refusal)?;
-        if released {
-            Ok(())
-        } else {
-            Err(refusal(CLEANUP_UNCONFIRMED))
-        }
+        let owner = self.held().owner(caller);
+        self.halt(owner, RunId(run.kernel_id())).map_err(refusal)
     }
 }
 
 impl Drop for ExecCaps {
-    /// Stops every run the provider started and removes each one's files, on this thread.
+    /// Stops every run the provider started and finishes each ([`ExecCaps::finish`]). What is not
+    /// finished soon is left to the next start of the host.
     fn drop(&mut self) {
-        let runs: Vec<(u64, Live)> = self.held().runs.drain().collect();
-        for (id, live) in runs {
-            let _ = self.runs.stop(live.leaves.owner, RunId(id));
-            ended(live);
+        let runs: Vec<(Owner, u64)> = {
+            let held = self.held();
+            let owners = held.runs.iter();
+            owners.map(|(id, live)| (live.leaves.owner, *id)).collect()
+        };
+        for (owner, id) in runs {
+            let _ = self.halt(owner, RunId(id));
+        }
+        #[cfg(windows)]
+        if !self.later.idle(release::AT_ITS_END) {
+            let waiting = self.later.stop();
+            eprintln!("exec_releases_left_for_next_start waiting={waiting}");
         }
     }
 }
@@ -750,36 +798,75 @@ fn sweepable(folder: &Path) -> bool {
     false
 }
 
-/// Releases and removes the leftover runs of an earlier host in a layout's folders, whatever process
-/// id a name carries, which the host runs at start under its instance lock: it collects the run
-/// keys of both folders and of this host's hook folders, keeps every name of another shape or one [`sweepable`] refuses, and
-/// removes the rest as [`torn_down`] does. Input: the layout, which must be the recorded
-/// one. Output: how many keys [`torn_down`] removed in full.
-pub(crate) fn sweep_leftovers(layout: &HostLayout) -> usize {
-    release::left(layout, release::AT_ITS_END);
-    let mut keys: BTreeSet<String> = BTreeSet::new();
-    for name in swept_names(layout.profiles()) {
-        let key = name
-            .strip_prefix("exec-")
-            .and_then(|rest| rest.strip_suffix(".sb"))
-            .and_then(key_of);
-        keys.extend(key);
-    }
-    for name in swept_names(layout.agents()) {
-        keys.extend(key_of(&name));
-    }
-    for name in layout.hook_leftovers(SWEEP_ENTRIES_MAX) {
-        keys.extend(key_of(&name));
-    }
-    let mut count = 0;
-    for key in &keys {
-        let folder = layout.agents().join(key);
-        let profile = layout.profiles().join(format!("exec-{key}.sb"));
-        if sweepable(&folder) && torn_down(&folder, &profile) {
-            count += 1;
+/// The leftover runs of an earlier host, whatever process id a name carries, by the run keys of the
+/// profiles, agents and hook folders; a name of another shape is none.
+pub(crate) struct Leftovers<'a> {
+    layout: &'a HostLayout,
+    keys: BTreeSet<String>,
+}
+
+impl<'a> Leftovers<'a> {
+    /// Reads the keys, which the host does under its instance lock before it starts a run of its
+    /// own. Input: the layout, which must be the recorded one. Output: the leftovers.
+    pub(crate) fn read(layout: &'a HostLayout) -> Self {
+        let mut keys: BTreeSet<String> = BTreeSet::new();
+        for name in swept_names(layout.profiles()) {
+            let key = name
+                .strip_prefix("exec-")
+                .and_then(|rest| rest.strip_suffix(".sb"))
+                .and_then(key_of);
+            keys.extend(key);
         }
+        for name in swept_names(layout.agents()) {
+            keys.extend(key_of(&name));
+        }
+        for name in layout.hook_leftovers(SWEEP_ENTRIES_MAX) {
+            keys.extend(key_of(&name));
+        }
+        Self { layout, keys }
     }
-    count
+
+    /// Releases every run that ended and still has access, then removes the leftovers, each as
+    /// [`torn_down`] does, but for one [`sweepable`] refuses. Runs of this host may start and end
+    /// meanwhile. Output: how many keys were removed in full.
+    pub(crate) fn clear(&self) -> usize {
+        let staying = release::left(self.layout, release::AT_ITS_END);
+        let mut count = 0;
+        for key in &self.keys {
+            let folder = self.layout.agents().join(key);
+            let profile = self.layout.profiles().join(format!("exec-{key}.sb"));
+            if !sweepable(&folder) {
+                continue;
+            }
+            let gone = if stays(&profile, &staying) {
+                removed_after(release::Release::Failed(None), &folder, &profile)
+            } else {
+                torn_down(&folder, &profile)
+            };
+            count += usize::from(gone);
+        }
+        count
+    }
+}
+
+/// Whether a run is one whose access was just found to stay. Inputs: its profile file and the
+/// containers of those runs.
+fn stays(profile: &Path, staying: &[String]) -> bool {
+    #[cfg(windows)]
+    let container = release::container(profile);
+    #[cfg(not(windows))]
+    let container: Option<String> = {
+        let _ = profile;
+        None
+    };
+    container.is_some_and(|container| staying.contains(&container))
+}
+
+/// Reads the leftover runs of an earlier host and clears them at once ([`Leftovers`]). Input: the
+/// layout. Output: how many were removed in full.
+#[cfg(test)]
+pub(crate) fn sweep_leftovers(layout: &HostLayout) -> usize {
+    Leftovers::read(layout).clear()
 }
 
 /// Holds a value under a run id the table does not hold yet; holding an id twice asserts.
@@ -832,18 +919,17 @@ fn resolved(binding: &RunBinding) -> Result<RunBinding, &'static str> {
     })
 }
 
-/// Removes a live run's files, then lets its installed sandbox go. Input: the run. Output: whether the
-/// run has no access to anything any more.
-fn ended(live: Live) -> bool {
+/// Releases a run, removes its files as [`removed_after`] does, then lets its installed sandbox go.
+/// Inputs: the run, whose processes have ended, and the longest wait for other agents.
+fn ended(live: Live, longest: Duration) {
     let Live { leaves, installed } = live;
-    let released = release::release(&leaves.profile, release::AT_ITS_END);
+    let released = release::release(&leaves.profile, longest);
     removed_after(released, &leaves.folder, &leaves.profile);
     drop(installed);
-    released == release::Release::Done
 }
 
 /// Releases a run, then removes its files in order: the agent's short temp folder while its run folder
-/// still names it, its hook files, then the profile file, then the run folder. Each failure is logged
+/// still names it, its hook files, then the run folder, then the profile file. Each failure is logged
 /// and the rest still run, but a run that is still there keeps every file. Inputs: the run folder,
 /// which holds the agent home, and the profile file. Output: whether the run was released and every
 /// removal succeeded or found nothing.
@@ -852,9 +938,12 @@ pub(crate) fn torn_down(folder: &Path, profile: &Path) -> bool {
     removed_after(released, folder, profile)
 }
 
-/// The removals of [`torn_down`]. Inputs: what the release did, the run folder and the profile file.
-fn removed_after(released: release::Release, folder: &Path, profile: &Path) -> bool {
-    if released == release::Release::Running {
+/// The removals of [`torn_down`]. What the release could not take back in the run folder is gone with
+/// that folder, so the run is released again then; of what stays after that the owner is told, once.
+/// Inputs: what the release did, the run folder and the profile file.
+fn removed_after(mut released: release::Release, folder: &Path, profile: &Path) -> bool {
+    use release::Release;
+    if released == Release::Running {
         return false;
     }
     let tmp = removed(
@@ -862,9 +951,25 @@ fn removed_after(released: release::Release, folder: &Path, profile: &Path) -> b
         toolchains::remove_tmp(HOST_HOOKS.toolchain, &folder.join("home")),
     );
     let hooks = removed("hooks", remove_hooks(&folder.join("home")));
+    let removal = removed("folder", (HOST_HOOKS.toolchain.remove_agent_tree)(folder));
+    if let Release::Failed(Some(kept)) = &released
+        && removal
+        && is_below(&kept.first, folder)
+    {
+        released = release::release(profile, release::AT_ITS_END);
+    }
+    if let Release::Failed(Some(kept)) = &released {
+        release::tell(profile, kept);
+    }
     let profile = removed("profile", fs::remove_file(profile));
-    let folder = removed("folder", (HOST_HOOKS.toolchain.remove_agent_tree)(folder));
-    released == release::Release::Done && tmp && hooks && profile && folder
+    released == Release::Done && tmp && hooks && profile && removal
+}
+
+/// Whether a path is a folder or below it, in whichever form the folder is spelled. Inputs: the path
+/// in its plain form and the folder.
+fn is_below(path: &str, folder: &Path) -> bool {
+    let plain = folder.to_str().and_then(windows_plain).map(PathBuf::from);
+    Path::new(path).starts_with(plain.as_deref().unwrap_or(folder))
 }
 
 /// Logs a removal that failed for a reason other than the file being gone already.
