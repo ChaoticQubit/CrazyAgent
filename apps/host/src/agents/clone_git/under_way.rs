@@ -1,4 +1,4 @@
-use std::os::fd::{AsFd as _, BorrowedFd};
+use kernel_storage::folder::Below;
 
 use super::RUNS_PROGRAMS;
 use super::files::{self, Kind};
@@ -182,23 +182,23 @@ fn option(line: &str) -> bool {
 ///
 /// [`RUNS_PROGRAMS`] when going on with it could start a program, or when a file of it is not
 /// one git is known to go on from; `agents_copy_unsafe` for a link.
-pub(super) fn keep(from: BorrowedFd<'_>, to: Option<BorrowedFd<'_>>) -> Result<(), &'static str> {
+pub(super) fn keep(from: &Below, to: Option<&Below>) -> Result<(), &'static str> {
     for (folder, fits) in FOLDERS {
         let Some(at) = files::inside(from, folder)? else {
             continue;
         };
         let into = to.map(|to| files::made(to, folder)).transpose()?;
-        for (name, kind) in files::entries(at.as_fd())? {
+        for (name, kind) in files::entries(&at)? {
             if kind != Kind::File {
                 return Err(RUNS_PROGRAMS);
             }
-            let bytes = files::read(at.as_fd(), &name)?.unwrap_or_default();
+            let bytes = files::read(&at, &name)?.unwrap_or_default();
             let text = String::from_utf8_lossy(&bytes);
-            if !name.to_str().is_ok_and(|name| fits(name, &text)) {
+            if !str::from_utf8(&name).is_ok_and(|name| fits(name, &text)) {
                 return Err(RUNS_PROGRAMS);
             }
             if let Some(into) = &into {
-                files::write(into.as_fd(), &name, &bytes)?;
+                files::write(into, &name, &bytes)?;
             }
         }
     }
