@@ -38,12 +38,13 @@ const TWO_KEY: u32 = 11;
 const THREE_KEY: u32 = 12;
 
 /// What stands in for a view's host: a pane fed each event as the host feeds it, and what the
-/// pane asks to send.
+/// pane asks to send. `told` is whether it was told that keys come before the last one came.
 struct Seen {
     pane: RefCell<Pane>,
     sent: RefCell<Vec<u8>>,
     menus: RefCell<Vec<(f64, f64)>>,
     active: Cell<bool>,
+    told: Cell<bool>,
     clip: Rc<Clip>,
 }
 
@@ -56,6 +57,7 @@ impl Seen {
             sent: RefCell::default(),
             menus: RefCell::default(),
             active: Cell::new(false),
+            told: Cell::new(false),
             clip: Rc::clone(clip),
         })
     }
@@ -66,7 +68,10 @@ impl Seen {
             (across, (point.1 / CELL.1).max(0.0) as usize)
         };
         let input = match event {
-            ViewEvent::Key(input) => input,
+            ViewEvent::Key(input) => {
+                self.told.set(self.active.get());
+                input
+            }
             ViewEvent::Copy => {
                 let text = self.pane.borrow().copy(false).expect("a selection");
                 assert!(self.clip.write(&text), "the board takes a copy");
@@ -377,8 +382,19 @@ fn typed_keys_reach_the_program_as_a_terminal_sends_them() {
     ] {
         press(stage.system, mods, key);
         seen.gets(bytes);
+        assert!(seen.told.take(), "{key}: the host was told that keys come");
     }
-    assert!(seen.active.get(), "the host was told that keys come");
+    if stage.system == System::Sway {
+        pump_until("end of the keys with the only keyboard", || {
+            !seen.active.get()
+        });
+        let text = ["-s", "300", "aé€", "-k", "Return", "-s", "700"];
+        run(Command::new("wtype").env("LC_ALL", "C.UTF-8").args(text));
+        seen.gets("aé€\r".as_bytes());
+        assert!(seen.told.take(), "a keyboard that comes back is heard");
+    } else {
+        assert!(seen.active.get(), "the keyboard is still the view's");
+    }
     seen.prints(b"\x1b[?1h");
     press(stage.system, &[], "Up");
     seen.gets(b"\x1bOA");
