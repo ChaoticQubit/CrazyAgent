@@ -7,7 +7,9 @@ use super::{BoundaryError, Words, access_list, left};
 use crate::back::leads_elsewhere;
 use crate::cuts::Wanted;
 use crate::edit::following;
+use crate::front;
 use crate::handed::uncut;
+use crate::held::Leave;
 use crate::name::same_in_any_case;
 use crate::plan::{same, within};
 use crate::profile::{BoundaryProfile, Guard};
@@ -171,20 +173,26 @@ impl Spot {
         private::same(&self.held, other)
     }
 
-    /// Takes a container off the list, and off nothing below. Inputs: its SID and whether the agent could
-    /// write here, which takes the entry for every agent off, too. Output: Ok, or why the list may name it
-    /// still.
-    pub(super) fn without(&self, container: &Words, wrote: bool) -> Result<(), Stopped> {
-        left::off(&self.held, self.changeable, container, wrote)
+    /// Takes a container off the list, and off nothing below. Inputs: leave to write it, the SID and whether the
+    /// agent could write here, which takes the entry for every agent off, too. Output: Ok, or why the list may name
+    /// it still.
+    pub(super) fn without(
+        &self,
+        leave: &Leave,
+        container: &Words,
+        wrote: bool,
+    ) -> Result<(), Stopped> {
+        left::off(&self.held, self.changeable, leave, container, wrote)
     }
 
-    /// Reads the list; a path with none, which grants everyone everything, is refused. Input: the path it
-    /// was opened by, for the words of a failure.
+    /// Reads the list, without the entry a stopped walk left there for its owner ([`front::let_in`]); a path
+    /// with none, which grants everyone everything, is refused. Input: the path it was opened by, for the words of
+    /// a failure.
     pub(super) fn read(&self, path: &str) -> Result<(Vec<u8>, bool), BoundaryError> {
         let found = self.found(path)?;
-        let cut = found.cut();
-        let list = found.list.ok_or(BoundaryError::Refused(BARE))?;
-        Ok((list, cut))
+        let list = found.list.as_deref();
+        let list = bare(list.ok_or(BoundaryError::Refused(BARE))?)?;
+        Ok((list, found.cut()))
     }
 
     fn found(&self, path: &str) -> Result<Found, BoundaryError> {
@@ -192,12 +200,14 @@ impl Spot {
     }
 
     /// Changes the list for what is on it right then, through the one handle. Inputs: the path it was
-    /// opened by and the edit, which gets the list, whether it takes nothing from above and whether an
-    /// earlier try of this call wrote one, and gives the list to write, none when it stays. Output: whether
-    /// anything was written, the error of the edit, or a refusal when others kept changing the list.
+    /// opened by, leave to write it and the edit, which gets the list as [`Self::read`] does, whether it takes
+    /// nothing from above and whether an earlier try of this call wrote one, and gives the list to write, none when
+    /// it stays. Output: whether anything was written, the error of the edit, or a refusal when others kept
+    /// changing the list.
     pub(super) fn change(
         &self,
         path: &str,
+        leave: &Leave,
         mut edit: impl FnMut(&[u8], bool, bool) -> Result<Option<Wanted>, BoundaryError>,
     ) -> Result<bool, BoundaryError> {
         let mut wrote = false;
@@ -205,7 +215,7 @@ impl Spot {
             let before = self.found(path)?;
             let (cut, marked) = (before.cut(), before.marked());
             let list = before.list.as_deref().ok_or(BoundaryError::Refused(BARE))?;
-            let Some(wanted) = edit(list, cut, wrote)? else {
+            let Some(wanted) = edit(&bare(list)?, cut, wrote)? else {
                 return Ok(wrote);
             };
             if !self.changeable {
@@ -216,9 +226,9 @@ impl Spot {
             }
             wrote = true;
             let held = match wanted {
-                Wanted::Same(list) => list::set(&self.held, &list, cut, marked),
-                Wanted::Cut(list) => list::set(&self.held, &list, true, true),
-                Wanted::Own(own) => self.own(path, &own)?,
+                Wanted::Same(list) => list::set(&self.held, leave, &list, (cut, marked)),
+                Wanted::Cut(list) => list::set(&self.held, leave, &list, (true, true)),
+                Wanted::Own(own) => self.own(path, leave, &own)?,
             };
             if held.map_err(|fault| blamed(CHANGES, path, fault))? {
                 return Ok(true);
@@ -229,7 +239,12 @@ impl Spot {
 
     /// Gives the path some entries of its own and what the folder above passes on, and does so again when
     /// that one's list changed meanwhile.
-    fn own(&self, path: &str, own: &[u8]) -> Result<Result<bool, Fault>, BoundaryError> {
+    fn own(
+        &self,
+        path: &str,
+        leave: &Leave,
+        own: &[u8],
+    ) -> Result<Result<bool, Fault>, BoundaryError> {
         let reads = |error: io::Error| failed(READS, path, &error);
         let above = again(&self.above, READ_CONTROL).map_err(reads)?;
         let listed = || list::read(&above).map_err(|fault| blamed(READS, path, fault));
@@ -238,10 +253,18 @@ impl Spot {
             let object = descriptor(&self.held).map_err(reads)?;
             let passed = passed_on_to(&passes, &object, self.folder).map_err(reads)?;
             let (list, marked) = uncut(own, &passed).map_err(BoundaryError::Refused)?;
-            Ok(list::set(&self.held, &list, false, marked))
+            Ok(list::set(&self.held, leave, &list, (false, marked)))
         });
         Ok(held?.unwrap_or(Ok(false)))
     }
+}
+
+/// A list without what a walk puts first on it for a moment so that its owner may list the folder. Nobody has
+/// one file while another has the turn, so an entry that is found then is from a walk that was stopped.
+fn bare(list: &[u8]) -> Result<Vec<u8>, BoundaryError> {
+    let user = private::user_sid().map_err(|error| failed(READS, "the folder", &error))?;
+    let left = front::left_out(list, &user).map_err(BoundaryError::Refused)?;
+    Ok(left.unwrap_or_else(|| list.to_vec()))
 }
 
 const BARE: &str = "a granted path has no access list";

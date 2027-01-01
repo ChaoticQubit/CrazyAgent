@@ -46,9 +46,9 @@ pub(super) struct Lacking<'a> {
 /// link or junction leads to. Another folder that came in the place of one of the paths is not gone into
 /// and ends this. What this account may not change stays as it is and is counted in the helper's log, or
 /// ends this below a path that is `strict`. Below a `whole` one that is so for what a program is deleting and is
-/// not done with in time, too; the container alone gets nothing there. Inputs: the container SID, the paths, the places of single
-/// files and what this pass may still do. Output: the paths with something below that lacks what it gets, or the refusal, also when other agents were in the way all the time or the limit is
-/// reached.
+/// not done with in time, too; the container alone gets nothing there. Inputs: the container SID, the paths, the
+/// places of single files and what this pass may still do. Output: the paths with something below that lacks what
+/// it gets, or the refusal, also when other agents were in the way all the time or the limit is reached.
 pub(super) fn hand_on<'a>(
     container: &Words,
     below: &[Below<'a>],
@@ -58,6 +58,7 @@ pub(super) fn hand_on<'a>(
     let roots: Vec<Root<'a>> = below.iter().map(|one| one.root).collect();
     let mut lacking = Vec::new();
     for walk in walks(&roots, &[]) {
+        files.covers(walk[0].path);
         let of = |root: &Root<'_>| -> Vec<&Below<'_>> {
             let named = below.iter().filter(|one| same(one.root.path, root.path));
             named.collect()
@@ -288,12 +289,12 @@ impl Giving<'_> {
             return Err(Stopped::Fixed);
         }
         let files = self.files;
-        let written = files.alone(held, || {
+        let written = files.alone(held, |leave| {
             following(
                 || list::read(above).map_err(Stopped::from),
                 || {
                     let passed = self.passed_to(above, held, folder, whole)?;
-                    list::change_as_found(held, |found| follows(found, &passed))?;
+                    list::change_as_found(held, leave, |found| follows(found, &passed))?;
                     Ok(passed)
                 },
             )

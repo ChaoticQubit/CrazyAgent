@@ -2,6 +2,7 @@ use super::list::{self, Fault};
 use super::places::letter_of;
 use super::private::{Kind, facts, open_at};
 use super::{BoundaryError, Words, system_folder};
+use crate::held::Leave;
 use crate::plan::same;
 use crate::ways::{closed, everyones, left_to_administrators, opened};
 use std::ffi::OsStr;
@@ -99,13 +100,16 @@ pub(super) fn left_alone() -> Result<Vec<String>, BoundaryError> {
 /// never followed. The folders it came through stay held, so each is opened once.
 pub(super) struct Walk {
     container: Vec<u8>,
+    leave: Leave,
     passed: Vec<(String, File)>,
 }
 
 impl Walk {
-    pub(super) fn new(container: &Words) -> Self {
+    /// The walk of a helper that has the turn. Inputs: the container SID and leave to write lists.
+    pub(super) fn new(container: &Words, leave: Leave) -> Self {
         Self {
             container: container.bytes(),
+            leave,
             passed: Vec::new(),
         }
     }
@@ -144,7 +148,8 @@ impl Walk {
     /// it is. Inputs: the folder's path and the folder from [`Self::needs`]. Output: Ok, or the
     /// refusal, which names the folder.
     pub(super) fn open(&self, path: &str, held: &File) -> Result<(), BoundaryError> {
-        change(held, |list| opened(list, &self.container)).map_err(|why| blocked(path, why))
+        change(held, &self.leave, |list| opened(list, &self.container))
+            .map_err(|why| blocked(path, why))
     }
 
     /// Takes the container's way through one folder back ([`closed`]). A folder that is gone, or
@@ -157,7 +162,7 @@ impl Walk {
         };
         let way = |list: &[u8]| closed(list, &self.container);
         if may_change {
-            return change(&held, way).map_err(|why| blocked(path, why));
+            return change(&held, &self.leave, way).map_err(|why| blocked(path, why));
         }
         let found = list::read(&held).map_err(|fault| blocked(path, fault.into()))?;
         let left = found.list.map_or(Ok(None), |list| way(&list));
@@ -261,7 +266,10 @@ fn step(above: &File, name: &str, access: u32) -> Result<File, Blocked> {
 
 fn change(
     held: &File,
+    leave: &Leave,
     edit: impl Fn(&[u8]) -> Result<Option<Vec<u8>>, &'static str>,
 ) -> Result<(), Blocked> {
-    list::change(held, edit).map(drop).map_err(Blocked::from)
+    list::change(held, leave, edit)
+        .map(drop)
+        .map_err(Blocked::from)
 }

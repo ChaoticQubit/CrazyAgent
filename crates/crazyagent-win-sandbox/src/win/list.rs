@@ -2,6 +2,7 @@ use super::bounded::bounded;
 use super::private::code;
 use super::{Words, last_error};
 use crate::edit::{edited, placed};
+use crate::held::Leave;
 use crate::places::{same_but_repeats, same_entries};
 use std::fs::File;
 use std::io;
@@ -28,6 +29,17 @@ pub(super) enum Fault {
     Windows { step: &'static str, code: u32 },
     Unreadable(&'static str),
     ChangedMeanwhile,
+}
+
+impl From<Fault> for io::Error {
+    /// The Windows error, or the words of what was found.
+    fn from(fault: Fault) -> Self {
+        match fault {
+            Fault::Windows { code, .. } => super::private::code(code),
+            Fault::Unreadable(why) => Self::new(io::ErrorKind::InvalidData, why),
+            Fault::ChangedMeanwhile => Self::other("it changed meanwhile"),
+        }
+    }
 }
 
 /// An object's access list, none when it has none, and the bits that say how it inherits.
@@ -111,26 +123,30 @@ pub(super) fn read(held: &File) -> Result<Found, Fault> {
 /// touched. Windows has no lock on a list, so it is read once more directly before the write, and a
 /// change that another program made by then starts this again, a few times at most ([`edited`]). A
 /// change made between that last read and the write, a few microseconds, is still lost. Inputs: the
-/// object, opened to read and change its list, and the edit, which gives the new list, or none for
+/// object, opened to read and change its list, leave to write it and the edit, which gives the new list, or none for
 /// no change. Output: whether the list was changed, never for an object without one, or why it is
 /// not known to hold the change.
 pub(super) fn change(
     held: &File,
+    leave: &Leave,
     edit: impl Fn(&[u8]) -> Result<Option<Vec<u8>>, &'static str>,
 ) -> Result<bool, Fault> {
-    change_as_found(held, |found| found.list.as_deref().map_or(Ok(None), &edit))
+    change_as_found(held, leave, |found| {
+        found.list.as_deref().map_or(Ok(None), &edit)
+    })
 }
 
 /// Changes the object's access list as [`change`] does with an edit that also sees how the list inherits.
 pub(super) fn change_as_found(
     held: &File,
+    leave: &Leave,
     edit: impl Fn(&Found) -> Result<Option<Vec<u8>>, &'static str>,
 ) -> Result<bool, Fault> {
     let changed = edited(
         || read(held),
         |found: &Found| edit(found).map_err(Fault::Unreadable),
         |before, wanted: &Vec<u8>| {
-            write(held, wanted, before.control)?;
+            write(held, leave, wanted, before.control)?;
             let after = read(held)?;
             let kept = after.control & KEPT_CONTROL == before.control & KEPT_CONTROL;
             Ok(kept && after.list.is_some_and(|list| same_entries(&list, wanted)))
@@ -140,13 +156,18 @@ pub(super) fn change_as_found(
 }
 
 /// Writes the object's access list and how it inherits, and reads both back. Nothing below the object is
-/// touched. Inputs: the object, opened to read and change its list, the list, whether it takes nothing from
-/// the folder above and whether it says which entries it has from there. Output: whether the object has
-/// just that now, or why it was not written.
-pub(super) fn set(held: &File, list: &[u8], cut: bool, marked: bool) -> Result<bool, Fault> {
+/// touched. Inputs: the object, opened to read and change its list, leave to write it, the list, whether it takes
+/// nothing from the folder above and whether it says which entries it has from there. Output: whether the object
+/// has just that now, or why it was not written.
+pub(super) fn set(
+    held: &File,
+    leave: &Leave,
+    list: &[u8],
+    (cut, marked): (bool, bool),
+) -> Result<bool, Fault> {
     let bit = |set: bool, bit| if set { bit } else { 0 };
     let wanted = bit(cut, SE_DACL_PROTECTED) | bit(marked, SE_DACL_AUTO_INHERITED);
-    write(held, list, wanted)?;
+    write(held, leave, list, wanted)?;
     let after = read(held)?;
     let inherits = after.cut() == cut && after.marked() == marked;
     let holds = after
@@ -156,9 +177,9 @@ pub(super) fn set(held: &File, list: &[u8], cut: bool, marked: bool) -> Result<b
 }
 
 /// Gives an object that has no list one, and reads it back. One it got from another program by the
-/// last look before the write stays. Inputs: the object, opened to read and change its list, and the
-/// list. Output: nothing, or why it is not known to have it.
-pub(super) fn give(held: &File, list: &[u8]) -> Result<(), Fault> {
+/// last look before the write stays. Inputs: the object, opened to read and change its list, leave to write
+/// it and the list. Output: nothing, or why it is not known to have it.
+pub(super) fn give(held: &File, leave: &Leave, list: &[u8]) -> Result<(), Fault> {
     let given = placed(
         || Ok(read(held)?.list.is_some()),
         || {
@@ -166,7 +187,7 @@ pub(super) fn give(held: &File, list: &[u8]) -> Result<(), Fault> {
             if before.list.is_some() {
                 return Ok(false);
             }
-            write(held, list, before.control)?;
+            write(held, leave, list, before.control)?;
             let after = read(held)?.list;
             Ok(after.is_some_and(|after| same_entries(&after, list)))
         },
@@ -174,12 +195,18 @@ pub(super) fn give(held: &File, list: &[u8]) -> Result<(), Fault> {
     given.then_some(()).ok_or(Fault::ChangedMeanwhile)
 }
 
-/// Writes a list to the opened object alone; this call, unlike those that take a path, passes
+/// Writes a list to the opened object alone. Every access list this crate changes is changed here, and none
+/// without leave ([`Leave`]). This call, unlike those that take a path, passes
 /// nothing on to what is below, and a program that keeps a lock on the object ends it in time
 /// ([`bounded`]). Relies on the descriptor and the aligned list outliving the calls
-/// and on the object being open with the right to change its list. Inputs: the object, the list
-/// and the inheritance bits it had. Output: nothing, or why it was not written.
-fn write(held: &File, list: &[u8], control: u16) -> Result<(), Fault> {
+/// and on the object being open with the right to change its list. Inputs: the object, the leave, the list
+/// and the inheritance bits it is to have. Output: nothing, or why it was not written.
+///
+/// # Panics
+///
+/// When the leave came with a turn or a file that is given back.
+pub(super) fn write(held: &File, leave: &Leave, list: &[u8], control: u16) -> Result<(), Fault> {
+    leave.stands();
     let list = Words::from_bytes(list);
     let mut fresh = SECURITY_DESCRIPTOR::default();
     let to = (&raw mut fresh).cast();
@@ -251,7 +278,7 @@ mod tests {
         entries.push(entries[0].clone());
         let twice = crate::dacl::list_from(&own[..8], &entries).unwrap();
         assert_eq!(count(&twice), 2);
-        assert!(set(&held, &twice, true, true).unwrap());
+        assert!(set(&held, &Leave::apart(), &twice, (true, true)).unwrap());
         let by_handle = read(&held).unwrap().list.unwrap();
         let words = Words::from_bytes(&twice);
         let wide = crate::win::wide(path.to_str().unwrap());
@@ -297,11 +324,12 @@ mod tests {
         let top = tempfile::tempdir().unwrap();
         let (ours, theirs) = (folder(top.path()), folder(top.path()));
         let races = Cell::new(1);
-        let changed = change(&ours, |list| {
+        let leave = Leave::apart();
+        let changed = change(&ours, &leave, |list| {
             if races.replace(0) == 1 {
                 let wanted = with_allow(list, &GUESTS, READ_CONTROL).unwrap().unwrap();
                 let control = read(&theirs).ok().unwrap().control;
-                write(&theirs, &wanted, control).unwrap();
+                write(&theirs, &leave, &wanted, control).unwrap();
             }
             with_allow(list, &EVERYONE, FILE_READ_ATTRIBUTES)
         });
@@ -329,9 +357,10 @@ mod tests {
         let (mut shorts, mut longs) = (0, 0);
         std::thread::scope(|scope| {
             scope.spawn(|| {
+                let leave = Leave::apart();
                 while !done.load(Ordering::Relaxed) {
-                    write(&theirs, &long, control).unwrap();
-                    write(&theirs, &short, control).unwrap();
+                    write(&theirs, &leave, &long, control).unwrap();
+                    write(&theirs, &leave, &short, control).unwrap();
                 }
             });
             let mut failed = Vec::new();

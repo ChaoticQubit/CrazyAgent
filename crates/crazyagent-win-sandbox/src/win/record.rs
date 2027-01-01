@@ -150,7 +150,7 @@ impl Record {
         }
         let turn = queue.take()?;
         let left = close(
-            &mut Walk::new(container),
+            &mut Walk::new(container, turn.leave()),
             &grants::passed(&self.saved.entries, &[]),
         );
         drop(turn);
@@ -173,7 +173,7 @@ impl Record {
     /// ways, the other records and each root's own list, guarded paths first. They are never held while
     /// this launch goes through its folders, to take back or to hand a root's entry on, which it does
     /// one file at a time beside other launches ([`Files::alone`]). What it takes back there stands in the
-    /// record from before the shared lock is given up until the lists are the new
+    /// record from before the shared lock is given up ([`grants::Record::declares`]) until the lists are the new
     /// plan's: others that meanwhile look at a guarded path take entries of this agent that are missing for its
     /// own change, and what a stopped launch left there is gone through again. A root is marked in the record
     /// before its list changes and until all below it has its entry ([`grants::begun`]), and so is a
@@ -196,7 +196,7 @@ impl Record {
         queue: &Queue,
     ) -> Result<(), BoundaryError> {
         let mut shared = Shared::open(&self.folder, queue)?;
-        let mut walk = Walk::new(container);
+        let mut walk = Walk::new(container, shared.turn.leave());
         let mut opening = Vec::new();
         for way in ways {
             if let Some(held) = walk.needs(&way.path)? {
@@ -233,7 +233,8 @@ impl Record {
         }
         if !back.roots.is_empty() {
             drop(shared);
-            let files = queue.files()?;
+            let through: Vec<&str> = back.roots.iter().map(|root| root.path).collect();
+            let files = queue.files(self.saved.declares(&through))?;
             let mut limit = limit();
             let mut left = Tally::default();
             for walk in walks(&back.roots, &[]) {
@@ -241,6 +242,7 @@ impl Record {
             }
             left.refusal()?;
             shared = Shared::open(&self.folder, &queue.afterwards())?;
+            walk = Walk::new(container, shared.turn.leave());
             others = records::others(&self.folder, &self.path);
             let mut left = Tally::default();
             for path in shared.unnamed(container, &back.roots, &[], &others) {
@@ -335,7 +337,8 @@ impl Record {
         }
         let (mut lacking, mut behind) = (Vec::new(), Vec::new());
         if !handed.is_empty() {
-            let files = queue.files()?;
+            let through: Vec<&str> = handed.iter().map(|below| below.root.path).collect();
+            let files = queue.files(self.saved.declares(&through))?;
             for one in given::hand_on(container, &handed, &files, &mut limit())? {
                 if aces.iter().any(|ace| same(&ace.path, one.path)) {
                     lacking.push(one.path);
@@ -396,7 +399,7 @@ impl Record {
         let mut back = shared.withdraw_all(container, &recorded, &[], &others);
         back.roots = grants::to_clear(&back.roots, &unfinished);
         back.roots.retain(|root| !acl::away(root.path));
-        let mut walk = Walk::new(container);
+        let mut walk = Walk::new(container, shared.turn.leave());
         let ways = close(&mut walk, &grants::passed(&recorded, &[]));
         let mut left = std::mem::take(&mut back.left);
         for root in unfinished.iter().filter(|root| acl::away(&root.path)) {
@@ -412,7 +415,9 @@ impl Record {
         self.save(grants::with_roots(&recorded, still), clearing.clone())?;
         drop(shared);
         let walked = back.walked();
-        let files = queue.files()?;
+        let through = walked.iter().map(|root| root.path);
+        let through: Vec<&str> = through.chain(behind.iter().copied()).collect();
+        let files = queue.files(self.saved.declares(&through))?;
         let mut limit = limit();
         let mut done = Vec::new();
         for walk in back.walks() {
@@ -661,7 +666,7 @@ struct Shared {
     snapshots: Snapshots,
     /// The paths whose lists this helper wrote since it saw to them last ([`Self::settle`]).
     written: Vec<String>,
-    _turn: Turn,
+    turn: Turn,
     _lock: File,
 }
 
@@ -691,7 +696,7 @@ impl Shared {
             path,
             snapshots: Snapshots::of(snapshots),
             written: Vec::new(),
-            _turn: turn,
+            turn,
             _lock: lock,
         })
     }
@@ -707,10 +712,16 @@ impl Shared {
         others: &Others,
     ) -> Result<bool, BoundaryError> {
         let saved = self.find(&ace.path).cloned();
-        let leaving = others.leaving(&ace.path);
-        let wrote = acl::cut(container, ace, spot, saved.as_ref(), &leaving, |snapshot| {
-            self.keep(&ace.path, Some(snapshot))
-        })?;
+        let (leaving, leave) = (others.leaving(&ace.path), self.turn.leave());
+        let wrote = acl::cut(
+            container,
+            ace,
+            spot,
+            &leave,
+            saved.as_ref(),
+            &leaving,
+            |snapshot| self.keep(&ace.path, Some(snapshot)),
+        )?;
         self.written.push(ace.path.clone());
         Ok(wrote)
     }
@@ -724,10 +735,16 @@ impl Shared {
         others: &Others,
     ) -> Result<(), BoundaryError> {
         let saved = self.find(&ace.path).cloned();
-        let leaving = others.leaving(&ace.path);
-        acl::give(container, ace, spot, saved.as_ref(), &leaving, |snapshot| {
-            self.keep(&ace.path, Some(snapshot))
-        })?;
+        let (leaving, leave) = (others.leaving(&ace.path), self.turn.leave());
+        acl::give(
+            container,
+            ace,
+            spot,
+            &leave,
+            saved.as_ref(),
+            &leaving,
+            |snapshot| self.keep(&ace.path, Some(snapshot)),
+        )?;
         self.written.push(ace.path.clone());
         Ok(())
     }
@@ -752,7 +769,9 @@ impl Shared {
             Some(snapshot) => self.keep(path, Some(snapshot)),
             None => Ok(()),
         });
-        let taken = spot.map_or(Ok(()), |spot| spot.without(container, wrote));
+        let taken = spot.map_or(Ok(()), |spot| {
+            spot.without(&self.turn.leave(), container, wrote)
+        });
         if spot.is_some() && taken.is_ok() && kept.is_ok() {
             self.written.push(path.to_owned());
         }
@@ -972,9 +991,11 @@ impl Shared {
     ) -> Result<(), BoundaryError> {
         let (path, _) = at;
         let saved = self.find(path).cloned();
+        let leave = self.turn.leave();
         let withdrawal = acl::withdraw(
             container,
             at,
+            &leave,
             saved.as_ref(),
             reaches,
             guarded_by_others,
