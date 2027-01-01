@@ -358,6 +358,38 @@ mod tests {
         take(home.path()).unwrap();
     }
 
+    /// Two helpers change two files at once and the same one one after the other. Nobody has the turn
+    /// while a file is changed, and no file is changed while somebody has it. A wait that was too long
+    /// is not waited again.
+    #[test]
+    fn files_change_side_by_side_and_never_during_a_turn() {
+        let home = account();
+        let queue = || Queue::below(home.path().to_owned(), SHORT);
+        let file = |name: &str| File::create(home.path().join(name)).unwrap();
+        let [one, other] = ["one", "other"].map(file);
+        let mut first = queue().files().unwrap();
+        let mut second = queue().files().unwrap();
+        for files in [&mut first, &mut second] {
+            files.longest = SHORT;
+        }
+        let busy = |done: io::Result<()>| done.unwrap_err().kind() == io::ErrorKind::TimedOut;
+        first
+            .alone(&one, || {
+                second.alone(&other, || ()).unwrap();
+                assert!(take(home.path()).is_err());
+                assert!(busy(second.alone(&one, || panic!("both change it"))));
+            })
+            .unwrap();
+        assert!(busy(second.alone(&one, || panic!("its time is over"))));
+
+        let turn = take(home.path()).unwrap();
+        assert!(busy(first.alone(&one, || panic!("somebody has the turn"))));
+        drop(turn);
+        let again = queue().files().unwrap();
+        again.alone(&one, || ()).unwrap();
+        take(home.path()).unwrap();
+    }
+
     /// A folder that lets others in is refused by name, and so is one that cannot be made; nothing
     /// is locked elsewhere instead.
     #[test]

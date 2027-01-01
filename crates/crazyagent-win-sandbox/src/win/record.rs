@@ -23,8 +23,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 const STAYS: &str = "its access list still names the agent";
 const AWAY: &str = "its drive is not there";
-/// How a helper ends that a test stops between two grants.
-const STOPPED_EXIT: i32 = 86;
+/// How a helper ends that a test stops between two changes.
+pub(super) const STOPPED_EXIT: i32 = 86;
 const AT_ONCE: Duration = Duration::ZERO;
 const STARTING: &str = "another launch of this agent is still setting its access";
 pub(super) const RUN_ENDS: Duration = Duration::from_millis(200);

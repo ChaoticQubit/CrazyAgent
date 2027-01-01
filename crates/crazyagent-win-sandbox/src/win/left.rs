@@ -1,10 +1,11 @@
-use super::Words;
 use super::below::passed_on_by;
 use super::given::busy;
 use super::list::{self, Fault};
 use super::private::{info, user_sid};
+use super::record::STOPPED_EXIT;
 use super::turn::Files;
 use super::walk::{Left, Seen, Stopped, Visited, above, going, opened, to_list, walked};
+use super::{Words, failing};
 use crate::back::{Reach, Root, Within, goes_in};
 use crate::{front, private};
 use std::cell::Cell;
@@ -223,6 +224,9 @@ impl Taking<'_> {
         self.step(held, || {
             list::change(held, |list| front::let_in(list, &user))?;
             let folder = to_list(held, 0);
+            if failing("listing") {
+                std::process::exit(STOPPED_EXIT);
+            }
             list::change(held, |list| front::left_out(list, &user))?;
             Ok(Some(folder?))
         })
