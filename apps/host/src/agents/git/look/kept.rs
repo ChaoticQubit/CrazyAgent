@@ -240,7 +240,7 @@ impl Git<'_> {
             git.quit = Some(&quit);
             let unborn = anew.unborn.clone();
             git.look.replace(Some(anew));
-            git.looks_into(lease, &unborn)?;
+            git.looks_into(lease, &unborn, None)?;
             let lease = lease.clone();
             git.output(&Verb::Untracked { lease })
         };
