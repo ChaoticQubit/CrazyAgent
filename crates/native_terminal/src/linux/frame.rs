@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 /// How soon a view that owes a frame is looked at, so that what comes at once costs one frame.
@@ -169,6 +170,27 @@ impl Wish {
     }
 }
 
+/// The request that waits to be done, of a kind that is done once however often it is asked for.
+#[derive(Default)]
+pub struct Request(Rc<Cell<bool>>);
+
+/// A request that waits. The next one is taken once it is dropped, done or not.
+pub struct Waiting(Rc<Cell<bool>>);
+
+impl Request {
+    /// Asks. Output: what to keep until it is done, or none while one waits already.
+    pub fn ask(&self) -> Option<Waiting> {
+        let waits = self.0.replace(true);
+        (!waits).then(|| Waiting(Rc::clone(&self.0)))
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,5 +307,22 @@ mod tests {
         assert!(!wish.take(1));
         wish.ask(1);
         assert!(wish.take(1), "an act before the ask is none after it");
+    }
+
+    #[test]
+    fn a_request_is_taken_once_until_it_is_done_or_dropped() {
+        let (request, other) = (Request::default(), Request::default());
+        let mut queue: Vec<Waiting> = (0..100).filter_map(|_| request.ask()).collect();
+        assert_eq!(queue.len(), 1, "a hundred requests are one");
+        assert!(other.ask().is_some(), "another view has its own");
+        queue.clear();
+        let done = request.ask().map(|waiting| move || drop(waiting));
+        assert!(request.ask().is_none(), "one waits inside its work");
+        done.into_iter().for_each(|work| work());
+        assert!(
+            request.ask().is_some(),
+            "work that ran lets the next one in"
+        );
+        assert!(request.ask().is_some(), "and so does work that never ran");
     }
 }

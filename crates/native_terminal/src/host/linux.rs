@@ -1,6 +1,6 @@
 use super::{Held, NATIVE, Native, NativeEvent, PARKED, PARKED_MAX, sink, with_native};
 use crate::a11y::{self, Grid};
-use crate::linux::{self, Reader, caught, on_screen};
+use crate::linux::{self, Reader, Request, caught, on_screen};
 use crate::pane::{Pane, Replies};
 use crate::render::{GPU_FAULT, Shared};
 use crate::screen::{Frame, Geometry};
@@ -70,14 +70,20 @@ fn screen(page: u64) -> Option<Grid> {
     })
 }
 
-/// Gives a view the keyboard in a later turn, as a screen reader asks for it. Input: the page id.
-fn focus_later(page: u64) {
+/// Gives a view the keyboard in a later turn, as a screen reader asks for it. However often it is
+/// asked for before that turn is over, it is done once. Inputs: the page id and the view's request
+/// for the keyboard.
+fn focus_later(page: u64, request: &Request) {
+    let Some(waiting) = request.ask() else {
+        return;
+    };
     on_loop_here(move || {
         let focus = move |native: &mut Native| {
             let entry = native.table.get(page).filter(|entry| !entry.covered);
             entry
                 .into_iter()
                 .for_each(|entry| focus_view(&entry.platform));
+            drop(waiting);
         };
         if let Err((Held::Busy, focus)) = with_native(focus) {
             PARKED.with(|parked| {
@@ -163,7 +169,8 @@ pub fn open_view<'a>(
 ) -> Result<View, &'static str> {
     let shown = over(&parent, page, clip, renderer)?;
     shown.blink(style.blink);
-    let focus = move || focus_later(page);
+    let request = Request::default();
+    let focus = move || focus_later(page, &request);
     Ok(View {
         shown,
         reader: Reader::new(&parent.page, label, move || screen(page), focus),

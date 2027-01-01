@@ -32,6 +32,8 @@ pub use a11y::Reader;
 #[cfg(target_os = "linux")]
 pub use clip::Clip;
 #[cfg(target_os = "linux")]
+pub use frame::Request;
+#[cfg(target_os = "linux")]
 pub use surface::on_screen;
 #[cfg(target_os = "linux")]
 pub use view::View;

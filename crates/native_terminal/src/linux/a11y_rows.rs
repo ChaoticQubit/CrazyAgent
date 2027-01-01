@@ -301,6 +301,12 @@ fn a_screen_reader_outside_gives_the_terminal_the_keyboard_and_types_nothing() {
     });
     outside.finds("with the keyboard", |one| one["focused"] == true);
     terminal.gets_nothing("taking the focus types nothing");
+    terminal.ask(Call::Cover(true)).expect("a covered view");
+    outside.finds_none("a covered view is not in the tree");
+    terminal.ask(Call::Cover(false)).expect("a shown view");
+    outside.finds("no keyboard after a cover", |one| one["focused"] == false);
+    assert_eq!(outside.asks("grab"), Ok(true.into()));
+    outside.finds("with the keyboard again", |one| one["focused"] == true);
     drop(plugged);
     match hands {
         Some(hands) => hands.tap(&[], hands.code("a")),
