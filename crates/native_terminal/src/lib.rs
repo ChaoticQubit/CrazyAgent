@@ -13,17 +13,16 @@ pub mod host;
 mod ime;
 #[cfg(any(test, target_os = "macos", windows))]
 mod keymap;
+#[cfg(any(test, target_os = "linux"))]
+#[cfg_attr(not(test), expect(dead_code))]
+mod linux;
 #[cfg_attr(all(target_os = "linux", not(test)), expect(dead_code))]
 mod pane;
 #[cfg(all(target_os = "macos", feature = "native-webdriver"))]
 pub mod probe;
 #[cfg(target_os = "macos")]
 pub mod quit;
-#[cfg(any(test, target_os = "macos", windows))]
-#[cfg_attr(all(test, target_os = "linux"), expect(dead_code))]
-mod render;
-#[cfg(not(any(test, target_os = "macos", windows)))]
-#[path = "render_absent.rs"]
+#[cfg_attr(all(target_os = "linux", not(test)), expect(dead_code))]
 mod render;
 mod screen;
 pub mod style;
@@ -90,6 +89,12 @@ mod tests {
     fn no_host_platform_file_brings_the_app_forward_or_makes_a_window_key() {
         let read = scan("src/host", focus_call);
         assert!(read >= 2, "read {read} files");
+    }
+
+    #[test]
+    fn no_linux_file_brings_the_app_forward_or_makes_a_window_key() {
+        let read = scan("src/linux", focus_call);
+        assert!(read >= 6, "read {read} files");
     }
 
     #[test]

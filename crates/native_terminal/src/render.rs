@@ -187,6 +187,12 @@ impl Surface {
     fn device_lost(&self) -> bool {
         self.lost.load(Ordering::Acquire)
     }
+
+    /// The size the surface is configured at. Output: width and height in physical pixels.
+    #[cfg(target_os = "linux")]
+    pub fn size(&self) -> (u32, u32) {
+        (self.config.width, self.config.height)
+    }
 }
 
 /// The underline under marked text: one line as tall as a cursor's underline, along the
@@ -670,6 +676,24 @@ impl Shared {
         set.fault()
     }
 
+    /// The longest side of a surface the device draws. Output: it in physical pixels, or none
+    /// before the first surface made a device.
+    #[cfg(target_os = "linux")]
+    pub fn side_max(&self) -> Option<u32> {
+        self.device.as_ref().map(|set| set.side_max)
+    }
+
+    /// Test builds only: what the device draws with. Output: the adapter's name, its kind and
+    /// its interface, or none before the first surface made a device.
+    #[cfg(all(test, target_os = "linux"))]
+    pub fn adapter(&self) -> Option<String> {
+        let info = self.device.as_ref()?.adapter.get_info();
+        Some(format!(
+            "{} {:?} {:?}",
+            info.name, info.device_type, info.backend
+        ))
+    }
+
     fn row_buffer(&mut self) -> Buffer {
         let metrics = Metrics::new(self.font_px, self.cell.1);
         let mut buffer = Buffer::new(&mut self.fonts, metrics);
@@ -863,7 +887,7 @@ impl Shared {
     /// surface whose device is lost reports `native_terminal_gpu` and leaves the current
     /// device's errors to that device's views. Inputs: the surface and the frame. Output:
     /// ok, why it was skipped, or `native_terminal_gpu` when wgpu refused the frame's work.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn draw(&mut self, surface: &mut Surface, frame: &Frame) -> Result<(), String> {
         let painted = self.paint(surface, frame, None);
         self.taken(surface, painted)
