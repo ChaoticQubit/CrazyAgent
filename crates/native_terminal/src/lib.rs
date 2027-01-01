@@ -11,11 +11,15 @@ mod event;
 pub mod host;
 #[cfg(any(test, target_os = "macos", windows))]
 mod ime;
-#[cfg(any(test, target_os = "macos", windows))]
+#[cfg(any(test, target_os = "linux", target_os = "macos", windows))]
+#[cfg_attr(all(target_os = "linux", not(test)), expect(dead_code))]
 mod keymap;
 #[cfg(any(test, target_os = "linux"))]
 #[cfg_attr(not(test), expect(dead_code))]
 mod linux;
+#[cfg(any(test, target_os = "linux", windows))]
+#[cfg_attr(all(target_os = "linux", not(test)), expect(dead_code))]
+mod mouse;
 #[cfg_attr(all(target_os = "linux", not(test)), expect(dead_code))]
 mod pane;
 #[cfg(all(target_os = "macos", feature = "native-webdriver"))]
