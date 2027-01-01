@@ -1,3 +1,4 @@
+use super::boxes::plain;
 use super::{
     ACTION_AT, ADDED, Change, FOLDER_AT, ID_AT, MARKER, MODIFIED, Model, NAME_AT, NAME_BYTES_AT,
     REMOVED, Report, Seen, came, each_report, name, went,
@@ -29,9 +30,14 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_WRITE, FileIdType, GetFinalPathNameByHandleW, OPEN_EXISTING, OpenFileById,
     READ_CONTROL, ReadDirectoryChangesExW, ReadDirectoryNotifyExtendedInformation, WRITE_DAC,
 };
+use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Threading::{
     CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
+};
+use windows_sys::Win32::UI::Shell::{
+    FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW,
 };
 
 const _: () = assert!(offset_of!(FILE_NOTIFY_EXTENDED_INFORMATION, Action) == ACTION_AT);
@@ -60,6 +66,12 @@ pub fn wide(path: &Path) -> Vec<u16> {
     let units: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     assert_eq!(units.iter().filter(|unit| **unit == 0).count(), 1);
     units
+}
+
+/// The exact system status of the last call that failed on this thread.
+pub fn last_status() -> NTSTATUS {
+    // SAFETY: this only reads what the thread keeps.
+    unsafe { RtlGetLastNtStatus() }
 }
 
 pub fn last_error() -> u32 {
@@ -104,17 +116,17 @@ pub fn opened_by_id(
         Anonymous: FILE_ID_DESCRIPTOR_0 { FileId: id },
     };
     // SAFETY: the volume handle is live and the descriptor has the size it names.
-    let (handle, status) = unsafe {
-        let handle = OpenFileById(
+    let handle = unsafe {
+        OpenFileById(
             volume.as_raw_handle(),
             &which,
             rights,
             ALL,
             null(),
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-        );
-        (handle, RtlGetLastNtStatus())
+        )
     };
+    let status = last_status();
     if handle == INVALID_HANDLE_VALUE {
         return Err((last_error(), status));
     }
@@ -152,6 +164,35 @@ pub fn event() -> OwnedHandle {
 pub fn set(event: &OwnedHandle) {
     // SAFETY: the event is live.
     assert_ne!(unsafe { SetEvent(event.as_raw_handle()) }, 0);
+}
+
+/// Has the shell delete a file or folder so that it can be brought back. Input: the path. Output: the
+/// shell's answer, 0 when it did.
+pub fn recycled(path: &Path) -> i32 {
+    type Operation = unsafe extern "system" fn(*mut SHFILEOPSTRUCTW) -> i32;
+    let mut from: Vec<u16> = wide(Path::new(&plain(path)));
+    from.push(0);
+    // SAFETY: the names end in a zero; the function has the signature Windows documents; the path ends
+    // in two zeros and lives until the call returns.
+    unsafe {
+        CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
+        let library = LoadLibraryW(wide(Path::new("shell32.dll")).as_ptr());
+        assert!(!library.is_null(), "{}", last_error());
+        let found = GetProcAddress(library, c"SHFileOperationW".as_ptr().cast()).unwrap();
+        let operation =
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, Operation>(found);
+        let mut what = SHFILEOPSTRUCTW {
+            hwnd: null_mut(),
+            wFunc: FO_DELETE,
+            pFrom: from.as_ptr(),
+            pTo: null(),
+            fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16,
+            fAnyOperationsAborted: 0,
+            hNameMappings: null_mut(),
+            lpszProgressTitle: null(),
+        };
+        operation(&mut what)
+    }
 }
 
 /// What a watch is for.
@@ -224,13 +265,24 @@ pub enum Marked {
     Late,
 }
 
+/// The number of the next marker of any watch. A name that is there already would give no report.
+static NEXT_MARKER: AtomicU32 = AtomicU32::new(0);
+
+/// How far behind a watch was: the marker's number, how long it took to make its file, and how it came
+/// back, counted from before the file was made.
+#[derive(Clone, Copy, Debug)]
+pub struct Lag {
+    pub number: u32,
+    pub wrote: Duration,
+    pub back: Marked,
+}
+
 /// A watch on a folder with all below it, read on one thread and worked off on another.
 pub struct Watch {
     root: PathBuf,
     shared: Arc<Shared>,
     stop: Arc<OwnedHandle>,
     threads: Vec<JoinHandle<()>>,
-    marks: AtomicU32,
 }
 
 impl Watch {
@@ -273,7 +325,6 @@ impl Watch {
             shared,
             stop,
             threads: vec![reader, worker],
-            marks: AtomicU32::new(0),
         };
         match begun.recv().expect("the reader says how it began") {
             Ok(()) => Ok(watch),
@@ -289,24 +340,36 @@ impl Watch {
         self.shared.breaks.load(Ordering::Acquire)
     }
 
-    /// Makes a marker file and waits until its report is worked off. Input: the longest wait. Output:
-    /// the marker's number and how it came back.
+    /// Makes a marker file under a new name and waits until its report is worked off. Input: the longest
+    /// wait. Output: the marker's number and how it came back.
     pub fn mark(&self, limit: Duration) -> (u32, Marked) {
-        let number = self.marks.fetch_add(1, Ordering::Relaxed);
+        let lag = self.lag(limit);
+        (lag.number, lag.back)
+    }
+
+    /// As [`Watch::mark`], with the time the file took.
+    pub fn lag(&self, limit: Duration) -> Lag {
+        let number = NEXT_MARKER.fetch_add(1, Ordering::Relaxed);
         let before = self.breaks();
         let began = Instant::now();
-        fs::write(self.root.join(MARKS).join(name(MARKER, number)), "").expect("a marker");
+        fs::File::create_new(self.root.join(MARKS).join(name(MARKER, number))).expect("a marker");
+        let wrote = began.elapsed();
+        let back = |back| Lag {
+            number,
+            wrote,
+            back,
+        };
         let mut told = self.shared.told.lock().unwrap();
         loop {
             if told.seen.place(MARKER, came(number)).is_some() {
-                return (number, Marked::Reported(began.elapsed()));
+                return back(Marked::Reported(began.elapsed()));
             }
             if self.breaks() > before {
-                return (number, Marked::Broke);
+                return back(Marked::Broke);
             }
             let left = limit.saturating_sub(began.elapsed());
             if left.is_zero() {
-                return (number, Marked::Late);
+                return back(Marked::Late);
             }
             told = self.shared.more.wait_timeout(told, left).unwrap().0;
         }
@@ -590,8 +653,8 @@ pub fn many(top: &Path, files: usize) {
     });
 }
 
-/// Keeps every processor busy while it lives.
-struct Busy<'a>(&'a AtomicBool);
+/// Something beside the work goes on while this lives.
+pub struct Busy<'a>(pub &'a AtomicBool);
 
 impl Drop for Busy<'_> {
     fn drop(&mut self) {

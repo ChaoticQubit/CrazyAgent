@@ -257,10 +257,13 @@ impl Seen {
     }
 }
 
+/// A folder's number and a name in it.
+type Place = (i64, Vec<u8>);
+
 /// The names in folders as the reports tell them: a folder's number and a name lead to a file's
 /// number. A moved folder keeps what is in it, since that is named by the folder's number.
 #[derive(Default)]
-struct Model(HashMap<(i64, Vec<u8>), i64>);
+struct Model(HashMap<Place, i64>);
 
 impl Model {
     fn take(&mut self, report: &Report<'_>) {
@@ -276,20 +279,32 @@ impl Model {
         }
     }
 
-    /// How many names are on the disk and not in the reports, or the other way round. Input: the
-    /// folders with what a listing finds in them.
-    fn differs(&self, listed: &HashMap<(i64, Vec<u8>), i64>) -> usize {
+    /// The names on which the disk and the reports differ. Input: the folders with what a listing finds
+    /// in them. Output: each name with whether it is on the disk, where it leads to another file or is
+    /// not reported, or else only in the reports.
+    fn differs(&self, listed: &HashMap<Place, i64>) -> Vec<(bool, Place)> {
         let unknown = listed
             .iter()
             .filter(|(key, id)| self.0.get(*key) != Some(*id))
-            .count();
+            .map(|(key, _)| (true, key.clone()));
         let gone = self
             .0
             .keys()
             .filter(|key| !listed.contains_key(*key))
-            .count();
-        unknown + gone
+            .map(|key| (false, key.clone()));
+        unknown.chain(gone).collect()
     }
+}
+
+/// The largest number in each third of a row of them, which shows whether they grow. Output: 0 for a
+/// third without one.
+fn thirds(numbers: &[u128]) -> [u128; 3] {
+    let third = numbers.len().div_ceil(3).max(1);
+    let mut parts = numbers.chunks(third);
+    [(); 3].map(|()| {
+        let part = parts.next().unwrap_or_default();
+        part.iter().copied().max().unwrap_or(0)
+    })
 }
 
 /// One step of a box that makes and renames files without end.
@@ -556,9 +571,17 @@ mod tests {
             model
         };
         let disk = HashMap::from([((1, wide("place")), 10), ((10, wide("b.js")), 12)]);
-        assert_eq!(told(&reports).differs(&disk), 0);
-        assert_eq!(told(&reports[..5]).differs(&disk), 1);
-        assert_eq!(told(&reports[..4]).differs(&disk), 2);
+        assert_eq!(told(&reports).differs(&disk).len(), 0);
+        let one = (false, (10, wide("a.js")));
+        assert_eq!(told(&reports[..5]).differs(&disk), [one]);
+        assert_eq!(told(&reports[..4]).differs(&disk).len(), 2);
+    }
+
+    #[test]
+    fn a_row_of_times_shows_whether_it_grows() {
+        assert_eq!(thirds(&[3, 1, 2, 9, 4, 20, 7]), [3, 20, 7]);
+        assert_eq!(thirds(&[5]), [5, 0, 0]);
+        assert_eq!(thirds(&[]), [0; 3]);
     }
 
     #[test]

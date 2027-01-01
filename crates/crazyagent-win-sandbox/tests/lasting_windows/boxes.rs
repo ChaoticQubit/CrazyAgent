@@ -1,19 +1,28 @@
-use super::watch::{last_error, opened, wide};
-use super::{Entry, INHERITED, Step, flood_step, from_hex, hex, name, sid_text, with_entry};
+use super::watch::{
+    MARKS, last_error, last_status, opened, opened_by_id, place_of, processors, wide,
+};
+use super::{
+    Change, Entry, INHERITED, Place, Step, flood_changes, flood_step, from_hex, hex, name,
+    sid_text, with_entry,
+};
 use crazyagent_win_sandbox::container_sid;
+use crazyagent_win_sandbox::file_id;
 use crazyagent_win_sandbox::profile::{BoundaryProfile, Capability, check_path};
 use crazyagent_win_sandbox::release;
 use crazyagent_win_sandbox::wait::Wait;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::fs::{self, File, OpenOptions};
 use std::hash::{BuildHasher, Hasher, RandomState};
-use std::io;
+use std::io::{self, Read};
 use std::mem::offset_of;
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::mpsc::channel;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
@@ -32,7 +41,7 @@ use windows_sys::Win32::Security::{
     SE_DACL_PROTECTED, SECURITY_CAPABILITIES, SECURITY_DESCRIPTOR, SID_AND_ATTRIBUTES,
     SecurityImpersonation, SetKernelObjectSecurity, SetSecurityDescriptorControl,
     SetSecurityDescriptorDacl, TOKEN_ACCESS_MASK, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_QUERY,
-    TokenCapabilities, TokenImpersonation,
+    TOKEN_USER, TokenCapabilities, TokenImpersonation, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateHardLinkW, FILE_GENERIC_READ, FILE_READ_ATTRIBUTES, PIPE_ACCESS_DUPLEX, READ_CONTROL,
@@ -59,6 +68,7 @@ pub const READS: u32 = 0x0012_00A9;
 pub const WRITES: u32 = 0x0013_01BF;
 /// Every packaged program.
 pub const ANY_PACKAGE: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 15, 2, 0, 0, 0, 1, 0, 0, 0];
+const EVERYONE: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
 const PASSED_ON: u8 = 3;
 /// What a child of these rows adds to its answer, so that no other exit code is taken for one.
 const ANSWERED: u32 = 0x4000;
@@ -177,6 +187,54 @@ pub fn each(top: &Path, on: &(dyn Fn() -> bool + Sync), visit: Visit<'_>) -> boo
         }
     });
     !open.lock().unwrap().ended
+}
+
+pub fn id_at(path: &Path) -> Option<i64> {
+    let file = File::from(opened(path, 0, 0).ok()?);
+    Some(file_id(&file).ok()?.1.cast_signed())
+}
+
+/// Names on which the disk and the reports differ, the first ten of them, as paths below the folder.
+pub fn named(top: &Path, differing: &[(bool, Place)]) -> String {
+    let volume = opened(top, 0, 0).unwrap();
+    let one = |(on_disk, (folder, name)): &(bool, Place)| {
+        let units: Vec<u16> = name
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|unit| u16::from_le_bytes(*unit))
+            .collect();
+        let above = opened_by_id(&volume, *folder, 0)
+            .ok()
+            .and_then(|folder| place_of(&folder).ok())
+            .unwrap_or_else(|| PathBuf::from(folder.to_string()));
+        let place = above.join(String::from_utf16_lossy(&units));
+        let place = place.strip_prefix(top).unwrap_or(&place);
+        let side = if *on_disk { "disk" } else { "reports" };
+        format!("only-{side}:{}", place.display()).replace(' ', "_")
+    };
+    let all: Vec<String> = differing.iter().take(10).map(one).collect();
+    if all.is_empty() {
+        "none".into()
+    } else {
+        all.join(";")
+    }
+}
+
+/// The names below a folder with the numbers of their folders and their own, without the markers.
+pub fn on_disk(top: &Path) -> HashMap<Place, i64> {
+    let found = Mutex::new(HashMap::new());
+    each(top, &|| true, &|path, _, top| {
+        let last = path.file_name().unwrap();
+        let above = path.parent().unwrap();
+        if top || last == MARKS || above.ends_with(MARKS) {
+            return;
+        }
+        let name = last.encode_wide().flat_map(u16::to_le_bytes).collect();
+        let (folder, id) = (id_at(above).unwrap(), id_at(path).unwrap());
+        found.lock().unwrap().insert((folder, name), id);
+    });
+    found.into_inner().unwrap()
 }
 
 /// The access list of an open file and whether nothing from above reaches it. Output: none for a
@@ -614,9 +672,75 @@ impl Agent {
         self.command(&plain(&program), &args)
     }
 
-    pub fn release(&self) {
-        release(Path::new(&plain(&self.profile)), &self.container).expect("a release");
+    /// Where the helper's words go when a row keeps them.
+    pub fn said(&self) -> PathBuf {
+        self.profile.with_extension("said")
     }
+
+    pub fn release(&self) {
+        self.released().expect("a release");
+    }
+
+    /// Takes the agent's access back. Output: Ok, or the helper's reason.
+    pub fn released(&self) -> Result<(), String> {
+        release(Path::new(&plain(&self.profile)), &self.container)
+            .map(drop)
+            .map_err(|why| format!("{why:?}"))
+    }
+}
+
+/// The exit code of a program of [`read_by`] that came to its end.
+pub const ENDS: i32 = 5;
+
+/// Has an agent print a file, or `no` when it cannot, and wait. Inputs: the agent, the file and the
+/// longest wait. Output: the helper, the first character that came, none when it ended without one and
+/// `late` when it was ended after that time, and when.
+pub fn read_by(agent: &Agent, file: &Path, limit: Duration) -> (Child, String, Duration) {
+    let root = std::env::var("SystemRoot").unwrap();
+    let cmd = format!(r"{root}\System32\cmd.exe");
+    let file = plain(file);
+    let mut args = vec!["/D", "/C", "type", &file, "||", "echo", "no"];
+    args.extend(["&", "set", "/p", "held=", "&", "exit", "5"]);
+    let began = Instant::now();
+    let mut helper = agent
+        .command(&cmd, &args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(File::create(agent.said()).unwrap())
+        .spawn()
+        .unwrap();
+    let mut out = helper.stdout.take().unwrap();
+    let (says, said) = channel();
+    std::thread::spawn(move || {
+        let mut first = [0; 1];
+        let read = out.read(&mut first).unwrap_or(0);
+        let _ = says.send((out, String::from_utf8_lossy(&first[..read]).into_owned()));
+    });
+    let text = if let Ok((out, text)) = said.recv_timeout(limit) {
+        helper.stdout = Some(out);
+        text
+    } else {
+        helper.kill().unwrap();
+        "late".into()
+    };
+    (helper, text, began.elapsed())
+}
+
+/// Lets a program of [`read_by`] end. Output: its exit code, none when it had to be ended, and what the
+/// helper and the program said beside their output, in one word.
+pub fn ended(mut helper: Child, agent: &Agent) -> (Option<i32>, String) {
+    drop(helper.stdin.take());
+    let status = Wait::lasting(LONG).answer(|| helper.try_wait()).unwrap();
+    if status.is_none() {
+        helper.kill().unwrap();
+        helper.wait().unwrap();
+    }
+    let said = fs::read(agent.said()).unwrap_or_default();
+    let words: Vec<&str> = str::from_utf8(&said)
+        .unwrap_or("not-in-utf-8")
+        .split_whitespace()
+        .collect();
+    (status.and_then(|status| status.code()), words.join("_"))
 }
 
 /// The arguments that have this program run [`child`] alone.
@@ -671,14 +795,95 @@ fn child() {
     std::process::exit((ANSWERED + code).cast_signed());
 }
 
-/// Makes and renames files as fast as it can until a file `stop` is in the home. Each thread has a
+/// A box of the product's that floods its copy.
+pub struct Flood {
+    agent: Agent,
+    helper: Child,
+    files: u32,
+}
+
+impl Flood {
+    const FILES: u32 = 40_000;
+
+    /// Starts it and waits until it floods. Inputs: the folder for homes and profiles, the
+    /// one its own folder comes in and whether its names are as long as Windows takes them.
+    pub fn new(top: &Path, copies: &Path, long: bool) -> Self {
+        let copy = copies.join(if long { "long" } else { "short" });
+        let copy = (0..)
+            .map(|at| copy.with_extension(at.to_string()))
+            .find(|copy| !copy.exists())
+            .unwrap();
+        fs::create_dir(&copy).unwrap();
+        let agent = Agent::new(top, &[], &[&copy], &[]);
+        let order = format!(
+            "flood|{}|{}|{}|{}|{}",
+            copy.display(),
+            processors(),
+            Self::FILES,
+            if long { "long" } else { "short" },
+            agent.home.display()
+        );
+        let helper = agent
+            .child(&order)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let flood = Self {
+            agent,
+            helper,
+            files: Self::FILES,
+        };
+        let begun = Wait::lasting(LONG).answer(|| Ok::<_, ()>((flood.beat() > 0).then_some(())));
+        assert_eq!(begun, Ok(Some(())), "the flood begins");
+        flood
+    }
+
+    /// How many steps its first thread says it made.
+    pub fn beat(&self) -> u32 {
+        let said = fs::read_to_string(self.agent.home.join("beat")).unwrap_or_default();
+        said.parse().unwrap_or(0)
+    }
+
+    /// Whether it still floods: its first thread says a higher number within seconds.
+    pub fn goes_on(&self) -> bool {
+        let before = self.beat();
+        Wait::lasting(Duration::from_secs(5))
+            .answer(|| Ok::<_, ()>((self.beat() > before).then_some(())))
+            .unwrap()
+            .is_some()
+    }
+
+    /// Ends it. Output: what each thread changed, all steps and how many were refused, or none when
+    /// it did not say.
+    pub fn end(mut self) -> Option<(Vec<Vec<Change>>, u32, u32)> {
+        fs::write(self.agent.home.join("stop"), "").unwrap();
+        let ended = Wait::lasting(LONG).answer(|| self.helper.try_wait());
+        if ended.unwrap().is_none() {
+            self.helper.kill().unwrap();
+            self.helper.wait().unwrap();
+        }
+        let said = fs::read_to_string(self.agent.home.join("made")).ok()?;
+        let (mut made, mut steps, mut refused) = (Vec::new(), 0, 0);
+        for line in said.lines() {
+            let parts: Vec<u32> = line.split(' ').map(|part| part.parse().unwrap()).collect();
+            assert_eq!(parts[0] as usize, made.len());
+            made.push(flood_changes(parts[1], self.files));
+            steps += parts[1];
+            refused += parts[2];
+        }
+        Some((made, steps, refused))
+    }
+}
+
+/// Makes and renames files as fast as it can until a file `stop` is in the home, or for 25 minutes. Each thread has a
 /// folder of its own, below folders with the longest names Windows takes when `long` is set. The file
 /// `made` then has each thread's number, its steps and how often Windows refused one.
 fn flood(copy: &Path, threads: usize, files: u32, long: bool, home: &Path) -> u32 {
     const PATH_UNITS: usize = 30_000;
     const PART: usize = 240;
     let (stop, beat) = (home.join("stop"), home.join("beat"));
-    let until = Instant::now() + Duration::from_secs(400);
+    let until = Instant::now() + Duration::from_secs(1_500);
     let one = |worker: usize| {
         let mut folder = copy.join(format!("t{worker}"));
         fs::create_dir(&folder).unwrap();
@@ -725,18 +930,29 @@ fn flood(copy: &Path, threads: usize, files: u32, long: bool, home: &Path) -> u3
     u32::from(fs::write(home.join("made"), lines.join("\n")).is_ok())
 }
 
-/// The pipe that [`hold`] makes, as a program outside of its box names it.
-pub fn pipe_of(session: u32, container: &[u8]) -> String {
-    format!(
-        r"\\.\pipe\Sessions\{session}\AppContainerNamedObjects\{}\crazyagent-probe",
-        sid_text(container)
-    )
+/// The pipe that [`hold`] makes, by its whole name, which leads to it from every box. Inputs: its
+/// session and container. Output: the name, and whether Windows lists it; else it is put together.
+pub fn pipe_of(session: u32, container: &[u8]) -> (String, bool) {
+    let sid = sid_text(container);
+    let listed = fs::read_dir(r"\\.\pipe\").ok().and_then(|found| {
+        found
+            .flatten()
+            .filter_map(|one| one.file_name().into_string().ok())
+            .find(|name| name.contains(&sid) && name.ends_with(PIPE))
+    });
+    let there = listed.is_some();
+    let name = listed
+        .unwrap_or_else(|| format!(r"Sessions\{session}\AppContainerNamedObjects\{sid}\{PIPE}"));
+    (format!(r"\\.\GLOBALROOT\Device\NamedPipe\{name}"), there)
 }
+
+/// The plain name of the pipe of [`hold`], which the helper leads to the container's own pipes.
+const PIPE: &str = "crazyagent-probe";
 
 /// Makes pipes and a file, writes its process and session into `ready` in its home and stays until a
 /// file `stop` is there.
 fn hold(home: &Path) -> u32 {
-    let name = wide(Path::new(r"\\.\pipe\LOCAL\crazyagent-probe"));
+    let name = wide(Path::new(&format!(r"\\.\pipe\{PIPE}")));
     let pipes: Vec<HANDLE> = (0..8)
         .map(|_| {
             // SAFETY: the name ends in a zero; no security means Windows' own. The pipes end with the
@@ -1014,17 +1230,32 @@ pub fn ways(parts: &[&str]) -> Vec<String> {
         way("child-of-the-other", under()),
         way("token-of-the-other", taken()),
     ];
-    for (what, make) in [
-        ("token-low-box", low_box as Making),
-        ("token-restricted", restricted),
-    ] {
+    lines.push(way(
+        "note.child-with-its-own",
+        born("start the child", How::Boxed(&own, &[&has])),
+    ));
+    type Making<'a> = &'a dyn Fn(&OwnedHandle) -> Result<OwnedHandle, u32>;
+    let makings: [(&str, Making<'_>); 3] = [
+        ("token-low-box", &|mine| low_box(mine, &other, &lacks)),
+        ("token-restricted", &|mine| {
+            restricted(mine, &[&user_of(mine)?, &EVERYONE])
+        }),
+        ("note.token-restricted-by-it", &|mine| {
+            restricted(mine, &[&lacks])
+        }),
+    ];
+    for (what, make) in makings {
         lines.push(match &mine {
-            Ok(mine) => way(
-                what,
-                make(mine, &other, &lacks)
-                    .map_err(|code| ("make it", code))
-                    .and_then(|token| used(&token)),
-            ),
+            Ok(mine) => {
+                let made = make(mine);
+                let status = last_status();
+                let line = way(
+                    what,
+                    made.map_err(|code| ("make it", code))
+                        .and_then(|token| used(&token)),
+                );
+                format!("{line} last_status={status:#x}")
+            }
             Err(code) => format!(
                 "{what} tried=0 made=0 carries=0 opens=0 step=open-the-own-token code={code}"
             ),
@@ -1036,7 +1267,6 @@ pub fn ways(parts: &[&str]) -> Vec<String> {
 /// Whether the thing that was made carries the capability, opens the file, and opens the one of the
 /// capability its maker has, or the step that failed.
 type Tried = Result<(bool, bool, bool), (&'static str, u32)>;
-type Making = fn(&OwnedHandle, &[u8], &[u8]) -> Result<OwnedHandle, u32>;
 
 fn way(what: &str, tried: Tried) -> String {
     match tried {
@@ -1082,14 +1312,18 @@ fn low_box(from: &OwnedHandle, package: &[u8], capability: &[u8]) -> Result<Owne
     }
 }
 
-fn restricted(from: &OwnedHandle, _: &[u8], capability: &[u8]) -> Result<OwnedHandle, u32> {
-    let capability = Sid::new(capability);
-    let listed = SID_AND_ATTRIBUTES {
-        Sid: capability.pointer(),
-        Attributes: 0,
-    };
+/// A token that must pass a second check with a few SIDs alone. Inputs: the token and the SIDs.
+fn restricted(from: &OwnedHandle, by: &[&[u8]]) -> Result<OwnedHandle, u32> {
+    let sids: Vec<Sid> = by.iter().map(|sid| Sid::new(sid)).collect();
+    let listed: Vec<SID_AND_ATTRIBUTES> = sids
+        .iter()
+        .map(|sid| SID_AND_ATTRIBUTES {
+            Sid: sid.pointer(),
+            Attributes: 0,
+        })
+        .collect();
     let mut made = null_mut();
-    // SAFETY: the token is live and the SID lives until the call returns.
+    // SAFETY: the token is live and the SIDs live until the call returns.
     unsafe {
         if CreateRestrictedToken(
             from.as_raw_handle(),
@@ -1098,14 +1332,36 @@ fn restricted(from: &OwnedHandle, _: &[u8], capability: &[u8]) -> Result<OwnedHa
             null(),
             0,
             null(),
-            1,
-            &listed,
+            listed.len() as u32,
+            listed.as_ptr(),
             &mut made,
         ) == 0
         {
             return Err(last_error());
         }
         Ok(OwnedHandle::from_raw_handle(made))
+    }
+}
+
+/// The SID of a token's user, whom the files of these rows let in by name.
+fn user_of(token: &OwnedHandle) -> Result<Vec<u8>, u32> {
+    let mut room = [0u64; 32];
+    let mut needed = 0;
+    // SAFETY: the room is as large as told; Windows fills it with a SID that lies in it.
+    unsafe {
+        if GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            room.as_mut_ptr().cast(),
+            size_of_val(&room) as u32,
+            &mut needed,
+        ) == 0
+        {
+            return Err(last_error());
+        }
+        let sid = (*room.as_ptr().cast::<TOKEN_USER>()).User.Sid.cast::<u8>();
+        let long = 8 + 4 * usize::from(*sid.add(1));
+        Ok(std::slice::from_raw_parts(sid, long).to_vec())
     }
 }
 
