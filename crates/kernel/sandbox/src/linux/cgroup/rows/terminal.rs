@@ -57,14 +57,14 @@ fn launches(site: &Site) -> [(&'static str, LinuxSandbox); 4] {
 }
 
 /// Starts a command on a terminal of its own. Inputs: the table and the command.
-fn on_terminal(runs: &Runs, command: &mut Command) -> RunId {
+pub(in crate::linux) fn on_terminal(runs: &Runs, command: &mut Command) -> RunId {
     let launcher = PathBuf::from(command.get_program());
     runs.start_terminal(OWNER, command, &launcher, true, SIZE)
         .unwrap()
 }
 
 /// Bash with a script, started through the terminal shim or bare.
-fn bash(shimmed: bool, script: &str) -> Command {
+pub(in crate::linux) fn bash(shimmed: bool, script: &str) -> Command {
     let shim: &[&str] = if shimmed { &TERMINAL_SHIM } else { &[] };
     let words = [shim, &["/bin/bash", "-c", script]].concat();
     let mut command = Command::new(words[0]);
@@ -74,7 +74,7 @@ fn bash(shimmed: bool, script: &str) -> Command {
 
 /// What a terminal showed once it shows a text. Inputs: the table, the run, the text and what to
 /// name when it never does.
-fn shown(runs: &Runs, run: RunId, text: &str, of: &str) -> String {
+pub(in crate::linux) fn shown(runs: &Runs, run: RunId, text: &str, of: &str) -> String {
     let mut all = String::new();
     let seen = poll_until(Instant::now() + WAIT, || {
         let read = runs.read(OWNER, run, 0).unwrap();

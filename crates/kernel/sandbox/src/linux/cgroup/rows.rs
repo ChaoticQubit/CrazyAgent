@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 
-mod terminal;
+pub(in crate::linux) mod terminal;
 
 pub(in crate::linux) const OWNER: Owner = Owner(1);
 

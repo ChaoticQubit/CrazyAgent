@@ -105,10 +105,16 @@ fn ended(first: &OwnedFd, wait: Duration) -> Result<(), &'static str> {
 pub(super) fn contained(
     command: &mut Command,
 ) -> io::Result<(Child, Option<Box<dyn Containment>>)> {
+    let (child, life) = started(command)?;
+    Ok((child, Some(Box::new(life))))
+}
+
+/// Starts a command as [`contained`] does. Output: the child and the engine's end of the socket.
+fn started(command: &mut Command) -> io::Result<(Child, NestLife)> {
     let (ours, theirs) = spawn_gate::unix_pair_std()?;
     command.env(RUN_LIFE, theirs.as_raw_fd().to_string());
     let child = spawn_gate::spawn_handing(command, OwnedFd::from(theirs))?;
-    Ok((child, Some(Box::new(NestLife { ours }))))
+    Ok((child, NestLife { ours }))
 }
 
 /// Reads the descriptor [`RUN_LIFE`] names. Output: it, none when the variable is not set, or the
