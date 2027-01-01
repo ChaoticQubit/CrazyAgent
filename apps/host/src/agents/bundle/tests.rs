@@ -234,7 +234,7 @@ mod launched {
     done\n\
     printf '%s\\n' \"$@\" > words\n\
     /bin/cat \"$plugin/skills/tidy/SKILL.md\" > skilled\n\
-    run=$(/usr/bin/plutil -extract hooks.SessionStart.0.hooks.0.command raw -o - \"$hooks/hooks/hooks.json\")\n\
+    run=$(/usr/bin/sed -nE 's/.*\"SessionStart\".*\"command\": *\"(([^\"\\\\]|\\\\.)*)\".*/\\1/p' \"$hooks/hooks/hooks.json\" | /usr/bin/sed 's/\\\\\\(.\\)/\\1/g')\n\
     /bin/sh -c \"$run\"\n\
     /bin/mv told.part told; /bin/mv seen.part seen\n\
     while read -r line; do :; done\n";
@@ -247,7 +247,7 @@ mod launched {
     done > seen.part\n\
     for word in \"$@\"; do case $word in hooks.SessionStart=*) hook=$word;; esac; done\n\
     /bin/cat \"$CODEX_HOME/skills/tidy/SKILL.md\" > skilled\n\
-    run=$(printf '%s\\n' \"$hook\" | /usr/bin/sed -n 's/.*command = \\(\".*\"\\), timeout = .*/{\"c\":\\1}/p' | /usr/bin/plutil -extract c raw -o - -)\n\
+    run=$(printf '%s\\n' \"$hook\" | /usr/bin/sed -nE 's/.*command = \"(([^\"\\\\]|\\\\.)*)\", timeout = .*/\\1/p' | /usr/bin/sed 's/\\\\\\(.\\)/\\1/g')\n\
     /bin/sh -c \"$run\"\n\
     /bin/mv seen.part seen\n\
     while read -r line; do :; done\n";

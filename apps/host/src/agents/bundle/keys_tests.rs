@@ -29,8 +29,8 @@ for word in "$@"; do
   [ "$prev" = --mcp-config ] && file=$word
   prev=$word
 done
-got=$(/usr/bin/plutil -extract mcpServers.docs.env.API_KEY raw -o - "$file")
-[ "$got" = 'pk"a\b-canary-4711' ] && /usr/bin/stat -f %Lp "$file" > seen.part
+rights() { /usr/bin/stat -c %a "$1" 2>/dev/null || /usr/bin/stat -f %Lp "$1"; }
+/usr/bin/grep -qF '"env":{"API_KEY":"pk\"a\\b-canary-4711"}' "$file" && rights "$file" > seen.part
 /bin/mv seen.part seen
 n=0; while [ ! -f finish ] && [ $n -lt 600 ]; do /bin/sleep 0.2; n=$((n+1)); done
 "#;
@@ -39,7 +39,8 @@ n=0; while [ ! -f finish ] && [ $n -lt 600 ]; do /bin/sleep 0.2; n=$((n+1)); don
 const CODEX: &str = r#"#!/bin/sh
 printf '%s\n' "$@" > words
 file="$CODEX_HOME/config.toml"
-/usr/bin/grep -qxF 'API_KEY = "pk\"a\\b-canary-4711"' "$file" && /usr/bin/stat -f %Lp "$file" > seen.part
+rights() { /usr/bin/stat -c %a "$1" 2>/dev/null || /usr/bin/stat -f %Lp "$1"; }
+/usr/bin/grep -qxF 'API_KEY = "pk\"a\\b-canary-4711"' "$file" && rights "$file" > seen.part
 /bin/mv seen.part seen
 n=0; while [ ! -f finish ] && [ $n -lt 600 ]; do /bin/sleep 0.2; n=$((n+1)); done
 "#;
