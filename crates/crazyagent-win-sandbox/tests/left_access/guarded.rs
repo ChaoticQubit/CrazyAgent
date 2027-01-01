@@ -837,6 +837,44 @@ fn a_file_that_lets_an_agent_do_more_than_its_guard_refuses_the_start() {
     assert_eq!(entries(&brief), before);
 }
 
+/// A program is deleting a thousand files while the agent is released from the folder they are in: the release
+/// waits for all of them once and tells how many are there still. They go while it is tried again, and then
+/// nothing is left.
+#[test]
+fn a_thousand_files_in_deletion_hold_a_release_up_once() {
+    const CONTAINER: &str = "crazyagent.test.guarded.thousand";
+    const FILES: usize = 1_000;
+    let case = case(CONTAINER);
+    guards(&case, &[]);
+    let many = case.project.join("many");
+    fs::create_dir(&many).unwrap();
+    let files: Vec<PathBuf> = (0..FILES)
+        .map(|file| many.join(format!("{file}.txt")))
+        .collect();
+    for file in &files {
+        fs::write(file, "x").unwrap();
+    }
+    succeeds(starting(&case.profile, &case.project, None));
+    let deleting: Vec<Deleting> = files.iter().map(|file| Deleting::of(file)).collect();
+    let began = Instant::now();
+    let left = release(&case.profile, CONTAINER);
+    let stays = began.elapsed();
+    assert!(
+        matches!(&left, Err(BoundaryError::Stays { count: FILES, .. })),
+        "{left:?}"
+    );
+    let began = Instant::now();
+    std::thread::scope(|scope| {
+        scope.spawn(|| drop(deleting));
+        release(&case.profile, CONTAINER).unwrap();
+    });
+    let goes = began.elapsed();
+    say(&format!(
+        "a release beside {FILES} files in deletion: {stays:?} while they stay, {goes:?} while they go"
+    ));
+    assert!(stays < SOON / 6 && goes < SOON / 6, "{stays:?} {goes:?}");
+}
+
 /// What the owner lets one container do, or keeps one from, on a guarded folder is there still once an agent that
 /// guards the folder started again and the last guard ended: for a container nobody knows and for one of an agent
 /// that works in the project.

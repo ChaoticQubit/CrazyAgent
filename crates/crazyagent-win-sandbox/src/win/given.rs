@@ -5,7 +5,7 @@ use super::name::dos_name;
 use super::private::info;
 use super::spot::Spot;
 use super::turn::Files;
-use super::walk::{Left, Seen, Stopped, Visited, gone, opened, opened_in_time, to_list, walked};
+use super::walk::{Left, Seen, Stopped, Visited, opened, to_list, unless_gone, walked};
 use super::{BoundaryError, Words};
 use crate::back::{Root, Within, goes_in, walks};
 use crate::edit::following;
@@ -97,7 +97,11 @@ fn walk_on<'a>(
         last: None,
     };
     let left = walked(roots, limit, &mut |seen| giving.visited(seen));
-    for ((root, Left { count, first }), (whole, strict)) in roots.iter().zip(left).zip(modes) {
+    for (lacks, left) in giving.lacking.iter_mut().zip(&left) {
+        *lacks |= left.going;
+    }
+    for ((root, left), (whole, strict)) in roots.iter().zip(left).zip(modes) {
+        let Left { count, first, .. } = left;
         match first {
             None => {}
             Some((_, Stopped::Busy)) => {
@@ -173,7 +177,6 @@ impl Giving<'_> {
         let strict = !seen.root && around.iter().any(|one| one.strict);
         let found = match opened(seen.above, seen.name) {
             Err(Stopped::Going) if !whole => Ok(None),
-            Err(Stopped::Going) => opened_in_time(seen.above, seen.name),
             found => found,
         };
         let (held, changeable) = match found {
@@ -212,7 +215,7 @@ impl Giving<'_> {
                 Err(error) => stopped = stopped.or(Some(error.into())),
             }
         }
-        let stopped = stopped.filter(|_| !gone(seen.above, seen.name, &held));
+        let stopped = unless_gone(seen.above, seen.name, &held, stopped);
         let waits = std::mem::take(&mut self.waits);
         if waits || matches!(stopped, Some(Stopped::Fixed | Stopped::List(_))) {
             self.lacking[seen.place.root] = true;

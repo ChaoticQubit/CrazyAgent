@@ -9,12 +9,14 @@ use crate::limit::{Limit, WAITS_MAX};
 use crate::name::{Leads, leads};
 use crate::plan::{same as path_same, within};
 use crate::ways::open_to_agents;
+use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::OpenOptionsExt;
+use std::rc::Rc;
 use std::time::Instant;
 use windows_sys::Wdk::Storage::FileSystem::{
     FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_NO_RECALL, FILE_SYNCHRONOUS_IO_NONALERT,
@@ -44,6 +46,8 @@ pub(super) fn limit() -> Limit {
 pub(super) struct Left {
     pub(super) count: usize,
     pub(super) first: Option<(String, Stopped)>,
+    /// Whether a program was deleting one of them still when the walk ended.
+    pub(super) going: bool,
 }
 
 /// Why one file or folder was left as it is.
@@ -122,9 +126,10 @@ pub(super) struct Place<'a> {
 }
 
 /// One file or folder a walk comes to, still to be opened.
+#[derive(Clone)]
 pub(super) struct Seen<'f, 'a> {
     /// The held folder it is in. The one around the first root is opened for its attributes alone.
-    pub(super) above: &'f File,
+    pub(super) above: &'f Rc<File>,
     pub(super) name: &'f OsStr,
     pub(super) place: Place<'a>,
     /// The root the folder it is in belongs to, its own one for the first root.
@@ -138,7 +143,8 @@ pub(super) struct Seen<'f, 'a> {
 }
 
 /// What a visit gives: the folder to go into, opened to be listed, with where it is, if any, and what
-/// failed, if anything; neither for something that is gone.
+/// failed, if anything; neither for something that is gone. What a program is deleting ([`Stopped::Going`]) is
+/// visited once more at the end.
 pub(super) type Visited<'a> = (Option<(File, Place<'a>)>, Option<Stopped>);
 
 /// What a walk does with each file and folder it comes to.
@@ -149,7 +155,7 @@ pub(super) type Visit<'v, 'a> = dyn FnMut(Seen<'_, 'a>) -> Visited<'a> + 'v;
 struct Inside<'a> {
     name: OsString,
     entries: u64,
-    held: File,
+    held: Rc<File>,
     listing: Listing,
     piece: std::vec::IntoIter<Listed>,
     place: Place<'a>,
@@ -160,7 +166,7 @@ impl<'a> Inside<'a> {
         Self {
             name: name.to_owned(),
             entries: 0,
-            held,
+            held: Rc::new(held),
             listing: Listing::default(),
             piece: Vec::new().into_iter(),
             place,
@@ -182,12 +188,41 @@ impl<'a> Inside<'a> {
     }
 }
 
+/// Something a program was deleting when the walk came to it: what was seen, its path and the first root of
+/// that walk among all.
+struct Going<'a> {
+    above: Rc<File>,
+    name: OsString,
+    path: String,
+    place: Place<'a>,
+    within: usize,
+    may_hold: bool,
+    root: bool,
+    top: bool,
+    of: usize,
+}
+
+impl<'a> Going<'a> {
+    fn seen(&self) -> Seen<'_, 'a> {
+        Seen {
+            above: &self.above,
+            name: &self.name,
+            place: self.place.clone(),
+            within: self.within,
+            may_hold: self.may_hold,
+            root: self.root,
+            top: self.top,
+        }
+    }
+}
+
 /// Visits some roots and all that lies below them. The folder the first root is in is opened as [`above`]
 /// does; from there on each thing is opened by one name in the folder it is in, so neither a link an
 /// agent made nor the length of a path leads elsewhere. A root the walk does not come to, as one
 /// behind a junction, is walked by its own path afterwards, but not through a link below a root the agent
-/// wrote in: what was there is done with where the agent moved it. What fails is counted and the rest goes
-/// on, but for [`Stopped::Busy`] and the limit, which end the walk and count for each of its roots; a
+/// wrote in: what was there is done with where the agent moved it. What a program is deleting when the walk
+/// comes to it is visited once more when all else is done ([`Pass::again`]). What fails is counted and the rest
+/// goes on, but for [`Stopped::Busy`] and the limit, which end the walk and count for each of its roots; a
 /// folder is read piece by piece. The limit takes note of the folder that holds the most. Inputs: the
 /// roots, the first one around the others, what the pass may still do and the visit. Output: what is left
 /// in each root, nothing for one that is gone.
@@ -197,7 +232,6 @@ pub(super) fn walked<'a>(
     visit: &mut Visit<'_, 'a>,
 ) -> Vec<Left> {
     let mut before = waited();
-    let mut most = (String::new(), 0);
     let mut visit = |seen: Seen<'_, 'a>| {
         let now = waited();
         limit.waited(now.saturating_sub(before));
@@ -207,123 +241,262 @@ pub(super) fn walked<'a>(
         }
         visit(seen)
     };
-    let (mut left, met) = walked_once(roots, None, &mut most, &mut visit);
+    let mut pass = Pass {
+        most: (String::new(), 0),
+        going: VecDeque::new(),
+        visit: &mut visit,
+    };
+    let (mut left, met) = pass.once(roots, 0, None);
     assert!(left.len() == roots.len() && met.len() == roots.len());
     for (index, root) in roots.iter().enumerate().filter(|(index, _)| !met[*index]) {
         let around = |one: &&Root<'a>| {
             one.wrote && within(root.path, one.path) && !path_same(root.path, one.path)
         };
         let wrote = roots.iter().find(around).map(|one| one.path);
-        let root = std::slice::from_ref(root);
-        let (alone, _) = walked_once(root, wrote, &mut most, &mut visit);
+        let (alone, _) = pass.once(std::slice::from_ref(root), index, wrote);
         left[index] = alone.into_iter().next().expect("one root");
     }
-    let (path, entries) = most;
+    pass.again(roots, &mut left);
+    let (path, entries) = pass.most;
     limit.held(entries, || path);
     left
 }
 
-/// One walk of [`walked`]. Inputs: the roots, the path no link below is followed to them, if any, the folder
-/// that held the most so far and the visit.
-/// Output: what is left in each root and which ones the walk came to.
-fn walked_once<'a>(
-    roots: &[Root<'a>],
-    wrote: Option<&str>,
-    most: &mut (String, u64),
-    visit: &mut Visit<'_, 'a>,
-) -> (Vec<Left>, Vec<bool>) {
-    let top = roots[0];
-    let mut left: Vec<Left> = roots.iter().map(|_| Left::default()).collect();
-    let mut met = vec![false; roots.len()];
-    met[0] = true;
-    let (above, name) = match above(top.path, wrote) {
-        Ok(Some(found)) => found,
-        Ok(None) => return (left, met),
-        Err(stopped) => {
-            left[0].add(top.path, &[], None, stopped);
-            return (left, met);
-        }
-    };
-    let mut way: Vec<Inside<'a>> = Vec::new();
-    let (entered, stopped) = visit(Seen {
-        above: &above,
-        name,
-        place: Place {
-            root: 0,
-            wrote: top.wrote,
-            own: false,
-            ahead: Ahead::of(roots),
-        },
-        within: 0,
-        may_hold: true,
-        root: true,
-        top: true,
-    });
-    match stopped {
-        Some(Stopped::Busy) => return ended(roots, || Stopped::Busy),
-        Some(Stopped::Endless) => return ended(roots, || Stopped::Endless),
-        Some(stopped) => left[0].add(top.path, &[], None, stopped),
-        None => {}
-    }
-    way.extend(entered.map(|entered| Inside::of(name, entered)));
-    while let Some(folder) = way.last_mut() {
-        let entry = match folder.next() {
-            Ok(Some(entry)) => entry,
-            Ok(None) => {
-                fuller(most, top.path, &way);
-                way.pop();
-                continue;
+/// The walks of one [`walked`]: the folder that held the most so far, what is to be visited once more and the
+/// visit.
+struct Pass<'p, 'v, 'a> {
+    most: (String, u64),
+    going: VecDeque<Going<'a>>,
+    visit: &'p mut Visit<'v, 'a>,
+}
+
+impl<'a> Pass<'_, '_, 'a> {
+    /// One walk. Inputs: the roots, which one of all the first of them is and the path no link below is
+    /// followed to them, if any. Output: what is left in each root and which ones the walk came to.
+    fn once(
+        &mut self,
+        roots: &[Root<'a>],
+        of: usize,
+        wrote: Option<&str>,
+    ) -> (Vec<Left>, Vec<bool>) {
+        let top = roots[0];
+        let mut left: Vec<Left> = roots.iter().map(|_| Left::default()).collect();
+        let mut met = vec![false; roots.len()];
+        met[0] = true;
+        let (above, name) = match above(top.path, wrote) {
+            Ok(Some((above, name))) => (Rc::new(above), name),
+            Ok(None) => return (left, met),
+            Err(stopped) => {
+                left[0].add(stopped, || top.path.to_owned());
+                return (left, met);
             }
-            Err(error) => {
-                let root = folder.place.root;
-                let around = way
-                    .iter()
-                    .rev()
-                    .nth(1)
-                    .map_or(&above, |around| &around.held);
-                let folder = way.last().expect("the walk is in a folder");
-                if !gone(around, &folder.name, &folder.held) {
-                    left[root].add(top.path, &way, None, error.into());
+        };
+        let before = self.going.len();
+        let seen = Seen {
+            above: &above,
+            name,
+            place: Place {
+                root: 0,
+                wrote: top.wrote,
+                own: false,
+                ahead: Ahead::of(roots),
+            },
+            within: 0,
+            may_hold: true,
+            root: true,
+            top: true,
+        };
+        let (entered, stopped) = self.visited(seen, of, || top.path.to_owned());
+        let ends = match stopped {
+            Some(Stopped::Busy) => Some(Ends::Busy),
+            Some(Stopped::Endless) => Some(Ends::Endless),
+            stopped => {
+                if let Some(stopped) = stopped {
+                    left[0].add(stopped, || top.path.to_owned());
                 }
-                way.pop();
-                continue;
+                let way = entered.map(|entered| Inside::of(name, entered));
+                self.below(way, (top.path, &above), (roots, of), &mut left, &mut met)
             }
         };
-        let (found, ahead) = folder.place.ahead.enter(&entry.name);
-        let place = Place {
-            root: found.unwrap_or(folder.place.root),
-            wrote: folder.place.wrote || found.is_some_and(|root| roots[root].wrote),
-            own: folder.place.own && found.is_none(),
-            ahead,
-        };
-        if let Some(root) = found {
-            met[root] = true;
+        match ends {
+            None => (left, met),
+            Some(ends) => {
+                self.going.truncate(before);
+                (ends.each(roots), vec![true; roots.len()])
+            }
         }
-        let root = place.root;
-        let (entered, stopped) = visit(Seen {
-            above: &folder.held,
-            name: &entry.name,
-            place,
-            within: folder.place.root,
-            may_hold: entry.attributes & FILE_ATTRIBUTE_DIRECTORY != 0,
-            root: found.is_some(),
-            top: false,
-        });
-        match stopped {
-            Some(Stopped::Busy) => return ended(roots, || Stopped::Busy),
-            Some(Stopped::Endless) => {
-                while !way.is_empty() {
-                    fuller(most, top.path, &way);
+    }
+
+    /// Visits all that lies below one folder. Inputs: the folder, its path and the folder it is in, the roots
+    /// of this walk and which one of all the first of them is, what is left in each and which ones the walk
+    /// came to. Output: what ended the walk, none when it came to its end.
+    fn below(
+        &mut self,
+        folder: Option<Inside<'a>>,
+        (top, above): (&str, &File),
+        (roots, of): (&[Root<'a>], usize),
+        left: &mut [Left],
+        met: &mut [bool],
+    ) -> Option<Ends> {
+        let mut way: Vec<Inside<'a>> = folder.into_iter().collect();
+        while let Some(folder) = way.last_mut() {
+            let entry = match folder.next() {
+                Ok(Some(entry)) => entry,
+                Ok(None) => {
+                    fuller(&mut self.most, top, &way);
                     way.pop();
+                    continue;
                 }
-                return ended(roots, || Stopped::Endless);
+                Err(error) => {
+                    let root = folder.place.root;
+                    let around = way.iter().rev().nth(1);
+                    let around = around.map_or(above, |around| &around.held);
+                    let folder = way.last().expect("the walk is in a folder");
+                    if !in_deletion(&folder.held) && !gone(around, &folder.name, &folder.held) {
+                        left[root].add(error.into(), || path_to(top, &way, None));
+                    }
+                    way.pop();
+                    continue;
+                }
+            };
+            let (found, ahead) = folder.place.ahead.enter(&entry.name);
+            let place = Place {
+                root: found.unwrap_or(folder.place.root),
+                wrote: folder.place.wrote || found.is_some_and(|root| roots[root].wrote),
+                own: folder.place.own && found.is_none(),
+                ahead,
+            };
+            if let Some(root) = found {
+                met[root] = true;
             }
-            Some(stopped) => left[root].add(top.path, &way, Some(&entry.name), stopped),
-            None => {}
+            let root = place.root;
+            let held = Rc::clone(&folder.held);
+            let seen = Seen {
+                above: &held,
+                name: &entry.name,
+                place,
+                within: folder.place.root,
+                may_hold: entry.attributes & FILE_ATTRIBUTE_DIRECTORY != 0,
+                root: found.is_some(),
+                top: false,
+            };
+            let path = || path_to(top, &way, Some(&entry.name));
+            let (entered, stopped) = self.visited(seen, of, path);
+            match stopped {
+                Some(Stopped::Busy) => return Some(Ends::Busy),
+                Some(Stopped::Endless) => {
+                    while !way.is_empty() {
+                        fuller(&mut self.most, top, &way);
+                        way.pop();
+                    }
+                    return Some(Ends::Endless);
+                }
+                Some(stopped) => left[root].add(stopped, path),
+                None => {}
+            }
+            way.extend(entered.map(|entered| Inside::of(&entry.name, entered)));
         }
-        way.extend(entered.map(|entered| Inside::of(&entry.name, entered)));
+        None
     }
-    (left, met)
+
+    /// Visits one file or folder and keeps it for the end when a program is deleting it. Inputs: what is seen,
+    /// which root of all the first one of its walk is and its path. Output: as of a visit.
+    fn visited(
+        &mut self,
+        seen: Seen<'_, 'a>,
+        of: usize,
+        path: impl FnOnce() -> String,
+    ) -> Visited<'a> {
+        let (entered, stopped) = (self.visit)(seen.clone());
+        if !matches!(stopped, Some(Stopped::Going)) {
+            return (entered, stopped);
+        }
+        self.going.push_back(Going {
+            above: Rc::clone(seen.above),
+            name: seen.name.to_owned(),
+            path: path(),
+            place: seen.place,
+            within: seen.within,
+            may_hold: seen.may_hold,
+            root: seen.root,
+            top: seen.top,
+            of,
+        });
+        (entered, None)
+    }
+
+    /// Visits once more what programs were deleting, and gives all of them together up to [`ANSWER_WAIT`] to be
+    /// done. What is gone then is done with, what is there is visited like any other, with all below it, and
+    /// only what is being deleted still counts as left. This helper must hold neither the turn nor the place of
+    /// a file. Inputs: all roots and what is left in each.
+    fn again(&mut self, roots: &[Root<'a>], left: &mut [Left]) {
+        let began = Instant::now();
+        let mut met = vec![true; roots.len()];
+        while let Some(going) = self.going.pop_front() {
+            let (entered, stopped) = loop {
+                let done = (self.visit)(going.seen());
+                let waits_on = matches!(done.1, Some(Stopped::Going));
+                if !waits_on || began.elapsed() >= ANSWER_WAIT {
+                    break done;
+                }
+                std::thread::sleep(BETWEEN);
+                waits(BETWEEN);
+            };
+            let here = if going.of == 0 {
+                0..roots.len()
+            } else {
+                going.of..going.of + 1
+            };
+            let ends = match stopped {
+                Some(Stopped::Busy) => Some(Ends::Busy),
+                Some(Stopped::Endless) => Some(Ends::Endless),
+                stopped => {
+                    if let Some(stopped) = stopped {
+                        left[going.of + going.place.root].add(stopped, || going.path.clone());
+                    }
+                    let folder = entered.map(|entered| Inside::of(&going.name, entered));
+                    self.below(
+                        folder,
+                        (&going.path, &going.above),
+                        (&roots[here.clone()], going.of),
+                        &mut left[here.clone()],
+                        &mut met[here],
+                    )
+                }
+            };
+            if let Some(ends) = ends {
+                left.iter_mut()
+                    .zip(ends.each(roots))
+                    .for_each(|(left, ended)| *left = ended);
+                self.going.clear();
+            }
+        }
+    }
+}
+
+/// What ends a walk before its time.
+#[derive(Clone, Copy)]
+enum Ends {
+    Busy,
+    Endless,
+}
+
+impl Ends {
+    /// What a walk gives that ended so: each root has something left. Input: its roots.
+    fn each(self, roots: &[Root<'_>]) -> Vec<Left> {
+        let left = roots.iter().map(|root| Left {
+            count: 1,
+            first: Some((
+                root.path.to_owned(),
+                match self {
+                    Self::Busy => Stopped::Busy,
+                    Self::Endless => Stopped::Endless,
+                },
+            )),
+            going: false,
+        });
+        left.collect()
+    }
 }
 
 /// Takes note of the last folder a walk is in when it held more than each one before. Inputs: the folder
@@ -345,16 +518,6 @@ fn path_to(top: &str, way: &[Inside<'_>], name: Option<&OsStr>) -> String {
         place.push_str(&part.to_string_lossy());
     }
     place
-}
-
-/// What a walk gives that ended before its time: each root has something left, and none is walked
-/// again.
-fn ended(roots: &[Root<'_>], why: fn() -> Stopped) -> (Vec<Left>, Vec<bool>) {
-    let left = roots.iter().map(|root| Left {
-        count: 1,
-        first: Some((root.path.to_owned(), why())),
-    });
-    (left.collect(), vec![true; roots.len()])
 }
 
 /// The most links one path may lead through, as many as Windows follows.
@@ -546,12 +709,12 @@ fn denied(error: &io::Error) -> bool {
 }
 
 impl Left {
-    /// Counts one failure and names the first. Inputs: the path the walk began at, the folders it is
-    /// in, the entry it was at, none for the last folder itself, and the failure.
-    fn add(&mut self, top: &str, way: &[Inside<'_>], name: Option<&OsStr>, stopped: Stopped) {
+    /// Counts one failure and names the first. Inputs: the failure and the path it is at.
+    fn add(&mut self, stopped: Stopped, path: impl FnOnce() -> String) {
         self.count += 1;
+        self.going |= matches!(stopped, Stopped::Going);
         if self.first.is_none() {
-            self.first = Some((path_to(top, way, name), stopped));
+            self.first = Some((path(), stopped));
         }
     }
 }
@@ -560,20 +723,51 @@ impl Left {
 /// that a program is deleting is not, since that program may take it back. Inputs: the folder it is in, its
 /// name there and itself.
 pub(super) fn gone(above: &File, name: &OsStr, held: &File) -> bool {
-    let going = info::<FILE_STANDARD_INFO>(held, FileStandardInfo)
-        .is_ok_and(|found| found.DeletePending || found.NumberOfLinks == 0);
-    going
-        && match opened(above, name) {
-            Ok(None) => true,
-            Ok(Some((now, _))) => same(held, &now).is_ok_and(|same| !same),
-            Err(_) => false,
+    in_deletion(held) && replaced(held, &opened(above, name))
+}
+
+/// What a visit that failed tells of something that was deleted meanwhile: nothing when it is [`gone`], and that
+/// a program is deleting it when that one may still take it back. Inputs: the folder it is in, its name there,
+/// itself and the failure, if any. Output: the failure that counts, if any.
+pub(super) fn unless_gone(
+    above: &File,
+    name: &OsStr,
+    held: &File,
+    stopped: Option<Stopped>,
+) -> Option<Stopped> {
+    let stopped = stopped?;
+    if !in_deletion(held) {
+        return Some(stopped);
+    }
+    match opened(above, name) {
+        now if replaced(held, &now) => None,
+        Err(Stopped::Going) if !matches!(stopped, Stopped::Busy | Stopped::Endless) => {
+            Some(Stopped::Going)
         }
+        _ => Some(stopped),
+    }
+}
+
+fn replaced(held: &File, now: &Result<Option<(File, bool)>, Stopped>) -> bool {
+    match now {
+        Ok(None) => true,
+        Ok(Some((now, _))) => same(held, now).is_ok_and(|same| !same),
+        Err(_) => false,
+    }
+}
+
+/// Whether an open file or folder is deleted or a program is deleting it. A folder that is holds nothing:
+/// Windows deletes none that does, and lets nothing be made in it.
+fn in_deletion(held: &File) -> bool {
+    info::<FILE_STANDARD_INFO>(held, FileStandardInfo)
+        .is_ok_and(|found| found.DeletePending || found.NumberOfLinks == 0)
 }
 
 /// Opens one entry of a held folder as itself, to read or change its access list alone. What another program
 /// keeps a lock on is opened, too: such a lock is on the content, which the handle does not reach. Inputs: the
-/// folder, the name, the access, to the list and the attributes only, and whether a link is followed. Output: the handle, none when nothing
-/// is there, or why it cannot be looked at, as one that is being deleted.
+/// folder, the name, the access, to the list and the attributes only, and whether a link is followed. Output: the
+/// handle, none when nothing is there or the folder itself is deleted, for which Windows answers as for an entry
+/// that is being deleted, or why it cannot be looked at, as one that is.
 pub(super) fn entry(
     above: &File,
     name: &OsStr,
@@ -589,6 +783,7 @@ pub(super) fn entry(
         options: FILE_OPEN_NO_RECALL,
     };
     match nt_tried(above, &segment(name)?, &call, None, opens) {
+        Err(STATUS_DELETE_PENDING) if in_deletion(above) => Ok(None),
         Err(STATUS_DELETE_PENDING) => Err(Stopped::Going),
         asked => Ok(there(asked)?),
     }
@@ -609,21 +804,6 @@ pub(super) fn opened(above: &File, name: &OsStr) -> Result<Option<(File, bool)>,
     }
 }
 
-/// Opens as [`opened`] does and gives a program that is deleting the entry up to [`ANSWER_WAIT`] to be done,
-/// which counts as a wait of the walk. This helper must hold neither the turn nor the place of a file.
-pub(super) fn opened_in_time(above: &File, name: &OsStr) -> Result<Option<(File, bool)>, Stopped> {
-    let began = Instant::now();
-    loop {
-        match opened(above, name) {
-            Err(Stopped::Going) if began.elapsed() < ANSWER_WAIT => {
-                std::thread::sleep(BETWEEN);
-                waits(BETWEEN);
-            }
-            done => return done,
-        }
-    }
-}
-
 /// Opens a held folder once more to list it. Inputs: the folder and the access beside that. Output:
 /// the new handle, or the error.
 pub(super) fn to_list(held: &File, beside: u32) -> io::Result<File> {
@@ -640,7 +820,7 @@ pub(super) fn to_list(held: &File, beside: u32) -> io::Result<File> {
 mod tests {
     use super::*;
     use crate::win::bounded::waits;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::fs;
     use std::path::Path;
     use std::time::Duration;
@@ -715,5 +895,69 @@ mod tests {
         let (fullest, entries) = reached.most.unwrap();
         assert_eq!(fullest, format!(r"{path}\b"));
         assert!((20..=70).contains(&entries), "{entries}");
+    }
+
+    /// A thousand files that a program is deleting hold a walk up for one wait, not for one each: the ones that
+    /// are gone then are done with, one that is there again is gone through, and the rest count as left.
+    #[test]
+    fn what_is_being_deleted_is_waited_for_once_at_the_end() {
+        const FILES: usize = 1_000;
+        let top = tempfile::tempdir().unwrap();
+        for file in 0..FILES {
+            fs::write(top.path().join(file.to_string()), "").unwrap();
+        }
+        let back = top.path().join("back");
+        fs::create_dir(&back).unwrap();
+        fs::write(back.join("below"), "").unwrap();
+        let path = top.path().to_str().unwrap();
+        let roots = [Root { path, wrote: true }];
+        for stays in [false, true] {
+            let began = Instant::now();
+            let (looks, came) = (Cell::new(0), RefCell::new(Vec::new()));
+            let left = walked(&roots, &mut Limit::default(), &mut |seen| {
+                looks.set(looks.get() + 1);
+                let first = !came.borrow().contains(&seen.name.to_owned());
+                came.borrow_mut().push(seen.name.to_owned());
+                if !seen.may_hold && seen.name != "below" && (first || stays) {
+                    return (None, Some(Stopped::Going));
+                }
+                if seen.name == "back" && first {
+                    return (None, Some(Stopped::Going));
+                }
+                let (held, _) = opened(seen.above, seen.name).unwrap().unwrap();
+                let folder = seen.may_hold.then(|| to_list(&held, 0).unwrap());
+                (folder.map(|folder| (folder, seen.place)), None)
+            });
+            let took = began.elapsed();
+            eprintln!(
+                "{FILES} files in deletion, stay {stays}: {took:?}, {} looks",
+                looks.get()
+            );
+            let wanted = if stays { FILES } else { 0 };
+            assert_eq!((left[0].count, left[0].going), (wanted, stays));
+            let came = came.borrow();
+            assert_eq!(came.iter().filter(|name| *name == "below").count(), 1);
+            assert!(looks.get() <= 2 * FILES + 100, "{}", looks.get());
+            assert!(took < ANSWER_WAIT * 20, "one wait, not {FILES}: {took:?}");
+        }
+    }
+
+    /// The names a listing gave before its folder was removed lead to nothing, though Windows says that they are
+    /// being deleted.
+    #[test]
+    fn what_was_in_a_folder_that_was_removed_is_gone() {
+        let top = tempfile::tempdir().unwrap();
+        let folder = top.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("file.txt"), "x").unwrap();
+        let (around, _) = above(folder.join("file.txt").to_str().unwrap(), None)
+            .unwrap()
+            .unwrap();
+        let held = to_list(&around, 0).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        for held in [&around, &held] {
+            assert!(in_deletion(held));
+            assert!(matches!(opened(held, OsStr::new("file.txt")), Ok(None)));
+        }
     }
 }
