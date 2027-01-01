@@ -197,18 +197,27 @@ impl Seen {
             .collect()
     }
 
-    /// Forgets each process not older than a new run's leader that no run started, as a look between
-    /// the leader's start and now took the leader and its first children for such processes. The next
-    /// look reads them again. Input: the leader's unique id.
+    /// Forgets each process not older than a new run's leader that no run surely started, as a look
+    /// between the leader's start and now took the leader and its first children for processes of
+    /// another program or of a run that stirred then. The next look reads them again, and such a run
+    /// counts as stirred until then, so it may still have started them. Input: the leader's unique id.
     fn forget_since(&mut self, leader: u64) {
-        let Self { numbers, kin, .. } = self;
+        let Self {
+            numbers, kin, runs, ..
+        } = self;
         numbers.retain(|_, born| {
             let unique = born.ids.unique;
-            let kept = unique < leader || kin.get(&unique) != Some(&Kin::Other);
-            if !kept {
-                kin.remove(&unique);
+            if unique < leader || matches!(kin.get(&unique), Some(Kin::Of(_))) {
+                return true;
             }
-            kept
+            if let Some(Kin::Perhaps(of)) = kin.remove(&unique) {
+                for run in of {
+                    if let Some(followed) = runs.get_mut(&run) {
+                        followed.stirred = true;
+                    }
+                }
+            }
+            false
         });
     }
 

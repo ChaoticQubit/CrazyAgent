@@ -321,3 +321,43 @@ fn a_stop_is_never_confirmed_while_unsure_processes_that_each_start_one_and_end_
     let (confirmed, wrong) = chains_stopped(true);
     assert_eq!(wrong, 0, "of {confirmed} confirmed stops");
 }
+
+/// Starts two runs, of which a look took what the second one detached for a process the first one
+/// may have started, before the second one was followed. Output: both and the detached process.
+fn mistaken() -> ([(Child, u64); 2], Detached) {
+    let lineages = shared();
+    let first = led("read -r go", &[]);
+    let mut seen = locked(&lineages.seen);
+    seen.look(&lineages.forks).expect("seen");
+    let mut second = Command::new("/bin/sh");
+    second.args(["-c", &format!("{DETACH}\nread -r go")]);
+    second.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut second = spawn_gate::spawn(&mut second).expect("a leader");
+    let detached = Detached::of(&line_of(&mut second));
+    seen.runs.get_mut(&first.1).expect("a run").stirred = true;
+    seen.look(&lineages.forks).expect("seen");
+    drop(seen);
+    assert_eq!(kin_of(&detached), Some(Kin::Perhaps(vec![first.1])));
+    let run = lineages.begin(&second).expect("a run");
+    ([first, (second, run)], detached)
+}
+
+#[test]
+fn what_a_run_detached_before_it_was_followed_holds_its_stop_up() {
+    let ([first, second], detached) = mistaken();
+    let end = shared().end(second.1, END_TIME);
+    assert!(end.is_err() || detached.born().is_none(), "{end:?}");
+    let _ = shared().end(first.1, END_TIME);
+    reaped(first.0);
+    reaped(second.0);
+}
+
+#[test]
+fn what_a_run_may_have_started_still_holds_its_stop_up_once_another_run_begins() {
+    let ([first, second], detached) = mistaken();
+    let end = shared().end(first.1, END_TIME);
+    assert!(end.is_err() || detached.born().is_none(), "{end:?}");
+    let _ = shared().end(second.1, END_TIME);
+    reaped(first.0);
+    reaped(second.0);
+}
