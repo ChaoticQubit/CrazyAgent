@@ -10,11 +10,22 @@ pub(super) fn stopped(end: End) -> Result<(), Refusal> {
     }
 }
 
-/// The refusal of a run that did not start. Input: the run table's code.
+/// The refusal of a run that did not start. Input: the run table's code. Output: the refusal, as
+/// for [`given_up`].
 pub(super) fn unstarted(code: &str) -> Refusal {
     match code {
-        CLEANUP_UNCONFIRMED => failed("agents_stop_unconfirmed"),
+        CLEANUP_UNCONFIRMED => given_up(End::Unconfirmed, code),
         code => failed(code),
+    }
+}
+
+/// The refusal of a start that was ended again because a step of it failed. Inputs: what is known
+/// of the end and the step's code. Output: the refusal with that code, or with
+/// `agents_start_unconfirmed` when what should have confirmed all of it ended did not.
+pub(super) fn given_up(end: End, code: &str) -> Refusal {
+    match end {
+        End::Unconfirmed => failed("agents_start_unconfirmed"),
+        _ => failed(code),
     }
 }
 

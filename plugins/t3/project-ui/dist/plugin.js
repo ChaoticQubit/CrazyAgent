@@ -2982,7 +2982,7 @@ const ICONS                                      = {
   accepted: "check", undone: "refresh-cw", discarded: "x", restored: "inbox",
   run_started: "search", run_saved: "file-text", run_failed: "circle-x",
   landing_finished: "check", landing_undone: "refresh-cw", files_kept: "inbox", files_left: "circle-x", index_left: "circle-x",
-  not_accepted: "circle-x",
+  not_accepted: "circle-x", end_unknown: "circle-x",
 };
 
 let project                = null;
@@ -4123,6 +4123,10 @@ const WORDS                                      = {
   agents_merge_needs_shared_history: "A merge commit would bring in commits that branch doesn't have. Choose Squash in the project's Settings.",
   agents_target_checked_out_elsewhere: "That branch is checked out in another folder, so it wasn't moved.",
   agents_own_branch_failed: "The agent's own branch couldn't be set up.",
+  agents_stop_unconfirmed:
+    "The app stopped this but can't tell whether everything it started has ended, so a program it started may still be running. Restart this computer to end it for sure.",
+  agents_start_unconfirmed:
+    "This didn't start, and the app can't tell whether everything it started on the way has ended, so a program it started may still be running. Restart this computer to end it for sure, then try again.",
   agents_graph_copy_stays:
     "The agent's copy of the code graph couldn't be removed and may list a folder that's now hidden, so the agent didn't start. Delete the graphify-out folder in the agent's copy, then start the agent again.",
   agents_copy_end_unknown:

@@ -1,5 +1,7 @@
 const HIDDEN_UNREAD = "The sandbox couldn't load the rules for this project's hidden folders, so nothing started. Hide fewer folders, or shorter paths, in the project's settings.";
 
+const START_UNCONFIRMED = "This didn't start, and the app can't tell whether everything it started on the way has ended, so a program it started may still be running. Restart this computer to end it for sure, then try again.";
+
 const HIDDEN = Object.freeze({
   hidden_path_profile_refused: HIDDEN_UNREAD,
   hidden_path_missing: "A hidden folder of this project is gone, so nothing started. Fix the list in the project's settings.",
@@ -36,6 +38,9 @@ export const REFUSED = Object.freeze({
     "This agent's copy is in the middle of a rebase or cherry-pick that could run programs at Full access, so the agent didn't start. Finish it at the project's earlier access level, or start a new agent.",
   agents_copy_still_written:
     "The app can't tell whether everything this agent started before has ended, so the agent didn't start at Full access. Restart this computer, or start a new agent.",
+  agents_start_unconfirmed: START_UNCONFIRMED,
+  agents_stop_unconfirmed:
+    "The app stopped this but can't tell whether everything it started has ended, so a program it started may still be running. Restart this computer to end it for sure.",
   agents_graph_copy_stays:
     "The agent's copy of the code graph couldn't be removed and may list a folder that's now hidden, so the agent didn't start. Delete the graphify-out folder in the agent's copy, then start the agent again.",
   agents_copy_terminal_open:
@@ -80,4 +85,5 @@ export const RUN_REFUSED = Object.freeze({
   agents_proxy_unavailable: NO_NETWORK,
   agents_endpoint_refused: NO_NETWORK,
   agents_host_stopping: "The app's service is stopping. Try again after it restarts.",
+  agents_start_unconfirmed: START_UNCONFIRMED,
 });

@@ -309,6 +309,28 @@ pub fn contained(
     Ok((child, held))
 }
 
+/// [`contained`] for an agent: ending a run that has no warden ends what it started, also what left
+/// its group ([`kernel_processes::exec::followed`]). Never for what the owner starts, which may
+/// outlive its shell. Input: the command. Output: the child and what ends its run.
+#[cfg(target_os = "macos")]
+pub fn followed(
+    command: &mut Command,
+) -> io::Result<(Child, Option<Box<dyn kernel_processes::exec::Containment>>)> {
+    if wardable(command)? {
+        return contained(command);
+    }
+    kernel_processes::exec::followed(command)
+}
+
+/// [`contained`] for an agent, as nothing here follows what a run without a sandbox starts. Input:
+/// the command. Output: the child and what ends its run, or none.
+#[cfg(not(target_os = "macos"))]
+pub fn followed(
+    command: &mut Command,
+) -> io::Result<(Child, Option<Box<dyn kernel_processes::exec::Containment>>)> {
+    contained(command)
+}
+
 /// Fires a run's warden, when it has one, for up to [`FIRE_TIME`] and reports on stderr when
 /// the warden does not confirm that it stopped the run's sandbox, as when a process of the
 /// run killed it first. Inputs: the warden and the label of the run's owner, such as
@@ -329,3 +351,5 @@ pub fn fire_reported(warden: Option<Warden>, owner: &str) -> Result<(), &'static
 pub mod fixture;
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
+#[cfg(all(test, target_os = "macos"))]
+mod unconfined_tests;

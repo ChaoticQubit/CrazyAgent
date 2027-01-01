@@ -226,11 +226,16 @@ impl std::fmt::Display for Ending {
 
 #[cfg(target_os = "macos")]
 mod descendants;
+#[cfg(target_os = "macos")]
+mod lineage;
+#[cfg(target_os = "macos")]
+pub use lineage::followed;
 #[cfg(any(windows, test))]
 mod framed;
 mod memory;
 #[cfg(unix)]
 mod pty;
+mod start_by;
 #[cfg(unix)]
 pub use pty::TERMINAL_SHIM;
 
@@ -582,13 +587,7 @@ impl Runs {
         launcher: &Path,
         required: bool,
     ) -> Result<RunId, &'static str> {
-        assert!(launcher.is_absolute());
-        if required && command.get_program() != launcher.as_os_str() {
-            return Err(NOT_CONFINED);
-        }
-        self.started(owner, |threads| {
-            launch(command, &Streams::One, self.contain, threads)
-        })
+        self.start_by(self.contain, owner, command, launcher, required)
     }
 
     /// Starts a pipe run as [`Runs::start`] does, with the child's stderr kept apart: reads
@@ -637,18 +636,7 @@ impl Runs {
         required: bool,
         size: Size,
     ) -> Result<RunId, &'static str> {
-        assert!(launcher.is_absolute());
-        if required && command.get_program() != launcher.as_os_str() {
-            return Err(NOT_CONFINED);
-        }
-        let size = size.checked()?;
-        #[cfg(windows)]
-        let (command, streams) = (&mut framed::on_terminal(command, size)?, Streams::Framed);
-        #[cfg(unix)]
-        let streams = Streams::Terminal(size);
-        self.started(owner, |threads| {
-            launch(command, &streams, self.contain, threads)
-        })
+        self.start_terminal_by(self.contain, owner, command, launcher, required, size)
     }
 
     /// Keeps something alive until a run's processes ended, such as an open folder; it goes at
@@ -974,7 +962,7 @@ fn noted(life: &mut Life) {
 /// recording whether that confirmed them ended. Then kills every process of the run's group, or ends its
 /// job, while the leader is not reaped, so a group number is never signalled once it may
 /// lead another group; on macOS it first kills the leader's descendants that left the
-/// group. Input: the run's process hold. Output: none.
+/// group, unless all of them are confirmed ended. Input: the run's process hold. Output: none.
 fn end_group(life: &mut Life) {
     #[cfg(target_os = "macos")]
     if life.containment.is_some() {
@@ -994,7 +982,9 @@ fn end_group(life: &mut Life) {
         return;
     }
     #[cfg(target_os = "macos")]
-    if let Some(leader) = life.leader {
+    if life.end != End::Whole
+        && let Some(leader) = life.leader
+    {
         descendants::end_descendants(leader);
     }
     #[cfg(unix)]

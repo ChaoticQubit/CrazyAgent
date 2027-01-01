@@ -121,3 +121,15 @@ test("the page follows the agents as they start and stop", async () => {
   const reply = await plugin.render(AT);
   assert.ok(reply.kinds.includes("agent_desk.AgentsChanged"), JSON.stringify(reply));
 });
+
+test("an agent or a terminal whose end is not known is told of with the mark of a failure", async () => {
+  const words = "a program may still be running. Restart this computer to end it for sure";
+  const plugin = await open(listed([row("Fix login", "end_unknown", 1, "a1", words), row("", "end_unknown", 2, "shell-4", `closed, ${words}`)]));
+  const { desktop, tui } = await plugin.renderBoth(AT);
+  for (const { page } of [desktop, tui]) {
+    assert.ok(drawn(page).includes(words) && drawn(page).includes(`closed, ${words}`));
+    assert.ok(folds(page).some((title) => title.startsWith("Without a goal")));
+    const marks = page.nodes.map((node) => node.component).filter((component) => component.kind === "list_row").map(({ icon }) => icon);
+    assert.deepEqual(marks, ["circle-x", "circle-x"]);
+  }
+});

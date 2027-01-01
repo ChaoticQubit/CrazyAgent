@@ -106,7 +106,7 @@ use diff::Read;
 use git::Git;
 use page::{at_work, paged};
 use records::{Record, Records, Removal, State};
-use refusals::{failed, rejected, start_refused, stopped, unstarted};
+use refusals::{failed, given_up, rejected, start_refused, stopped, unstarted};
 use writer::{Writer, boot};
 
 /// The most bytes of a task.
@@ -1307,8 +1307,8 @@ impl AgentCaps {
     /// network, or a toolchain, its project no longer allows, or whose project's saved access
     /// no longer launches, and every agent holding a shared folder or secret its project has
     /// since taken away or made read-only, and both for a folder hidden or a read folder
-    /// removed since. A process a
-    /// Full access agent started outside its terminal is not reached.
+    /// removed since. What a Full access shell detached is left alone. The project's activity
+    /// tells of each one whose end is not known.
     pub(crate) fn enforce_access(&self) {
         let mut held = self.held();
         let over = |project: &str, began: &Began, reads: fn(&LaunchPaths, &Path) -> Began| {
@@ -1329,19 +1329,40 @@ impl AgentCaps {
             .collect();
         for id in agents {
             if let Err(refusal) = self.halt_for(&mut held, &id, Some(Stop::Access)) {
-                eprintln!("agents_lowered_stop_failed id={id} {refusal:?}");
+                let record = held.records.get(&id);
+                let project = record.map(|record| record.project.as_str());
+                self.lowered_stop_failed(project, &id, record, &refusal);
             }
         }
-        let shells: Vec<String> = held
+        let shells: Vec<(String, String)> = held
             .shells
             .iter()
             .filter(|(_, shell)| over(&shell.project, &shell.began, Began::shell))
-            .map(|(id, _)| id.clone())
+            .map(|(id, shell)| (id.clone(), shell.project.clone()))
             .collect();
-        for id in shells {
+        for (id, project) in shells {
             if let Err(refusal) = self.end_shell(&mut held, &id) {
-                eprintln!("agents_lowered_stop_failed id={id} {refusal:?}");
+                self.lowered_stop_failed(Some(&project), &id, None, &refusal);
             }
+        }
+    }
+
+    /// Logs a stop of [`Self::enforce_access`] that failed, and tells of it in the project's
+    /// activity when the end is not known. Inputs: the project, the id of what was stopped, the
+    /// agent's record, none for a terminal, and the refusal.
+    fn lowered_stop_failed(
+        &self,
+        project: Option<&str>,
+        id: &str,
+        agent: Option<&Record>,
+        refusal: &Refusal,
+    ) {
+        eprintln!("agents_lowered_stop_failed id={id} {refusal:?}");
+        if let Some(project) = project
+            && stopped(End::Unconfirmed).as_ref() == Err(refusal)
+        {
+            let state_root = self.layout.state_root();
+            activity::note_unknown_end(state_root, project, id, agent, now_ms());
         }
     }
 }

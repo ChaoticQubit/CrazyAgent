@@ -342,7 +342,7 @@ test("every refusal of a run is said in plain words and shows no code", async ()
     "terminal_limit", "terminal_unserved", "terminal_refused", "terminal_target_invalid",
     "terminal_action_invalid", "host_reply_malformed", "agents_project_unknown", "agents_project_missing",
     "agents_network_unavailable", "agents_proxy_unavailable", "agents_endpoint_refused",
-    "agents_places_closed", "agents_host_stopping", "never_heard_of"];
+    "agents_places_closed", "agents_host_stopping", "agents_start_unconfirmed", "never_heard_of"];
   for (const code of codes) {
     const planned = runRig({ plans: [code] });
     await planned.press();
@@ -357,6 +357,9 @@ test("every refusal of a run is said in plain words and shows no code", async ()
   const step = runRig({ opens: ["agents_places_closed"] });
   await step.press();
   assert.match(step.terminals.state().message, /Run the CrazyAgent installer again and choose Yes/u);
+  const unsure = runRig({ opens: ["agents_start_unconfirmed"] });
+  await unsure.press();
+  assert.match(unsure.terminals.state().message, /didn't start[^]*Restart this computer to end it for sure/u);
   const lost = runRig({ opens: ["never_heard_of"] });
   await lost.press();
   assert.match(lost.terminals.state().message, /may not have run/u);

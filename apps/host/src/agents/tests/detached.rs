@@ -3,6 +3,7 @@ use super::unconfirmed::unconfirming;
 use super::*;
 use crate::agents::terminal::Action;
 use kernel_processes::exec::Runs;
+use kernel_sandbox::policy::{AgentAccess, AgentPolicy};
 use rustix::process::{Pid, Signal, kill_process};
 
 pub(crate) const DETACH: &str = r#"/usr/bin/perl -mPOSIX -e '
@@ -38,13 +39,18 @@ impl Detached {
             .trim()
             .parse()
             .expect("a pid");
+        Self::of(pid)
+    }
+
+    /// A running process of the row's own, by its number.
+    pub(crate) fn of(pid: i32) -> Self {
         let unique = crazyagent_macos_fs::process_ids(pid)
             .expect("the detached process is running")
             .unique;
         Self { pid, unique }
     }
 
-    fn running(&self) -> bool {
+    pub(crate) fn running(&self) -> bool {
         crazyagent_macos_fs::process_ids(self.pid).is_some_and(|now| now.unique == self.unique)
     }
 
@@ -83,6 +89,49 @@ fn stopping_an_agent_ends_a_process_it_detached() {
     case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
     detached.assert_ends();
     assert!(!case.agent_homes().iter().any(|home| home.exists()));
+}
+
+/// Starts and stops a Full access agent whose harness detaches a process, which ends with it or its
+/// stop says it cannot tell. A process another program detaches in the same moment makes it say so,
+/// so the row asks again until one is confirmed. Input: how the harness is started, answering the
+/// agent's id.
+fn a_full_access_stop_ends_what_was_detached(start: fn(&Case) -> String) {
+    let confirmed = (0..10).any(|_| {
+        let (case, _) = super::policy::under(AgentPolicy {
+            access: AgentAccess::Full,
+            ..AgentPolicy::default()
+        });
+        let script = format!("#!/bin/sh\n{DETACH}\nwhile read -r line; do :; done\n");
+        case.fake("claude", &script);
+        let id = start(&case);
+        let detached = Detached::written(&case.project.join(".crazyagent/worktrees").join(&id));
+        let stopped = case.caps.stop(PLUGIN, id);
+        assert!(stopped.is_err() || !detached.running());
+        let unsure = Refusal::Failed {
+            code: "agents_stop_unconfirmed".into(),
+        };
+        assert!([Ok(()), Err(unsure)].contains(&stopped), "{stopped:?}");
+        stopped.is_ok()
+    });
+    assert!(confirmed, "no stop was confirmed");
+}
+
+#[test]
+fn stopping_a_full_access_agent_ends_a_process_it_detached_or_says_it_cannot_tell() {
+    a_full_access_stop_ends_what_was_detached(|case| case.start().expect("started").id);
+}
+
+#[test]
+fn stopping_a_full_access_session_ends_a_process_it_detached_or_says_it_cannot_tell() {
+    a_full_access_stop_ends_what_was_detached(|case| {
+        let session = Action::Session {
+            project: "p1".into(),
+            harness: "claude-code".into(),
+            rows: 24,
+            cols: 80,
+        };
+        opened(case, session)
+    });
 }
 
 #[test]

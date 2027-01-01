@@ -23,7 +23,7 @@ const AGENT_BYTES_MAX: usize = 64;
 const MERGE_BYTES_MAX: usize = 72;
 const MERGES_NAMED_MAX: usize = 2;
 const PAGE_ROWS: usize = 64;
-const KINDS: [&str; 18] = [
+const KINDS: [&str; 19] = [
     "started",
     "resumed",
     "finished",
@@ -42,6 +42,7 @@ const KINDS: [&str; 18] = [
     "files_left",
     "index_left",
     "not_accepted",
+    "end_unknown",
 ];
 
 /// How far a workflow run of a project is.
@@ -489,6 +490,40 @@ pub(super) fn note(state_root: &Path, record: &Record, event: Event, at_ms: u64)
         agent: &record.id,
         kind: event.kind(),
         text: event.words(name, &goal),
+        goal,
+    };
+    if let Err(error) = append(&file, &row) {
+        eprintln!("agents_activity_write_failed {}", error.kind());
+    }
+}
+
+/// Adds a row on an agent or a terminal that was stopped as its project's access was lowered,
+/// whose end is not known. Inputs: the host's state folder, the project, the id of what was
+/// stopped, the agent's record, none for a terminal, and when. A row that cannot be written is
+/// reported and left out.
+pub(super) fn note_unknown_end(
+    state_root: &Path,
+    project: &str,
+    id: &str,
+    agent: Option<&Record>,
+    at_ms: u64,
+) {
+    let Some(file) = file_of(state_root, project) else {
+        return;
+    };
+    let goal = agent.map(|record| goal(&record.task)).unwrap_or_default();
+    let what = match agent.map(harness_name) {
+        Some(name) if goal.is_empty() => format!("stopped {name}"),
+        Some(name) => format!("stopped {name} on \"{goal}\""),
+        None => "closed a terminal of the project".to_owned(),
+    };
+    let row = Row {
+        at_ms,
+        agent: id,
+        kind: "end_unknown",
+        text: format!(
+            "The project's access was lowered, so CrazyAgent {what}, but it can't tell whether everything that was started there has ended, so a program may still be running. Restart this computer to end it for sure"
+        ),
         goal,
     };
     if let Err(error) = append(&file, &row) {

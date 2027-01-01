@@ -44,6 +44,7 @@ for (const [reason, sentence, fix] of [
   ["agents_copy_terminal_unended", "The app can't tell whether everything a closed terminal of this project started has ended, so the agent didn't start at Full access. Restart this computer, then try again.", null],
   ["agents_copy_unsafe", "This agent's copy has Git files the app can't make safe for Full access, so the agent didn't start. Set the project back to its earlier access level, or start a new agent.", null],
   ["agents_sandbox_refused", "The agent sandbox couldn't start, so the agent didn't.", null],
+  ["agents_start_unconfirmed", "This didn't start, and the app can't tell whether everything it started on the way has ended, so a program it started may still be running. Restart this computer to end it for sure, then try again.", null],
   ["agents_git_supervisor_off", "The Linux call supervisor is off, so CrazyAgent can't keep this project's Git hooks and settings safe while it works there. Nothing was changed. Turn it on in Settings, Sandbox, then try again.", null],
   ["agents_git_as_root", "CrazyAgent runs as root, where its Linux call supervisor doesn't start, so it can't change this project's Git safely. Nothing was changed. Start CrazyAgent as your own user, then try again.", null],
   ["agents_git_needs_landlock", "This Linux has no Landlock that CrazyAgent can use, so it can't change this project's Git safely. Nothing was changed. Update to Linux 6.7 or newer with Landlock on, then try again.", null],
