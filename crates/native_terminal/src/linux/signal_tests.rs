@@ -52,6 +52,7 @@ impl Seen {
     fn new(clip: &Rc<Clip>) -> Rc<Seen> {
         let mut pane = Pane::new(true);
         assert!(pane.on_attached(COLUMNS, ROWS));
+        pane.drew();
         Rc::new(Seen {
             pane: RefCell::new(pane),
             sent: RefCell::default(),
@@ -116,7 +117,11 @@ impl Seen {
             other => panic!("no view sends {other:?}"),
         };
         let mut pane = self.pane.borrow_mut();
-        let bytes = match pane.apply(input) {
+        let action = pane.apply(input);
+        if pane.dirty {
+            pane.drew();
+        }
+        let bytes = match action {
             Action::Input { bytes, .. } => bytes,
             Action::Paste { text } => pane.paste_bytes(&text),
             Action::Local | Action::Nothing => return,
@@ -124,9 +129,11 @@ impl Seen {
         self.sent.borrow_mut().extend(bytes);
     }
 
-    /// Prints what a program would into the pane. Input: the output.
+    /// Prints what a program would into the pane, and draws it. Input: the output.
     fn prints(&self, output: &[u8]) {
-        assert!(self.pane.borrow_mut().on_output(output));
+        let mut pane = self.pane.borrow_mut();
+        assert!(pane.on_output(output));
+        pane.drew();
     }
 
     /// Tells the view what its host does after an output. Input: the view's input.

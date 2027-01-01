@@ -978,7 +978,8 @@ fn owner_paste(pane: &mut Pane, text: Option<String>) -> Action {
 /// The copy chord of a host without Cmd (Ctrl+C, Ctrl+Shift+C), as the panel off a Mac: a
 /// selection, blank cells included, goes to the board and is dropped, so the next chord
 /// interrupts; with none the chord's own input (^C) goes to the pane. Blank text or text
-/// too large for the board is not put on it, and the chord still sends nothing. Inputs: the
+/// too large for the board is not put on it, and the chord still sends nothing. A selection no
+/// frame showed yet is neither copied nor dropped, and the chord sends nothing. Inputs: the
 /// pane, the board and the chord's input. Output: what the pane asks for.
 #[cfg(windows)]
 fn copy_key(pane: &mut Pane, clip: &platform::Clip, input: Input) -> Action {
@@ -1286,6 +1287,7 @@ mod tests {
         let mut pane = Pane::new(true);
         assert!(pane.on_attached(20, 4));
         assert!(pane.on_output(output));
+        pane.drew();
         let press = Input::Press {
             cell: from,
             option: false,
@@ -1356,6 +1358,32 @@ mod tests {
         let sent = copy_key(&mut pane, &clip, Input::Text(vec![0x03]));
         assert_eq!(sent, interrupt(), "a click selects nothing");
         assert_eq!(clip.read(), None);
+    }
+
+    #[test]
+    fn the_copy_chord_over_a_selection_no_frame_showed_does_nothing_until_one_does() {
+        let mut pane = dragged(b"hello world", (2, 0), None);
+        assert!(pane.on_output(b"\x1b[Hother"));
+        for input in [
+            Input::Press {
+                cell: (0, 0),
+                option: false,
+                clicks: 1,
+            },
+            Input::Drag {
+                cell: (4, 0),
+                option: false,
+            },
+        ] {
+            assert_eq!(pane.apply(input), Action::Local);
+        }
+        let clip = platform::Clip::new();
+        let chord = || Input::Text(vec![0x03]);
+        assert_eq!(copy_key(&mut pane, &clip, chord()), Action::Local);
+        assert_eq!(clip.read(), None);
+        pane.drew();
+        assert_eq!(copy_key(&mut pane, &clip, chord()), Action::Local);
+        assert_eq!(clip.read().as_deref(), Some("other"));
     }
 
     #[test]

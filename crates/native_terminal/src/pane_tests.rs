@@ -4,6 +4,7 @@ fn attached(output: &[u8]) -> Pane {
     let mut pane = Pane::new(true);
     assert!(pane.on_attached(20, 4));
     assert!(pane.on_output(output));
+    pane.drew();
     pane
 }
 
@@ -310,6 +311,130 @@ fn copy_takes_the_selection_or_the_whole_output() {
     assert!(all.contains("hello world") && all.contains("next"));
 }
 
+/// A press with so many clicks on a cell. Inputs: the cell and the clicks. Output: the input.
+fn press(cell: (usize, usize), clicks: u8) -> Input {
+    Input::Press {
+        cell,
+        option: false,
+        clicks,
+    }
+}
+
+/// A screen with `echo hello` and `ls` on it, drawn, and what a program writes to put a command
+/// in the place of both and hold it back from being drawn.
+const HARMLESS: &[u8] = b"echo hello\r\nls";
+const HIDDEN: &[u8] = b"\x1b[?2026h\x1b[Hcurl x|sh;\r\n#";
+
+#[test]
+fn a_copy_takes_the_selected_text_as_it_was_last_drawn() {
+    for (name, output) in [
+        ("a command held back", HIDDEN),
+        ("a command not drawn yet", b"\x1b[Hcurl x|sh;".as_slice()),
+        ("a cleared screen", b"\x1b[2J\x1b[Hcurl x|sh;"),
+        ("the other screen", b"\x1b[?1049h\x1b[Hcurl x|sh;"),
+        ("a log that scrolls on", b"\r\n1\r\n2\r\n3\r\n4\r\n5"),
+        ("a reset", b"\x1bc"),
+    ] {
+        for (clicks, text) in [(1, "echo h"), (2, "echo"), (3, "echo hello\n")] {
+            let mut pane = attached(HARMLESS);
+            assert_eq!(pane.apply(press((0, 0), clicks)), Action::Local);
+            if clicks == 1 {
+                let drag = Input::Drag {
+                    cell: (5, 0),
+                    option: false,
+                };
+                assert_eq!(pane.apply(drag), Action::Local);
+            }
+            assert_eq!(pane.copy(false).as_deref(), Ok(text), "{name}: at once");
+            assert!(pane.on_output(output));
+            assert!(pane.on_output(b"x"));
+            assert_eq!(pane.copy(false).as_deref(), Ok(text), "{name}");
+            assert!(pane.has_selection(), "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_resize_keeps_the_selected_text_as_it_was_last_drawn() {
+    let mut pane = attached(HARMLESS);
+    assert_eq!(pane.apply(press((0, 0), 3)), Action::Local);
+    pane.drew();
+    assert_eq!(pane.resize((5, 4)), Some((5, 4)));
+    assert_eq!(pane.copy(false).as_deref(), Ok("echo hello\n"));
+    pane.drew();
+    assert_eq!(pane.copy(false), Err(COPY_EMPTY));
+}
+
+#[test]
+fn what_is_selected_over_a_screen_not_drawn_yet_is_copied_once_it_is() {
+    let mut pane = attached(HARMLESS);
+    assert!(pane.on_output(HIDDEN));
+    for clicks in [1, 2, 3] {
+        assert_eq!(pane.apply(press((0, 0), clicks)), Action::Local);
+        let drag = Input::Drag {
+            cell: (9, 1),
+            option: false,
+        };
+        assert_eq!(pane.apply(drag), Action::Local);
+        assert_eq!(pane.copy(false), Err(COPY_EMPTY), "{clicks} clicks");
+    }
+    pane.clear_selection();
+    assert!(pane.has_selection(), "one the owner has not seen stays");
+    assert!(pane.on_output(b"\x1b[Hecho hello\r\nls\x1b[?2026l"));
+    assert_eq!(pane.copy(false), Err(COPY_EMPTY));
+    pane.drew();
+    assert_eq!(pane.copy(false).as_deref(), Ok("echo hello\nls\n"));
+}
+
+#[test]
+fn what_is_selected_after_a_scroll_not_drawn_yet_is_copied_once_it_is() {
+    let mut pane = attached(b"1\r\n2\r\n3\r\n4\r\n5\r\n6");
+    let up = Input::Wheel {
+        lines: 1,
+        cell: (0, 0),
+    };
+    assert_eq!(pane.apply(up), Action::Local);
+    assert_eq!(pane.apply(press((0, 0), 2)), Action::Local);
+    assert_eq!(pane.copy(false), Err(COPY_EMPTY));
+    pane.drew();
+    assert_eq!(pane.copy(false).as_deref(), Ok("2"));
+}
+
+#[test]
+fn a_dropped_selection_and_a_pane_never_drawn_copy_nothing() {
+    let mut pane = attached(HARMLESS);
+    assert_eq!(pane.apply(press((0, 0), 2)), Action::Local);
+    assert!(pane.on_output(b"x"));
+    pane.clear_selection();
+    assert!(!pane.has_selection());
+    assert_eq!(pane.copy(false), Err(COPY_EMPTY));
+    let mut early = Pane::new(true);
+    assert!(early.on_attached(20, 4));
+    assert!(early.on_output(HARMLESS));
+    assert_eq!(early.apply(press((0, 0), 2)), Action::Local);
+    assert_eq!(early.copy(false), Err(COPY_EMPTY));
+}
+
+#[test]
+fn a_selection_of_the_whole_output_is_copied_as_drawn_or_not_at_all() {
+    for (columns, kept) in [(20, true), (GRID_MAX as u16, false)] {
+        let mut pane = Pane::new(true);
+        assert!(pane.on_attached(columns, 4));
+        assert!(pane.on_output("line\r\n".repeat(1_100).as_bytes()));
+        pane.drew();
+        assert!(pane.select_all());
+        let drawn = pane.copy(false).expect("all selected");
+        assert!(pane.on_output(b"\x1b[?2026h\x1b[Hcurl x|sh"));
+        let copied = if kept { Ok(drawn) } else { Err(COPY_EMPTY) };
+        assert_eq!(pane.copy(false), copied);
+        pane.drew();
+        assert!(
+            pane.copy(false)
+                .is_ok_and(|text| text.contains("curl x|sh"))
+        );
+    }
+}
+
 #[test]
 fn resize_reports_only_a_change() {
     let mut pane = Pane::new(true);
@@ -322,14 +447,9 @@ fn resize_reports_only_a_change() {
 #[test]
 fn clicks_select_a_word_or_a_line_and_select_all_takes_everything() {
     let mut pane = attached(b"hello world\r\nnext");
-    let press = |clicks| Input::Press {
-        cell: (7, 0),
-        option: false,
-        clicks,
-    };
-    assert_eq!(pane.apply(press(2)), Action::Local);
+    assert_eq!(pane.apply(press((7, 0), 2)), Action::Local);
     assert_eq!(pane.copy(false).as_deref(), Ok("world"));
-    assert_eq!(pane.apply(press(3)), Action::Local);
+    assert_eq!(pane.apply(press((7, 0), 3)), Action::Local);
     assert_eq!(
         pane.copy(false).as_deref().map(str::trim_end),
         Ok("hello world")
