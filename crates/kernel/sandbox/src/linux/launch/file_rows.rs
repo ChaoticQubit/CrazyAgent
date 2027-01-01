@@ -255,7 +255,7 @@ ls -A "$T/beside" "$P/plain/secret" 2>/dev/null | grep -v '^/'
 }
 
 /// A folder with more files than a process may hold open is given, and one past the bound is left
-/// out and not said to be read.
+/// out, not said to be read, and told as too large in a time that is printed.
 #[test]
 fn a_folder_of_many_files_is_given_and_one_past_the_bound_is_left_out() {
     let case = Case::new(&[("part", "part\n")]);
@@ -273,6 +273,10 @@ fn a_folder_of_many_files_is_given_and_one_past_the_bound_is_left_out() {
     for number in 5_000..=crate::tool_tree::ENTRIES_MAX {
         fs::File::create(many.join(number.to_string())).unwrap();
     }
+    let asked = Instant::now();
+    let told = crate::extra_paths::linux_read(&case.tool, &case.site.project);
+    println!("a folder past the bound was told in {:?}", asked.elapsed());
+    assert_eq!(told, crate::extra_paths::LinuxRead::TooMany);
     let read = case
         .site
         .agent()
