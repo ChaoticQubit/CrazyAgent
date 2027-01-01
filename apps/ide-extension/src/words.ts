@@ -146,7 +146,7 @@ const SENTENCES: Readonly<Record<string, string>> = {
   agents_git_as_root:
     "CrazyAgent runs as root, so it cannot change this project's Git safely. Nothing was changed. Start CrazyAgent as your own user, then try again.",
   agents_git_needs_landlock:
-    "This Linux has no Landlock that can be used, so this project's Git cannot be changed safely. Nothing was changed. Update to Linux 6.7 or newer with Landlock on, then try again.",
+    "This project's Git can't be changed safely: Landlock, the part of Linux needed for that, is missing or turned off. Nothing was changed. It needs Linux 6.7 or newer with Landlock turned on. If your Linux is older, install your system's updates or move to a newer version of your system, such as Ubuntu 24.04. If it is new enough, add landlock to the lsm= list in Linux's startup settings to turn Landlock on. Then restart this computer.",
   agents_git_supervisor_unavailable:
     "The Linux call supervisor does not start on this computer, so this project's Git cannot be changed safely. Nothing was changed. Update Linux and CrazyAgent, then try again.",
   agents_repo_runs_programs:

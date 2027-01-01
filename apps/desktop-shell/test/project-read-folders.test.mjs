@@ -20,7 +20,7 @@ const LEFT_OUT = [
   ["too_many", "Left out, agents can't read this folder: it holds more than 32,768 files and folders. Add a smaller folder inside it."],
   ["too_deep", "Left out, agents can't read this folder: it holds folders more than 64 levels down. Add a folder inside it."],
   ["unreadable", "Left out, agents can't read this folder: CrazyAgent couldn't open it."],
-  ["needs_landlock", "Left out, agents can't read this folder: this Linux is too old to open one folder safely. Install your system's updates; it needs Linux 6.7 or newer with Landlock turned on."],
+  ["needs_landlock", "Left out, agents can't read this folder: Landlock, the part of Linux needed to open one folder safely, is missing or turned off. It needs Linux 6.7 or newer with Landlock turned on. If your Linux is older, install your system's updates or move to a newer version of your system, such as Ubuntu 24.04. If it is new enough, add landlock to the lsm= list in Linux's startup settings to turn Landlock on. Then restart this computer."],
   ["missing", "Left out, agents can't read this folder: it isn't there any more."],
   ["not_folder", "Left out, agents can't read this folder: it is no longer a folder."],
   ["credentials", "Left out, agents can't read this folder: it now holds or sits in a place for keys or sign-ins, such as .ssh or .aws."],

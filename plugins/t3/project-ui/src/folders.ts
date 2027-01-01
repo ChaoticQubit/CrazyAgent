@@ -59,7 +59,7 @@ const READS: { readonly [read in FolderRead]: string | null } = {
   too_many: `${LEFT_OUT} it holds more than 32,768 files and folders. Add a smaller folder inside it.`,
   too_deep: `${LEFT_OUT} it holds folders more than 64 levels down. Add a folder inside it.`,
   unreadable: `${LEFT_OUT} CrazyAgent couldn't open it.`,
-  needs_landlock: `${LEFT_OUT} this Linux is too old to open one folder safely. Install your system's updates; it needs Linux 6.7 or newer with Landlock turned on.`,
+  needs_landlock: `${LEFT_OUT} Landlock, the part of Linux needed to open one folder safely, is missing or turned off. It needs Linux 6.7 or newer with Landlock turned on. If your Linux is older, install your system's updates or move to a newer version of your system, such as Ubuntu 24.04. If it is new enough, add landlock to the lsm= list in Linux's startup settings to turn Landlock on. Then restart this computer.`,
   missing: `${LEFT_OUT} it isn't there any more.`,
   not_folder: `${LEFT_OUT} it is no longer a folder.`,
   credentials: `${LEFT_OUT} it now holds or sits in a place for keys or sign-ins, such as .ssh or .aws.`,

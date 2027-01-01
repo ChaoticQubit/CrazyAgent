@@ -41,3 +41,14 @@ test("the hidden folder reasons name the list as its setting does, and where it 
     assert.equal(PAGE.get(code), REFUSED[code], code);
   }
 });
+
+test("the Landlock reasons give both causes and what to do for each", () => {
+  const ide = read("apps/ide-extension/src/words.ts");
+  for (const code of ["agents_need_landlock", "agents_need_landlock_ports", "agents_git_needs_landlock"]) {
+    const said = PAGE.get(code) ?? "";
+    assert.match(said, /missing or turned off.*If your Linux is older,.*If it is new enough, add landlock to the lsm= list/u, code);
+    assert.doesNotMatch(said, /too old/u, code);
+    if (code in REFUSED) assert.equal(REFUSED[code], said, code);
+    if (code === "agents_git_needs_landlock") assert.ok(ide.includes(JSON.stringify(said)), ide);
+  }
+});
