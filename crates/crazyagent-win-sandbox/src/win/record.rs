@@ -5,7 +5,7 @@ use super::turn::{Queue, Turn};
 use super::undo::{Back, Tally, cleared};
 use super::walk::limit;
 use super::ways::Walk;
-use super::{BoundaryError, Words, acl, container, failing, given, left};
+use super::{BoundaryError, Words, acl, container, failing, given};
 use crate::back::{Reach, Root, walks};
 use crate::grants::{self, RECORD_BYTES_MAX};
 use crate::order::{Step, steps};
@@ -198,7 +198,8 @@ impl Record {
         let others = Others::read(&self.folder, &self.path);
         let mut back = shared.withdraw_all(container, &before, &planned, &others);
         let taken_back = grants::taken_back(&before, &planned, &back.undone());
-        self.save(grants::ended(&taken_back, &back.ended))?;
+        let taken_back = grants::ended(&taken_back, &back.ended);
+        self.save(grants::with_roots(&before, taken_back))?;
         std::mem::take(&mut back.left).refusal()?;
         let granted = granting(aces);
         let mut guards = grants::shut(&before, aces);
@@ -343,7 +344,8 @@ impl Record {
         let mut undone = back.undone();
         undone.extend(ways.iter().map(|way| way.path.as_str()));
         let mut behind = std::mem::take(&mut back.ended);
-        self.save(grants::ended(&grants::undone(&recorded, &undone), &behind))?;
+        let still = grants::ended(&grants::undone(&recorded, &undone), &behind);
+        self.save(grants::with_roots(&recorded, still))?;
         drop(shared);
         let files = queue.files()?;
         let mut limit = limit();
@@ -374,7 +376,8 @@ impl Record {
             }
         }
         undone.retain(|path| !done.iter().any(|root| same(root, path)));
-        self.save(grants::ended(&grants::undone(&recorded, &undone), &behind))?;
+        let still = grants::ended(&grants::undone(&recorded, &undone), &behind);
+        self.save(grants::with_roots(&recorded, still))?;
         left.answer()?;
         assert!(
             undone.is_empty() && behind.is_empty(),
@@ -685,7 +688,14 @@ impl Shared {
         for step in steps(&roots, &guards) {
             let (path, done) = match step {
                 Step::Folder(path) => {
-                    if let Err(why) = left::alone(path, container, wrote(path)) {
+                    let off = match spot::guarded(path, &granted).map(Place::spot) {
+                        Ok(Some(spot)) => spot
+                            .without(container, wrote(path))
+                            .map_err(|why| why.to_string()),
+                        Ok(None) => Ok(()),
+                        Err(error) => Err(error.to_string()),
+                    };
+                    if let Err(why) = off {
                         say(format_args!(
                             "crazyagent-win-boundary: {path} may still name this agent ({why})"
                         ));

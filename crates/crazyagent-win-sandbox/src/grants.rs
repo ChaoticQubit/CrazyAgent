@@ -245,6 +245,26 @@ pub fn ended(recorded: &[Ace], paths: &[&str]) -> Vec<Ace> {
     entries
 }
 
+/// What a record is to hold, with the roots around each path in it whose guard ended ([`ended`]): a later helper
+/// comes to such a path from the root on, past no link an agent made. Inputs: the record as it was and what it
+/// is to hold. Output: the record to save.
+pub fn with_roots(recorded: &[Ace], mut entries: Vec<Ace>) -> Vec<Ace> {
+    let role = |entry: &&Ace| {
+        let root = !entry.access.cuts() && entry.access != Access::Pass;
+        root && !has_ended(recorded, &entry.path)
+    };
+    for root in recorded.iter().filter(role) {
+        let around = entries.iter().any(|entry| {
+            let inside = within(&entry.path, &root.path) && !same(&entry.path, &root.path);
+            inside && has_ended(&entries, &entry.path)
+        });
+        if around && !entries.contains(root) {
+            entries.push(root.clone());
+        }
+    }
+    entries
+}
+
 /// Whether the record says that a path's guard ended and what lies below it is to follow ([`ended`]).
 pub fn has_ended(recorded: &[Ace], path: &str) -> bool {
     reads(recorded, path) >= ENDED
@@ -679,5 +699,26 @@ mod tests {
                 ace(DOCUMENTS, Access::Modify),
             ]
         );
+    }
+
+    /// What a release left below a guard that ended stays recorded with the root around it alone.
+    #[test]
+    fn a_path_whose_guard_ended_stays_recorded_with_the_root_around_it() {
+        let recorded = [
+            ace(CONTEXT, Access::ReadOnly),
+            ace(PROJECT, Access::RootAnchor),
+            ace(DOCUMENTS, Access::Modify),
+            ace(r"C:\Users", Access::Pass),
+        ];
+        let marks = ended(&[], &[CONTEXT]);
+        let saved = with_roots(&recorded, marks.clone());
+        assert_eq!(
+            saved,
+            [&marks[..], &[ace(PROJECT, Access::RootAnchor)]].concat()
+        );
+        assert_eq!(with_roots(&saved, marks.clone()), saved, "the next release");
+        assert!(with_roots(&recorded, Vec::new()).is_empty(), "all is done");
+        let inner = ended(&marks, &[PROJECT]);
+        assert_eq!(with_roots(&inner, marks.clone()), marks, "no root, a guard");
     }
 }

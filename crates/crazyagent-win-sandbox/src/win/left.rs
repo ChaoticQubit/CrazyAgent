@@ -4,9 +4,7 @@ use super::list::{self, Fault};
 use super::private::{info, user_sid};
 use super::record::STOPPED_EXIT;
 use super::turn::Files;
-use super::walk::{
-    Left, Seen, Stopped, Visited, above, gone, opened, opened_in_time, to_list, walked,
-};
+use super::walk::{Left, Seen, Stopped, Visited, gone, opened_in_time, to_list, walked};
 use super::{Words, failing};
 use crate::back::{Reach, Root, Within, goes_in};
 use crate::limit::Limit;
@@ -52,22 +50,10 @@ pub(super) fn clear(
     }
 }
 
-/// Takes the container off one folder alone: what is below keeps what it inherited from it. This
-/// helper has the turn. Inputs: the folder's path, the container SID and whether the agent could write
-/// there, which takes the entry for every agent off, too. Output: Ok, also for a folder that is gone,
-/// or why it may name the container still.
-pub(super) fn alone(path: &str, container: &Words, wrote: bool) -> Result<(), Stopped> {
-    let Some((above, name)) = above(path, None)? else {
-        return Ok(());
-    };
-    match opened(&above, name)? {
-        Some((held, changeable)) => off(&held, changeable, container, wrote),
-        None => Ok(()),
-    }
-}
-
-/// The work of [`alone`] on what is open. Inputs: the handle, whether its list may be changed through it,
-/// the container SID and whether the agent could write there. Output: as [`alone`].
+/// Takes the container off one open file or folder alone: what is below keeps what it inherited from it. This
+/// helper has the turn. Inputs: the handle, whether its list may be changed through it, the container SID and
+/// whether the agent could write there, which takes the entry for every agent off, too. Output: Ok, or why it
+/// may name the container still.
 pub(super) fn off(
     held: &File,
     changeable: bool,
