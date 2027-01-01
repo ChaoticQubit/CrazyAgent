@@ -154,7 +154,7 @@ fn an_exchange_that_does_not_finish_is_unreachable() {
         exchange(stand_in("body\n\n200", 7), b"url = x\n".to_vec()).err(),
         Some(ExchangeError::Unreachable)
     );
-    let mut missing = Command::new("/nonexistent/curl");
+    let mut missing = Command::new("/nonexistent/program");
     missing.stdin(Stdio::piped()).stdout(Stdio::piped());
     assert_eq!(
         exchange(missing, b"url = x\n".to_vec()).err(),
@@ -446,4 +446,13 @@ fn a_redirect_is_answered_and_never_followed() {
         second.accept().map(drop).unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
+}
+
+#[test]
+fn an_exchange_without_curl_says_curl_is_missing() {
+    let none = tempfile::tempdir().unwrap();
+    let command = Command::new(none.path().join("curl"));
+    let refused = exchange(command, b"config".to_vec()).err().unwrap();
+    assert_eq!(refused, ExchangeError::NoCurl);
+    assert_eq!(net_code(refused), "curl_missing");
 }

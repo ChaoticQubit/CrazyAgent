@@ -12,7 +12,7 @@ mod auto;
 
 pub(super) use auto::auto;
 
-use super::{Endpoints, LAPSED, RATE_LIMITED, command, now_ms};
+use super::{Endpoints, LAPSED, NO_CURL, RATE_LIMITED, command, now_ms};
 use crate::agents::UsageSignIn;
 pub(super) use crate::model_rows::spend_ledger::rows;
 #[cfg(test)]
@@ -20,7 +20,7 @@ pub(super) use crate::model_rows::spend_ledger::sign_in_over;
 use crate::model_rows::spend_ledger::{
     LIKELY_USED, NONE_LEFT, Press, UNKNOWN_COUNT, press, went_down,
 };
-use kernel_sandbox::egress::exchange;
+use kernel_sandbox::egress::{ExchangeError, exchange};
 
 /// The most free resets a reply may name.
 const COUNT_MAX: u64 = 1000;
@@ -389,7 +389,10 @@ pub(super) fn consume(
         ]);
     }
     let config = sized(&pieces).ok_or(UNCLEAR)?;
-    let reply = exchange(command(endpoints.loopback), config).map_err(|_| UNCLEAR)?;
+    let reply = exchange(command(endpoints.loopback), config).map_err(|error| match error {
+        ExchangeError::NoCurl => NO_CURL,
+        ExchangeError::Unreachable | ExchangeError::ReplyInvalid => UNCLEAR,
+    })?;
     match reply.status {
         200..=299 => word(&reply.body).ok_or(UNCLEAR),
         401 | 403 => Err(LAPSED),
@@ -429,7 +432,7 @@ pub(super) fn record(
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     match answer {
         Ok(outcome) => settle(&tx, id, outcome, now_ms())?,
-        Err(code @ (REFUSED | LAPSED | RATE_LIMITED)) if !claimed.resend => {
+        Err(code @ (REFUSED | LAPSED | RATE_LIMITED | NO_CURL)) if !claimed.resend => {
             settle(&tx, id, code, now_ms())?;
         }
         Err(_) => {

@@ -90,6 +90,16 @@ test("an install shows waiting, then installing, then how it ended", async () =>
   assert.ok(actions(await draw()).includes("install:codex"));
 });
 
+test("an install that found no curl or tar says what to install", async () => {
+  for (const name of ["curl", "tar"]) {
+    const { plugin, state, draw } = await open();
+    await plugin.act("install:codex");
+    state.queue = [];
+    state.ends.codex = ended("codex", 5, { ok: false, code: `${name}_missing`, output: "" });
+    assert.ok(texts(await draw()).includes(`CrazyAgent needs ${name} and this computer doesn't have it, so install ${name} and try again.`), name);
+  }
+});
+
 test("update and tool install call their own verbs", async () => {
   const { plugin } = await open();
   await plugin.act("update:claude-code");

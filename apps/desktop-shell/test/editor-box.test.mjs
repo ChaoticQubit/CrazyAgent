@@ -173,6 +173,14 @@ test("an editor is opened only after the last one was left", async () => {
   assert.deepEqual(opened(), ["p1", "p2"]);
 });
 
+for (const name of ["curl", "tar"]) {
+  test(`a computer without ${name} says what to install`, async () => {
+    const app = rig(states([{ state: "failed", code: `${name}_missing` }]));
+    await app.show();
+    assert.ok(app.text().includes(`CrazyAgent needs ${name} and this computer doesn't have it, so install ${name} and try again.`));
+  });
+}
+
 test("a failed download says so and waits for the owner", async () => {
   const app = rig(states([{ state: "failed", code: "editor_build_download_failed" }, { state: "downloading", bytes: 0, total: 9 }]));
   await app.show();

@@ -1333,6 +1333,7 @@ const PUSH_AGAIN = "Press Try again to send it.";
 
 const SENTENCES                                      = {
   github_not_signed_in: "You're not signed in to GitHub. Sign in on the GitHub settings page.",
+  curl_missing: "CrazyAgent needs curl and this computer doesn't have it, so install curl and try again.",
   github_unreachable: "Couldn't reach GitHub. Check your connection and try again.",
   github_rate_limited: "GitHub is limiting requests from your account. Wait a few minutes and try again.",
   github_token_refused: "GitHub no longer accepts your sign-in. Sign out and sign in again on the GitHub settings page.",
@@ -1915,6 +1916,7 @@ const SENTENCES                                      = {
   github_device_flow_refused: "GitHub has code sign-in turned off for this app. Paste a token instead.",
   github_client_id_refused: "GitHub refused this app's sign-in. Paste a token instead.",
   github_reply_invalid: "GitHub's answer could not be read. Try again in a few minutes.",
+  curl_missing: "CrazyAgent needs curl and this computer doesn't have it, so install curl and try again.",
   github_unreachable: "GitHub could not be reached. Check your connection and try again.",
   github_token_refused: "GitHub refused that token. Make a new one on GitHub and paste it.",
   github_token_unsaved: "The sign-in could not be saved. Unlock your keychain and sign in again.",

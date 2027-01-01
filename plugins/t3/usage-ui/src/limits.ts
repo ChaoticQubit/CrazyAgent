@@ -13,6 +13,7 @@ const RESET_TEXT = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/u;
 const WHY: Readonly<Record<string, string>> = {
   usage_sign_in_lapsed: "this account is signed out. Sign in again",
   usage_rate_limited: "the provider got too many requests",
+  curl_missing: "this computer has no curl, so install curl and try again",
   usage_unreachable: "no network, or the provider did not answer",
   usage_reply_invalid: "the provider's answer could not be read",
 };

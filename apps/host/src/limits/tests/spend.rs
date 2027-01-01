@@ -438,3 +438,31 @@ fn a_signed_out_account_is_tried_three_times_and_nothing_is_sent() {
     assert_eq!(spending.state(), settled("usage_spend_not_signed_in"));
     assert!(spending.keys().is_empty());
 }
+
+/// Takes the waiting attempt and records that this system had no curl to send it with.
+fn sent_without_curl(spending: &Spending) {
+    let mut db = spending.host.db();
+    let id = spend::queued(&db).unwrap().unwrap();
+    let claimed = spend::claim(&mut db, id, now_ms(), &BTreeSet::new())
+        .unwrap()
+        .unwrap();
+    spend::record(&mut db, spending.account, id, &claimed, Err("curl_missing")).unwrap();
+}
+
+#[test]
+fn an_attempt_with_no_curl_used_nothing() {
+    let spending = Spending::new(2, &[]);
+    spending.press().unwrap();
+    sent_without_curl(&spending);
+    assert_eq!(spending.state(), settled("curl_missing"));
+}
+
+#[test]
+fn a_resend_with_no_curl_proves_nothing_about_the_first_send() {
+    let mut spending = Spending::new(2, &[LOST]);
+    spending.press().unwrap();
+    spending.send();
+    spending.press().unwrap();
+    sent_without_curl(&spending);
+    assert_eq!(spending.state(), unknown());
+}

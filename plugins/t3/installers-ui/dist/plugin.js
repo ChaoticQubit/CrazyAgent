@@ -568,6 +568,8 @@ const { clean, text } = __m0;
 const OUTPUT_SHOWN = 240;
 
 const WORDS                              = new Map([
+  ["curl_missing", "CrazyAgent needs curl and this computer doesn't have it, so install curl and try again."],
+  ["tar_missing", "CrazyAgent needs tar and this computer doesn't have it, so install tar and try again."],
   ["installer_queued", "An install of this one is already waiting or running."],
   ["installer_install_off", "Install from the app is off in settings."],
   ["installer_update_off", "Updates are set to Check only or Off."],
