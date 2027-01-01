@@ -1,5 +1,5 @@
 use super::{BoundaryError, Words, access_list, last_error, wide};
-use crate::dacl::{ALL_APPLICATION_PACKAGES, converge, reads_root, without};
+use crate::dacl::{ALL_APPLICATION_PACKAGES, converge, reads_root, without, without_any};
 use crate::plan::{ANCHOR, Access, Ace, KEEP_ENTRIES, MODIFY, READ_EXECUTE};
 use crate::snapshot::{self, Snapshot};
 use std::io::ErrorKind;
@@ -165,6 +165,29 @@ pub(super) fn withdrawal(
         snapshot: release.snapshot,
         owner_changed: release.owner_changed,
     })
+}
+
+/// Whether paths below a read root may hold an entry of the container that the root itself does
+/// not, as a grant that was stopped before its end can leave it. A root every package already reads
+/// was never granted. Inputs: the container SID and the root. Output: the answer, no for a root that
+/// is gone, or the failed read.
+pub(super) fn part_done(container: &Words, path: &str) -> Result<bool, BoundaryError> {
+    let Some(folder) = kind(path, true)? else {
+        return Ok(false);
+    };
+    let list = read(path)?.list;
+    let own = without(&list, &container.bytes()).map_err(BoundaryError::Refused)?;
+    Ok(folder && own.is_none() && !reads_root(&list, &ALL_APPLICATION_PACKAGES, folder))
+}
+
+/// Whether the list of a path names the container in any way. Inputs: the container SID and the
+/// path. Output: the answer, no for a path that is gone or is a link, or the failed read.
+pub(super) fn names(container: &Words, path: &str) -> Result<bool, BoundaryError> {
+    if kind(path, true)?.is_none() {
+        return Ok(false);
+    }
+    let left = without_any(&read(path)?.list, &container.bytes());
+    Ok(left.map_err(BoundaryError::Refused)?.is_some())
 }
 
 /// Writes one change. Input: the change. Output: Ok, or the failed step.

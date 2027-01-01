@@ -1,6 +1,6 @@
 {
   "crates/native_terminal/src/windows/rows.rs": 2682,
-  "crates/crazyagent-win-sandbox/src/dacl.rs": 1980,
+  "crates/crazyagent-win-sandbox/src/dacl.rs": 1960,
   "crates/crazyagent-win-sandbox/tests/boundary.rs": 1574,
   "crates/kernel/processes/src/terminal/tmux/tests.rs": 3434,
   "scripts/release/workflows.test.mjs": 1488

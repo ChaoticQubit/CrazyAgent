@@ -167,6 +167,19 @@ impl Walk {
         }
     }
 
+    /// Holds the folder that a path is in. Input: the path, at least one folder below the top of a
+    /// drive. Output: that folder and the last name in the path; none when it is gone, or a link
+    /// stands on the way to it; or the refusal, which names the folder that stopped it.
+    pub(super) fn beside<'a>(
+        &mut self,
+        path: &'a str,
+    ) -> Result<Option<(&File, &'a str)>, BoundaryError> {
+        match self.above(path) {
+            Err(BoundaryError::Way { why, .. }) if why.gone() => Ok(None),
+            held => held.map(Some),
+        }
+    }
+
     /// Opens the folder to read its list and, when this user may, to change it. Input: the folder.
     /// Output: the folder and whether its list may be changed, or the refusal, which names the
     /// folder that stopped it.

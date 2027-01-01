@@ -75,6 +75,11 @@ impl Access {
         )
     }
 
+    /// Whether the role is a writable root's, so files the container made itself lie below the path.
+    pub fn writes_below(self) -> bool {
+        matches!(self, Self::Modify | Self::RootAnchor | Self::RootKeep)
+    }
+
     /// Whether every other container's entries on the path are narrowed to this role's rights
     /// as well, so a teammate on the same project gets no more on a guarded or anchored path
     /// than this container does. A plain grant leaves other containers alone.

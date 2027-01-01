@@ -1,6 +1,11 @@
 use crate::plan::{Access, READ_EXECUTE, Rights};
 use std::ops::Range;
 
+mod kept;
+
+use kept::keeping;
+pub use kept::without_any;
+
 /// The SID `S-1-15-2-1` (ALL APPLICATION PACKAGES) as bytes. System folders such as
 /// `C:\Windows` and `C:\Program Files` grant it read and run, so every container reads them.
 pub const ALL_APPLICATION_PACKAGES: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 15, 2, 0, 0, 0, 1, 0, 0, 0];
@@ -100,36 +105,11 @@ pub(crate) fn spans(acl: &[u8]) -> Result<Vec<Span<'_>>, &'static str> {
 /// order. Unused room at the end is dropped. Inputs: the access list bytes and the SID.
 /// Output: the new list, None when it holds no such entry, or the reason it is malformed.
 pub fn without(acl: &[u8], sid: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
-    let spans = spans(acl)?;
-    let total = spans.len();
-    let kept: Vec<Range<usize>> = spans
-        .into_iter()
-        .filter(|span| {
-            !span
-                .entry
-                .is_some_and(|entry| entry.sid == sid && entry.flags & INHERITED == 0)
-        })
-        .map(|span| span.range)
-        .collect();
-    if kept.len() == total {
-        return Ok(None);
-    }
-    let body: Vec<u8> = kept
-        .iter()
-        .flat_map(|range| &acl[range.clone()])
-        .copied()
-        .collect();
-    let size = u16::try_from(ACL_HEADER_BYTES + body.len()).expect("a list only shrinks");
-    let count = u16::try_from(kept.len()).expect("a list only shrinks");
-    let mut list = Vec::with_capacity(usize::from(size));
-    list.extend_from_slice(&acl[..2]);
-    list.extend(size.to_le_bytes());
-    list.extend(count.to_le_bytes());
-    list.extend_from_slice(&acl[6..ACL_HEADER_BYTES]);
-    list.extend(body);
-    assert_eq!(list.len(), usize::from(size));
-    assert!(list.len() < acl.len());
-    Ok(Some(list))
+    keeping(acl, |span| {
+        !span
+            .entry
+            .is_some_and(|entry| entry.sid == sid && entry.flags & INHERITED == 0)
+    })
 }
 
 /// The rights every app container needs on a fixed drive's root for Node.js to resolve a path
