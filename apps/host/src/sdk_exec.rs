@@ -830,7 +830,7 @@ impl<'a> Leftovers<'a> {
     /// [`torn_down`] does, but for one [`sweepable`] refuses. Runs of this host may start and end
     /// meanwhile. Output: how many keys were removed in full.
     pub(crate) fn clear(&self) -> usize {
-        let staying = release::left(self.layout, release::AT_ITS_END);
+        let staying = release::left(self.layout);
         let mut count = 0;
         for key in &self.keys {
             let folder = self.layout.agents().join(key);

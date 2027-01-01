@@ -359,6 +359,58 @@ fn a_very_large_worktree_holds_up_neither_its_stop_nor_another_agent() {
     assert_eq!((records(&case), case.leaves()), (0, (0, 0)));
 }
 
+/// A SID as text, of an authority below 256.
+fn sid_text(sid: &[u8]) -> String {
+    let parts = sid[8..].as_chunks::<4>().0.iter();
+    let parts: String = parts
+        .map(|part| format!("-{}", u32::from_le_bytes(*part)))
+        .collect();
+    format!("S-{}-{}{parts}", sid[0], sid[7])
+}
+
+/// A file whose list names a run and may not be changed by this account: the run still ends, its
+/// record stays and the owner is told of it, once, until the file is gone and a start of the host
+/// finds nothing left.
+#[test]
+fn access_that_stays_is_told_once_and_tried_again_at_the_next_start() {
+    let case = Case::new();
+    let told = case.caps.layout.state_root().join("releases-told");
+    let (id, live) = started(&case, STAYS, &[]);
+    granted(&case, &live);
+    let sandbox = live.installed.sandbox();
+    let name = container_for(sandbox.project_root(), sandbox.agent_home());
+    let file = case.worktree.join("held.txt");
+    fs::write(&file, b"").expect("a file");
+    let icacls = |args: &[&str]| {
+        let done = Command::new("icacls.exe").arg(&file).args(args).output();
+        let done = done.expect("icacls starts");
+        assert!(done.status.success(), "{done:?}");
+    };
+    let owner = sid_text(&private::user_sid().expect("the account"));
+    let (modify, read) = (
+        format!("*{owner}:(M)"),
+        format!("*{}:(R)", sid_text(&container(&live))),
+    );
+    icacls(&["/inheritance:r", "/grant:r", &modify, &read]);
+    icacls(&["/setowner", "*S-1-5-18"]);
+    held_once(&mut case.caps.held().runs, id.0, live);
+
+    assert_eq!(case.stop(A, Run::from_kernel(id.0)), Ok(()));
+    settled(&case);
+    assert_eq!(fs::read_to_string(&told).expect("told"), name);
+    let kept = records(&case);
+    assert!(kept > 0);
+    assert_eq!(case.leaves(), (0, 0));
+    sweep_leftovers(&case.caps.layout);
+    assert_eq!(fs::read_to_string(&told).expect("told"), name);
+    assert!(records(&case) > 0);
+
+    fs::remove_file(&file).expect("the file goes");
+    sweep_leftovers(&case.caps.layout);
+    assert!(!told.exists());
+    assert_eq!(records(&case), 0);
+}
+
 /// A profile file nobody can read stops no removal, and the run is released from its record.
 #[test]
 fn a_run_whose_profile_is_damaged_is_released_from_its_record() {

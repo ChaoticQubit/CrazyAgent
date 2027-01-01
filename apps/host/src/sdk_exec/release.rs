@@ -108,13 +108,14 @@ fn say(words: &str) {
 
 /// Releases every run that ended and still has access, whoever started it: one whose release failed,
 /// one whose host was killed, one of an earlier version. A run that is starting or still there is
-/// passed over, and the owner is told, once, of each that stays. Inputs: the layout and the longest
-/// wait for other agents in all. Output: the containers whose access stays.
+/// passed over, and the owner is told, once, of each that stays. It waits for other agents as long
+/// as a release nobody waits for does, in all. Input: the layout. Output: the containers whose
+/// access stays.
 #[cfg(windows)]
-pub(super) fn left(layout: &HostLayout, longest: Duration) -> Vec<String> {
+pub(super) fn left(layout: &HostLayout) -> Vec<String> {
     let root = layout.state_root();
     let grants = root.join(kernel_sandbox::windows::GRANTS_FOLDER);
-    let failed = match crazyagent_win_sandbox::release_left(&grants, longest) {
+    let failed = match crazyagent_win_sandbox::release_left(&grants, AFTER_IT) {
         Ok(failed) => failed,
         Err(error) => {
             eprintln!("exec_runs_not_released cause={error:?}");
@@ -133,6 +134,6 @@ pub(super) fn left(layout: &HostLayout, longest: Duration) -> Vec<String> {
 }
 
 #[cfg(not(windows))]
-pub(super) fn left(_layout: &HostLayout, _longest: Duration) -> Vec<String> {
+pub(super) fn left(_layout: &HostLayout) -> Vec<String> {
     Vec::new()
 }
