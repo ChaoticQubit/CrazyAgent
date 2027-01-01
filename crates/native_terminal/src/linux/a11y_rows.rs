@@ -38,7 +38,8 @@ struct Outside {
 impl Outside {
     /// Starts the reader. It listens once it answered the first question.
     fn start() -> Outside {
-        let folder = tempfile::tempdir().expect("a folder");
+        let folder =
+            tempfile::tempdir().unwrap_or_else(|error| panic!("no folder for reader.py: {error}"));
         let script = folder.path().join("reader.py");
         std::fs::write(&script, READER)
             .unwrap_or_else(|error| panic!("cannot write {}: {error}", script.display()));
