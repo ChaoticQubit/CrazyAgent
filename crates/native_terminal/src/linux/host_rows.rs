@@ -353,6 +353,27 @@ fn clicks(stage: &Stage, kind: EventType, button: u32) {
 }
 
 #[test]
+fn a_button_held_over_a_view_that_lost_its_gpu_goes_up_for_the_program() {
+    let row = "a_button_held_over_a_view_that_lost_its_gpu_goes_up_for_the_program";
+    let Some(stage) = Stage::set(row, &SCREENS) else {
+        return;
+    };
+    let terminal = Terminal::open(&stage).expect("a terminal");
+    draws_with(&stage);
+    terminal.prints(b"\x1b[?1002h\x1b[?1006h");
+    terminal.hears(r#"{"type":"mouse","on":true}"#);
+    terminal.fills(FIRST);
+    terminal.shows(&stage, "filled", FIRST);
+    clicks(&stage, EventType::ButtonPress, LEFT);
+    terminal.gets(b"\x1b[<0;1;1M");
+    host::trial_lose();
+    terminal.fills(SECOND);
+    terminal.gets(b"\x1b[<0;1;1m");
+    terminal.shows(&stage, "again", SECOND);
+    terminal.gets_nothing("one button goes up once");
+}
+
+#[test]
 fn a_panic_in_the_work_on_one_view_leaves_the_input_of_the_view_it_ran_in() {
     let row = "a_panic_in_the_work_on_one_view_leaves_the_input_of_the_view_it_ran_in";
     let Some(stage) = Stage::set(row, &SCREENS) else {

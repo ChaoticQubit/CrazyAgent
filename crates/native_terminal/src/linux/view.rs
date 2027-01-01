@@ -255,6 +255,14 @@ impl View {
         placed
     }
 
+    /// Hides a view for good, as its host makes another in its place. What the owner held or pasted
+    /// ends with it, as `Signals::retire` says.
+    pub fn retire(&self) {
+        self.canvas.asked.set(false);
+        self.canvas.show();
+        self.signals.retire();
+    }
+
     /// Whether its host shows the view. Its window may still be off screen. Output: the answer.
     pub fn shown(&self) -> bool {
         self.canvas.asked.get()

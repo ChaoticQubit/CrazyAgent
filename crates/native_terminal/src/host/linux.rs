@@ -141,7 +141,8 @@ pub fn open_view<'a>(
 }
 
 /// Makes a view again in its place after its GPU was lost, once in its life. The new one is hidden
-/// until it is placed, and then takes the keyboard the old one had. Inputs: the view, the page id,
+/// until it is placed, and then takes the keyboard the old one had. The program is told that a button
+/// held over the old one went up, and a paste on its way there goes with the bell. Inputs: the view, the page id,
 /// the boards, the style and what gives the renderer of a scale key. Output: ok, or the code that
 /// ends the view.
 pub fn renew<'a>(
@@ -161,6 +162,7 @@ pub fn renew<'a>(
     let next = over(&parent, page, clip, renderer)?;
     next.blink(style.blink);
     view.scale = next.key();
+    view.shown.retire();
     drop(std::mem::replace(&mut view.shown, next));
     if keyed {
         view.shown.focus();

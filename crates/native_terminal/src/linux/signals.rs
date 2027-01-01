@@ -508,6 +508,15 @@ impl Signals {
         self.inner.change(true, |seat| seat.show(shown));
     }
 
+    /// Hides a view that another takes the place of: a drag ends, and the owner hears the bell for
+    /// a paste that goes with it.
+    pub fn retire(&self) {
+        if self.inner.seat.borrow().pastes() {
+            self.inner.ring();
+        }
+        self.show(false);
+    }
+
     /// Gives the view its window's keyboard, as a press in it does, or the page. A hidden view
     /// takes none. Input: whether the view gets it.
     pub fn focus(&self, view: bool) {

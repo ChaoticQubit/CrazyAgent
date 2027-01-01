@@ -141,6 +141,11 @@ impl Seat {
         self.open = Rc::new(());
     }
 
+    /// Whether a paste is in the line, with its text or without. Output: the answer.
+    pub fn pastes(&self) -> bool {
+        self.line.pastes() > 0
+    }
+
     /// Gives the view the keyboard, which a hidden one does not take, or takes it. Input: which.
     /// Output: as `change`.
     pub fn give(&mut self, keyboard: bool) -> Option<bool> {
@@ -467,7 +472,9 @@ mod tests {
         assert_eq!(seat.give(true), Some(true));
         let ticket = seat.ticket().expect("a place in the line");
         seat.wait(ViewEvent::Key(Input::Text(b"rm\r".to_vec())));
+        assert!(seat.pastes(), "a paste would go with the view");
         seat.forget();
+        assert!(!seat.pastes(), "none is left to ring for");
         assert!(!lands(&mut seat, ticket), "the text comes too late");
         assert!(seat.ready().is_none(), "nothing is left to type");
         assert!(!seat.failed(), "an end is no failed paste");

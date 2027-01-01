@@ -1008,6 +1008,16 @@ fn an_answer_after_the_focus_moved_or_the_view_went_types_nothing() {
     signals.show(true);
     slow.answer(Some("late"));
     seen.gets_nothing("the view was hidden meanwhile");
+    let told = bells();
+    signals.retire();
+    signals.show(true);
+    assert_eq!(bells(), told, "no paste went with the view");
+    ask();
+    signals.retire();
+    assert_eq!(bells(), told + 1, "the owner is told of the paste");
+    signals.show(true);
+    slow.answer(Some("late"));
+    seen.gets_nothing("another view took its place");
     ask();
     drop(signals);
     slow.answer(Some("late"));
