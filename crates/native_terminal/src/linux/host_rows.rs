@@ -470,7 +470,7 @@ fn a_program_that_prints_without_end_leaves_the_page_its_turns() {
 #[test]
 fn the_apps_own_webview_gets_a_terminal_over_its_page() {
     let row = "the_apps_own_webview_gets_a_terminal_over_its_page";
-    let Some(stage) = Stage::set(row, &[System::X11, System::Sway]) else {
+    let Some(mut stage) = Stage::set(row, &[System::X11, System::Sway]) else {
         return;
     };
     stage.window.hide();
@@ -507,6 +507,7 @@ fn the_apps_own_webview_gets_a_terminal_over_its_page() {
         }
     };
     let shown = window.gtk_window().expect("its GTK window");
+    stage.window = shown.clone().upcast();
     until(&mut app, "window on screen", &mut || {
         super::on_screen(shown.upcast_ref())
     });
