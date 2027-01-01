@@ -35,7 +35,7 @@ pub(super) struct Withdrawal {
     pub(super) owner_changed: bool,
 }
 
-/// What the container's role on one path needs, from the path's list now (DEC-193): a guarded path or
+/// What the container's role on one path needs, from the path's list now: a guarded path or
 /// anchored folder is cut, every other package narrowed. A read root every package already reads
 /// ([`reads_root`]) is left alone unless it holds an entry of the container's own. Inputs: the container
 /// SID, the role and the path. Output: what it needs, or the refusal or failed step.

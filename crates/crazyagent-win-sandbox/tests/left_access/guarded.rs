@@ -5,6 +5,7 @@ use super::sid_of;
 use super::started::{ENDS, as_windows, beside, say, starting, succeeds};
 use crazyagent_win_sandbox::profile::{Guard, Guarded};
 use crazyagent_win_sandbox::request::REFUSED_EXIT;
+use crazyagent_win_sandbox::wait::Wait;
 use crazyagent_win_sandbox::{private, release};
 use std::fs::{self, File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;
@@ -132,15 +133,12 @@ fn in_time(mut helper: Command) -> Result<Duration, Option<String>> {
         .stderr(said.reopen().unwrap())
         .spawn()
         .unwrap();
-    while began.elapsed() < SOON {
-        if let Some(status) = child.try_wait().unwrap() {
-            let told = String::from_utf8_lossy(&fs::read(said.path()).unwrap()).into_owned();
-            return match status.success() {
-                true => Ok(began.elapsed()),
-                false => Err(Some(told)),
-            };
-        }
-        std::thread::sleep(Duration::from_millis(20));
+    if let Some(status) = Wait::lasting(SOON).answer(|| child.try_wait()).unwrap() {
+        let told = String::from_utf8_lossy(&fs::read(said.path()).unwrap()).into_owned();
+        return match status.success() {
+            true => Ok(began.elapsed()),
+            false => Err(Some(told)),
+        };
     }
     child.kill().unwrap();
     std::thread::spawn(move || child.wait());

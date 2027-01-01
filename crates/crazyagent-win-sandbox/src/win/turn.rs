@@ -428,7 +428,8 @@ mod tests {
                 files
                     .alone(&file, || {
                         begun.send(()).unwrap();
-                        std::thread::sleep(SHORT);
+                        let held = Wait::lasting(SHORT).answer(|| Ok::<Option<()>, ()>(None));
+                        assert_eq!(held, Ok(None));
                     })
                     .unwrap();
             });

@@ -213,9 +213,9 @@ fn access_list(step: &'static str, path: &str) -> impl FnOnce(u32) -> BoundaryEr
 /// started, or why the boundary ended the agent.
 pub fn run(request: &Request) -> Result<u32, BoundaryError> {
     let profile = BoundaryProfile::load(&request.profile).map_err(BoundaryError::Profile)?;
-    spot::straight(&profile)?;
     let roots = profile.roots();
     let planned = || {
+        spot::straight(&profile)?;
         let present = |path: &str| spot::present(path, &roots);
         plan(&profile, present).map_err(BoundaryError::Refused)
     };
