@@ -87,24 +87,31 @@ pub(super) fn own_step(copy: &Path, file: &str) -> String {
     run(copy, &["rev-parse", "HEAD"])
 }
 
-/// Every kind of copy an agent has, one that shares the project's git folder and one with its
-/// own, under every kind of commit the owner can choose.
+/// Every kind of copy an agent has, one that shares the project's git folder and that of a new
+/// project, under every kind of commit the owner can choose. The row is told whether the copy has
+/// a git folder of its own, which that of a new project has where this system can hold one.
 pub(super) fn each(row: impl Fn(&mut Case, LandingMode, bool, &str)) {
     each_under(&MODES, row);
 }
 
 /// [`each`] under some kinds of commit alone.
 pub(super) fn each_under(modes: &[LandingMode], row: impl Fn(&mut Case, LandingMode, bool, &str)) {
-    for own in [false, true] {
+    for new in [false, true] {
+        let own = new && policy::new_has_own_git();
         for &mode in modes {
-            let mut case = match own {
+            let mut case = match new {
                 true => policy::under(new_project_policy()).0,
                 false => Case::new(),
             };
             put(&case.project, "both.txt", "one\ntwo\nthree\n");
             commit(&case);
             save(&case, None, mode);
-            row(&mut case, mode, own, &format!("own {own} {mode:?}"));
+            row(
+                &mut case,
+                mode,
+                own,
+                &format!("new {new} own {own} {mode:?}"),
+            );
         }
     }
 }
