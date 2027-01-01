@@ -174,6 +174,14 @@ pub(super) fn git(folder: &Path, args: &[&str]) -> String {
         .to_owned()
 }
 
+/// Makes a repository that names who commits in it, which git makes up on some systems only.
+/// Input: its folder.
+pub(super) fn repository_of_someone(folder: &Path) {
+    git(folder, &["init", "-q"]);
+    git(folder, &["config", "user.name", "Someone"]);
+    git(folder, &["config", "user.email", "someone@example.invalid"]);
+}
+
 /// A provider over a temp home, a temp repository and the fake harness.
 pub(crate) struct Case {
     pub(super) caps: AgentCaps,

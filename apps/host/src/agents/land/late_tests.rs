@@ -13,7 +13,7 @@ use super::super::steps::acting;
 use super::tests::{Stuck, stuck};
 use super::tests::{WAYS, Way, gone, killed_at, own_git, patient, ready};
 use crate::agents::AgentCaps;
-use crate::agents::tests::{Case, PLUGIN, git, shown};
+use crate::agents::tests::{Case, PLUGIN, git, repository_of_someone, shown};
 
 /// The copies that stay beside the others once every deletion is over.
 fn kept(case: &Case) -> Vec<PathBuf> {
@@ -61,7 +61,7 @@ fn a_repository_made_while_a_copy_is_discarded_is_kept_and_told() {
     let at = copy.join("sub");
     let act = move |point: &str| {
         if point == "copy looked through" {
-            git(&at, &["init", "-q"]);
+            repository_of_someone(&at);
             git(&at, &["add", "-A"]);
             git(&at, &["commit", "-qm", "the owner's"]);
         }
@@ -78,7 +78,7 @@ fn a_repository_made_while_a_copy_is_discarded_is_kept_and_told() {
 /// Makes a repository with one commit. Input: its folder.
 fn repository(at: &Path) {
     put(at, "work.txt", "work\n");
-    git(at, &["init", "-q"]);
+    repository_of_someone(at);
     git(at, &["add", "-A"]);
     git(at, &["commit", "-qm", "the owner's"]);
 }
