@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 
+mod terminal;
+
 const OWNER: Owner = Owner(1);
 
 const WAIT: Duration = Duration::from_secs(20);
