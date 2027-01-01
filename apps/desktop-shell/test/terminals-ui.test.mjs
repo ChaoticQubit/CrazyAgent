@@ -2,24 +2,42 @@ import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import { test } from "node:test";
 
-import { actions, loadPlugin, texts } from "./fake-host.mjs";
+import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
 
 const { commandForAction, createTerminals, sentence, targetForAction } = await import("../frontend/terminals.js");
 const { isCovered, screenHeight } = await import("../frontend/terminal-box.js");
 
 const project = { page: "terminals", target: { kind: "project", id: "p1" } };
 
-test("the Terminals tab offers a shell and a terminal node, and calls nothing", async () => {
-  const plugin = await loadPlugin("terminals-ui", {});
+const served = { "project_policy.shell": ok(null) };
+const shellNode = (page) => page.nodes.some((node) => node.component.kind === "desktop_only" && node.component.feature === "terminal");
+
+test("the Terminals tab offers a shell and a terminal node, and asks only whether shells run here", async () => {
+  const plugin = await loadPlugin("terminals-ui", served);
   const { desktop } = await plugin.renderBoth(project);
   assert.ok(texts(desktop.page).includes("Terminals"));
   assert.deepEqual(actions(desktop.page), ["term:shell:p1"]);
-  assert.ok(desktop.page.nodes.some((node) => node.component.kind === "desktop_only" && node.component.feature === "terminal"));
-  assert.deepEqual(plugin.calls, []);
+  assert.ok(shellNode(desktop.page));
+  assert.ok(plugin.calls.length > 0 && plugin.calls.every(([capability]) => capability === "project_policy.shell"));
+});
+
+test("where no project shell runs the tab says so, says what does and offers nothing that cannot work", async () => {
+  const plugin = await loadPlugin("terminals-ui", { "project_policy.shell": ok("terminal_shell_unserved") });
+  const { desktop } = await plugin.renderBoth(project);
+  assert.deepEqual(actions(desktop.page), ["go:project:agents:p1"]);
+  assert.ok(!shellNode(desktop.page), "no box that opens a shell by itself");
+  assert.ok(texts(desktop.page).some((words) => /runs? only on macOS/u.test(words) && /start an agent/iu.test(words)));
+});
+
+test("a shell is still offered when the answer cannot be read", async () => {
+  const plugin = await loadPlugin("terminals-ui", { "project_policy.shell": refused() });
+  const { desktop } = await plugin.renderBoth(project);
+  assert.deepEqual(actions(desktop.page), ["term:shell:p1"]);
+  assert.ok(shellNode(desktop.page));
 });
 
 test("New shell sits on the title's row", async () => {
-  const plugin = await loadPlugin("terminals-ui", {});
+  const plugin = await loadPlugin("terminals-ui", served);
   const { nodes, root } = (await plugin.render(project)).page;
   const title = nodes[nodes[root].children[0]];
   assert.deepEqual(title.children.map((at) => nodes[at].component.kind), ["heading", "button"]);
@@ -35,6 +53,8 @@ test("only a plain terminal action id opens anything", () => {
   }
   assert.equal(sentence("terminal_unserved"), "Terminals are not available on this system yet.");
   assert.match(sentence("agents_project_no_pool"), /has no account pool/u);
+  assert.match(sentence("terminal_shell_unserved"), /only on macOS.*start an agent/u);
+  assert.match(sentence("terminal_shell_refused"), /nothing started\. Try again\.$/u);
   assert.equal(sentence("odd_code"), "The terminal stopped (odd_code).");
 });
 

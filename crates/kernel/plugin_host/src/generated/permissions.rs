@@ -3940,7 +3940,7 @@ pub const BUNDLED_GRANTS: [BundledGrant; 33] = [
     BundledGrant {
         plugin: "terminals-ui",
         tier: Tier::T3,
-        permissions: &[],
+        permissions: &["project_policy.read"],
         essential: false,
         capabilities: &[],
         subscribes: &[],

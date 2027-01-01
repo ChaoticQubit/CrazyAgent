@@ -82,6 +82,8 @@ export const REFUSED = Object.freeze({
   terminal_unserved: "Terminals are not available on this system yet.",
   native_terminal_views_full: "Too many terminal views are open. Close one first.",
   terminal_connection_lost: "The connection to the app's service was lost.",
+  terminal_shell_unserved: "Project terminals run only on macOS in this version. To work here, start an agent from the Agents tab.",
+  terminal_shell_refused: "A terminal could not be opened for this project, so nothing started. Try again.",
   terminal_ended: "The program ended. Close the terminal when you have read it.",
 });
 
