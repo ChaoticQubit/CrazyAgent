@@ -47,6 +47,9 @@ const FOLLOW_WAIT: Duration = Duration::from_secs(5);
 /// How long a run whose job is not empty is left before it is looked at again.
 #[cfg(any(windows, test))]
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
+/// How long a run whose first process ended may have others left before that is told.
+#[cfg(windows)]
+const TELL_AFTER: Duration = Duration::from_secs(30);
 
 /// How far ahead one wait for the exit looks before it waits again.
 const EXIT_WAIT: Duration = Duration::from_secs(3600);
@@ -1020,11 +1023,23 @@ fn job_ended(life: &mut Life, within: Duration, again: bool) -> bool {
     true
 }
 
-/// Asks whether a run's job is empty until it is, or until its table ends the run. Inputs: the run and
-/// the question, which also ends what is left.
+/// Asks whether a run's job is empty until it is, or until its table ends the run, and tells once that
+/// it takes long. Inputs: the run, after how long to tell it and how, and the question, which also ends
+/// what is left.
 #[cfg(any(windows, test))]
-fn until_empty(run: &Run, mut empty: impl FnMut() -> bool) {
+fn until_empty(
+    run: &Run,
+    (after, tell): (Duration, impl FnOnce()),
+    mut empty: impl FnMut() -> bool,
+) {
+    let began = Instant::now();
+    let mut tell = Some(tell);
     while !empty() {
+        if began.elapsed() >= after
+            && let Some(tell) = tell.take()
+        {
+            tell();
+        }
         let (output, _) = run
             .drained
             .wait_timeout_while(locked(&run.output), LOOK_AGAIN, |output| !output.closed)
@@ -1448,9 +1463,20 @@ fn waited(run: &Run, mut child: Child, mut watch: ExitWatch) {
         eprintln!("exec_run_ended {ending} pid={pid} after_ms={age}{reason}");
     }
     #[cfg(windows)]
-    until_empty(run, || {
-        job_ended(&mut locked(&run.life), Duration::ZERO, true)
-    });
+    {
+        let pid = child.id();
+        let tell = || {
+            let waited = TELL_AFTER.as_secs();
+            eprintln!(
+                "exec_run_goes_on pid={pid}: it ended, and {waited} s later Windows does not say \
+                 that the processes it started have; the run reads as going on until they have or it \
+                 is stopped"
+            );
+        };
+        until_empty(run, (TELL_AFTER, tell), || {
+            job_ended(&mut locked(&run.life), Duration::ZERO, true)
+        });
+    }
     #[cfg(any(windows, test))]
     {
         let mut life = locked(&run.life);
