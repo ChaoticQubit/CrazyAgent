@@ -274,6 +274,27 @@ fn a_syllable_an_engine_still_composes_is_not_sent_when_the_view_lets_go() {
     }
 }
 
+#[test]
+fn a_press_ends_the_syllable_an_engine_composes_and_the_next_is_typed_once() {
+    let row = "a_press_ends_the_syllable_an_engine_composes_and_the_next_is_typed_once";
+    let Some(stage) = Stage::set(row, &[System::X11]) else {
+        return;
+    };
+    engine(KOREAN);
+    let desk = Desk::open(&stage, style(false), ROOM).expect("a view");
+    desk.drawn();
+    sits(&stage, &desk);
+    let scale = stage.window.scale_factor();
+    syllable(&stage, &desk);
+    Hands::new().click(1, (300 * scale, 200 * scale));
+    pump_until("end of the syllable", || marked(&desk).is_none());
+    gets_nothing(&desk, "a press in the view");
+    syllable(&stage, &desk);
+    strikes(&stage, &[(&[], "space")]);
+    gets(&desk, "한 ");
+    gets_nothing(&desk, "one syllable, once");
+}
+
 /// The desktop's IBus, stopped in the middle of its work until it is dropped.
 struct Hung(String);
 

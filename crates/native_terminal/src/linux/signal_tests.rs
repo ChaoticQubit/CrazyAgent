@@ -119,7 +119,7 @@ impl Seen {
             },
             ViewEvent::Menu { point } => return self.menus.borrow_mut().push(point),
             ViewEvent::Focus(active) => return self.active.set(active),
-            other => panic!("no view sends {other:?}"),
+            ViewEvent::Marked => return,
         };
         let mut pane = self.pane.borrow_mut();
         let action = pane.apply(input);
@@ -263,7 +263,7 @@ impl Hands {
         }
     }
 
-    fn click(&self, button: u32, at: (i32, i32)) {
+    pub(in crate::linux) fn click(&self, button: u32, at: (i32, i32)) {
         self.point(at);
         self.button(button, true);
         self.button(button, false);
@@ -1148,6 +1148,64 @@ fn a_key_a_method_puts_back_late_is_typed_in_its_own_turn_or_nowhere() {
     drop(late);
     press(stage.system, &[], "c");
     two.gets(b"c");
+}
+
+/// Begins a character by its number with GTK's own input method, and waits until it is marked.
+/// Inputs: the hands and the view.
+fn composes(hands: &Hands, signals: &Signals) {
+    hands.tap(&["ctrl", "shift"], hands.code("U"));
+    hands.tap(&[], hands.code("2"));
+    hands.tap(&[], hands.code("0"));
+    pump_until("marked text", || signals.marked().as_deref() == Some("u20"));
+}
+
+#[test]
+fn what_a_method_commits_in_answer_to_a_press_in_the_view_is_not_typed() {
+    let row = "what_a_method_commits_in_answer_to_a_press_in_the_view_is_not_typed";
+    let Some(stage) = Stage::set(row, &[System::X11]) else {
+        return;
+    };
+    let clip = Rc::new(Clip::new());
+    let (signals, seen) = open(&stage, &clip, BOX);
+    sit(&stage, &signals);
+    let hands = Hands::new();
+    let (a, inside) = (hands.code("a"), (115, 90));
+    let method = signals.inner.method.clone();
+    let says = |text: &str| method.emit_by_name::<()>("commit", &[&text]);
+
+    hands.click(1, inside);
+    run_for(QUIET);
+    says("é");
+    seen.gets("é".as_bytes());
+
+    composes(&hands, &signals);
+    hands.click(1, inside);
+    pump_until("end of the marked text", || signals.marked().is_none());
+    says("u20");
+    seen.gets_nothing("the press ended what was composed");
+    hands.tap(&[], a);
+    seen.gets(b"a");
+    says("é");
+    seen.gets("é".as_bytes());
+
+    signals.focus(false);
+    let late = Late::new();
+    signals.focus(true);
+    hands.tap(&[], a);
+    late.has(2);
+    hands.click(1, inside);
+    run_for(QUIET);
+    says("late");
+    seen.gets_nothing("the method had a key as the view was pressed");
+    late.puts_back();
+    seen.gets(b"a");
+    says("late");
+    seen.gets_nothing("the key put back is no new one");
+    drop(late);
+    hands.tap(&[], a);
+    seen.gets(b"a");
+    says("é");
+    seen.gets("é".as_bytes());
 }
 
 #[test]

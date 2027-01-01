@@ -67,7 +67,7 @@ impl Handed {
         assert!(self.keys.len() <= KEYS_MAX, "the list is bounded");
     }
 
-    /// Forgets a key its method left at once, the latest of those alike. Input:
+    /// Forgets a key its method left at once or is done with, the latest of those alike. Input:
     /// the key.
     pub fn done(&mut self, key: Key) {
         if let Some(at) = self.keys.iter().rposition(|held| held.key == key) {
@@ -82,6 +82,13 @@ impl Handed {
         let at = self.keys.iter().position(|held| held.key == key);
         let held = at.and_then(|at| self.keys.remove(at));
         held.is_none_or(|held| self.runs == Some(held.turn))
+    }
+
+    /// Whether the method still has a key of the turn that runs. Input: the time now. Output: the
+    /// answer.
+    pub fn holds(&mut self, now: Instant) -> bool {
+        self.age(now);
+        self.keys.iter().any(|held| self.runs == Some(held.turn))
     }
 
     /// Forgets the keys that are too old. Input: the time now.
@@ -157,14 +164,23 @@ mod tests {
     }
 
     #[test]
-    fn a_key_its_method_left_is_no_longer_held() {
+    fn a_key_its_method_left_or_is_done_with_is_no_longer_held() {
         let (mut handed, now) = (Handed::default(), Instant::now());
+        assert!(!handed.holds(now));
         handed.begin();
+        assert!(!handed.holds(now));
         handed.take(key(10, 1), now);
+        handed.take(key(20, 2), now);
+        assert!(handed.holds(now));
         handed.done(key(10, 1));
-        handed.done(key(99, 9));
+        assert!(handed.holds(now));
+        assert!(handed.back(key(20, 2), now));
+        assert!(!handed.holds(now));
+        handed.take(key(30, 3), now);
         handed.begin();
-        assert!(handed.back(key(10, 1), now));
+        assert!(!handed.holds(now), "a key of the turn before");
+        handed.done(key(99, 9));
+        assert!(!handed.back(key(30, 3), now));
     }
 
     #[test]
@@ -172,12 +188,12 @@ mod tests {
         let (mut handed, now) = (Handed::default(), Instant::now());
         let turn = handed.begin();
         handed.take(key(1, 1), now);
-        handed.take(key(1, 2), now);
-        handed.end(turn);
         let late = now + AGE_MAX;
-        assert!(!handed.back(key(1, 1), late));
+        assert!(handed.holds(late));
         let later = late + Duration::from_millis(1);
-        assert!(handed.back(key(1, 2), later), "too old to be known");
+        assert!(!handed.holds(later));
+        handed.end(turn);
+        assert!(handed.back(key(1, 1), later), "too old to be known");
 
         handed.begin();
         for at in 0..=KEYS_MAX as u32 {

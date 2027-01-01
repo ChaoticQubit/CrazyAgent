@@ -196,17 +196,31 @@ unsafe extern "C" fn first_look(
     c_int::from(!caught(true, || goes_on(event)))
 }
 
-/// Notes a new key that a view's input method is about to have, and stops one a method puts back
-/// after the turn it was typed in. Input: the event. Output: whether the key goes on.
+/// Notes a new key that a view's input method is about to have, which the view hears from a new
+/// press on, and stops one a method puts back after the turn it was typed in. Input: the event.
+/// Output: whether the key goes on.
 fn goes_on(event: &gdk::ffi::GdkEventKey) -> bool {
     let (key, now) = (key(event), Instant::now());
-    HANDED.with_borrow_mut(|handed| {
-        if put_back(event) {
-            return handed.back(key, now);
-        }
-        handed.take(key, now);
-        true
-    })
+    if put_back(event) {
+        return HANDED.with_borrow_mut(|handed| handed.back(key, now));
+    }
+    HANDED.with_borrow_mut(|handed| handed.take(key, now));
+    if key.down {
+        hear_again();
+    }
+    true
+}
+
+/// Has the view that keys go to hear its input method, if one does.
+fn hear_again() {
+    let keyed = VIEWS.with(|views| {
+        let views = views.borrow();
+        let mut views = views.iter().filter_map(Weak::upgrade);
+        views.find(|view| view.seat.borrow().active())
+    });
+    if let Some(view) = keyed.filter(|view| !view.composer.borrow().hears()) {
+        view.composer.borrow_mut().hear();
+    }
 }
 
 fn key(event: &gdk::ffi::GdkEventKey) -> Key {
@@ -235,6 +249,7 @@ struct Inner {
     method: gtk::IMMulticontext,
     composer: RefCell<Composer>,
     turn: Cell<u64>,
+    spoke: Cell<bool>,
     clip: Rc<Clip>,
     tell: Box<dyn Fn(ViewEvent)>,
     closed: Cell<bool>,
@@ -352,14 +367,18 @@ impl Inner {
         told.into_iter().for_each(|event| self.send(event));
     }
 
-    /// Ends what the input method composes, with nothing sent, in a view that keeps its keys.
+    /// Ends what the input method composes, with nothing sent, in a view that keeps its keys. A
+    /// method may commit what it had in answer, also later, so one that had marked text or a key
+    /// is heard again only from the next press of a key on. One that had neither stays heard, as
+    /// it may type with no key, such as an on-screen keyboard does.
     fn drop_marked(&self) {
         if !self.composer.borrow().hears() {
             return;
         }
         let told = self.composer.borrow_mut().end();
+        let keys = HANDED.with_borrow_mut(|handed| handed.holds(Instant::now()));
         self.method.reset();
-        if self.seat.borrow().active() {
+        if told.is_none() && !keys && self.seat.borrow().active() {
             self.composer.borrow_mut().hear();
         }
         told.into_iter().for_each(|event| self.send(event));
@@ -384,18 +403,28 @@ impl Inner {
     }
 
     /// Hands a key to the input method. Input: the event. Output: whether the method took it. One
-    /// that answers later takes every key and puts those it leaves back in GTK's line, marked.
+    /// that answers later takes every key and puts those it leaves back in GTK's line, marked. What
+    /// it commits at once is the key's own text, and heard even while the method is not.
     fn method_takes(&self, event: &EventKey) -> bool {
+        let unheard = !self.composer.borrow().hears();
+        if unheard {
+            self.composer.borrow_mut().hear();
+        }
         self.place_method();
+        self.spoke.set(false);
         let taken = self.method.filter_keypress(event);
-        if !taken {
-            self.left(event);
+        if !taken || self.spoke.get() {
+            self.done(event);
+        }
+        if unheard {
+            let told = self.composer.borrow_mut().end();
+            told.into_iter().for_each(|event| self.send(event));
         }
         taken
     }
 
-    /// Notes that the input method did not take a key. Input: the event.
-    fn left(&self, event: &EventKey) {
+    /// Notes that the input method left a key or is done with it. Input: the event.
+    fn done(&self, event: &EventKey) {
         let event = event.as_ref();
         if !put_back(event) {
             HANDED.with_borrow_mut(|handed| handed.done(key(event)));
@@ -415,6 +444,7 @@ impl Inner {
     /// Types what the input method committed, in line with the keys around it. A text too long to
     /// wait for a paste goes with that paste, whole. Input: the text.
     fn committed(&self, text: &str) {
+        self.spoke.set(true);
         let typed = self.composer.borrow().commit(text);
         for event in typed {
             let room = self.seat.borrow_mut().wait(event);
@@ -499,7 +529,7 @@ impl Inner {
         }
         match command {
             Some(Command::Desktop) => {
-                self.left(event);
+                self.done(event);
                 return Propagation::Proceed;
             }
             Some(Command::Copy) => self.send(ViewEvent::Copy),
@@ -674,6 +704,7 @@ impl Signals {
             method: gtk::IMMulticontext::new(),
             composer: RefCell::default(),
             turn: Cell::new(0),
+            spoke: Cell::new(false),
             clip,
             tell: Box::new(tell),
             closed: Cell::new(false),
