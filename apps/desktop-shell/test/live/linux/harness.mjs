@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { controls, settled, until } from "../steps.mjs";
 import { waitUntil } from "../wait.mjs";
-import { click, closeWindow, corner, inside, key, picture, still, sway, type, windows } from "./desk.mjs";
+import { click, closeWindow, inside, key, picture, move, still, sway, type, windows } from "./desk.mjs";
 import { parted } from "./record.mjs";
 
 /** The app as its `.deb` lays it out, at the desk `desk.sh` made and on that desk's empty home.
@@ -30,6 +30,11 @@ const DIALOG_MS = 20_000;
 /** The middle of the folder window's Choose button from its right edge and from its top edge, or its
  * bottom edge where GTK draws no title bar. */
 const CHOOSE = [51, 23];
+/** Two points of the page's list of places from the window's left edge and its middle, where no
+ * terminal is, and how long the pointer may take to be seen there. */
+const LOOKS = [[110, 0], [141, 17]];
+const SEEN_MS = 5_000;
+const AIM_MS = 2_000;
 const ANSWER_MS = 30_000;
 
 const library = join(home, "drive.so");
@@ -127,9 +132,35 @@ export async function start({ messages = false, bar = false } = {}) {
   };
   const page = (body) => ask("js", body);
   const place = async () => ask("place", "");
+  /** Where the page begins on the screen: on X11 the system tells it, and under sway, which tells
+   * nobody, the page says where in it the pointer is while that stands at two known points. */
+  const corner = async (held) => {
+    if (!sway) return [held.x + held.left, held.y + held.top];
+    const window = windows(shell.pid).find((each) => each.name === "CrazyAgent");
+    assert.ok(window, "the app's window is on sway's screen");
+    const [left, top, , height] = inside(window);
+    await page(`window.caOver = null; window.caSeen ??= addEventListener("mousemove", (event) => { window.caOver = [event.clientX, event.clientY]; }, true) ?? true; return null`);
+    const corners = [];
+    for (const [x, y] of LOOKS) {
+      const at = [left + x, Math.round(top + height / 2) + y];
+      await move(at);
+      corners.push(at);
+    }
+    const [first, second] = corners;
+    const seen = await waitUntil("the pointer seen by the page", async () => {
+      await move(first);
+      const one = JSON.parse(await page("return JSON.stringify(window.caOver)"));
+      await move(second);
+      const two = JSON.parse(await page("return JSON.stringify(window.caOver)"));
+      return one !== null && two !== null && two[0] - one[0] === second[0] - first[0] && two[1] - one[1] === second[1] - first[1] ? two : null;
+    }, Boolean, SEEN_MS);
+    return [second[0] - seen[0], second[1] - seen[1]];
+  };
+  let known = { place: null, corner: null };
   const onScreen = async ([x, y]) => {
-    const [left, top] = corner(shell.pid, await place());
-    return [left + x, top + y];
+    const held = await place();
+    if (known.place !== JSON.stringify(held)) known = { place: JSON.stringify(held), corner: await corner(held) };
+    return [known.corner[0] + x, known.corner[1] + y];
   };
   const does = {
     async mouse(text) {
@@ -138,9 +169,13 @@ export async function start({ messages = false, bar = false } = {}) {
       const at = await onScreen([x, y]);
       const under = await page(`const found = document.elementFromPoint(${x}, ${y}); return found === null ? null : (found.closest("button, a, [role]") ?? found).outerHTML.slice(0, 200)`);
       appendFileSync(join(kept, "presses.log"), `${new Date().toISOString()} page ${x},${y} screen ${at.map(Math.round)} on ${under}\n`);
+      await move(at);
+      await waitUntil(`the pointer over ${under}`, () => page(`
+        const found = document.elementFromPoint(${x}, ${y});
+        if (found !== null && found.closest("[inert]") !== null) return "a page that takes no press while something is open over it";
+        return found?.matches(":hover") ? "its aim" : [...document.querySelectorAll(":hover")].at(-1)?.outerHTML.slice(0, 120) ?? "nothing of the page"`),
+      (over) => over === "its aim", AIM_MS);
       await click(at);
-      const over = await page(`return [...document.querySelectorAll(":hover")].at(-1)?.outerHTML.slice(0, 120) ?? null`).catch((error) => error.message);
-      appendFileSync(join(kept, "presses.log"), `  the pointer is then over ${over}\n`);
     },
     key: (text) => type(text),
     stroke: (text) => {
@@ -171,7 +206,8 @@ export async function start({ messages = false, bar = false } = {}) {
       await until(`"${then}" after ${name}`, () => app.sees(then));
     },
     /** Chooses a folder in the system's window by typing its path and holds that the window
-     * answers that folder. Inputs: the path and whether Enter or the Choose button ends it. */
+     * answers that folder. GTK opens its field for a path on the first slash and loses a letter
+     * that comes before the field is drawn, so the rest waits for the field. Inputs: the path and whether Enter or the Choose button ends it. */
     async pickFolder(path, by = "Enter") {
       assert.ok(messages, "the window's answer is read from the copy of the page's messages");
       const answers = () => app.messages().filter(({ way, body }) => way === "to-page" && /^\{"(?:path|failed)":/u.test(body.toString("latin1", 0, 10)));
@@ -180,7 +216,12 @@ export async function start({ messages = false, bar = false } = {}) {
       await still();
       const name = path.split("/").at(-1);
       app.picture(`folder-window-${name}`);
-      type(path);
+      const field = async (words) => waitUntil(`"${words}" in the folder window's field`, async () =>
+        (await app.reader().ask("fields")).map((each) => each.text), (held) => held.includes(words), DIALOG_MS);
+      type(path.slice(0, 1));
+      await field(path.slice(0, 1));
+      type(path.slice(1));
+      await field(path);
       await still();
       app.picture(`folder-window-${name}-typed`);
       if (by === "Enter") key("Return");

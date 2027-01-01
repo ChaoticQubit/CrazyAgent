@@ -72,16 +72,6 @@ export function inside({ id }) {
   return ["Absolute upper-left X", "Absolute upper-left Y", "Width", "Height"].map((what) => Number(new RegExp(`${what}:\\s+(-?\\d+)`, "u").exec(told)[1]));
 }
 
-/** Where the page's top left corner is on the screen. Inputs: the app's process id and what the
- * app tells of its page's place. Output: the corner. */
-export function corner(pid, place) {
-  if (!sway) return [place.x + place.left, place.y + place.top];
-  const window = tree().find((node) => node.pid === pid && node.name === "CrazyAgent");
-  assert.ok(window, "the app's window is on sway's screen");
-  const { rect, window_rect: inner, geometry } = window;
-  return [rect.x + inner.x + place.left - geometry.x, rect.y + inner.y + place.top - geometry.y];
-}
-
 /** Moves the pointer. Input: a point of the screen. */
 export async function move(at) {
   const [x, y] = at.map(Math.round);
