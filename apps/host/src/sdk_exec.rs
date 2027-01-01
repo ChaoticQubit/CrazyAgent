@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 /// A start refused because the host has no agent git that every launch can put first on its
 /// search path, so a child's `git` by name would reach a git outside the sandbox.
@@ -280,8 +281,10 @@ impl ExecCaps {
 
     /// Makes a run's files: the profile file with no follow and no reuse, then the run folder
     /// and its home and temp folders; a name taken removes what this call made. Inputs: the
-    /// run key and its owner. Output: the files, or `LAUNCH_TAKEN`.
+    /// run key and its owner. Output: the files, or `LAUNCH_TAKEN`. Runs whose release failed are
+    /// released first, when no other agent is starting or ending.
     pub(crate) fn reserve(&self, key: &str, owner: Owner) -> Result<Leaves, &'static str> {
+        release::left(&self.layout, Duration::ZERO);
         let profile = self.layout.profiles().join(format!("exec-{key}.sb"));
         let folder = self.layout.agents().join(key);
         let mut options = fs::OpenOptions::new();
@@ -744,12 +747,13 @@ fn sweepable(folder: &Path) -> bool {
     false
 }
 
-/// Removes the leftover runs of an earlier host in a layout's folders, whatever process id a
-/// name carries, which the host runs at start under its instance lock: it collects the run
+/// Releases and removes the leftover runs of an earlier host in a layout's folders, whatever process
+/// id a name carries, which the host runs at start under its instance lock: it collects the run
 /// keys of both folders and of this host's hook folders, keeps every name of another shape or one [`sweepable`] refuses, and
 /// removes the rest as [`torn_down`] does. Input: the layout, which must be the recorded
 /// one. Output: how many keys [`torn_down`] removed in full.
 pub(crate) fn sweep_leftovers(layout: &HostLayout) -> usize {
+    release::left(layout, release::AT_ITS_END);
     let mut keys: BTreeSet<String> = BTreeSet::new();
     for name in swept_names(layout.profiles()) {
         let key = name
@@ -833,11 +837,21 @@ fn ended(live: Live) {
     drop(installed);
 }
 
-/// Removes a run's files in order: the agent's short temp folder while its run folder still
-/// names it, its hook files, then the profile file, then the run folder. Each failure is logged and the
-/// rest still run. Inputs: the run folder, which holds the agent home, and the profile file.
-/// Output: whether every removal succeeded or found nothing.
+/// Releases a run, then removes its files in order: the agent's short temp folder while its run folder
+/// still names it, its hook files, then the profile file, then the run folder. Each failure is logged
+/// and the rest still run, but a run that is still there keeps every file. Inputs: the run folder,
+/// which holds the agent home, and the profile file. Output: whether the run was released and every
+/// removal succeeded or found nothing.
 pub(crate) fn torn_down(folder: &Path, profile: &Path) -> bool {
+    let released = release::release(profile, release::AT_ITS_END);
+    removed_after(released, folder, profile)
+}
+
+/// The removals of [`torn_down`]. Inputs: what the release did, the run folder and the profile file.
+fn removed_after(released: release::Release, folder: &Path, profile: &Path) -> bool {
+    if released == release::Release::Running {
+        return false;
+    }
     let tmp = removed(
         "tmp",
         toolchains::remove_tmp(HOST_HOOKS.toolchain, &folder.join("home")),
@@ -845,7 +859,7 @@ pub(crate) fn torn_down(folder: &Path, profile: &Path) -> bool {
     let hooks = removed("hooks", remove_hooks(&folder.join("home")));
     let profile = removed("profile", fs::remove_file(profile));
     let folder = removed("folder", (HOST_HOOKS.toolchain.remove_agent_tree)(folder));
-    tmp && hooks && profile && folder
+    released == release::Release::Done && tmp && hooks && profile && folder
 }
 
 /// Logs a removal that failed for a reason other than the file being gone already.
@@ -860,5 +874,6 @@ fn removed(kind: &str, result: io::Result<()>) -> bool {
     true
 }
 
+mod release;
 #[cfg(test)]
 mod tests;

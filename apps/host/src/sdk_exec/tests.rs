@@ -2,9 +2,10 @@
 use super::AGENT_GIT_NEEDS_TOOLS;
 #[cfg(target_os = "macos")]
 use super::LAUNCH_TAKEN;
+use super::release::Release;
 use super::{
     ExecCaps, PROGRAM_MISSING, PROGRAM_REFUSED, RUN_UNBOUND, RunBinding, SANDBOX_REFUSED,
-    TERMINAL_UNSERVED, sweep_leftovers, torn_down,
+    TERMINAL_UNSERVED, removed_after, sweep_leftovers, torn_down,
 };
 use crate::gateway::HostRefusals;
 #[cfg(unix)]
@@ -1200,6 +1201,20 @@ impl Drop for Made {
     }
 }
 
+/// A run that is still there keeps its profile file and its folder. One whose release failed loses
+/// both and is told apart from one that left nothing.
+#[test]
+fn a_run_that_was_not_released_is_not_reported_as_removed() {
+    let swept = Swept::new();
+    let folder = swept.plant("1-7");
+    let profile = swept.layout.profiles().join("exec-1-7.sb");
+    assert!(!removed_after(Release::Running, &folder, &profile));
+    assert_eq!(swept.leaves(), (1, 1));
+    assert!(!removed_after(Release::Failed, &folder, &profile));
+    assert_eq!(swept.leaves(), (0, 0));
+    assert!(removed_after(Release::Done, &folder, &profile));
+}
+
 /// The start sweep removes every run leftover of an earlier host, whatever process id its
 /// name carries, this process's own included, and counts the keys it removed.
 #[test]
@@ -1378,6 +1393,9 @@ fn a_step_that_ends_by_itself_ends_a_process_it_detached() {
     case.write(A, run, b"go\n").expect("the write lands");
     detached.assert_ends();
 }
+
+#[cfg(windows)]
+mod access;
 
 #[test]
 fn a_name_with_a_folder_or_a_leading_dot_is_still_given_its_extensions() {
