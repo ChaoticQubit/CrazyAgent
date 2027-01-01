@@ -20,6 +20,9 @@ fn repository() -> tempfile::TempDir {
 fn has_commit(at: &Path) -> bool {
     let mut asked = Command::new("git");
     asked.args(["rev-parse", "-q", "--verify", "HEAD"]);
+    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+        asked.env_remove(name);
+    }
     let asked = asked.current_dir(at.join("inner")).output().expect("git");
     asked.status.success()
 }
