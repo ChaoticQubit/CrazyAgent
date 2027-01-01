@@ -133,7 +133,13 @@ pub mod desktop {
         gtk::Settings::default().is_none_or(|settings| settings.is_gtk_enable_primary_paste())
     }
 
-    /// The desktop's boards. GTK answers from its main loop, or at once for text of this app.
+    /// Whether the display has a keyboard or a pointer. GTK's boards on Wayland belong to one and
+    /// are not to be used without. Output: the answer.
+    fn seated() -> bool {
+        gdk::Display::default().is_some_and(|display| display.default_seat().is_some())
+    }
+
+    /// The desktop's boards, which hold nothing on a display with no seat. GTK answers from its main loop, or at once for text of this app.
     pub struct Desktop;
 
     impl Boards for Desktop {
@@ -150,14 +156,20 @@ pub mod desktop {
         }
 
         fn ask(&self, board: Board, answer: Answer) {
+            if !seated() {
+                return answer(None);
+            }
             gtk::Clipboard::get(&atom(board)).request_text(move |_, text| {
                 caught((), || answer(text));
             });
         }
 
         fn put(&self, board: Board, text: &str) -> bool {
-            gtk::Clipboard::get(&atom(board)).set_text(text);
-            true
+            let seated = seated();
+            if seated {
+                gtk::Clipboard::get(&atom(board)).set_text(text);
+            }
+            seated
         }
     }
 
