@@ -1,0 +1,181 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { setTimeout as pause } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { controls, settled, until } from "../steps.mjs";
+import { waitUntil } from "../wait.mjs";
+import { click, closeWindow, corner, key, picture, type, windows } from "./desk.mjs";
+import { parted } from "./record.mjs";
+
+/** The app as its `.deb` lays it out, at the desk `desk.sh` made and on that desk's empty home.
+ * The run reads the page through `drive.c` and does everything else by the desk's own keys and
+ * pointer. Linux only. */
+assert.equal(process.platform, "linux", "the live run drives a Linux window");
+assert.ok(process.env.CA_GROUP, "desk.sh starts this");
+
+const HERE = fileURLToPath(new URL(".", import.meta.url));
+const READER = fileURLToPath(new URL("../../../../../crates/native_terminal/src/linux/reader.py", import.meta.url));
+const APP = "/usr/bin/crazyagent-desktop";
+const HOST = "/crazyagent-host";
+const GROUP = process.env.CA_GROUP;
+export const home = process.env.HOME;
+export const kept = process.env.CA_KEPT;
+export const state = join(home, ".local/share/crazyagent/host");
+export const logged = () => (existsSync(join(state, "host.log")) ? readFileSync(join(state, "host.log"), "utf8") : "");
+const DIALOG_MS = 20_000;
+
+const library = join(home, "drive.so");
+const flags = (...args) => execFileSync("pkg-config", [...args, "webkit2gtk-4.1", "gtk+-3.0"], { encoding: "utf8" }).trim().split(/\s+/u);
+execFileSync("gcc", ["-std=gnu11", "-D_GNU_SOURCE", "-O2", "-shared", "-fPIC", "-Wno-deprecated-declarations", ...flags("--cflags"),
+  "-o", library, join(HERE, "drive.c"), ...flags("--libs"), "-ldl"], { stdio: "inherit" });
+
+/** Puts the stand-in harness where a person's own installs of Claude Code are found. */
+export function installStandIn() {
+  const bin = join(home, ".local/bin");
+  mkdirSync(bin, { recursive: true });
+  copyFileSync(join(HERE, "stand-in.pl"), join(bin, "claude"));
+  chmodSync(join(bin, "claude"), 0o755);
+}
+
+/** Every process in the app's control group and the groups its programs made below it, each with
+ * the name of its program. Output: the processes. */
+export function processes() {
+  const groups = [GROUP];
+  for (const folder of groups) {
+    for (const entry of readdirSync(folder, { withFileTypes: true })) if (entry.isDirectory()) groups.push(join(folder, entry.name));
+  }
+  return groups.flatMap((folder) => {
+    try {
+      return readFileSync(join(folder, "cgroup.procs"), "utf8").split("\n").filter(Boolean).map(Number);
+    } catch {
+      return [];
+    }
+  }).flatMap((pid) => {
+    try {
+      return [{ pid, name: readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")[0] || readFileSync(`/proc/${pid}/comm`, "utf8").trim() }];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** What a screen reader is told by the app. Input: the app's process id. Output: `ask`, which
+ * gives one answer of `reader.py`, and `close`. */
+function reader(pid) {
+  const child = spawn("python3", [READER, String(pid)], { stdio: ["pipe", "pipe", "inherit"] });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  return {
+    async ask(question) {
+      child.stdin.write(`${question}\n`);
+      const gone = pause(30_000).then(() => ({ done: true }));
+      const { done, value } = await Promise.race([lines.next(), gone]);
+      assert.ok(!done, `the screen reader gave no answer to ${question}`);
+      return JSON.parse(value);
+    },
+    close: () => child.kill(),
+  };
+}
+
+/** Starts the app. Inputs: whether to keep a copy of all that passes between it and its page,
+ * and more of its environment. Output: the running app's handle, its page loaded. */
+export async function start({ messages = false, env = {} } = {}) {
+  const drive = mkdtempSync(join(home, "drive-"));
+  const log = openSync(join(kept, "shell.log"), "a");
+  const given = [`LD_PRELOAD=${library}`, `CA_DRIVE=${drive}`, ...(messages ? ["CA_DRIVE_MESSAGES=1"] : [])];
+  const began = process.hrtime.bigint();
+  const shell = spawn("/bin/sh", ["-c", 'echo $$ > "$0/cgroup.procs" && exec env "$@"', GROUP, ...given, APP], {
+    cwd: home, stdio: ["ignore", log, log],
+    env: { ...process.env, PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", ...env },
+  });
+  closeSync(log);
+  const ended = () => shell.exitCode !== null || shell.signalCode !== null;
+  let calls = 0;
+  const ask = async (kind, text) => {
+    const stem = join(drive, String((calls += 1)));
+    writeFileSync(`${stem}.tmp`, text);
+    renameSync(`${stem}.tmp`, `${stem}.${kind}`);
+    const from = Date.now();
+    while (!existsSync(`${stem}.out`)) {
+      assert.ok(!ended(), `the app ended on ${shell.signalCode ?? shell.exitCode}`);
+      assert.ok(Date.now() - from < 30_000, `no answer to a ${kind}`);
+      await pause(10);
+    }
+    const reply = JSON.parse(readFileSync(`${stem}.out`, "utf8"));
+    assert.equal(reply.error, undefined);
+    return reply.value;
+  };
+  const page = (body) => ask("js", body);
+  const place = async () => ask("place", "");
+  const onScreen = async ([x, y]) => {
+    const [left, top] = corner(shell.pid, await place());
+    return [left + x, top + y];
+  };
+  const does = {
+    async mouse(text) {
+      const [x, y, held = 0, endX, endY] = text.split(" ").map(Number);
+      const from = await onScreen([x, y]);
+      await click(from, 1, held, endX === undefined ? from : await onScreen([endX, endY]));
+    },
+    key: (text) => type(text),
+    stroke: (text) => {
+      assert.ok(text.startsWith("121 "), "Page Down is the one stroke a shared step asks for");
+      key("Next");
+    },
+  };
+  const send = async (kind, text) => does[kind](text);
+  const app = {
+    ...controls(page, send), shell, page, send, place, onScreen, began, ended, drive,
+    picture: (name) => picture(join(kept, `${name}.png`)),
+    windows: () => windows(shell.pid),
+    async go(hash) {
+      await page(`location.hash = ${JSON.stringify(hash)}; return null`);
+      await settled(app);
+    },
+    sees: async (text) => (await page(`return document.body.innerText`)).includes(text),
+    async press(name, within, then) {
+      await settled(app);
+      await app.tap(name, within);
+      await until(`"${then}" after ${name}`, () => app.sees(then));
+    },
+    async pickFolder(path) {
+      const dialog = await waitUntil("the folder window", () => app.windows().find((each) => each.name.startsWith("Choose")), Boolean, DIALOG_MS);
+      await pause(700);
+      await app.picture(`folder-window-${path.split("/").at(-1)}`);
+      type(path);
+      await pause(500);
+      key("Return");
+      await waitUntil("the folder window closed", () => !app.windows().some((each) => each.id === dialog.id), Boolean, DIALOG_MS);
+    },
+    messages: () => parted(readFileSync(join(drive, "messages"))),
+  };
+  try {
+    await until("the page", () => {
+      assert.ok(!ended(), `the app ended on ${shell.signalCode ?? shell.exitCode}`);
+      return existsSync(join(drive, "ready"));
+    });
+    app.host = await until("the host", () => processes().find((each) => each.name.endsWith(HOST))?.pid);
+  } catch (error) {
+    shell.kill();
+    throw error;
+  }
+  let heard = null;
+  app.reader = () => (heard ??= reader(shell.pid));
+  app.terminal = async () => (await app.reader().ask("find")).terminals.find((each) => each.showing) ?? null;
+  app.terminalSays = (words) => until(`"${words}" in the terminal`, async () => {
+    const shown = await app.terminal();
+    return shown !== null && shown.text.includes(words) ? shown : null;
+  });
+  app.forget = () => heard?.close();
+  return app;
+}
+
+/** Closes the app's window as a person does and waits for the app to end. Input: the app. */
+export async function close(app) {
+  app.forget();
+  closeWindow(app.shell.pid);
+  await until("the app to end", app.ended);
+  assert.equal(app.shell.exitCode, 0, `the app ended on ${app.shell.signalCode ?? "an error"}`);
+}
