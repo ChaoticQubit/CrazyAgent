@@ -111,6 +111,25 @@ pub fn beyond(
     Ok(false)
 }
 
+/// The list of a file or folder below a path whose list a start or a release changed, once it follows the
+/// folder it is in. One that takes nothing from above stays. Inputs: the list now, whether it takes nothing
+/// from above and whether it says what it inherited, the list the folder passes on, the container's SID and
+/// whether what everybody has follows ([`renewed`]) or what the container has alone ([`handed`]). Output: the
+/// new list, none when it stays, or why a list is malformed or too long.
+pub fn follows(
+    list: &[u8],
+    (cut, marked): (bool, bool),
+    passed: &[u8],
+    sid: &[u8],
+    whole: bool,
+) -> Result<Option<Vec<u8>>, &'static str> {
+    match (cut, whole) {
+        (true, _) => Ok(None),
+        (false, true) => renewed(list, passed, marked),
+        (false, false) => handed(list, passed, sid),
+    }
+}
+
 /// Whether a folder passes an entry on that depends on who owns what lies in it. Input: its list.
 pub fn for_creators(list: &[u8]) -> Result<bool, &'static str> {
     let creators = [&CREATOR_OWNER[..], &CREATOR_GROUP[..]];

@@ -1,8 +1,7 @@
 use super::private::{self, Call};
 use super::{BoundaryError, container};
-use crate::back::Reach;
 use crate::grants::{self, RECORD_BYTES_MAX};
-use crate::plan::{same, within};
+use crate::others::Others;
 use crate::profile::check_container;
 use crate::wait::Wait;
 use std::ffi::OsStr;
@@ -43,109 +42,51 @@ pub(super) fn mark_of(folder: &Path, container: &str) -> PathBuf {
     folder.join(format!("container-{container}.runs"))
 }
 
-/// A container whose access is being taken back: no helper runs its agent, and none will before its
-/// next start gives it its entries again.
-struct Leaving {
-    sid: Vec<u8>,
-    wrote: Vec<String>,
+/// Reads every other container's record in the grants folder; one removed meanwhile was released
+/// and guards nothing. Inputs: the grants folder and this container's record. Output: what they say, with no
+/// guard told when one of them, or the folder, cannot be read.
+pub(super) fn others(folder: &Path, own: &Path) -> Others {
+    let mut others = Others::default();
+    let Ok(listing) = fs::read_dir(folder) else {
+        others.unread();
+        return others;
+    };
+    let mut read = 0;
+    for item in listing {
+        let Ok(item) = item else {
+            others.unread();
+            break;
+        };
+        let path = item.path();
+        let name = item.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with("container-") || !name.ends_with(".grants") || path == own {
+            continue;
+        }
+        if read == RECORDS_MAX {
+            others.unread();
+            break;
+        }
+        read += 1;
+        if add(&mut others, folder, &path).is_none() {
+            others.unread();
+        }
+    }
+    others
 }
 
-/// What the other containers' records say: the guarded paths they name, none of which is told when one
-/// of them, or the folder, cannot be read, so a release never brings back an original list another
-/// container may still rely on; and the containers whose access is being taken back.
-pub(super) struct Others {
-    guarded: Option<Vec<String>>,
-    leaving: Vec<Leaving>,
-}
-
-impl Others {
-    /// Reads every other container's record in the grants folder; one removed meanwhile was released
-    /// and guards nothing. Inputs: the grants folder and this container's record.
-    pub(super) fn read(folder: &Path, own: &Path) -> Self {
-        let mut others = Self {
-            guarded: None,
-            leaving: Vec::new(),
-        };
-        let Ok(listing) = fs::read_dir(folder) else {
-            return others;
-        };
-        let mut paths = Vec::new();
-        let (mut read, mut whole) = (0, true);
-        for item in listing {
-            let Ok(item) = item else {
-                whole = false;
-                break;
-            };
-            let path = item.path();
-            let name = item.file_name();
-            let name = name.to_string_lossy();
-            if !name.starts_with("container-") || !name.ends_with(".grants") || path == own {
-                continue;
-            }
-            if read == RECORDS_MAX {
-                whole = false;
-                break;
-            }
-            read += 1;
-            match others.add(folder, &path) {
-                Some(guarded) => paths.extend(guarded),
-                None => whole = false,
-            }
-        }
-        assert!(paths.len() <= RECORDS_MAX * grants::ENTRIES_MAX);
-        others.guarded = whole.then_some(paths);
-        others
-    }
-
-    /// Reads one record. Output: the paths it guards, or none when it cannot be read.
-    fn add(&mut self, folder: &Path, path: &Path) -> Option<Vec<String>> {
-        let Some(file) = there(path).ok()? else {
-            return Some(Vec::new());
-        };
-        let name = recorded(path.file_name()?)?.to_owned();
-        let entries = grants::decode(&text(file, RECORD_BYTES_MAX).ok()?).ok()?;
-        let sid = container::sid(&name).ok()?.bytes();
-        let of = |wanted: fn(&crate::plan::Ace) -> bool| {
-            let entries = entries.iter().filter(move |entry| wanted(entry));
-            entries.map(|entry| entry.path.clone()).collect::<Vec<_>>()
-        };
-        let mark = fs::symlink_metadata(mark_of(folder, &name));
-        if mark.is_err_and(|error| error.kind() == ErrorKind::NotFound) {
-            self.leaving.push(Leaving {
-                sid,
-                wrote: of(|entry| entry.access.writes_below()),
-            });
-        }
-        Some(of(|entry| entry.access.cuts()))
-    }
-
-    /// Whether another container still guards `path`.
-    pub(super) fn guard(&self, path: &str) -> bool {
-        let guards = |paths: &Vec<String>| paths.iter().any(|guarded| same(guarded, path));
-        self.guarded.as_ref().is_none_or(guards)
-    }
-
-    /// What the containers leave at a path whose access is being taken back. Input: the path.
-    pub(super) fn leaving<'a>(&'a self, path: &str) -> Vec<Reach<'a>> {
-        let leaving = self.leaving.iter().map(|leaving| Reach {
-            container: &leaving.sid,
-            wrote: leaving.wrote.iter().any(|root| within(path, root)),
-            own: false,
-        });
-        leaving.collect()
-    }
-
-    /// What is taken off the saved list of a path: first what the container being taken off leaves there, and
-    /// then what those leave whose access is being taken back beside it. Inputs: the path, that container's
-    /// SID and whether its agent could write there.
-    pub(super) fn reaches<'a>(&'a self, path: &str, sid: &'a [u8], wrote: bool) -> Vec<Reach<'a>> {
-        let own = Reach {
-            container: sid,
-            wrote,
-            own: false,
-        };
-        std::iter::once(own).chain(self.leaving(path)).collect()
-    }
+/// Reads one record. Output: none when it cannot be read.
+fn add(others: &mut Others, folder: &Path, path: &Path) -> Option<()> {
+    let Some(file) = there(path).ok()? else {
+        return Some(());
+    };
+    let name = recorded(path.file_name()?)?.to_owned();
+    let entries = grants::decode(&text(file, RECORD_BYTES_MAX).ok()?).ok()?;
+    let sid = container::sid(&name).ok()?.bytes();
+    let mark = fs::symlink_metadata(mark_of(folder, &name));
+    let started = !mark.is_err_and(|error| error.kind() == ErrorKind::NotFound);
+    others.add(sid, &entries, started);
+    Some(())
 }
 
 /// Opens the lock file with no sharing, which only one launch can hold at a time, and asks again
@@ -321,7 +262,7 @@ mod tests {
             access: crate::plan::Access::Hidden,
         };
         fs::write(&path, grants::encode(&[guarded]).unwrap()).unwrap();
-        let read = || Others::read(folder.path(), Path::new("own")).guard(r"C:\work\keys");
+        let read = || others(folder.path(), Path::new("own")).guard(r"C:\work\keys");
         assert!(read());
         let held = going(&path);
         assert!(!read());

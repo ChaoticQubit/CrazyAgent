@@ -277,6 +277,37 @@ fn reads(recorded: &[Ace], path: &str) -> usize {
     named.count()
 }
 
+/// The recorded paths a plan does not keep whose guard ends with this container's, or that other ones guard,
+/// as `saved` tells of a path. Inputs: the record, the plan and that answer. Output: the paths.
+pub fn guards<'a>(
+    recorded: &'a [Ace],
+    planned: &[Ace],
+    saved: impl Fn(&str) -> bool,
+) -> Vec<&'a str> {
+    let mut guards = withdrawn(recorded, planned);
+    guards.retain(|path| {
+        let mut roles = recorded.iter().filter(|entry| same(&entry.path, path));
+        roles.any(|entry| entry.access.cuts()) || saved(path) || has_ended(recorded, path)
+    });
+    guards
+}
+
+/// The root a recorded path is that the container comes off with all below it, none for one that is a guard
+/// alone ([`read_back`]). Inputs: the record, the plan and the path.
+pub fn taken_off<'a>(recorded: &[Ace], planned: &[Ace], path: &'a str) -> Option<Root<'a>> {
+    let wrote = |entry: &Ace| entry.access.writes_below() && same(&entry.path, path);
+    let wrote = recorded.iter().any(wrote);
+    (wrote || read_back(recorded, planned, path)).then_some(Root { path, wrote })
+}
+
+/// The roots among some roles, in which the other ones lie.
+pub fn granting(aces: &[Ace]) -> Vec<&str> {
+    let roots = aces
+        .iter()
+        .filter(|ace| !ace.access.cuts() && ace.access != Access::Pass);
+    roots.map(|ace| ace.path.as_str()).collect()
+}
+
 /// Whether the plan has a role on a folder around a path, whose entries the path inherits. Inputs: the plan
 /// and the path.
 pub fn granted_around(planned: &[Ace], path: &str) -> bool {

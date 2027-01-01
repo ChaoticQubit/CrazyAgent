@@ -5,6 +5,7 @@ use super::private::{self, Opens, info};
 use super::walk::{self, Stopped};
 use super::{BoundaryError, Words, access_list, left};
 use crate::back::leads_elsewhere;
+use crate::cuts::Wanted;
 use crate::edit::following;
 use crate::handed::uncut;
 use crate::name::same_in_any_case;
@@ -47,16 +48,6 @@ pub(super) enum Place {
     Missing,
     /// It is a link or junction, or lies behind one below the root around it.
     Link,
-}
-
-/// The list a path is to have: its entries, and whether it takes from the folder above.
-pub(super) enum Wanted {
-    /// The list as it is given, inheriting as the one before it did.
-    Same(Vec<u8>),
-    /// The list as it is given, which takes nothing from the folder above.
-    Cut(Vec<u8>),
-    /// These entries and what the folder above passes on when it is written.
-    Own(Vec<u8>),
 }
 
 /// Opens one path as itself. What is above it is followed but for a link an agent may have made there

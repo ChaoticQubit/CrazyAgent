@@ -9,7 +9,7 @@ use super::walk::{Left, Seen, Stopped, Visited, opened, to_list, unless_gone, wa
 use super::{BoundaryError, Words};
 use crate::back::{Root, Within, goes_in, walks};
 use crate::edit::following;
-use crate::handed::{beyond, for_creators, handed, renewed};
+use crate::handed::{self, beyond, for_creators, handed, renewed};
 use crate::limit::Limit;
 use crate::plan::same;
 use crate::say::say;
@@ -261,10 +261,11 @@ impl Giving<'_> {
             let more = beyond(list, passed, &sid, told).map_err(Fault::Unreadable)?;
             if more { Err(Stopped::Open) } else { Ok(()) }
         };
-        let follows = |found: &Found, passed: &[u8]| match &found.list {
-            Some(list) if !found.cut() && whole => renewed(list, passed, found.marked()),
-            Some(list) if !found.cut() => handed(list, passed, &sid),
-            _ => Ok(None),
+        let follows = |found: &Found, passed: &[u8]| {
+            let Some(list) = &found.list else {
+                return Ok(None);
+            };
+            handed::follows(list, (found.cut(), found.marked()), passed, &sid, whole)
         };
         let lacks_its_own = |found: &Found, passed: &[u8]| {
             let Some(list) = found.list.as_deref().filter(|_| !found.cut()) else {
