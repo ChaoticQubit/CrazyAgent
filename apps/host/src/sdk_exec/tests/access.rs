@@ -1,7 +1,7 @@
 use super::*;
 use crate::sdk_exec::release::release;
 use crate::sdk_exec::{Leaves, Live, RunId, held_once, run_key};
-use crazyagent_win_sandbox::{container_sid, dacl, private};
+use crazyagent_win_sandbox::{container_sid, dacl, private, request};
 use kernel_sandbox::net::SandboxNetwork;
 use kernel_sandbox::profile::ProjectSandbox;
 use kernel_sandbox::profile::installed::InstalledSandbox;
@@ -327,6 +327,19 @@ fn a_very_large_worktree_holds_up_neither_its_stop_nor_another_agent() {
     });
     assert!(ran, "the run over the large folder ends");
     let granted = began.elapsed();
+    let said = |id: RunId| {
+        let out = case.caps.runs.read(owner, id, 0).expect("reads");
+        (
+            out.exit_code,
+            String::from_utf8_lossy(&out.data).into_owned(),
+        )
+    };
+    let as_first = said(id);
+    let helpers = [request::REFUSED_EXIT, request::BROKEN_EXIT].map(i32::from);
+    assert!(
+        as_first.0.is_some_and(|code| !helpers.contains(&code)),
+        "{as_first:?} is the program's own"
+    );
 
     let began = Instant::now();
     case.stop(A, Run::from_kernel(id.0)).expect("stopped");
@@ -339,8 +352,18 @@ fn a_very_large_worktree_holds_up_neither_its_stop_nor_another_agent() {
         case.caps.runs.read(owner, id, 0).expect("reads").ended
     });
     let second = began.elapsed();
-    let code = case.caps.runs.read(owner, id, 0).expect("reads").exit_code;
-    assert!(ran && code == Some(0), "the second agent runs: {code:?}");
+    let as_second = said(id);
+    println!(
+        "{FILES} files: made in {made:?}, grant and run {granted:?}, stop {answered:?}, second \
+         agent ended after {second:?}, first one's release done by then {}, \
+         {as_first:?} and {as_second:?}",
+        !first_record.exists()
+    );
+    assert!(ran, "the second agent ends");
+    assert_eq!(
+        as_second, as_first,
+        "the second agent runs as the first one did"
+    );
     assert!(
         first_record.exists(),
         "the second agent ended after {second:?}, when the first one's release was done"
@@ -350,13 +373,56 @@ fn a_very_large_worktree_holds_up_neither_its_stop_nor_another_agent() {
 
     fs::remove_dir_all(&case.worktree).expect("the worktree goes while it is gone through");
     settled(&case);
-    println!(
-        "{FILES} files: made in {made:?}, grant and run {granted:?}, stop {answered:?}, second \
-         agent ended after {second:?}, all done after {:?}",
-        began.elapsed()
-    );
+    println!("all done after {:?}", began.elapsed());
     assert!(!first_record.exists());
     assert_eq!((records(&case), case.leaves()), (0, (0, 0)));
+}
+
+/// Right after a stop answered, a worktree can be moved and the moved one removed, both while the
+/// release still waits for its turn and while it goes through the files.
+/// The release then ends with nothing left to do.
+#[test]
+fn a_worktree_can_be_moved_and_removed_right_after_a_stop() {
+    const FILES: usize = 4_000;
+    for waits in [true, false] {
+        let case = Case::new();
+        for file in 0..FILES {
+            fs::write(case.worktree.join(format!("{file}.txt")), b"").expect("a file");
+        }
+        let (id, live) = started(&case, STAYS, &[]);
+        granted(&case, &live);
+        held_once(&mut case.caps.held().runs, id.0, live);
+        let moved = case.worktree.with_file_name("moved");
+        let gone = || {
+            let began = Instant::now();
+            assert_eq!(case.stop(A, Run::from_kernel(id.0)), Ok(()));
+            let mut last = None;
+            let done = poll_until(Instant::now() + WAIT, || {
+                last = fs::rename(&case.worktree, &moved).err();
+                last.is_none()
+            });
+            assert!(done, "waits {waits}: {last:?}");
+            println!(
+                "waits {waits}: moved {:?} after the stop, release done by then {}",
+                began.elapsed(),
+                case.caps.later.idle(Duration::ZERO)
+            );
+            fs::remove_dir_all(&moved).expect("the moved worktree goes");
+        };
+        if waits {
+            let held = private::between_changes(WAIT, || {
+                gone();
+                assert!(!case.caps.later.idle(Duration::ZERO), "it goes on");
+                Ok(())
+            });
+            held.expect("the turn");
+        } else {
+            gone();
+        }
+        settled(&case);
+        assert!(!case.worktree.exists() && !moved.exists());
+        assert_eq!((records(&case), case.leaves()), (0, (0, 0)));
+    }
 }
 
 /// A SID as text, of an authority below 256.
@@ -391,8 +457,14 @@ fn access_that_stays_is_told_once_and_tried_again_at_the_next_start() {
         format!("*{owner}:(M)"),
         format!("*{}:(R)", sid_text(&container(&live))),
     );
-    icacls(&["/inheritance:r", "/grant:r", &modify, &read]);
-    icacls(&["/setowner", "*S-1-5-18"]);
+    let args = [
+        "/inheritance:r",
+        "/grant:r",
+        &modify,
+        &read,
+        "*S-1-3-4:(RC)",
+    ];
+    icacls(&args);
     held_once(&mut case.caps.held().runs, id.0, live);
 
     assert_eq!(case.stop(A, Run::from_kernel(id.0)), Ok(()));
