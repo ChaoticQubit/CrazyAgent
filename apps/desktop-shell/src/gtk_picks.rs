@@ -2,10 +2,7 @@
 
 use std::path::PathBuf;
 
-use host_client::picker::FAILED;
-
-/// The code of a picked folder whose path is not readable text.
-const NAME_UNREADABLE: &str = "folder_name_unreadable";
+use host_client::picker::{FAILED, NAME_UNREADABLE};
 
 /// Picks out what opened since a count was taken. Inputs: what was there before and what is there
 /// now. Output: what is there now and was not before.
@@ -43,7 +40,6 @@ mod tests {
     fn a_picked_folder_that_is_no_text_has_a_code_of_its_own() {
         let path = PathBuf::from(OsString::from_vec(b"/home/o/caf\xe9".to_vec()));
         assert_eq!(picked_folder(Some(path)), Err(NAME_UNREADABLE));
-        assert_eq!(NAME_UNREADABLE, "folder_name_unreadable");
         assert_eq!(picked_folder(None), Err(FAILED));
         let plain = PathBuf::from("/home/o/café");
         assert_eq!(

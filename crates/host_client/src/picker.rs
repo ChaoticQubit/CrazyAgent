@@ -10,6 +10,9 @@ const PATH_BYTES_MAX: u64 = 4_096;
 /// The code for a dialog that could not be shown or whose answer is no path.
 pub const FAILED: &str = "folder_dialog_failed";
 
+/// The code of a picked folder whose path is not readable text.
+pub const NAME_UNREADABLE: &str = "folder_name_unreadable";
+
 /// What a folder is picked for, which fixes the dialog's title. Nothing a plugin or the web
 /// view sends is ever placed into a dialog's command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,9 +110,9 @@ fn dialog(title: Title) -> Option<Command> {
 ///
 /// # Errors
 ///
-/// `folder_dialog_failed` for bytes that are no UTF-8 path.
+/// `folder_name_unreadable` for bytes that are no UTF-8 path.
 fn path_of(written: Vec<u8>) -> Result<Option<String>, &'static str> {
-    let text = String::from_utf8(written).map_err(|_| FAILED)?;
+    let text = String::from_utf8(written).map_err(|_| NAME_UNREADABLE)?;
     let mut path = text.trim_end_matches(['\n', '\r']);
     if path.len() > 1 {
         path = path.strip_suffix('/').unwrap_or(path);
@@ -125,7 +128,8 @@ const SCRIPTED: &str = "CRAZYAGENT_TEST_FOLDER_ANSWER";
 ///
 /// # Errors
 ///
-/// `folder_dialog_failed` when the file cannot be read or holds no UTF-8 path.
+/// `folder_dialog_failed` when the file cannot be read, `folder_name_unreadable` when it holds no
+/// UTF-8 path.
 #[cfg(debug_assertions)]
 fn scripted(file: &std::path::Path) -> Result<Option<String>, &'static str> {
     path_of(std::fs::read(file).map_err(|_| FAILED)?)
@@ -136,7 +140,8 @@ fn scripted(file: &std::path::Path) -> Result<Option<String>, &'static str> {
 ///
 /// # Errors
 ///
-/// `folder_dialog_failed` when this computer shows no dialog.
+/// `folder_dialog_failed` when this computer shows no dialog, `folder_name_unreadable` for a
+/// folder whose path is no UTF-8.
 pub fn choose(title: Title) -> Result<Option<String>, &'static str> {
     answer_of(dialog(title).ok_or(FAILED)?, DIALOG_WAIT)
 }
@@ -227,7 +232,8 @@ mod tests {
         assert_eq!(path_of(b"/a/b/\n".to_vec()), Ok(Some("/a/b".to_owned())));
         assert_eq!(path_of(b"/".to_vec()), Ok(Some("/".to_owned())));
         assert_eq!(path_of(Vec::new()), Ok(None));
-        assert_eq!(path_of(vec![0xff]), Err(FAILED));
+        assert_eq!(path_of(vec![0xff]), Err(NAME_UNREADABLE));
+        assert_eq!(NAME_UNREADABLE, "folder_name_unreadable");
     }
 
     #[cfg(unix)]
