@@ -3,7 +3,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { standIn } from "../stand-in.mjs";
 import { settled, until } from "../steps.mjs";
-import { click, copy, differs, key, mixWindows, move, picture, plug, screen, still, sway, type, unplug } from "./desk.mjs";
+import { click, copy, differs, key, move, picture, plug, screen, still, sway, type, unplug } from "./desk.mjs";
 import { close, installStandIn, keepMessages, kept, logged, processes, start } from "./harness.mjs";
 import { SESSION, account, agent, answered, clear, front, project as projectOf, supervisor } from "./help.mjs";
 import { holding } from "./record.mjs";
@@ -13,7 +13,9 @@ import { LEAST, addAccount, addProject, agreeIfAsked, band, box, connected, firs
  * process gone, with a stand-in for the harness and for its model. Each step is tried even when
  * one before it failed: what it needs is then made through the host itself, which its line tells. A
  * failed one leaves a picture, the page's words, the accessibility tree, the host's log and the copy
- * of the page's messages. `desk.sh <x11|sway> <folder> node app.mjs`. */
+ * of the page's messages. The bar GTK draws itself is looked at under sway alone: on X11 it draws
+ * one only where the window manager knows its frames, and the openbox of this desk does not.
+ * `desk.sh <x11|sway> <folder> node app.mjs`. */
 const MENU_NEAR = 16;
 const MENU_ENTRIES = 4;
 const PASTE = 2;
@@ -28,15 +30,18 @@ let project = null;
 let before = null;
 let seen = { task: false, menu: false };
 let worded = false;
-let endMix = () => {};
 
 /** The app open and connected, and nothing that a failed step left over its page. */
 async function open() {
-  if (app !== null && !app.ended()) return before === null ? null : clear(app);
+  let made = null;
+  if (app !== null && !app.ended()) {
+    made = before === null ? null : await clear(app);
+    if (!app.ended()) return made;
+  }
   app = await start({ messages: true });
   seen = { task: false, menu: false };
   await connected(app);
-  return "the app started anew";
+  return made === null ? "the app started anew" : `${made}; the app started anew`;
 }
 const ownProject = () => {
   const { id, made } = projectOf(folder, "first");
@@ -285,19 +290,18 @@ await step("the window opens again with the terminal still there", [closed], asy
   type("again\r");
   await app.terminalSays(said("again"));
 });
-await step("the menu's place under a title bar the app draws", withAccount, async () => {
+if (sway) await step("the menu's place under a title bar the app draws", withAccount, async () => {
   await close(app);
-  endMix = await mixWindows();
-  app = await start({ env: { GTK_CSD: "1" } });
+  app = await start({ bar: true });
   await connected(app);
   const { left, top } = await app.place();
   console.log(`the page begins ${left},${top} into its window`);
   await app.go(`#/project/${project}/agents`);
   await app.terminalSays("stand-in ready");
   await band(app);
+  assert.ok(top > 20, `the page begins ${top} below the window's top, so GTK drew no bar`);
   await menu("menu-under-a-drawn-bar");
   key("Escape");
-  assert.ok(sway || top > 20, "this desk shows a bar of the app's own");
 });
 await step("the agents stop from the page", withAgent, async () => {
   await app.go(`#/project/${project}/agents`);
@@ -320,7 +324,6 @@ await step("the app quits and the host ends, with nothing left", [open], async (
 }).finally(() => console.log(`left: ${JSON.stringify(processes())}`));
 
 app?.forget();
-endMix();
 model.close();
 unplug();
 writeFileSync(join(kept, "host.log"), logged());

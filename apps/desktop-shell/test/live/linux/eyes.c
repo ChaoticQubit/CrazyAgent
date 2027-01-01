@@ -14,8 +14,7 @@
  * presses fall anywhere in a picture's turn, and waits for another colour at the point, "click AX AY X Y R G
  * B MS" presses the left button at A and waits for that colour, "enter X Y R G B MS" does so with
  * the Return key, and "see X Y R G B MS" only waits. With the argument "picture" it writes the whole
- * screen as a binary portable pixmap and ends; with "composited" it ends with 0 when a program
- * mixes the windows and with 1 when none does. */
+ * screen as a binary portable pixmap and ends. */
 
 #define NEAR 24
 
@@ -98,9 +97,6 @@ int main(int count, char **words) {
     return 1;
   }
   if (count > 1 && strcmp(words[1], "picture") == 0) return picture(display);
-  if (count > 1 && strcmp(words[1], "composited") == 0) {
-    return XGetSelectionOwner(display, XInternAtom(display, "_NET_WM_CM_S0", False)) == None;
-  }
   char line[256], name[64];
   int ax, ay, x, y, r, g, b;
   long ms;

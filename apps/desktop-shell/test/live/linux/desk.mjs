@@ -99,9 +99,11 @@ export async function click(at, number = 1) {
   return point(`up ${BUTTONS[number - 1]}`);
 }
 
-/** Presses one key. Inputs: its XKB name and the modifiers held, by their short names. */
+/** Presses one key. Under sway a tap of Shift follows, since `wtype` plugs in a keyboard of the keys
+ * it is given alone and GTK looks up no shortcut, Enter and Escape among them, on a keyboard's last
+ * key. Inputs: its XKB name and the modifiers held, by their short names. */
 export function key(name, ...mods) {
-  if (sway) run("wtype", ["-s", "60", ...mods.flatMap((mod) => ["-M", mod]), "-k", name, ...mods.flatMap((mod) => ["-m", mod])]);
+  if (sway) run("wtype", ["-s", "60", ...mods.flatMap((mod) => ["-M", mod]), "-k", name, ...mods.flatMap((mod) => ["-m", mod]), "-s", "60", "-k", "Shift_L"]);
   else run("xdotool", ["key", [...mods, name].join("+")]);
 }
 
@@ -190,22 +192,6 @@ export async function copy(text) {
       return "";
     }
   }, (found) => found === text, DESK_MS);
-}
-
-/** Starts a program that mixes the windows, as every desktop has one, and with which alone GTK draws
- * a title bar of its own on X11. Output: what ends it. */
-export async function mixWindows() {
-  if (sway) return () => {};
-  const mixer = spawn("xcompmgr", ["-n"], { stdio: "ignore" });
-  await waitUntil("a program that mixes the windows", () => {
-    try {
-      run(join(process.env.CA_TOOLS, "eyes"), ["composited"]);
-      return true;
-    } catch {
-      return false;
-    }
-  }, Boolean, DESK_MS);
-  return () => mixer.kill();
 }
 
 /** Asks the desk to close the app's window: the key for it on X11, its own command on sway. */

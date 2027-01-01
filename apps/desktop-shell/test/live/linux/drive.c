@@ -1,4 +1,5 @@
 #include <dlfcn.h>
+#include <gdk/gdkwayland.h>
 #include <gio/gio.h>
 #include <gtk/gtk.h>
 #include <stdio.h>
@@ -11,8 +12,9 @@
  * is, as files in the folder CA_DRIVE names ask: "N.js" holds the body of a function run in the
  * page and "N.place" asks for the page's place; "N.out" answers each with {"value"} or {"error"}.
  * With CA_DRIVE_MESSAGES set it also keeps a copy of everything that passes between the app and
- * its page, as "way kind length name", a line end, the bytes and a line end. It changes nothing,
- * presses nothing, and no program the app starts inherits it. */
+ * its page, as "way kind length name", a line end, the bytes and a line end. With CA_DRIVE_BAR set
+ * GTK draws the window's title bar itself, as it does under GNOME. It changes nothing else, presses
+ * nothing, and no program the app starts inherits it. */
 
 #define POLL_MS 20
 #define REAL(name) ((typeof(&name))real(#name))
@@ -21,6 +23,7 @@ static char *folder;
 static FILE *messages;
 static GMutex writing;
 static gboolean told;
+static gboolean bar;
 
 /** The library's own function behind one of the names below. Input: the name. */
 static void *real(const char *name) {
@@ -30,6 +33,12 @@ static void *real(const char *name) {
     abort();
   }
   return found;
+}
+
+/** Whether the Wayland desk draws the title bars, which GTK asks before it draws one. Input: the
+ * display. Output: what the desk said, or no when GTK is to draw its own. */
+gboolean gdk_wayland_display_prefers_ssd(GdkDisplay *display) {
+  return !bar && REAL(gdk_wayland_display_prefers_ssd)(display);
 }
 
 /** Keeps one message. Inputs: its way, its kind, its name without spaces, and its bytes. */
@@ -237,9 +246,11 @@ static gboolean look(gpointer nothing) {
 __attribute__((constructor)) static void begin(void) {
   folder = g_strdup(getenv("CA_DRIVE"));
   gboolean keeps = getenv("CA_DRIVE_MESSAGES") != NULL;
+  bar = getenv("CA_DRIVE_BAR") != NULL;
   unsetenv("LD_PRELOAD");
   unsetenv("CA_DRIVE");
   unsetenv("CA_DRIVE_MESSAGES");
+  unsetenv("CA_DRIVE_BAR");
   if (folder == NULL) return;
   if (keeps) {
     char *kept = g_strconcat(folder, "/messages", NULL);

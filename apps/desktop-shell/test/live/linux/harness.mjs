@@ -91,16 +91,16 @@ function reader(pid) {
   };
 }
 
-/** Starts the app. Inputs: whether to keep a copy of all that passes between it and its page,
- * and more of its environment. Output: the running app's handle, its page loaded. */
-export async function start({ messages = false, env = {} } = {}) {
+/** Starts the app. Inputs: whether to keep a copy of all that passes between it and its page, and
+ * whether GTK draws its title bar under Wayland. Output: the running app's handle, its page loaded. */
+export async function start({ messages = false, bar = false } = {}) {
   const drive = mkdtempSync(join(home, "drive-"));
   const log = openSync(join(kept, "shell.log"), "a");
-  const given = [`LD_PRELOAD=${library}`, `CA_DRIVE=${drive}`, ...(messages ? ["CA_DRIVE_MESSAGES=1"] : [])];
+  const given = [`LD_PRELOAD=${library}`, `CA_DRIVE=${drive}`, ...(messages ? ["CA_DRIVE_MESSAGES=1"] : []), ...(bar ? ["CA_DRIVE_BAR=1"] : [])];
   const began = process.hrtime.bigint();
   const shell = spawn("/bin/sh", ["-c", 'echo $$ > "$0/cgroup.procs" && exec env "$@"', GROUP, ...given, APP], {
     cwd: home, stdio: ["ignore", log, log],
-    env: { ...process.env, PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", ...env },
+    env: { ...process.env, PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" },
   });
   closeSync(log);
   const ended = () => shell.exitCode !== null || shell.signalCode !== null;

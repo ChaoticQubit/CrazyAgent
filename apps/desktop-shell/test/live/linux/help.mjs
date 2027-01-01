@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { KEY, MODEL, nameAccount } from "../stand-in.mjs";
 import { until } from "../steps.mjs";
-import { key, still } from "./desk.mjs";
+import { click, inside, key, still, sway } from "./desk.mjs";
 import { APP, home, state } from "./harness.mjs";
 import { openAgent } from "./way.mjs";
 
@@ -14,6 +14,9 @@ const HARNESS = "claude-code";
 const PAGE = { after: null, limit: 32 };
 const WAIT_MS = 30_000;
 const TRIES = 4;
+/** The middle of the folder window's Cancel button from its left and top edges, or from its right and
+ * bottom ones where GTK draws no title bar. */
+const CANCEL = sway ? [49, 23] : [145, 23];
 
 /** Makes one call to the host as a plugin. Inputs: the plugin, the capability, its input and the
  * owner's folder or key. Output: what the host gave. */
@@ -26,19 +29,31 @@ export function ask(plugin, capability, input = {}, given = null) {
   return reply.ok;
 }
 
-/** Closes what a failed step left over the page: a folder window, a menu or the owner's sheet.
- * Input: the app. */
+/** Closes what a failed step left over the page: a folder window, a menu or the owner's sheet. An
+ * app whose folder window stays open all the same is ended. Input: the app. */
 export async function clear(app) {
-  const open = () => app.windows().some((each) => each.name.startsWith("Choose"));
-  const left = open();
-  for (let each = 0; each === 0 || (each < TRIES && open()); each += 1) {
+  const open = () => app.windows().find((each) => each.name.startsWith("Choose"));
+  const left = open() !== undefined;
+  let by = "Escape";
+  for (let each = 0; each === 0 || (each < TRIES && open() !== undefined); each += 1) {
     key("Escape");
     await still();
   }
-  if (open()) throw new Error("the folder window stays open");
+  if (open() !== undefined) {
+    by = "its Cancel button, as Escape did not";
+    const [x, y, width, height] = inside(open());
+    await click(sway ? [x + CANCEL[0], y + CANCEL[1]] : [x + width - CANCEL[0], y + height - CANCEL[1]]);
+    await still();
+  }
+  if (open() !== undefined) {
+    app.forget();
+    app.shell.kill();
+    await until("the app to end", app.ended);
+    return "the app ended, as its folder window stayed open";
+  }
   const sheet = await app.page(`return document.querySelector(".ask-panel") !== null`);
   if (sheet) await app.tap("Cancel", ".ask-panel");
-  return left || sheet ? "a window left open was closed" : null;
+  return [...(left ? [`the folder window closed by ${by}`] : []), ...(sheet ? ["the owner's sheet closed"] : [])].join("; ") || null;
 }
 
 /** The first start's questions, all answered. */
