@@ -31,11 +31,31 @@ const NODE_MISSING: &str = "install_node_missing";
 const LOCK_FAILED: &str = "install_lock_failed";
 
 /// The longest one npm run may take before its process group is stopped.
-#[cfg(unix)]
 const NPM_LIMIT: Duration = Duration::from_secs(15 * 60);
 
-/// The longest wait for the prefix lock: one holder's whole npm run and its placement.
-const LOCK_WAIT: Duration = Duration::from_secs(16 * 60);
+/// The longest one holder of the prefix lock may run programs for.
+const LONGEST_HOLD: Duration = {
+    let archive = super::archive::LONGEST;
+    #[cfg(unix)]
+    let tool = super::uv_tool::LONGEST;
+    #[cfg(windows)]
+    let tool = Duration::ZERO;
+    longer(longer(archive, tool), NPM_LIMIT)
+};
+
+/// How much longer than its programs a holder may take to check, place and clear its files.
+const PLACING: Duration = Duration::from_secs(5 * 60);
+
+/// The longest wait for the prefix lock: one holder's whole install.
+const LOCK_WAIT: Duration = LONGEST_HOLD.saturating_add(PLACING);
+
+const fn longer(one: Duration, other: Duration) -> Duration {
+    if one.as_secs() > other.as_secs() {
+        one
+    } else {
+        other
+    }
+}
 
 /// The first and the longest pause between two tries of the prefix lock.
 const LOCK_PAUSE_MIN: Duration = Duration::from_millis(10);

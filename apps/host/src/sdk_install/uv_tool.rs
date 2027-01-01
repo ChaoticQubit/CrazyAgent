@@ -26,6 +26,9 @@ const STORE: &str = "install_store_unavailable";
 /// The longest one uv step may take.
 const UV_LIMIT: Duration = Duration::from_secs(15 * 60);
 
+/// The longest the two uv steps of one install may take together.
+pub(super) const LONGEST: Duration = UV_LIMIT.saturating_mul(2);
+
 /// The requirements file uv reads, kept in the environment it made.
 const LOCK_FILE: &str = "requirements.txt";
 

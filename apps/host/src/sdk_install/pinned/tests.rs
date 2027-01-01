@@ -1,3 +1,21 @@
+/// A second install waits for the setup lock longer than the programs of any one holder may run.
+#[test]
+fn the_wait_for_the_lock_outlasts_every_holder() {
+    use std::time::Duration;
+    let holders = [
+        super::super::archive::LONGEST,
+        super::NPM_LIMIT,
+        #[cfg(unix)]
+        super::super::uv_tool::LONGEST,
+    ];
+    for holder in holders {
+        assert!(
+            super::LOCK_WAIT > holder + Duration::from_secs(60),
+            "{holder:?}"
+        );
+    }
+}
+
 #[cfg(unix)]
 mod rows {
     use crate::layout::{HostLayout, LayoutScope, SetupFolders};
