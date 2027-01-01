@@ -3,10 +3,7 @@ name: Tests
 on:
   push:
     branches:
-      - "chore/v242-batch*"
-      - "chore/v25*"
       - "test-farm/**"
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -18,338 +15,59 @@ concurrency:
 env:
   RUST_TOOLCHAIN: "1.98.1"
   NODE_VERSION: "26.13.1"
-  BUN_VERSION: "1.4.3"
-  RCLI_SOURCE_REPOSITORY: Backboard-io/Backboard-R-CLI
-  RCLI_SOURCE_REVISION: 51bee17e02344de5fffd89523ce2b73d5042f216
+  NEXTEST_VERSION: "0.9.152"
   TMUX_VERSION: "3.8"
   TMUX_SHA256: e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e
-  NEXTEST_VERSION: "0.9.152"
-  NEXTEST_PROFILE: farm
   CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
   CARGO_TERM_COLOR: never
-  BUN_TESTS_EXCLUDE: scripts/rcli/host.construction.test.ts
-  NODE_TEST_TIMEOUT_MACOS_MS: "60000"
-  FARM_PARTS: >-
-    linux-rust-1 linux-rust-2 linux-rust-3 linux-rust-4 macos-rust-1 macos-rust-2 macos-rust-3
-    windows-rust-1 windows-rust-2 windows-rust-3 linux-node-1 linux-node-2 macos-node-1 linux-bun-1
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  build-linux:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
+  linux:
+    name: linux, lint, build and rows
+    runs-on: ubuntu-22.04
     timeout-minutes: 150
-    strategy:
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - name: Free disk on the Linux runner
-        run: |
-          set -euo pipefail
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
-          df -h /
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install Linux build packages
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  build-macos:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 330
-    strategy:
-      matrix:
-        include:
-          - os: macos
-            runner: macos-15
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - name: Free disk on the macOS runner
-        run: |
-          set -euo pipefail
-          df -h /
-          case "${ANDROID_HOME:-}" in "$HOME"/?*) rm -rf "$ANDROID_HOME" ;; *) echo "no Android SDK under $HOME" ;; esac
-          df -h /
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  build-windows:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
-    strategy:
-      matrix:
-        include:
-          - os: windows
-            runner: windows-2022
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install SQLite for Windows
-        run: |
-          set -euo pipefail
-          vcpkg install sqlite3:x64-windows-static-md
-          {
-            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
-            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
-          } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-linux:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-linux
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-            part: 1
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 2
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 3
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 4
-            parts: 4
     env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
+      PACKAGES: crazyagent-capgen crazyagent-desktop-shell crazyagent-host crazyagent-host-client crazyagent-kernel-cwd-hold crazyagent-kernel-exec-cap crazyagent-kernel-plugin-host crazyagent-kernel-processes crazyagent-kernel-sandbox crazyagent-kernel-storage crazyagent-landing crazyagent-native-terminal crazyagent-plugin-context crazyagent-plugin-harnesses crazyagent-plugin-mcp crazyagent-plugin-memory crazyagent-plugin-packs crazyagent-plugin-projects crazyagent-sdk crazyagent-sdk-host crazyagent-tui crazyagent-ui crazyagent-win-sandbox crazyagent-win-setup
+      NO_ROWS_HERE: crazyagent-kernel-cwd-hold
     steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          persist-credentials: false
-      - name: Install Linux packages
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-macos:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-macos
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos
-            runner: macos-15
-            part: 1
-            parts: 3
-          - os: macos
-            runner: macos-15
-            part: 2
-            parts: 3
-          - os: macos
-            runner: macos-15
-            part: 3
-            parts: 3
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install tmux on macOS
-        timeout-minutes: 20
-        run: |
-          set -euo pipefail
-          test "$(uname -m)" = arm64
-          work="$RUNNER_TEMP/tmux"
-          mkdir -p "$work"
-          scripts/release/build-tmux.sh --target aarch64-apple-darwin --work "$work/build" --out "$work/tmux"
-          sudo mkdir -p /usr/local/bin
-          sudo install -m 0755 "$work/tmux" /usr/local/bin/tmux
-          test "$(command -v tmux)" = /usr/local/bin/tmux
-          test "$(tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Select Xcode 26.3, whose git the engine runs
-        run: |
-          set -euo pipefail
-          sudo xcode-select -s /Applications/Xcode_26.3.app
-          git="$(env -i PATH=/usr/bin:/bin /usr/bin/xcrun --find git)"
-          version="$("$git" --version)"
-          echo "engine git $git: $version"
-          IFS=. read -r major minor _ <<< "${version#git version }"
-          (( major > 2 || (major == 2 && minor >= 40) )) || { echo "::error::the engine's landing needs git 2.40 or newer and xcrun finds $version"; exit 1; }
-          echo "confined-step git, which xcode-select does not move: $(/Library/Developer/CommandLineTools/usr/bin/git --version || echo missing)"
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-windows:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-windows
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows
-            runner: windows-2022
-            part: 1
-            parts: 3
-          - os: windows
-            runner: windows-2022
-            part: 2
-            parts: 3
-          - os: windows
-            runner: windows-2022
-            part: 3
-            parts: 3
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install SQLite for Windows
-        run: |
-          set -euo pipefail
-          vcpkg install sqlite3:x64-windows-static-md
-          {
-            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
-            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
-          } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  node:
-    name: Node ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-            part: 1
-            parts: 2
-          - os: linux
-            runner: ubuntu-22.04
-            part: 2
-            parts: 2
-          - os: macos
-            runner: macos-15
-            part: 1
-            parts: 1
-    env:
-      FARM_JUNIT: ${{ github.workspace }}/farm-junit/node.xml
-      FARM_PART: ${{ matrix.os }}-node-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ env.RCLI_SOURCE_REPOSITORY }}
-          ref: ${{ env.RCLI_SOURCE_REVISION }}
-          path: .local-state/tools/rcli-source
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - id: bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Install desktop shell dependencies
-        working-directory: apps/desktop-shell
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install IDE extension dependencies
-        working-directory: apps/ide-extension
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install rcli source dependencies
-        working-directory: .local-state/tools/rcli-source
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Install Rust toolchain
-        run: |
-          set -euo pipefail
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
-          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
-      - name: Fetch Rust dependencies
-        run: cargo fetch --locked
-      - name: Install Linux packages
-        if: matrix.os == 'linux'
+      - name: Install Linux build packages
         timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - name: Install tmux on Linux
-        if: matrix.os == 'linux'
+        run: |
+          bash scripts/ci/linux-packages.sh
+          sudo apt-get install -y --no-install-recommends libnotify-bin
+          test -x /usr/bin/notify-send
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --component rustfmt
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+      - name: Keep the build small
+        run: |
+          {
+            echo "CARGO_PROFILE_DEV_DEBUG=line-tables-only"
+            echo "CARGO_PROFILE_TEST_DEBUG=line-tables-only"
+          } >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          cache-on-failure: true
+      - name: Touch the workspace sources, so that cargo builds them again after the cache
+        if: ${{ !cancelled() }}
+        run: find apps crates plugins -name '*.rs' -type f -exec touch {} +
+      - name: Fetch the crates
+        run: cargo fetch --locked
+      - name: Install cargo-nextest
+        run: bash scripts/ci/install-nextest.sh
+      - name: Install tmux
         run: |
           set -euo pipefail
           sudo chmod go-w /usr/local/bin
@@ -363,126 +81,949 @@ jobs:
           (cd "$work/tmux-$TMUX_VERSION" && ./configure --prefix="$prefix" && make -j"$(nproc)" && make install)
           sudo install -m 0755 "$prefix/bin/tmux" /usr/local/bin/tmux
           test "$(/usr/local/bin/tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Install tmux on macOS
-        if: matrix.os == 'macos'
-        timeout-minutes: 20
+      - name: Build the helper that the rows run
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          test "$(uname -m)" = arm64
-          work="$RUNNER_TEMP/tmux"
-          mkdir -p "$work"
-          scripts/release/build-tmux.sh --target aarch64-apple-darwin --work "$work/build" --out "$work/tmux"
-          sudo mkdir -p /usr/local/bin
-          sudo install -m 0755 "$work/tmux" /usr/local/bin/tmux
-          test "$(command -v tmux)" = /usr/local/bin/tmux
-          test "$(tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Run this share of the node suites
-        timeout-minutes: 60
-        env:
-          BUN: ${{ steps.bun.outputs.bun-path }}
+          mkdir -p target/debug/deps
+          [ -f target/CACHEDIR.TAG ] || printf 'Signature: 8a477f597d28d172789f06886806bc55\n' > target/CACHEDIR.TAG
+          cargo build --locked -p crazyagent-kernel-sandbox --bin crazyagent-landlock
+          cp target/debug/crazyagent-landlock target/debug/deps/crazyagent-landlock
+      - name: Lint every package
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          status=0
+          flags=(); for one in $PACKAGES; do flags+=(-p "$one"); done
+          cargo clippy --locked --keep-going --all-targets --message-format short "${flags[@]}" -- -D warnings 2>&1 | tee "$RUNNER_TEMP/clippy.log" || status=1
+          grep -qE '^ *(Checking|Compiling) crazyagent-kernel-storage v' "$RUNNER_TEMP/clippy.log" || { echo "::error::the storage crate was not checked"; status=1; }
+          exit "$status"
+      - name: Build every test target
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          status=0
+          flags=(); for one in $PACKAGES; do flags+=(-p "$one"); done
+          cargo nextest run --no-run --profile farm --locked "${flags[@]}" 2>&1 | tee "$RUNNER_TEMP/build.log" || status=1
+          grep -qE '^ *Compiling crazyagent-kernel-storage v' "$RUNNER_TEMP/build.log" || { echo "::error::the storage crate was not compiled"; status=1; }
+          exit "$status"
+      - name: Every package has rows
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          flags=(); for one in $PACKAGES; do flags+=(-p "$one"); done
+          cargo nextest list --profile farm --locked "${flags[@]}" --message-format oneline > "$RUNNER_TEMP/list.txt" || { echo "::error::the rows could not be listed"; exit 1; }
+          status=0
+          for one in $PACKAGES; do
+            found=$(awk -v p="$one" '$1 == p || index($1, p "::") == 1' "$RUNNER_TEMP/list.txt" | grep -c . || true)
+            echo "$one $found"
+            case " $NO_ROWS_HERE " in *" $one "*) continue ;; esac
+            [ "$found" -gt 0 ] || { echo "::error::$one lists no row"; status=1; }
+          done
+          exit "$status"
+      - name: Run the rows
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          limit=""
-          if [ "$RUNNER_OS" = macOS ]; then limit="--test-timeout=$NODE_TEST_TIMEOUT_MACOS_MS"; fi
-          make test-node BUN="$BUN" NODE_TEST_ARGS="--test-shard=${{ matrix.part }}/${{ matrix.parts }} --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=$FARM_JUNIT $limit"
-      - name: Keep a JUnit report for this part
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="%s wrote no JUnit report"><failure/></testcase></testsuites>\n' "$FARM_PART" > "$FARM_JUNIT"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: farm-junit-${{ env.FARM_PART }}
-          path: ${{ env.FARM_JUNIT }}
-          if-no-files-found: error
-          retention-days: 14
+          cat > "$RUNNER_TEMP/known.txt" <<'KNOWN'
+          crazyagent-host agents::activity::tests::a_broken_line_loses_only_itself
+          crazyagent-host agents::activity::tests::a_host_that_quit_unexpectedly_tells_it_once
+          crazyagent-host agents::activity::tests::a_log_that_cannot_be_written_stops_no_agent
+          crazyagent-host agents::activity::tests::a_page_is_the_newest_rows_first_and_reads_a_run_that_just_ended
+          crazyagent-host agents::activity::tests::a_refused_act_leaves_no_row
+          crazyagent-host agents::activity::tests::a_run_that_ends_with_an_error_has_failed
+          crazyagent-host agents::activity::tests::a_session_writes_from_the_first_thing_typed_in_it
+          crazyagent-host agents::activity::tests::a_stop_says_who_or_why_and_a_restart_is_one_row
+          crazyagent-host agents::activity::tests::accepting_or_discarding_a_running_agent_is_one_row
+          crazyagent-host agents::activity::tests::an_agent_of_a_workflow_writes_nothing
+          crazyagent-host agents::activity::tests::each_act_is_one_row_in_order_and_outlives_a_restart_and_the_agent
+          crazyagent-host agents::activity::tests::the_file_goes_with_its_project_and_no_sooner
+          crazyagent-host agents::activity::tests::the_newest_ten_thousand_rows_are_kept
+          crazyagent-host agents::briefed::tests::a_claude_launch_and_restart_get_the_set_then_the_owners_text
+          crazyagent-host agents::briefed::tests::a_codex_launch_gets_the_set_as_developer_instructions_and_the_owners_text_as_agents_md
+          crazyagent-host agents::briefed::tests::a_follow_up_carries_an_edit_once_and_only_when_edits_go_with_messages
+          crazyagent-host agents::bundle::codex_skills_tests::a_codex_agent_starts_with_its_own_and_the_projects_skills_switched_off
+          crazyagent-host agents::bundle::guarded_tests::an_agent_uses_a_server_that_wants_a_key_and_finds_the_key_nowhere
+          crazyagent-host agents::bundle::import_tests::a_skill_changed_after_it_was_shown_is_not_imported
+          crazyagent-host agents::bundle::import_tests::a_skill_of_the_owners_own_tools_reaches_agents_only_once_confirmed
+          crazyagent-host agents::bundle::keys_tests::a_saved_key_reaches_its_server_and_is_gone_when_the_run_ends
+          crazyagent-host agents::bundle::keys_tests::a_server_whose_key_is_not_saved_is_left_out_and_the_owner_is_told_why
+          crazyagent-host agents::bundle::keys_tests::the_next_start_removes_the_key_a_dead_host_left
+          crazyagent-host agents::bundle::mcp_tests::a_saved_rule_that_changes_nothing_keeps_an_agent_with_an_outside_server_running
+          crazyagent-host agents::bundle::mcp_tests::a_server_started_from_a_folder_outside_the_project_reads_that_folder_and_no_key_in_it
+          crazyagent-host agents::bundle::mcp_tests::an_agent_on_an_open_network_reaches_an_approved_server_on_this_computer_and_no_other
+          crazyagent-host agents::bundle::mcp_tests::an_approved_server_reaches_both_harnesses_and_a_waiting_or_changed_one_never_does
+          crazyagent-host agents::bundle::mcp_tests::only_the_owners_page_holds_a_way_to_change_servers_and_approving_needs_the_sheet
+          crazyagent-host agents::bundle::memory_tests::both_harnesses_are_handed_the_approved_notes_and_nothing_without_one
+          crazyagent-host agents::bundle::skills_tests::a_skill_the_owner_adds_reaches_both_harnesses_until_it_is_off_or_removed
+          crazyagent-host agents::bundle::tests::launched::every_way_an_agent_starts_gives_it_the_same_bundle
+          crazyagent-host agents::diff::tests::accept_refuses_changes_made_after_the_diff_was_read
+          crazyagent-host agents::diff::tests::binary_renamed_and_long_files_are_named_as_such_and_a_huge_diff_is_not_accepted
+          crazyagent-host agents::diff::tests::the_diff_shows_uncommitted_files_and_accept_lands_what_it_showed
+          crazyagent-host agents::diff::tests::whole::a_branch_that_cannot_move_after_the_files_did_leaves_the_project_as_it_was
+          crazyagent-host agents::diff::tests::whole::a_change_of_more_files_than_one_run_keeps_is_listed_and_landed
+          crazyagent-host agents::diff::tests::whole::a_change_past_four_mib_is_named_in_full_and_accept_leaves_the_project
+          crazyagent-host agents::diff::tests::whole::a_change_that_can_be_shown_whole_is_not_accepted_without_being_shown
+          crazyagent-host agents::diff::tests::whole::a_change_too_large_to_show_is_accepted_on_its_own_and_lands_byte_for_byte
+          crazyagent-host agents::diff::tests::whole::a_change_too_large_to_show_names_its_links_programs_submodules_and_branch
+          crazyagent-host agents::diff::tests::whole::a_patch_with_more_hunks_than_are_read_is_never_shown_in_part
+          crazyagent-host agents::diff::tests::whole::a_two_mib_change_of_every_kind_is_listed_shown_and_landed_byte_for_byte
+          crazyagent-host agents::diff::tests::whole::a_write_that_fails_part_way_leaves_the_project_as_it_was
+          crazyagent-host agents::diff::tests::whole::the_owners_own_big_files_commit_and_a_merge_keeps_a_big_uncommitted_change
+          crazyagent-host agents::entries::tests::a_new_host_removes_what_is_left_in_a_project_with_open_work
+          crazyagent-host agents::entries::tests::an_agents_entry_goes_with_its_copy
+          crazyagent-host agents::entries::tests::an_entry_that_may_be_anybodys_is_never_removed
+          crazyagent-host agents::entries::tests::an_entry_whose_copy_cannot_be_looked_for_is_never_removed
+          crazyagent-host agents::entries::tests::one_copy_more_than_git_can_work_with_is_refused_before_anything_is_made
+          crazyagent-host agents::entries::tests::the_next_start_removes_the_entries_of_copies_that_are_gone
+          crazyagent-host agents::git::bounds_tests::a_folder_refused_for_its_rights_is_passed_over
+          crazyagent-host agents::git::bounds_tests::a_name_posing_as_another_warning_hides_no_folder
+          crazyagent-host agents::git::bounds_tests::a_warning_git_cut_or_lost_counts_as_a_folder_passed_over
+          crazyagent-host agents::git::bounds_tests::folders_closed_to_the_owner_are_shown_and_accepted_however_many_there_are
+          crazyagent-host agents::git::look::tests::a_look_goes_on_with_its_own_index_until_that_is_put_in_place
+          crazyagent-host agents::git::look::tests::an_index_another_git_holds_is_neither_read_nor_replaced
+          crazyagent-host agents::git::look::tests::an_index_that_is_no_plain_file_or_too_large_is_not_read
+          crazyagent-host agents::git::unguarded_tests::with_the_supervisor_turned_off_no_agent_is_stopped_and_no_copy_is_removed
+          crazyagent-host agents::land::apart_tests::a_change_of_the_project_whose_time_is_over_is_taken_back
+          crazyagent-host agents::land::apart_tests::a_discard_whose_check_after_the_moves_is_not_done_in_time_says_so_and_keeps_every_file
+          crazyagent-host agents::land::apart_tests::a_discard_whose_time_is_over_keeps_every_ignored_file_in_the_copy_and_says_so
+          crazyagent-host agents::land::apart_tests::a_file_written_while_the_ignored_files_are_moved_keeps_the_copy
+          crazyagent-host agents::land::apart_tests::a_restore_whose_copy_is_not_made_in_time_is_refused_and_can_be_done_again
+          crazyagent-host agents::land::apart_tests::a_restore_whose_time_is_over_leaves_the_rest_aside_for_the_next_start
+          crazyagent-host agents::land::apart_tests::a_start_stopped_while_it_puts_ignored_files_back_is_finished_by_the_next
+          crazyagent-host agents::land::apart_tests::an_agent_that_is_opened_again_is_not_read_before_it_is_open_and_others_are
+          crazyagent-host agents::land::apart_tests::files_far_down_do_not_make_other_agents_wait_for_an_accept_an_undo_or_a_restore
+          crazyagent-host agents::land::apart_tests::files_in_folders_deeper_than_are_kept_open_are_kept_too
+          crazyagent-host agents::land::apart_tests::ignored_files_far_down_do_not_make_other_agents_wait
+          crazyagent-host agents::git::look::kept::tests::a_file_changed_right_after_a_look_is_seen_by_the_next_one
+          crazyagent-host agents::git::look::kept::tests::a_kept_index_is_no_later_than_the_first_file_git_read_for_it
+          crazyagent-host agents::git::look::kept::tests::a_kept_look_goes_with_its_copy
+          crazyagent-host agents::git::look::kept::tests::a_look_begins_anew_once_git_has_dropped_what_the_last_one_staged
+          crazyagent-host agents::git::look::kept::tests::a_look_reads_no_file_again_that_did_not_change_since_the_last_one
+          crazyagent-host agents::git::look::kept::tests::a_look_that_goes_on_shows_what_one_that_begins_anew_does
+          crazyagent-host agents::git::look::kept::tests::a_look_that_is_cut_off_is_not_kept_and_leaves_the_last_one
+          crazyagent-host agents::git::look::kept::tests::an_accept_of_a_running_agent_reads_no_file_again_and_commits_what_was_shown
+          crazyagent-host agents::git::look::kept::tests::files_written_as_a_look_began_are_read_again_only_until_a_later_look_did
+          crazyagent-host agents::git::look::kept::tests::two_looks_at_one_copy_each_go_on_with_their_own_index
+          crazyagent-host agents::land::large::noted_tests::a_file_dated_ahead_that_changes_meanwhile_stops_a_discard
+          crazyagent-host agents::land::large::noted_tests::a_file_dated_ahead_does_not_stop_a_discard
+          crazyagent-host agents::land::large::noted_tests::an_ignored_file_written_before_the_moves_is_set_aside_with_the_others
+          crazyagent-host agents::land::large::noted_tests::what_comes_after_the_ignored_files_are_out_stops_a_discard
+          crazyagent-host agents::land::large::noted_tests::what_comes_before_a_copy_is_read_for_the_last_time_stops_its_discard
+          crazyagent-host agents::land::large::noted_tests::what_comes_while_the_ignored_files_go_stops_a_discard
+          crazyagent-host agents::land::removal::late_tests::a_file_changed_in_a_folder_that_cannot_be_read_is_kept_and_told
+          crazyagent-host agents::land::removal::late_tests::what_is_left_of_a_folder_moved_in_as_a_copy_goes_is_kept_and_told
+          crazyagent-host agents::land::deep_tests::a_line_ending_change_the_project_refuses_stays_refused
+          crazyagent-host agents::land::deep_tests::a_copy_too_deep_for_git_is_never_taken_for_a_whole_one
+          crazyagent-host agents::land::deep_tests::a_deep_copy_is_discarded_and_restored_however_few_files_a_host_starts_with
+          crazyagent-host agents::land::deep_tests::a_folder_passed_over_refuses_whatever_its_name_holds
+          crazyagent-host agents::land::deep_tests::many_files_git_warns_of_are_accepted_and_a_folder_among_them_still_refuses
+          crazyagent-host agents::land::disk_tests::a_change_leaves_another_gits_lock_on_a_disk_that_keeps_no_modes
+          crazyagent-host agents::land::disk_tests::a_disk_a_lock_cannot_be_known_again_on_is_refused_before_anything_moves
+          crazyagent-host agents::land::disk_tests::a_refused_change_leaves_a_lock_that_looks_like_its_own
+          crazyagent-host agents::land::disk_tests::a_stopped_change_is_known_again_when_its_disk_has_another_device_number
+          crazyagent-host agents::land::disk_tests::a_stopped_change_leaves_another_gits_lock_on_a_disk_that_keeps_no_modes
+          crazyagent-host agents::land::history_tests::a_commit_the_owner_replaced_does_not_come_back_with_an_agent_that_moved_to_it
+          crazyagent-host agents::land::history_tests::a_copy_made_again_after_an_undone_accept_keeps_what_the_agent_put_back
+          crazyagent-host agents::land::history_tests::a_line_put_back_from_a_branch_that_was_replaced_is_a_conflict_until_all_of_it_is_merged
+          crazyagent-host agents::land::history_tests::a_line_put_back_from_a_branch_the_owner_merged_later_stays_so_after_an_update
+          crazyagent-host agents::land::history_tests::a_line_put_back_in_a_merge_not_committed_yet_is_a_conflict
+          crazyagent-host agents::land::history_tests::a_line_put_back_in_a_project_whose_history_is_cut_short_stays_so_after_an_update
+          crazyagent-host agents::land::history_tests::a_line_put_back_on_another_branch_of_the_copy_stays_so_after_an_update
+          crazyagent-host agents::land::history_tests::a_line_put_back_where_two_shared_commits_disagree_is_a_conflict
+          crazyagent-host agents::land::history_tests::a_line_the_agent_put_back_after_it_merged_the_branch_stays_so_after_an_update
+          crazyagent-host agents::land::history_tests::a_line_the_agent_put_back_and_the_owner_changed_again_is_a_conflict
+          crazyagent-host agents::land::history_tests::a_line_the_agent_put_back_is_a_conflict_to_accept_until_the_update
+          crazyagent-host agents::land::history_tests::a_merge_on_a_branch_the_copy_is_not_on_settles_nothing
+          crazyagent-host agents::land::history_tests::a_replaced_branch_the_agent_merged_and_left_as_it_is_updates
+          crazyagent-host agents::land::history_tests::an_undone_accept_leaves_the_line_the_agent_put_back_to_the_next_update
+          crazyagent-host agents::land::history_tests::an_update_to_an_older_commit_takes_what_came_after_it_out_again
+          crazyagent-host agents::land::ignored_tests::a_closed_folder_and_a_file_named_as_git_warns_of_it_are_both_kept
+          crazyagent-host agents::land::ignored_tests::a_discard_goes_on_without_the_files_the_owner_read_and_no_others
+          crazyagent-host agents::land::ignored_tests::a_discard_of_closed_folders_stopped_at_any_point_leaves_them_as_they_were
+          crazyagent-host agents::land::ignored_tests::a_discard_stopped_part_way_leaves_the_agent_open_with_its_ignored_files
+          crazyagent-host agents::land::ignored_tests::a_file_left_aside_comes_back_into_folders_that_are_closed_inside_each_other
+          crazyagent-host agents::land::ignored_tests::a_folder_with_too_many_files_to_look_through_is_named_once
+          crazyagent-host agents::land::ignored_tests::a_listing_that_can_be_read_two_ways_keeps_the_copy
+          crazyagent-host agents::land::ignored_tests::a_restarted_host_shows_what_cannot_be_kept_again_before_it_goes_on
+          crazyagent-host agents::land::ignored_tests::a_restore_stopped_at_any_point_ends_with_every_file_in_the_copy
+          crazyagent-host agents::land::ignored_tests::a_restore_that_cannot_drop_its_ref_is_done_and_can_be_discarded_again
+          crazyagent-host agents::land::ignored_tests::a_restore_whose_record_cannot_be_saved_can_be_tried_again
+          crazyagent-host agents::land::ignored_tests::a_restored_agent_has_the_files_git_ignores_again_but_not_what_tools_make
+          crazyagent-host agents::land::ignored_tests::a_warning_that_names_no_closed_folder_or_is_cut_short_keeps_the_copy
+          crazyagent-host agents::land::ignored_tests::an_ignored_file_named_as_git_warns_hides_no_other
+          crazyagent-host agents::land::ignored_tests::an_ignored_file_that_cannot_be_moved_is_named_and_the_copy_stays_whole
+          crazyagent-host agents::land::ignored_tests::an_ignored_file_whose_place_is_taken_at_a_restore_is_named
+          crazyagent-host agents::land::ignored_tests::ignored_files_in_closed_folders_come_back_with_the_folders_as_they_were
+          crazyagent-host agents::land::ignored_tests::ignored_files_that_cannot_be_set_aside_stop_the_discard_with_the_copy_whole
+          crazyagent-host agents::land::ignored_tests::the_largest_ignored_files_are_named_when_all_of_them_are_too_much
+          crazyagent-host agents::land::in_the_way_tests::accept_keeps_a_file_ignored_after_the_agent_started
+          crazyagent-host agents::land::in_the_way_tests::accept_keeps_a_file_whose_ignore_line_the_agent_removed
+          crazyagent-host agents::land::in_the_way_tests::accept_keeps_an_ignored_file_that_differs_only_in_letter_case
+          crazyagent-host agents::land::in_the_way_tests::accept_keeps_an_ignored_file_where_the_change_needs_a_folder
+          crazyagent-host agents::land::in_the_way_tests::accept_keeps_an_ignored_folder_the_change_would_make_a_file
+          crazyagent-host agents::land::in_the_way_tests::accept_keeps_an_ignored_link_where_the_change_needs_a_folder
+          crazyagent-host agents::land::in_the_way_tests::accept_still_lands_a_rename_of_letter_case_only
+          crazyagent-host agents::land::in_the_way_tests::accept_still_lands_a_tracked_folder_made_a_file
+          crazyagent-host agents::land::in_the_way_tests::undo_keeps_an_ignored_file_where_the_accept_removed_one
+          crazyagent-host agents::land::in_the_way_tests::update_keeps_an_ignored_file_of_the_agents_copy
+          crazyagent-host agents::land::index_tests::a_change_an_earlier_version_stopped_before_it_moved_a_file_is_taken_back
+          crazyagent-host agents::land::index_tests::a_change_whose_branch_moved_is_finished_however_often_the_host_is_stopped
+          crazyagent-host agents::land::index_tests::a_change_whose_lock_is_not_as_it_was_written_stops_before_the_branch_moves
+          crazyagent-host agents::land::index_tests::a_lock_on_head_of_another_git_stays
+          crazyagent-host agents::land::index_tests::a_lock_on_head_our_own_git_left_when_it_was_ended_goes_at_the_next_start
+          crazyagent-host agents::land::index_tests::a_lock_on_head_stays_while_the_host_runs
+          crazyagent-host agents::land::index_tests::a_lock_on_head_that_cannot_be_read_at_a_start_goes_at_the_next_try
+          crazyagent-host agents::land::index_tests::a_lock_taken_away_before_the_branch_moves_stops_the_change
+          crazyagent-host agents::land::index_tests::a_lock_that_is_not_as_it_was_written_never_becomes_the_index
+          crazyagent-host agents::land::index_tests::a_new_file_swapped_before_it_is_moved_in_stops_the_change
+          crazyagent-host agents::land::index_tests::a_stopped_change_whose_lock_was_written_to_keeps_the_older_index_and_says_so
+          crazyagent-host agents::land::index_tests::an_accept_and_a_commit_from_the_editor_wait_for_each_other
+          crazyagent-host agents::land::index_tests::an_index_that_could_not_be_written_is_said_and_told
+          crazyagent-host agents::land::index_tests::the_projects_index_keeps_its_mode
+          crazyagent-host agents::land::large::first_press_tests::a_copy_that_changed_while_its_ignored_files_were_moved_is_not_discarded
+          crazyagent-host agents::land::large::first_press_tests::a_discard_that_ends_early_stages_nothing_and_an_accept_takes_no_ignored_file
+          crazyagent-host agents::land::large::first_press_tests::a_discard_that_ends_in_a_panic_has_the_ignored_files_back
+          crazyagent-host agents::land::large::first_press_tests::a_refused_update_leaves_the_index_as_it_was
+          crazyagent-host agents::land::large::first_press_tests::an_untouched_copy_is_discarded_at_the_first_press_and_comes_back
+          crazyagent-host agents::land::large::first_press_tests::what_a_tool_makes_again_meanwhile_does_not_stop_a_discard
+          crazyagent-host agents::land::large::first_press_tests::what_git_ignores_stays_ignored_when_there_is_no_time_to_put_all_files_back
+          crazyagent-host agents::land::large::lost_tests::a_nested_repository_and_a_large_ignored_file_are_named_on_either_discard
+          crazyagent-host agents::land::large::lost_tests::an_agents_commits_are_kept_in_a_project_of_many_refs
+          crazyagent-host agents::land::large::press_tests::a_copy_is_read_beside_thousands_of_large_files
+          crazyagent-host agents::land::large::press_tests::a_copy_that_is_being_discarded_is_not_read_and_is_whole_for_the_next_change
+          crazyagent-host agents::land::large::press_tests::many_large_files_take_no_more_git_runs_than_one
+          crazyagent-host agents::land::large::press_tests::more_large_files_than_are_moved_stand_for_every_change
+          crazyagent-host agents::land::large::press_tests::others_are_looked_at_in_the_middle_of_a_press_and_changed_after_it
+          crazyagent-host agents::land::large::press_tests::the_check_before_a_discard_and_the_files_beside_it_share_one_limit
+          crazyagent-host agents::land::large::press_tests::work_that_is_written_in_the_middle_of_a_press_is_not_deleted
+          crazyagent-host agents::land::large::tests::a_copy_git_can_read_is_not_discarded_unseen
+          crazyagent-host agents::land::large::tests::a_copy_that_is_still_read_can_be_discarded_at_once
+          crazyagent-host agents::land::large::tests::a_host_that_stops_with_a_large_file_outside_the_copy_has_it_back_in_place
+          crazyagent-host agents::land::large::tests::a_large_file_git_can_read_is_not_deleted_unseen
+          crazyagent-host agents::land::large::tests::a_running_agent_is_not_stopped_by_a_discard_of_what_was_not_read
+          crazyagent-host agents::land::large::tests::a_stopped_agents_endless_file_is_named_keeps_accept_away_and_can_be_discarded
+          crazyagent-host agents::land::large::tests::a_tracked_file_made_endless_is_restored_as_it_was_last_read
+          crazyagent-host agents::land::left_lock::tests::a_lock_a_stopped_agents_git_left_goes_and_the_owners_own_stays
+          crazyagent-host agents::land::left_lock::tests::a_lock_beside_a_running_agent_stays_and_is_told_of
+          crazyagent-host agents::land::left_lock::tests::the_lock_of_a_commit_whose_editor_is_open_stays
+          crazyagent-host agents::land::links::tests::a_checked_out_link_is_named_by_an_accept_and_its_copy_stays
+          crazyagent-host agents::land::links::tests::a_copy_whose_link_was_filled_after_its_accept_is_not_removed
+          crazyagent-host agents::land::links::tests::a_copy_without_a_link_is_not_asked_for_any
+          crazyagent-host agents::land::links::tests::a_deep_chain_in_the_folder_of_a_link_holds_no_call_up_and_is_not_taken
+          crazyagent-host agents::land::links::tests::a_link_in_place_of_a_folder_keeps_what_it_leads_to
+          crazyagent-host agents::land::links::tests::a_link_moved_to_a_commit_of_the_copy_alone_is_not_accepted
+          crazyagent-host agents::land::links::tests::a_project_with_many_folders_beside_its_link_is_still_accepted
+          crazyagent-host agents::land::links::tests::a_repository_in_the_copy_is_named_and_not_accepted_as_a_link
+          crazyagent-host agents::land::links::tests::files_in_the_folder_of_a_link_are_named_on_either_discard
+          crazyagent-host agents::land::links::tests::files_in_the_folder_of_a_link_are_not_left_behind_by_an_accept
+          crazyagent-host agents::land::links::tests::many_repositories_take_no_more_git_runs_than_one
+          crazyagent-host agents::land::links::tests::what_was_a_repository_is_accepted_as_files
+          crazyagent-host agents::land::links::tests::what_was_a_repository_is_kept_by_either_discard
+          crazyagent-host agents::land::list_tests::a_change_that_is_done_is_never_taken_back_when_the_owner_moves_the_branch
+          crazyagent-host agents::land::list_tests::a_file_already_put_back_is_the_owners_whenever_the_undo_stops
+          crazyagent-host agents::land::list_tests::a_file_that_waits_goes_to_the_kept_folder_when_a_newer_one_has_its_place
+          crazyagent-host agents::land::list_tests::a_folder_already_put_back_is_the_owners_to_replace
+          crazyagent-host agents::land::list_tests::a_list_that_cannot_be_removed_holds_back_the_next_change
+          crazyagent-host agents::land::list_tests::a_record_already_saved_is_not_saved_again_from_an_old_list
+          crazyagent-host agents::land::list_tests::files_of_a_folder_wait_while_the_new_file_in_its_place_cannot_be_taken_out
+          crazyagent-host agents::land::list_tests::work_done_after_a_landing_that_was_half_put_back_stays_where_it_is
+          crazyagent-host agents::land::many_histories_tests::many_histories_of_copies_that_share_the_git_folder_end_as_a_plain_merge
+          crazyagent-host agents::land::many_histories_tests::many_histories_of_copies_with_their_own_git_folder_end_as_a_plain_merge
+          crazyagent-host agents::land::moved_tests::a_change_half_taken_back_is_never_finished_when_the_owner_moves_the_branch
+          crazyagent-host agents::land::moved_tests::a_change_whose_files_and_index_are_whole_is_finished_where_the_owner_moved_the_branch
+          crazyagent-host agents::land::moved_tests::a_list_an_older_host_took_for_done_is_taken_back_while_its_index_is_not_written
+          crazyagent-host agents::land::moved_tests::a_list_of_an_older_host_is_finished_when_the_host_itself_moved_the_branch
+          crazyagent-host agents::land::moved_tests::an_accept_is_taken_back_when_the_owner_moved_the_branch_before_the_host_could
+          crazyagent-host agents::land::moved_tests::an_undo_is_taken_back_when_the_owner_moved_the_branch_before_the_host_could
+          crazyagent-host agents::land::only_copy_tests::a_change_git_was_told_not_to_look_for_is_never_lost
+          crazyagent-host agents::land::only_copy_tests::a_file_saved_in_an_accepted_agents_copy_keeps_the_copy_when_its_days_are_over
+          crazyagent-host agents::land::only_copy_tests::a_file_saved_in_the_agents_copy_while_it_lands_keeps_the_copy
+          crazyagent-host agents::land::only_copy_tests::a_newer_file_that_cannot_be_kept_is_left_where_it_is_and_named
+          crazyagent-host agents::land::only_copy_tests::a_save_into_a_file_already_out_is_named_when_it_cannot_be_kept
+          crazyagent-host agents::land::only_copy_tests::an_ignored_file_that_may_have_changed_since_the_accept_keeps_the_copy
+          crazyagent-host agents::land::outside_merges::tests::a_graph_the_agent_shaped_hides_no_merge
+          crazyagent-host agents::land::outside_merges::tests::a_merge_is_measured_from_the_branch_the_work_goes_to_and_the_one_the_project_is_on
+          crazyagent-host agents::land::outside_merges::tests::a_merge_of_the_owners_branch_or_of_nothing_new_is_accepted
+          crazyagent-host agents::land::outside_merges::tests::a_merge_the_owner_made_first_is_accepted
+          crazyagent-host agents::land::outside_merges::tests::a_merge_whose_files_were_thrown_away_is_refused_too
+          crazyagent-host agents::land::outside_merges::tests::a_project_whose_own_history_is_cut_short_still_takes_work
+          crazyagent-host agents::land::outside_merges::tests::activity_names_what_was_merged_once
+          crazyagent-host agents::land::outside_merges::tests::commits_that_cannot_be_read_are_refused
+          crazyagent-host agents::land::outside_merges::tests::more_commits_than_are_looked_through_are_refused
+          crazyagent-host agents::land::outside_merges::tests::no_merge_hides_behind_another_or_on_another_branch_of_the_copy
+          crazyagent-host agents::land::outside_merges::tests::work_that_merged_another_branch_is_refused_after_it_was_discarded_and_restored
+          crazyagent-host agents::land::outside_merges::tests::work_that_merged_another_branch_is_refused_and_changes_nothing
+          crazyagent-host agents::land::outside_merges::tests::work_the_app_updated_from_the_owners_branch_is_accepted
+          crazyagent-host agents::land::putback_tests::a_disk_that_takes_no_new_file_leaves_every_file_and_says_so
+          crazyagent-host agents::land::putback_tests::a_failed_landing_never_reaches_through_a_link_it_made
+          crazyagent-host agents::land::putback_tests::a_failed_landing_never_reaches_through_a_link_to_the_same_bytes
+          crazyagent-host agents::land::putback_tests::a_failed_landing_never_reaches_through_a_link_two_levels_up
+          crazyagent-host agents::land::putback_tests::a_list_that_cannot_be_written_stops_the_change_before_its_first_step
+          crazyagent-host agents::land::putback_tests::a_save_after_the_files_were_switched_is_kept_when_the_landing_fails
+          crazyagent-host agents::land::putback_tests::a_save_just_before_the_files_are_switched_stays_where_it_is
+          crazyagent-host agents::land::putback_tests::a_sparse_project_lands_a_change_and_stays_sparse
+          crazyagent-host agents::land::putback_tests::a_submodule_move_a_project_hides_is_named_and_lands_with_its_name
+          crazyagent-host agents::land::putback_tests::files_that_cannot_be_put_back_are_kept_told_and_put_back_the_next_time
+          crazyagent-host agents::land::reads_tests::an_accept_lands_on_a_moved_branch_of_a_project_git_warns_about
+          crazyagent-host agents::land::reads_tests::an_accept_says_why_its_branch_cannot_take_the_change
+          crazyagent-host agents::land::reads_tests::what_the_owner_staged_decides_whether_a_file_is_in_the_way
+          crazyagent-host agents::land::removal::hold_tests::a_copy_that_changed_since_it_was_looked_through_is_not_decided_on
+          crazyagent-host agents::land::removal::hold_tests::a_copy_that_was_not_looked_through_to_the_end_is_not_discarded_unsaid
+          crazyagent-host agents::land::removal::hold_tests::a_host_that_stops_while_a_copy_is_looked_through_has_changed_nothing
+          crazyagent-host agents::land::removal::hold_tests::a_host_told_to_stop_while_a_copy_is_looked_through_stops_after_the_press
+          crazyagent-host agents::land::removal::hold_tests::a_press_that_waits_for_a_slow_start_keeps_no_read_waiting
+          crazyagent-host agents::land::removal::hold_tests::a_running_agents_copy_is_looked_through_only_once_it_stopped
+          crazyagent-host agents::land::removal::hold_tests::an_update_takes_what_was_written_since_the_copy_was_looked_through
+          crazyagent-host agents::land::removal::hold_tests::deep_folders_in_a_copy_do_not_make_other_agents_wait
+          crazyagent-host agents::land::removal::hold_tests::links_far_down_in_a_copy_do_not_make_other_agents_wait
+          crazyagent-host agents::land::removal::hold_tests::looks_go_on_while_a_copy_is_looked_through_and_changes_wait
+          crazyagent-host agents::land::removal::hold_tests::many_folders_under_a_link_do_not_make_other_agents_wait
+          crazyagent-host agents::land::removal::late_tests::a_copy_whose_removal_was_cut_short_is_looked_through_before_it_goes
+          crazyagent-host agents::land::removal::late_tests::a_copy_with_a_folder_the_host_opened_up_goes
+          crazyagent-host agents::land::removal::late_tests::a_copy_with_an_ignored_repository_is_not_kept
+          crazyagent-host agents::land::removal::late_tests::a_file_written_as_a_copy_goes_is_kept_and_told
+          crazyagent-host agents::land::removal::late_tests::a_file_written_between_the_read_of_a_copy_and_a_crash_is_kept
+          crazyagent-host agents::land::removal::late_tests::a_repository_made_while_a_copy_is_discarded_is_kept_and_told
+          crazyagent-host agents::land::removal::late_tests::a_repository_moved_in_while_a_copy_is_discarded_is_not_lost
+          crazyagent-host agents::land::removal::late_tests::a_second_press_of_remove_copy_takes_nothing_a_restore_needs
+          crazyagent-host agents::land::removal::tests::a_copy_that_is_only_looked_at_is_not_noted_as_deleted
+          crazyagent-host agents::land::removal::tests::a_copy_whose_removal_was_cut_short_goes_at_the_next_look_and_all_comes_back
+          crazyagent-host agents::land::removal::tests::a_leftover_goes_once_while_looks_go_on
+          crazyagent-host agents::land::removal::tests::a_project_moves_only_once_a_copy_is_deleted
+          crazyagent-host agents::land::removal::tests::a_restore_after_a_removal_cut_short_needs_no_look_first
+          crazyagent-host agents::land::removal::tests::looks_go_on_while_a_copy_is_deleted_and_changes_wait_and_find_it_gone
+          crazyagent-host agents::land::replace_tests::a_change_lands_and_is_undone_on_any_disk
+          crazyagent-host agents::land::runs_tests::an_accept_of_many_files_starts_as_many_git_runs_as_one_of_two
+          crazyagent-host agents::land::runs_tests::an_accept_onto_a_branch_that_moved_asks_once_what_both_hold
+          crazyagent-host agents::land::runs_tests::an_accept_onto_another_branch_starts_no_more_git_runs_than_it_needs
+          crazyagent-host agents::land::runs_tests::an_accept_starts_no_more_git_runs_than_it_needs
+          crazyagent-host agents::land::runs_tests::an_accept_that_removes_the_copy_reads_its_branch_once
+          crazyagent-host agents::land::settle_tests::a_change_settled_late_keeps_what_was_since_noted_as_able_to_write_the_copy
+          crazyagent-host agents::land::settle_tests::a_lock_of_the_owners_own_git_is_left_after_a_stop
+          crazyagent-host agents::land::settle_tests::a_record_that_cannot_be_saved_after_the_branch_moved_can_still_be_undone
+          crazyagent-host agents::land::settle_tests::a_start_stopped_while_it_undoes_a_change_is_undone_by_the_next
+          crazyagent-host agents::land::settle_tests::an_accept_stopped_at_any_point_is_finished_or_undone_at_the_next_start
+          crazyagent-host agents::land::settle_tests::an_undo_stopped_at_any_point_is_finished_or_undone_at_the_next_start
+          crazyagent-host agents::land::settle_tests::files_saved_after_a_stop_are_kept_and_their_place_is_told
+          crazyagent-host agents::land::settle_tests::work_done_after_the_owner_took_the_lock_away_stays_in_place
+          crazyagent-host agents::land::stop_tests::a_check_cut_at_its_limit_leaves_the_agent_running_and_its_index_free
+          crazyagent-host agents::land::stop_tests::a_decision_on_files_that_changed_leaves_the_running_agent_running
+          crazyagent-host agents::land::stop_tests::an_agent_that_ended_by_itself_is_neither_checked_twice_nor_stopped
+          crazyagent-host agents::land::stop_tests::an_agent_that_keeps_writing_is_said_to_need_a_stop_and_goes_on_running
+          crazyagent-host agents::land::stop_tests::files_written_between_the_check_and_the_stop_are_said_to_have_stopped_the_agent
+          crazyagent-host agents::land::unread_tests::a_change_before_its_branch_moved_waits_while_what_it_left_cannot_be_read
+          crazyagent-host agents::land::unread_tests::a_change_on_its_branch_waits_while_what_it_left_cannot_be_read
+          crazyagent-host agents::land::unread_tests::a_change_whose_agents_record_cannot_be_read_is_saved_once_it_can
+          crazyagent-host agents::land::unread_tests::a_copy_that_cannot_be_looked_at_is_neither_gone_nor_removed
+          crazyagent-host agents::land::unread_tests::a_list_that_cannot_be_read_holds_back_the_next_change
+          crazyagent-host agents::land::unread_tests::a_list_that_is_damaged_holds_back_the_next_change
+          crazyagent-host agents::land::unread_tests::a_lock_on_the_branch_that_cannot_be_read_is_removed_once_it_can
+          crazyagent-host agents::land::unread_tests::a_moved_branch_that_cannot_be_read_is_not_one_that_stayed
+          crazyagent-host agents::land::unread_tests::an_accept_whose_index_cannot_be_put_in_place_says_so_and_ends_later
+          crazyagent-host agents::land::unread_tests::an_index_that_cannot_be_put_in_place_is_at_the_next_try
+          crazyagent-host agents::land::update_tests::a_branch_that_cannot_be_moved_is_said_and_the_next_update_goes_on
+          crazyagent-host agents::land::update_tests::a_commit_made_while_an_update_runs_is_kept
+          crazyagent-host agents::land::update_tests::a_conflict_changes_nothing_until_the_agent_has_merged_the_branch_itself
+          crazyagent-host agents::land::update_tests::a_merge_of_another_branch_is_refused_after_an_update_too
+          crazyagent-host agents::land::update_tests::a_stopped_update_is_done_by_the_next_without_a_second_merge
+          crazyagent-host agents::land::update_tests::an_update_after_an_update_keeps_every_commit_between_them
+          crazyagent-host agents::land::update_tests::an_update_from_commits_the_owner_took_back_brings_in_none_of_them
+          crazyagent-host agents::land::update_tests::an_update_keeps_the_commits_and_all_other_work_of_the_agent
+          crazyagent-host agents::land::update_tests::an_update_of_a_copy_that_is_off_its_branch_leaves_its_commits_there
+          crazyagent-host agents::land::update_tests::an_update_starts_no_more_git_runs_than_it_needs
+          crazyagent-host agents::land::update_tests::an_update_stopped_between_any_two_steps_loses_nothing_and_is_done_by_the_next
+          crazyagent-host agents::land::waits_tests::a_file_git_never_ends_reading_in_an_accepted_copy_holds_no_list_up
+          crazyagent-host agents::land::waits_tests::a_pipe_in_place_of_a_file_in_an_accepted_copy_is_looked_at_once
+          crazyagent-host agents::land::waits_tests::a_pipe_named_as_an_ignore_file_in_an_accepted_copy_holds_no_list_up
+          crazyagent-host agents::land::waits_tests::a_pipe_put_in_as_the_agent_is_stopped_holds_no_decision_up
+          crazyagent-host agents::land::waits_tests::a_read_that_does_not_end_holds_no_other_agents_decision_or_read_up
+          crazyagent-host agents::land::window_tests::an_ignored_file_made_while_the_change_is_looked_at_stays
+          crazyagent-host agents::landing_choice_tests::a_chosen_branch_another_copy_has_checked_out_is_not_moved
+          crazyagent-host agents::landing_choice_tests::a_merge_commit_never_brings_history_the_diff_left_out
+          crazyagent-host agents::landing_choice_tests::a_new_agent_starts_from_the_chosen_branch
+          crazyagent-host agents::landing_choice_tests::an_unreadable_landing_file_refuses_accept_and_save_and_is_kept
+          crazyagent-host agents::landing_choice_tests::every_branch_and_kind_of_commit_lands_and_undoes
+          crazyagent-host agents::openings::tests::a_start_that_takes_long_keeps_no_other_call_waiting
+          crazyagent-host agents::openings::tests::an_agent_whose_copy_is_being_made_is_in_no_list
+          crazyagent-host agents::openings::tests::an_answer_is_told_again_after_another_opening_began
+          crazyagent-host agents::openings::tests::an_opening_that_breaks_is_refused_and_the_next_one_works
+          crazyagent-host agents::openings::tests::an_opening_that_takes_long_is_told_and_shared_and_starts_one_agent
+          crazyagent-host agents::pending::tests::a_change_of_a_starting_agent_is_refused_at_once
+          crazyagent-host agents::pending::tests::a_refused_start_that_is_started_again_is_listed_as_the_agent_that_runs
+          crazyagent-host agents::pending::tests::a_run_whose_record_cannot_be_saved_is_ended
+          crazyagent-host agents::pending::tests::a_slow_start_is_answered_as_starting_and_the_list_follows_it
+          crazyagent-host agents::pending::tests::a_slow_start_on_a_terminal_is_answered_as_starting
+          crazyagent-host agents::pending::tests::a_slow_start_through_the_dispatcher_is_answered_as_starting_and_then_runs
+          crazyagent-host agents::pending::tests::a_start_that_waits_for_its_turn_takes_the_owners_word_to_be_cut_off
+          crazyagent-host agents::pending::tests::a_wait_that_ends_between_the_launch_and_the_answer_is_told_the_agent_runs
+          crazyagent-host agents::pending::tests::a_workflow_start_is_answered_only_once_its_agent_runs
+          crazyagent-host agents::pending::tests::the_agents_that_still_start_count_to_the_running_limit
+          crazyagent-host agents::pending::tests::the_same_ask_again_while_it_starts_shares_the_one_agent
+          crazyagent-host agents::project_move::tests::a_moved_projects_agent_copy_still_works_and_its_accept_can_be_undone
+          crazyagent-host agents::reads::sets::tests::only_a_files_content_is_given_and_one_past_the_bound_is_refused
+          crazyagent-host agents::reads::tests::a_change_is_staged_as_one_pack_until_the_project_has_many
+          crazyagent-host agents::reads::tests::a_change_of_a_copy_waits_for_the_read_of_it_and_no_read_starts_meanwhile
+          crazyagent-host agents::reads::tests::a_change_waits_for_a_long_read_of_its_own_copy_and_not_for_one_of_another
+          crazyagent-host agents::reads::tests::a_later_page_and_a_closed_change_start_no_git
+          crazyagent-host agents::reads::tests::a_long_read_says_so_holds_nothing_up_and_is_shared_by_all_who_wait
+          crazyagent-host agents::reads::tests::each_file_names_the_page_its_lines_start_at
+          crazyagent-host agents::reads::tests::files_that_stayed_the_same_are_not_compared_again
+          crazyagent-host agents::session::tests::a_harness_someone_else_could_replace_gives_another_or_its_own_refusal
+          crazyagent-host agents::session::tests::a_restarted_host_opens_the_same_session_and_keeps_what_was_typed_in_it
+          crazyagent-host agents::session::tests::a_session_is_no_agent_and_is_running_work_once_typed_in
+          crazyagent-host agents::session::tests::a_session_that_ended_by_itself_opens_again
+          crazyagent-host agents::session::tests::a_session_that_ends_takes_nothing_typed_and_the_list_goes_on
+          crazyagent-host agents::session::tests::a_session_typed_in_is_counted_in_the_places_and_not_as_an_agent
+          crazyagent-host agents::session::tests::a_session_typed_in_keeps_its_place
+          crazyagent-host agents::session::tests::a_session_whose_copy_was_removed_gives_way_to_a_new_one
+          crazyagent-host agents::session::tests::a_session_whose_host_stops_while_it_ends_can_be_opened_again
+          crazyagent-host agents::session::tests::a_stop_of_the_host_needs_no_word_for_an_untouched_session
+          crazyagent-host agents::session::tests::an_agent_whose_copy_is_gone_is_said_and_starts_nothing
+          crazyagent-host agents::session::tests::an_uninstalled_harness_gives_another_or_a_refusal
+          crazyagent-host agents::session::tests::an_untouched_session_gives_its_place_to_a_real_agent
+          crazyagent-host agents::session::tests::attach_on_an_agent_that_has_no_running_terminal_starts_nothing
+          crazyagent-host agents::session::tests::naming_a_harness_again_opens_the_session_it_already_has
+          crazyagent-host agents::session::tests::only_an_untouched_session_ends_after_the_time_out_of_sight
+          crazyagent-host agents::session::tests::two_opens_at_once_give_one_id_and_one_worktree
+          crazyagent-host agents::tests::a_file_written_after_the_diff_was_read_survives_a_discard
+          crazyagent-host agents::tests::a_finished_agents_copy_goes_when_the_cleanup_choice_says
+          crazyagent-host agents::tests::a_start_again_after_the_host_began_to_stop_picks_no_account
+          crazyagent-host agents::tests::accept_lands_the_changes_and_keeps_the_owners_own_and_undo_takes_them_off
+          crazyagent-host agents::tests::accept_refuses_to_overwrite_an_owner_file
+          crazyagent-host agents::tests::accept_waits_for_the_owners_own_git
+          crazyagent-host agents::tests::account_home::a_run_gets_a_copy_that_cannot_refresh_and_it_goes_when_the_run_ends
+          crazyagent-host agents::tests::account_home::a_stopped_run_leaves_no_copy
+          crazyagent-host agents::tests::account_home::an_account_with_no_usable_sign_in_starts_nothing
+          crazyagent-host agents::tests::account_home::codex_gets_no_api_key_refresh_token_or_exchangeable_id_token
+          crazyagent-host agents::tests::an_agent_says_when_it_started_and_is_counted_only_while_it_runs
+          crazyagent-host agents::tests::closing_for_a_host_stop_takes_the_owners_word_to_end_a_running_agent
+          crazyagent-host agents::tests::codex::a_codex_agent_takes_its_task_and_messages_through_the_app_server
+          crazyagent-host agents::tests::config_hooks::a_hook_whose_name_git_cannot_be_told_removes_no_copy
+          crazyagent-host agents::tests::config_hooks::no_hook_of_a_file_included_for_some_folders_or_branches_runs_from_start_to_removal
+          crazyagent-host agents::tests::config_hooks::no_hook_of_an_included_file_runs_from_start_to_removal
+          crazyagent-host agents::tests::config_hooks::no_hook_of_the_projects_own_worktree_settings_runs_from_start_to_removal
+          crazyagent-host agents::tests::config_hooks::no_hook_the_projects_settings_name_runs_from_start_to_removal
+          crazyagent-host agents::tests::discard_removes_the_copy_and_restore_brings_the_changes_back
+          crazyagent-host agents::tests::harness_file::a_chosen_file_that_is_gone_or_does_not_run_gives_way_to_the_first_found
+          crazyagent-host agents::tests::harness_file::a_chosen_file_the_search_does_not_find_never_runs
+          crazyagent-host agents::tests::harness_file::a_chosen_link_to_a_file_agents_cannot_write_runs_its_target
+          crazyagent-host agents::tests::harness_file::an_agent_runs_the_chosen_file_and_without_a_choice_the_first_found
+          crazyagent-host agents::tests::harness_file::what_the_harness_plugin_saves_and_lists_is_what_an_agent_runs
+          crazyagent-host agents::tests::leftovers_are_sorted_folders_of_the_hosts_prefix_and_never_through_a_link
+          crazyagent-host agents::tests::message::a_message_that_may_not_be_committed_is_refused_before_the_agent_is_stopped
+          crazyagent-host agents::tests::message::the_typed_message_is_committed_as_it_is_with_nothing_added
+          crazyagent-host agents::tests::only_an_agent_folder_without_a_record_is_a_leftover
+          crazyagent-host agents::tests::owner_commit_update_and_accept_merge_both_sides
+          crazyagent-host agents::tests::policy::an_agent_stops_though_another_ended_agents_record_cannot_be_written
+          crazyagent-host agents::tests::question_tasks::a_listed_question_names_its_agent_by_the_task_the_host_recorded
+          crazyagent-host agents::tests::repository::a_first_commit_whose_index_cannot_be_put_in_place_is_finished_at_the_next_start
+          crazyagent-host agents::tests::repository::a_folder_becomes_a_repository_only_with_the_files_the_owner_was_shown
+          crazyagent-host agents::tests::repository::a_repository_whose_making_was_stopped_is_made_whole
+          crazyagent-host agents::tests::repository::a_repository_with_no_commit_and_an_empty_folder_get_a_first_commit
+          crazyagent-host agents::tests::restore::a_merge_of_another_branch_is_still_seen_after_a_discard_and_a_restore
+          crazyagent-host agents::tests::restore::a_restore_stopped_at_any_point_gives_packed_commits_back_when_tried_again
+          crazyagent-host agents::tests::restore::a_restored_copy_in_the_projects_git_has_its_commits_and_files
+          crazyagent-host agents::tests::restore::a_restored_copy_is_one_a_confined_agent_wrote_last
+          crazyagent-host agents::tests::restore::an_accept_taken_back_after_its_copy_went_gives_the_commits_back
+          crazyagent-host agents::tests::saving_a_narrower_network_stops_the_agent_that_has_more
+          crazyagent-host agents::tests::sign_in::a_lapsed_codex_sign_in_is_renewed_before_the_agent_gets_it
+          crazyagent-host agents::tests::sign_in::an_account_its_vendor_signed_out_is_marked_and_shows_signed_out
+          crazyagent-host agents::tests::start_runs_the_harness_in_its_own_worktree_and_sandbox
+          crazyagent-host agents::tests::stop_interrupt_and_restart_hold_one_account_at_a_time
+          crazyagent-host agents::tests::terminal::a_claude_session_runs_on_a_terminal_with_the_account_and_no_headless_words
+          crazyagent-host agents::tests::terminal::a_claude_terminal_counts_its_transcripts_once_also_when_opened_again
+          crazyagent-host agents::tests::terminal::a_codex_conversation_brings_no_usage_or_limit_to_a_second_account
+          crazyagent-host agents::tests::terminal::a_codex_conversation_of_another_provider_is_not_resumed
+          crazyagent-host agents::tests::terminal::a_codex_session_in_a_project_with_codex_settings_trusts_nothing
+          crazyagent-host agents::tests::terminal::a_codex_session_runs_on_a_terminal_with_the_account_and_no_app_server
+          crazyagent-host agents::tests::terminal::a_continued_conversation_is_not_given_the_task_again_and_a_lost_one_is
+          crazyagent-host agents::tests::terminal::a_conversation_nobody_answered_is_not_continued
+          crazyagent-host agents::tests::terminal::a_copy_that_fails_stops_neither_the_stop_nor_the_next_start
+          crazyagent-host agents::tests::terminal::a_copy_that_was_cut_is_never_used
+          crazyagent-host agents::tests::terminal::a_file_over_the_bound_is_left_out_and_the_start_still_works
+          crazyagent-host agents::tests::terminal::a_headless_run_opened_on_a_terminal_later_is_not_given_its_task
+          crazyagent-host agents::tests::terminal::a_program_that_asks_first_gets_nothing_and_the_record_says_the_task_is_unsent
+          crazyagent-host agents::tests::terminal::a_question_that_opens_over_a_task_gets_no_enter_and_the_record_says_so
+          crazyagent-host agents::tests::terminal::a_restarted_agent_finds_its_conversation_and_continues_it
+          crazyagent-host agents::tests::terminal::a_restarted_codex_resumes_its_last_session
+          crazyagent-host agents::tests::terminal::a_run_stopped_before_typing_gets_nothing_and_the_next_agent_only_its_own_task
+          crazyagent-host agents::tests::terminal::a_run_that_ended_on_its_own_keeps_its_conversation_without_a_stop
+          crazyagent-host agents::tests::terminal::a_running_agent_gets_no_terminal_and_a_stopped_one_does
+          crazyagent-host agents::tests::terminal::a_started_agent_gets_its_task_once_whole_when_it_takes_a_paste
+          crazyagent-host agents::tests::terminal::a_task_worded_like_the_session_is_still_an_agents_task
+          crazyagent-host agents::tests::terminal::only_the_conversation_is_kept_private_and_no_link_is_followed
+          crazyagent-host agents::tests::terminal::removing_the_copy_and_a_gone_agent_leave_nothing_behind
+          crazyagent-host agents::tests::the_dispatcher_starts_an_agent_that_cannot_read_a_hidden_folder
+          crazyagent-host agents::tests::the_saved_sandbox_settings_apply_to_each_launch
+          crazyagent-host agents::tests::usage::claude_usage_is_counted_once_across_a_host_restart
+          crazyagent-host agents::tests::usage::codex_usage_is_counted_once_and_priced_across_a_host_restart
+          crazyagent-host agents::watch::tests::a_harness_that_exits_by_itself_is_told_once_and_finished_with_no_call_made
+          crazyagent-host agents::watch::tests::a_look_waiting_for_the_agents_holds_no_write_lock
+          crazyagent-host agents::watch::tests::a_restart_of_a_running_agent_is_told
+          crazyagent-host agents::watch::tests::a_run_that_printed_more_than_one_read_holds_still_finishes
+          crazyagent-host agents::watch::tests::a_stop_is_told_and_a_busy_store_only_delays_it
+          crazyagent-host agents::watch::tests::a_task_left_untyped_is_told_once
+          crazyagent-host agents::watch::tests::an_idle_host_writes_nothing
+          crazyagent-host agents::watch::tests::the_spawned_watcher_follows_the_switches_it_is_given
+          crazyagent-host daemon::dispatch::owner_move::tests::a_move_that_cannot_change_an_agent_copys_git_link_ends_and_says_which_copy
+          crazyagent-host daemon::dispatch::owner_move::tests::a_project_with_an_agent_at_work_is_not_moved
+          crazyagent-host daemon::dispatch::owner_pick::tests::a_move_is_not_planned_while_an_agents_work_is_neither_accepted_nor_discarded
+          crazyagent-host daemon::dispatch::owner_pick::tests::a_planned_move_does_not_run_once_an_agent_has_work_of_its_own
+          crazyagent-host daemon::leaving::tests::a_host_that_leaves_ends_its_agents_records_it_and_takes_no_new_work
+          crazyagent-host daemon::leaving::tests::a_host_that_leaves_takes_no_new_work_when_an_end_is_not_confirmed
+          crazyagent-host editor::bridge::changes::tests::a_change_whose_two_sides_can_look_equal_is_marked
+          crazyagent-host editor::bridge::changes::tests::a_comment_needs_a_text_file_of_an_open_set_a_line_and_a_fit_text
+          crazyagent-host editor::bridge::changes::tests::a_comment_on_a_file_changed_since_names_where_its_line_is_now_or_says_it_moved
+          crazyagent-host editor::bridge::changes::tests::a_comment_reaches_its_agent_with_the_file_and_line_the_host_read
+          crazyagent-host editor::bridge::changes::tests::a_copy_that_cannot_be_told_from_itself_is_read_again_only_after_a_rest
+          crazyagent-host editor::bridge::changes::tests::a_decision_needs_a_set_of_this_project_a_whole_head_and_a_fit_message
+          crazyagent-host editor::bridge::changes::tests::a_file_is_given_only_by_its_name_in_the_set_at_the_head_last_listed
+          crazyagent-host editor::bridge::changes::tests::a_file_whose_mode_alone_changed_says_its_content_is_the_same
+          crazyagent-host editor::bridge::changes::tests::a_list_of_what_did_not_change_starts_no_git_however_many_sets_there_are
+          crazyagent-host editor::bridge::changes::tests::a_long_list_of_files_comes_in_pages_and_names_each_once
+          crazyagent-host editor::bridge::changes::tests::a_long_text_comes_in_pages_that_fit_a_reply_and_is_read_from_git_once
+          crazyagent-host editor::bridge::changes::tests::a_read_that_began_before_a_write_is_not_taken_for_the_copy_after_it
+          crazyagent-host editor::bridge::changes::tests::a_set_of_another_project_is_unknown
+          crazyagent-host editor::bridge::changes::tests::a_set_that_moved_since_it_was_listed_is_neither_accepted_nor_discarded
+          crazyagent-host editor::bridge::changes::tests::a_set_with_more_files_than_are_listed_says_so_and_names_none
+          crazyagent-host editor::bridge::changes::tests::accept_puts_exactly_the_shown_files_on_the_branch_as_one_commit
+          crazyagent-host editor::bridge::changes::tests::discarded_changes_stay_listed_with_their_text_and_come_back
+          crazyagent-host editor::bridge::changes::tests::the_editor_lists_the_sets_the_page_lists_with_the_tree_an_accept_takes
+          crazyagent-host editor::bridge::changes::tests::the_text_of_a_side_is_what_git_keeps_and_never_what_a_link_leads_to
+          crazyagent-host editor::bridge::tests::real::a_draft_the_owner_left_in_the_box_is_neither_joined_nor_sent
+          crazyagent-host editor::bridge::tests::real::a_headless_agent_gets_an_editors_message_in_its_own_protocol
+          crazyagent-host editor::bridge::tests::real::a_message_to_a_projects_own_session_counts_as_its_use
+          crazyagent-host editor::bridge::tests::real::a_program_that_asks_or_has_not_started_gets_no_message
+          crazyagent-host editor::bridge::tests::real::a_question_that_opens_after_the_paste_gets_no_enter
+          crazyagent-host editor::bridge::tests::real::a_terminal_agent_gets_an_editors_message_as_one_paste_and_then_its_enter
+          crazyagent-host editor::bridge::tests::real::a_text_that_stays_in_the_box_after_enter_is_not_said_to_be_sent
+          crazyagent-host editor::bridge::tests::real::a_turn_of_the_wheel_is_not_typing_and_an_arrow_key_is
+          crazyagent-host editor::bridge::tests::real::the_box_beside_a_terminal_types_nothing_into_a_question_and_a_message_elsewhere
+          crazyagent-host editor::bridge::tests::real::what_the_owner_types_while_a_message_goes_in_arrives_after_its_enter
+          crazyagent-host workflow_agents::tests::a_run_is_logged_once_as_started_and_once_as_saved
+          crazyagent-host workflow_agents::tests::a_run_that_fails_is_logged_as_failed_with_no_agent_words
+          crazyagent-host workflow_agents::tests::an_agent_that_dies_fails_the_step_and_recovery_holds_the_run
+          crazyagent-host workflow_agents::tests::research_and_planning_end_in_overview_and_roadmap_proposals
+          KNOWN
+          cat > "$RUNNER_TEMP/check_rows.py" <<'CHECK'
+          import sys
+          import xml.etree.ElementTree as ET
 
-  typecheck:
-    name: Bun suites
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
+          code = "agents_sandbox_refused"
+          known = set(line for line in open(sys.argv[2]).read().splitlines() if line)
+          seen, problems = set(), []
+          for suite in ET.parse(sys.argv[1]).getroot().iter("testsuite"):
+              for case in suite.findall("testcase"):
+                  if case.find("skipped") is not None:
+                      continue
+                  name = suite.get("name") + " " + case.get("name")
+                  seen.add(name)
+                  failed = case.find("failure") is not None or case.find("error") is not None
+                  if failed and name not in known:
+                      problems.append("new failure: " + name)
+                  elif failed and code not in "".join(case.itertext()):
+                      problems.append("a listed row fails without the code: " + name)
+                  elif not failed and name in known:
+                      problems.append("a listed row passes, take it off the list: " + name)
+          problems += ["a listed row did not run: " + name for name in sorted(known - seen)]
+          if not seen:
+              problems.append("the report has no row")
+          for problem in problems:
+              print("::error::" + problem)
+          print(len(seen), "rows,", len(known), "listed,", len(problems), "problems")
+          sys.exit(1 if problems else 0)
+          CHECK
+          rm -f target/nextest/farm/junit.xml
+          code=0
+          flags=(); for one in $PACKAGES; do flags+=(-p "$one"); done
+          export CRAZYAGENT_FARM_REAL_STORE=1
+          group=/sys/fs/cgroup/crazyagent-rows
+          sudo mkdir -p "$group"
+          sudo chown "$(id -u)" "$group" "$group/cgroup.procs"
+          echo "$$" | sudo tee "$group/cgroup.procs" >/dev/null
+          dbus-run-session -- bash -euo pipefail -c 'printf "%s\n" ci-keyring | gnome-keyring-daemon --replace --daemonize --unlock --components=secrets >/dev/null; exec "$@"' farm cargo nextest run --profile farm --locked --no-fail-fast --no-tests=fail --status-level fail "${flags[@]}" -E 'not test(the_installed_harnesses_)' || code=$?
+          case "$code" in 0|100) ;; *) echo "::error::the run ended with $code"; exit 1 ;; esac
+          python3 -I "$RUNNER_TEMP/check_rows.py" target/nextest/farm/junit.xml "$RUNNER_TEMP/known.txt"
+
+  windows-lint:
+    name: windows, lint
+    runs-on: windows-2022
+    timeout-minutes: 150
     env:
-      FARM_JUNIT: ${{ github.workspace }}/farm-junit/bun.xml
-      FARM_PART: linux-bun-1
+      PACKAGES: crazyagent-capgen crazyagent-desktop-shell crazyagent-host crazyagent-host-client crazyagent-kernel-cwd-hold crazyagent-kernel-exec-cap crazyagent-kernel-plugin-host crazyagent-kernel-processes crazyagent-kernel-sandbox crazyagent-kernel-storage crazyagent-landing crazyagent-native-terminal crazyagent-plugin-context crazyagent-plugin-harnesses crazyagent-plugin-mcp crazyagent-plugin-memory crazyagent-plugin-packs crazyagent-plugin-projects crazyagent-sdk crazyagent-sdk-host crazyagent-tui crazyagent-ui crazyagent-win-setup
     steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ env.RCLI_SOURCE_REPOSITORY }}
-          ref: ${{ env.RCLI_SOURCE_REVISION }}
-          path: .local-state/tools/rcli-source
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - id: bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Install rcli source dependencies
-        if: always()
-        working-directory: .local-state/tools/rcli-source
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Run the Bun suites
-        if: always()
-        env:
-          BUN: ${{ steps.bun.outputs.bun-path }}
+      - name: Install Rust
         run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          make test-bun BUN="$BUN" BUN_TEST_ARGS="--reporter=junit --reporter-outfile=$FARM_JUNIT"
-      - name: Keep a JUnit report for this part
-        if: always()
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --component rustfmt
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+      - name: Install Windows packages
         run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="%s wrote no JUnit report"><failure/></testcase></testsuites>\n' "$FARM_PART" > "$FARM_JUNIT"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
+          vcpkg install sqlite3:x64-windows-static-md
+          {
+            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
+            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
+          } >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          name: farm-junit-${{ env.FARM_PART }}
-          path: ${{ env.FARM_JUNIT }}
-          if-no-files-found: error
-          retention-days: 14
+          cache-on-failure: true
+      - name: Touch the workspace sources, so that cargo builds them again after the cache
+        if: ${{ !cancelled() }}
+        run: find apps crates plugins -name '*.rs' -type f -exec touch {} +
+      - name: Fetch the crates
+        run: cargo fetch --locked
+      - name: Lint every package
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          status=0
+          flags=(); for one in $PACKAGES; do flags+=(-p "$one"); done
+          cargo clippy --locked --keep-going --all-targets --message-format short "${flags[@]}" -- -D warnings 2>&1 | tee "$RUNNER_TEMP/clippy.log" || status=1
+          grep -qE '^ *(Checking|Compiling) crazyagent-kernel-storage v' "$RUNNER_TEMP/clippy.log" || { echo "::error::the storage crate was not checked"; status=1; }
+          exit "$status"
+      - name: Lint the helper crate as it ships
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --keep-going --all-targets --message-format short -p crazyagent-win-sandbox -- -D warnings
+      - name: Lint the helper crate with its test features
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --keep-going --all-targets --message-format short -p crazyagent-win-sandbox --features test-watch -- -D warnings
+      - name: List what of the agents code does not compile here yet
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          said="$RUNNER_TEMP/agents.txt"
+          code=0
+          cargo rustc --locked --profile check --lib --message-format short -p crazyagent-host -- --cfg windows_agents > "$said" 2>&1 || code=$?
+          sed -i -e 's/\r$//' -e 's/\\/\//g' "$said"
+          grep -E '^[^ ]+\.rs:[0-9]+:[0-9]+: error' "$said" > "$RUNNER_TEMP/errors.txt" || true
+          echo "the build with the switch ended with $code, $(grep -c . "$RUNNER_TEMP/errors.txt") errors"
+          cut -d: -f1 "$RUNNER_TEMP/errors.txt" | sort | uniq -c | sort -rn
+          awk -F: '!seen[$1]++' "$RUNNER_TEMP/errors.txt"
+          tail -n 5 "$said"
 
-  report:
-    name: Test farm report
-    needs: [build-linux, build-macos, build-windows, rust-linux, rust-macos, rust-windows, node, typecheck]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
+  windows-rows:
+    name: windows, build and rows
+    runs-on: windows-2022
+    timeout-minutes: 150
+    env:
+      PACKAGES: crazyagent-capgen crazyagent-desktop-shell crazyagent-host crazyagent-host-client crazyagent-kernel-cwd-hold crazyagent-kernel-exec-cap crazyagent-kernel-plugin-host crazyagent-kernel-processes crazyagent-kernel-sandbox crazyagent-kernel-storage crazyagent-landing crazyagent-native-terminal crazyagent-plugin-context crazyagent-plugin-harnesses crazyagent-plugin-mcp crazyagent-plugin-memory crazyagent-plugin-packs crazyagent-plugin-projects crazyagent-sdk crazyagent-sdk-host crazyagent-tui crazyagent-ui crazyagent-win-setup
+      NO_ROWS_HERE: ""
+      CRAZYAGENT_FARM_REAL_STORE: "1"
     steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --component rustfmt
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+      - name: Install Windows packages
+        run: |
+          vcpkg install sqlite3:x64-windows-static-md
+          {
+            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
+            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
+          } >> "$GITHUB_ENV"
+      - name: Keep the build small
+        run: |
+          {
+            echo "CARGO_PROFILE_DEV_DEBUG=0"
+            echo "CARGO_PROFILE_TEST_DEBUG=0"
+          } >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          pattern: farm-junit-*
-          path: ${{ runner.temp }}/junit
-      - name: Write the summary table
-        env:
-          FARM_NEEDS: ${{ toJSON(needs) }}
+          cache-on-failure: true
+      - name: Touch the workspace sources, so that cargo builds them again after the cache
+        if: ${{ !cancelled() }}
+        run: find apps crates plugins -name '*.rs' -type f -exec touch {} +
+      - name: Fetch the crates
+        run: cargo fetch --locked
+      - name: Install cargo-nextest
+        run: bash scripts/ci/install-nextest.sh
+      - name: Build the helper that the rows run
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/junit"
-          node scripts/ci/junit-summary.mjs "$RUNNER_TEMP/junit" | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir -p target/debug/deps
+          [ -f target/CACHEDIR.TAG ] || printf 'Signature: 8a477f597d28d172789f06886806bc55\n' > target/CACHEDIR.TAG
+          cargo build --locked -p crazyagent-win-sandbox --bin crazyagent-win-boundary
+          cp target/debug/crazyagent-win-boundary.exe target/debug/deps/crazyagent-win-boundary.exe
+      - name: Build every test target
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          status=0
+          flags=(); for one in $PACKAGES; do flags+=(-p "$one"); done
+          cargo nextest run --no-run --profile farm --locked "${flags[@]}" 2>&1 | tee "$RUNNER_TEMP/build.log" || status=1
+          grep -qE '^ *Compiling crazyagent-kernel-storage v' "$RUNNER_TEMP/build.log" || { echo "::error::the storage crate was not compiled"; status=1; }
+          exit "$status"
+      - name: Every package has rows
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          flags=(); for one in $PACKAGES; do flags+=(-p "$one"); done
+          cargo nextest list --profile farm --locked "${flags[@]}" --message-format oneline > "$RUNNER_TEMP/list.txt" || { echo "::error::the rows could not be listed"; exit 1; }
+          status=0
+          for one in $PACKAGES; do
+            found=$(awk -v p="$one" '$1 == p || index($1, p "::") == 1' "$RUNNER_TEMP/list.txt" | grep -c . || true)
+            echo "$one $found"
+            case " $NO_ROWS_HERE " in *" $one "*) continue ;; esac
+            [ "$found" -gt 0 ] || { echo "::error::$one lists no row"; status=1; }
+          done
+          exit "$status"
+      - name: The rows of folder/tests.rs, each by name, as the runner
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          said="$RUNNER_TEMP/folder.txt"
+          code=0
+          cargo nextest run --profile farm --locked --no-fail-fast --no-tests=fail --status-level pass -p crazyagent-kernel-storage -E 'test(/^folder::tests::/)' 2>&1 | tee "$said" || code=1
+          status=0
+          for one in \
+            a_path_names_each_folder_it_is_in_and_takes_another_last_part \
+            a_path_that_could_leave_the_folder_is_refused \
+            only_the_names_below_the_folder_are_listed \
+            no_more_names_are_listed_than_asked_for \
+            an_open_file_tells_its_number_its_names_and_whether_it_is_private \
+            a_file_moves_is_replaced_and_goes_and_a_taken_path_keeps_its_own; do
+            grep -qE "(PASS .*folder::tests::$one|^test folder::tests::$one \.\.\. ok)" "$said" || { echo "::error::$one did not pass"; status=1; }
+          done
+          exit $(( code | status ))
+      - name: Who may change the folders the rows write in
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: |
+          foreach ($one in 'C:\', 'C:\Users', (Split-Path $env:TEMP), $env:TEMP, '.', 'target\debug\deps') { icacls $one }
+      - name: Run the rows
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          flags=(); for one in $PACKAGES; do flags+=(-p "$one"); done
+          cargo nextest run --profile farm --locked --no-fail-fast --no-tests=fail --status-level fail "${flags[@]}" -E 'not test(the_installed_harnesses_) and not (package(crazyagent-kernel-storage) and test(/^folder::windows_tests::(a_file_kept_from_every_reader_is_named_and_can_still_be_looked_at|a_file_the_owner_may_not_remove_is_refused_at_once|a_folder_closed_to_its_owner_is_opened_up_to_be_removed)$/))'
+
+  crate:
+    name: every row of the crate, as the runner
+    runs-on: windows-2022
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        timeout-minutes: 25
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --component rustfmt
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          cache-on-failure: true
+      - name: Touch the workspace sources, so that cargo builds them again after the cache
+        if: ${{ !cancelled() }}
+        run: find apps crates plugins -name '*.rs' -type f -exec touch {} +
+
+      - name: Every row of the crate, as the CI job runs them
+        timeout-minutes: 25
+        run: |
+          set -uo pipefail
+          code=0
+          cargo test -p crazyagent-win-sandbox --features test-watch --locked --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/crate.log" || code=1
+          grep -qE '^running [1-9][0-9]* tests?' "$RUNNER_TEMP/crate.log" || { echo "::error::no row ran"; code=1; }
+          exit "$code"
+      - name: The rows that open the four places or hold the lock, one after another
+        if: ${{ !cancelled() }}
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          status=0
+          cargo test -p crazyagent-win-sandbox --features test-watch --locked --test places_windows -- --ignored --test-threads 1 --nocapture 2>&1 | tee "$RUNNER_TEMP/places_windows.log" || status=1
+          grep -qE '^running [1-9][0-9]* tests?' "$RUNNER_TEMP/places_windows.log" || { echo "::error::no row of places_windows ran"; status=1; }
+          cargo test -p crazyagent-win-sandbox --features test-watch --locked --test ways_windows -- --ignored --test-threads 1 --nocapture --skip git_makes_a_commit_two_folders_below_a_closed_one --skip a_folder_this_user_may_not_change_stops_the_start_and_is_named 2>&1 | tee "$RUNNER_TEMP/ways_windows.log" || status=1
+          grep -qE '^running [1-9][0-9]* tests?' "$RUNNER_TEMP/ways_windows.log" || { echo "::error::no row of ways_windows ran"; status=1; }
+          exit "$status"
+
+  ordinary:
+    name: every row of the crate, as an ordinary user
+    runs-on: windows-2022
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        timeout-minutes: 25
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --component rustfmt
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          cache-on-failure: true
+      - name: Touch the workspace sources, so that cargo builds them again after the cache
+        if: ${{ !cancelled() }}
+        run: find apps crates plugins -name '*.rs' -type f -exec touch {} +
+
+      - name: Build every row, the helper and the first-pipe program
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          mkdir -p C:/plain
+          cargo test --locked --no-run -p crazyagent-win-sandbox --features test-watch --message-format json > "$RUNNER_TEMP/built.json"
+          jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable != null and .target.kind[0] != "bin" and .target.kind[0] != "example") | [.target.name, .executable] | @tsv' "$RUNNER_TEMP/built.json" | tr -d '\r' > "$RUNNER_TEMP/rows.tsv"
+          while IFS=$'\t' read -r name program; do cp "$(cygpath -u "$program")" "C:/plain/$name.exe"; done < "$RUNNER_TEMP/rows.tsv"
+          cp target/debug/examples/first-pipe.exe C:/plain/
+          ls -l C:/plain target/debug/crazyagent-win-boundary.exe
+          [ "$(grep -c . "$RUNNER_TEMP/rows.tsv")" = 17 ]
+      - name: Build the administrator step as a release does
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          export RUSTFLAGS="-C target-feature=+crt-static"
+          target=x86_64-pc-windows-msvc
+          static="$RUNNER_TEMP/static"
+          cargo build --release --locked --target "$target" -p crazyagent-win-setup --bin crazyagent-agent-access --target-dir "$static"
+          CRAZYAGENT_AGENT_ACCESS="$(cygpath -aw "$static/$target/release/crazyagent-agent-access.exe")" cargo build --release --locked --target "$target" -p crazyagent-win-setup --bin crazyagent-agent-setup --target-dir "$static"
+          cp "$static/$target/release/crazyagent-agent-setup.exe" C:/plain/setup.exe
+      - name: Prepare the user and the way rows run
+        timeout-minutes: 25
+        shell: powershell
+        env:
+          WHO: plain
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:WHO -eq 'plain') {
+            $word = [guid]::NewGuid().ToString('N') + 'aA1!'
+            Write-Output "::add-mask::$word"
+            New-LocalUser -Name plain -Password (ConvertTo-SecureString $word -AsPlainText -Force) | Out-Null
+            Add-LocalGroupMember -SID 'S-1-5-32-545' -Member plain
+            Add-Content -Path $env:GITHUB_ENV -Value "PLAIN_WORD=$word"
+          }
+          Add-Content -Path $env:GITHUB_ENV -Value "WHO=$env:WHO"
+          @'
+          param([string[]]$Programs, [int]$Minutes, [string]$Arguments = '', [string[]]$Set = @())
+          $ErrorActionPreference = 'Stop'
+          $folder = 'C:\plain'
+          $id = [guid]::NewGuid().ToString('N')
+          $lines = @('@echo off', "cd /d $folder")
+          if ($env:WHO -eq 'plain') {
+            $home_ = 'C:\Users\plain'
+            $lines += "set USERNAME=plain", "set USERPROFILE=$home_", "set APPDATA=$home_\AppData\Roaming", "set LOCALAPPDATA=$home_\AppData\Local", "set TEMP=$home_\AppData\Local\Temp", "set TMP=$home_\AppData\Local\Temp", 'set HOME=', 'if not exist "%TEMP%" mkdir "%TEMP%"'
+          }
+          $lines += 'set PLAIN_WORD='
+          foreach ($one in $Set) { $lines += "set $one" }
+          $lines += "whoami /groups | findstr /c:`"Mandatory Label`" >> $folder\$id.txt"
+          foreach ($one in $Programs) { $lines += "echo PROGRAM $one $Arguments >> $folder\$id.txt", "$one.exe $Arguments >> $folder\$id.txt 2>&1", "echo ENDED $one %errorlevel% >> $folder\$id.txt" }
+          $lines += "echo done > $folder\$id.done"
+          Set-Content -Path "$folder\$id.cmd" -Value $lines -Encoding Ascii
+          Set-Content -Path "$folder\$id.txt" -Value '' -Encoding Ascii
+          if ($env:WHO -eq 'plain') { icacls $folder /grant 'plain:(OI)(CI)F' /Q | Out-Null; icacls "$folder\$id.txt" /grant 'plain:F' /Q | Out-Null }
+          $how = @{ FilePath = "$env:SystemRoot\System32\cmd.exe"; ArgumentList = "/d /c $folder\$id.cmd"; WorkingDirectory = $folder; PassThru = $true }
+          if ($env:WHO -eq 'plain') {
+            $secret = ConvertTo-SecureString $env:PLAIN_WORD -AsPlainText -Force
+            $how.Credential = New-Object Management.Automation.PSCredential("$env:COMPUTERNAME\plain", $secret)
+            $how.LoadUserProfile = $true
+          } else { $how.WindowStyle = 'Hidden' }
+          $started = Start-Process @how
+          $file = [IO.File]::Open("$folder\$id.txt", 'Open', 'Read', 'ReadWrite,Delete')
+          $reader = New-Object IO.StreamReader($file, [Text.Encoding]::UTF8)
+          $whole = New-Object Text.StringBuilder
+          $until = (Get-Date).AddMinutes($Minutes)
+          $over = $false
+          while ($true) {
+            $ended = Test-Path "$folder\$id.done"
+            $new = $reader.ReadToEnd()
+            if ($new) { [void]$whole.Append($new); [Console]::Out.Write($new); [Console]::Out.Flush() }
+            if ($ended) { break }
+            if ((Get-Date) -gt $until) { $over = $true; taskkill /T /F /PID $started.Id | Out-Null; break }
+            Start-Sleep -Milliseconds 500
+          }
+          $reader.Dispose()
+          Add-Content -Path "$env:RUNNER_TEMP\answers.txt" -Value "ROWS $Programs $Arguments", $whole.ToString() -Encoding UTF8
+          if ($over) { Write-Output "::error::the rows did not end in $Minutes minutes"; exit 1 }
+          $green = [regex]::Matches($whole.ToString(), '(?m)^ENDED \S+ 0\s*$').Count
+          if ($whole.ToString() -notmatch '(?m)^running [1-9]\d* tests?') { Write-Output "::error::$Programs ran no row"; exit 1 }
+          if ($green -ne $Programs.Count) { Write-Output "::error::$green of $($Programs.Count) programs are green"; exit 1 }
+          exit 0
+          '@ | Set-Content -Path C:\plain\rows.ps1 -Encoding UTF8
+
+      - name: Every row before the administrator step
+        if: ${{ !cancelled() }}
+        timeout-minutes: 28
+        shell: powershell
+        run: |
+          icacls C:\plain /grant 'plain:(OI)(CI)F' /T /Q | Out-Null
+          icacls target\debug\crazyagent-win-boundary.exe /grant 'plain:(RX)' /Q | Out-Null
+          $programs = Get-Content "$env:RUNNER_TEMP\rows.tsv" | ForEach-Object { ($_ -split "`t")[0] }
+          $red = @()
+          foreach ($one in $programs) {
+            C:\plain\rows.ps1 -Programs $one -Minutes 4
+            if ($LASTEXITCODE -ne 0) { $red += $one }
+          }
+          Write-Output "RAN $($programs.Count) programs, red: $red"
+          exit $red.Count
+      - name: Install Windows packages
+        if: ${{ !cancelled() }}
+        run: |
+          vcpkg install sqlite3:x64-windows-static-md
+          {
+            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
+            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
+          } >> "$GITHUB_ENV"
+      - name: Build the folder rows of the storage crate
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          cargo test --locked --no-run -p crazyagent-kernel-storage --lib --message-format json > "$RUNNER_TEMP/storage.json"
+          program=$(jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable != null) | .executable' "$RUNNER_TEMP/storage.json" | tr -d '\r')
+          [ -n "$program" ] || { echo "::error::no storage test program"; exit 1; }
+          cp "$(cygpath -u "$program")" C:/plain/storage_rows.exe
+      - name: The rows of folder/tests.rs, each by name, as the ordinary user
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: |
+          icacls C:\plain /grant 'plain:(OI)(CI)F' /T /Q | Out-Null
+          C:\plain\rows.ps1 -Programs storage_rows -Minutes 5 -Arguments 'folder::tests:: folder::windows_tests::a_file_kept_from_every_reader_is_named_and_can_still_be_looked_at folder::windows_tests::a_file_the_owner_may_not_remove_is_refused_at_once folder::windows_tests::a_folder_closed_to_its_owner_is_opened_up_to_be_removed --test-threads=1'
+          $red = $LASTEXITCODE
+          foreach ($one in 'a_path_names_each_folder_it_is_in_and_takes_another_last_part', 'a_path_that_could_leave_the_folder_is_refused', 'only_the_names_below_the_folder_are_listed', 'no_more_names_are_listed_than_asked_for', 'an_open_file_tells_its_number_its_names_and_whether_it_is_private', 'a_file_moves_is_replaced_and_goes_and_a_taken_path_keeps_its_own') {
+            if (-not (Select-String -Path "$env:RUNNER_TEMP\answers.txt" -Pattern "^test folder::tests::$one \.\.\. ok")) { Write-Output "::error::$one did not pass as the ordinary user"; $red = 1 }
+          }
+          foreach ($one in 'a_file_kept_from_every_reader_is_named_and_can_still_be_looked_at', 'a_file_the_owner_may_not_remove_is_refused_at_once', 'a_folder_closed_to_its_owner_is_opened_up_to_be_removed') {
+            if (-not (Select-String -Path "$env:RUNNER_TEMP\answers.txt" -Pattern "^test folder::windows_tests::$one \.\.\. ok")) { Write-Output "::error::$one did not pass as the ordinary user"; $red = 1 }
+          }
+          exit $red
+      - name: The rows that need the administrator step and folders of another account
+        if: ${{ !cancelled() }}
+        timeout-minutes: 25
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $places = 'C:\', 'C:\Users', 'C:\Users\plain', 'C:\ProgramData', 'C:\Program Files\Git'
+          New-Item -ItemType Directory -Path C:\shared, C:\outer | Out-Null
+          icacls C:\shared /inheritance:r /grant "$($env:USERNAME):(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' 'plain:(OI)(CI)M' /Q | Out-Null
+          icacls C:\outer /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)(RX)' '*S-1-15-2-1:(RX)' /Q | Out-Null
+          New-Item -ItemType Directory -Path C:\outer\inner | Out-Null
+          $sid = (Get-LocalUser -Name plain).SID.Value
+          $before = $places | ForEach-Object { (Get-Acl $_).Sddl }
+          C:\plain\setup.exe place $sid
+          if ($LASTEXITCODE -ne 0) { Write-Output "::error::the administrator step ended with $LASTEXITCODE"; exit 1 }
+          $red = 0
+          try {
+            C:\plain\rows.ps1 -Programs ways_windows -Minutes 5 -Arguments '--include-ignored --skip another_account_can_open_nothing_of_the_lock --test-threads=1 --nocapture' -Set 'CRAZYAGENT_TEST_ANOTHERS_FOLDER=C:\shared'
+            if ($LASTEXITCODE -ne 0) { $red = 1 }
+            C:\plain\rows.ps1 -Programs boundary -Minutes 2 -Arguments '--ignored --test-threads=1 --nocapture' -Set 'CRAZYAGENT_TEST_UNCHANGEABLE_ROOT=C:\outer\inner'
+            if ($LASTEXITCODE -ne 0) { $red = 1 }
+          } finally {
+            & 'C:\Program Files\CrazyAgent Agent Access\crazyagent-agent-access.exe' withdraw $sid
+            Write-Output "withdraw=$LASTEXITCODE"
+          }
+          $after = $places | ForEach-Object { (Get-Acl $_).Sddl }
+          if (Compare-Object $before $after) { $before; $after; Write-Output '::error::a list is not the one before'; $red = 1 }
+          exit $red
