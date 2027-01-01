@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 
 use gtk::gdk::WindowState;
@@ -10,6 +10,7 @@ use super::clip::Clip;
 use super::frame::{Blink, Pace, Wait};
 use super::signals::{Signal, Signals};
 use super::surface::{Child, SKIPPED, UNAVAILABLE, on_screen};
+use super::until::once;
 use crate::event::ViewEvent;
 use crate::host::BLINK;
 use crate::mouse::cursor_point;
@@ -20,19 +21,13 @@ use crate::screen::Frame;
 /// The box a view is made over, in CSS pixels, before its host first places it.
 const FIRST: [f64; 4] = [0.0, 0.0, 1.0, 1.0];
 
-/// What the main loop holds for a view that waits.
-enum Armed {
-    Frame(gtk::TickCallbackId),
-    Time(SourceId),
-}
-
-/// Has the host look at a view again once what the view waits for came: a tick of the page's
-/// frame clock or a timer, one at a time and none at rest. A cursor that blinks has a timer of its
+/// Has the host look at a view again once what the view waits for came: a timer or the system's
+/// word on its last frame, one at a time and none at rest. A cursor that blinks has a timer of its
 /// own. All of them run no earlier than GDK's own events, so no key waits behind a frame.
 struct Clock {
-    page: WeakRef<gtk::Widget>,
+    taken: OnceCell<Box<dyn Fn() -> bool>>,
     pace: RefCell<Pace>,
-    armed: RefCell<Option<(Wait, Armed)>>,
+    armed: RefCell<Option<(Wait, SourceId)>>,
     blink: RefCell<Blink>,
     beat: RefCell<Option<SourceId>>,
     over: Cell<bool>,
@@ -55,30 +50,30 @@ impl Clock {
         }
         self.disarm();
         let clock = Rc::downgrade(self);
+        let came = move || Clock::came(&clock);
         let armed = match wait {
             None => return,
-            Some(Wait::For(time)) => Armed::Time(glib::timeout_add_local_once(time, move || {
-                Clock::came(&clock);
-            })),
-            Some(Wait::Frame) => {
-                let Some(page) = self.page.upgrade() else {
-                    return;
-                };
-                Armed::Frame(page.add_tick_callback(move |_, _| {
-                    Clock::came(&clock);
-                    ControlFlow::Break
-                }))
+            Some(Wait::For(time)) => glib::timeout_add_local_once(time, came),
+            Some(Wait::Taken) => {
+                let clock = Rc::downgrade(self);
+                once(
+                    move || clock.upgrade().is_some_and(|clock| clock.taken()),
+                    came,
+                )
             }
         };
         *self.armed.borrow_mut() = wait.zip(Some(armed));
     }
 
+    /// Whether the system took the view's last frame. Output: the answer.
+    fn taken(&self) -> bool {
+        self.taken.get().is_some_and(|taken| taken())
+    }
+
     fn disarm(&self) {
         let armed = self.armed.borrow_mut().take();
-        match armed {
-            Some((_, Armed::Frame(tick))) => tick.remove(),
-            Some((_, Armed::Time(timer))) => timer.remove(),
-            None => {}
+        if let Some((_, armed)) = armed {
+            armed.remove();
         }
     }
 
@@ -189,7 +184,7 @@ impl View {
         renderer: impl FnOnce(u32) -> Result<&'a mut Shared, &'static str>,
     ) -> Result<View, &'static str> {
         let clock = Rc::new(Clock {
-            page: page.downgrade(),
+            taken: OnceCell::new(),
             pace: RefCell::default(),
             armed: RefCell::default(),
             blink: RefCell::default(),
@@ -203,6 +198,8 @@ impl View {
                 clock.pace(Pace::owed);
             }
         })?;
+        let first = clock.taken.set(Box::new(child.taken()));
+        assert!(first.is_ok(), "a clock hears of one child");
         child.fit(renderer(child.key())?)?;
         let told = Rc::clone(&clock);
         let signals = Signals::new(toplevel, page, clip, move |event| {

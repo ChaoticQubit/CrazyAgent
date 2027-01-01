@@ -13,6 +13,8 @@ mod surface;
 #[cfg(all(test, target_os = "linux"))]
 mod surface_tests;
 #[cfg(target_os = "linux")]
+mod until;
+#[cfg(target_os = "linux")]
 mod view;
 #[cfg(target_os = "linux")]
 mod wayland;

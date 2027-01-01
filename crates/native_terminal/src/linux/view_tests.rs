@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use alacritty_terminal::vte::ansi::Rgb;
 use gtk::gdk;
+use gtk::glib::translate::ToGlibPtr;
 use gtk::glib::{self, ControlFlow, Priority};
 use gtk::prelude::*;
 
@@ -15,7 +16,7 @@ use super::super::signals::tests::{Hands, made, press};
 use super::super::surface_tests::{
     SCREENS, STEP_WAIT, Stage, System, bare, near, pixel, pump_until, rescale_x11, run_for, swaymsg,
 };
-use super::{Clock, GPU_FAULT, Pace, UNAVAILABLE, View};
+use super::{Clock, GPU_FAULT, Pace, UNAVAILABLE, View, Wait};
 use crate::pane::{Action, Input};
 use crate::render::Shared;
 use crate::style::{Theme, blend};
@@ -98,8 +99,8 @@ fn a_terminals_text_is_on_the_screen_as_it_was_printed() {
 }
 
 #[test]
-fn a_frame_the_system_holds_back_costs_one_tick_at_a_time() {
-    let row = "a_frame_the_system_holds_back_costs_one_tick_at_a_time";
+fn a_frame_the_system_holds_back_wakes_nobody_until_the_view_is_seen() {
+    let row = "a_frame_the_system_holds_back_wakes_nobody_until_the_view_is_seen";
     let Some(stage) = Stage::set(row, &[System::Sway]) else {
         return;
     };
@@ -119,20 +120,81 @@ fn a_frame_the_system_holds_back_costs_one_tick_at_a_time() {
     for _ in 0..50 {
         fills(&desk, 2);
     }
-    let armed = desk.ask(|state| {
+    let waits = desk.ask(|state| {
         let view = state.view.as_ref().expect("a view");
-        view.canvas.clock.armed.borrow().is_some()
+        view.canvas.clock.pace.borrow().wait()
     });
-    assert!(armed, "the view asks again by itself");
+    assert_eq!(waits, Some(Wait::Taken), "the view waits by itself");
     run_for(Duration::from_secs(2));
+    fills(&desk, 3);
     let (frames, wakes) = desk.counts();
     eprintln!("{row}: {frames} frames and {wakes} wakes in 2 s on a workspace nobody sees");
-    assert_eq!(frames, 0, "nobody sees a frame");
-    assert!((4..=24).contains(&wakes), "{wakes} wakes in 2 s");
+    assert_eq!((frames, wakes), (0, 0), "nobody sees a frame");
     swaymsg(&["workspace", "1"]);
+    desk.drawn();
     looks(&stage, &desk, ROOM, "back", |look| {
-        block(look, Theme::default().ansi[2])
+        block(look, Theme::default().ansi[3])
     });
+}
+
+/// Runs GTK's loop until a condition holds and has nothing of the row wake it meanwhile, so that
+/// only what the view waits for can. Inputs: what is awaited and the condition.
+fn woken_until(what: &str, done: impl Fn() -> bool) {
+    let late = Rc::new(Cell::new(false));
+    let over = Rc::clone(&late);
+    let end = glib::timeout_add_local_once(Duration::from_secs(5), move || over.set(true));
+    while !done() {
+        assert!(!late.get(), "nothing woke the loop for {what}");
+        gtk::main_iteration_do(true);
+    }
+    end.remove();
+}
+
+#[test]
+fn a_view_on_screen_is_drawn_while_the_clock_of_its_page_stands_still() {
+    let row = "a_view_on_screen_is_drawn_while_the_clock_of_its_page_stands_still";
+    let Some(stage) = Stage::set(row, &SCREENS) else {
+        return;
+    };
+    let desk = open(&stage);
+    desk.rest();
+    let over = stage.window.window().expect("a window on screen");
+    let over: *mut gdk::ffi::GdkWindow = over.to_glib_none().0;
+    // SAFETY: the window is on screen and GTK's own, which lives on, and it is let go below.
+    unsafe { gdk::ffi::gdk_window_freeze_toplevel_updates_libgtk_only(over) };
+    let ticks = Rc::new(Cell::new(0));
+    let count = Rc::clone(&ticks);
+    let page: &gtk::Widget = stage.page.upcast_ref();
+    let counted = page.add_tick_callback(move |_, _| {
+        count.set(count.get() + 1);
+        ControlFlow::Continue
+    });
+    let mut slowest = Duration::ZERO;
+    for turn in 0..20 {
+        let asked = Instant::now();
+        fills(&desk, 1 + turn % 2);
+        fills(&desk, 3);
+        woken_until("the newest output drawn", || {
+            desk.ask(|state| !state.pane.dirty)
+        });
+        slowest = slowest.max(asked.elapsed());
+    }
+    eprintln!("{row}: of two outputs the newest drawn {slowest:?} after it was asked for at most");
+    assert!(slowest < Duration::from_secs(1), "{slowest:?}");
+    looks(&stage, &desk, ROOM, "still", |look| {
+        block(look, Theme::default().ansi[3])
+    });
+    desk.rest();
+    desk.ask(|state| {
+        let view = state.view.as_ref().expect("a view");
+        view.canvas.clock.pace(Pace::owed);
+    });
+    pump_until("a frame the view owes", || desk.counts().0 == 1);
+    assert_eq!(ticks.get(), 0, "the page's clock stood still");
+    // SAFETY: as above, and the window was stopped once.
+    unsafe { gdk::ffi::gdk_window_thaw_toplevel_updates_libgtk_only(over) };
+    pump_until("tick of a clock that goes on", || ticks.get() > 0);
+    counted.remove();
 }
 
 #[test]
@@ -234,7 +296,7 @@ fn a_view_goes_in_any_order_of_window_page_and_view() {
             view.canvas.clock.pace(Pace::owed);
             Rc::clone(&view.canvas.clock)
         });
-        assert!(clock.armed.borrow().is_some(), "it goes with a tick armed");
+        assert!(clock.armed.borrow().is_some(), "it goes with a wait armed");
         for end in first {
             end(&stage);
             fills(&desk, 1);

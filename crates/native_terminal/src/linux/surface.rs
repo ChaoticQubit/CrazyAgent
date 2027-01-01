@@ -393,6 +393,19 @@ impl Child {
         }
     }
 
+    /// A question to ask on each turn of GTK's loop: whether the system took the last frame. It
+    /// holds no part of the child, and is no for one that is gone or has nothing on screen.
+    /// Output: the question.
+    pub fn taken(&self) -> impl Fn() -> bool + 'static {
+        let inner = Rc::downgrade(&self.inner);
+        move || {
+            inner.upgrade().is_some_and(|inner| {
+                let inner = inner.try_borrow();
+                inner.is_ok_and(|inner| inner.native.as_ref().is_some_and(Native::taken))
+            })
+        }
+    }
+
     /// Whether the system refused a child again in a window that hid and is back. Output: the
     /// answer.
     pub fn refused(&self) -> bool {

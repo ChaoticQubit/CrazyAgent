@@ -1,30 +1,28 @@
 use std::time::Duration;
 
-/// The frames in a row the system may hold a view back before the view asks less often.
-const HELD_FRAMES: u32 = 4;
+/// How soon a view that owes a frame is looked at, so that what comes at once costs one frame.
+const SOON: Duration = Duration::from_millis(1);
 
-/// The first and the longest wait of a view the system goes on holding back, as a Wayland
-/// compositor does one on a workspace nobody looks at, of which it tells no window.
-const SLOW_FIRST: Duration = Duration::from_millis(16);
-const SLOW_MOST: Duration = Duration::from_millis(250);
+/// How long after a draw that failed the next one is tried.
+const RETRY: Duration = Duration::from_millis(16);
 
 /// The draws in a row that may fail before a view waits for something new to draw.
 const MISSES_MAX: u32 = 3;
 
-/// What a view waits for before its host looks at it again: the next frame of its window, or a
-/// time in whole milliseconds.
+/// What a view waits for before its host looks at it again: a time in whole milliseconds, or the
+/// system's word that it took the view's last frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wait {
-    Frame,
     For(Duration),
+    Taken,
 }
 
 /// When a view's host looks at it again. The view waits for one thing at a time, and for nothing
-/// once its newest frame is drawn.
+/// once its newest frame is drawn. What the page does is none of its waits, as the frame clock of
+/// a page stands still while the system holds the page back, also under a view that is seen.
 #[derive(Debug, Default)]
 pub struct Pace {
     wait: Option<Wait>,
-    held: u32,
     misses: u32,
 }
 
@@ -35,43 +33,28 @@ impl Pace {
     }
 
     /// Notes that a frame is owed and the system has not taken the last one. A view that waits
-    /// already goes on so. Input: how long the system still has for the last one, when that can
-    /// be known.
+    /// already goes on so. Input: how long the system still has for the last one, or none when
+    /// the system says itself that it took it.
     pub fn held(&mut self, left: Option<Duration>) {
         if self.wait.is_none() {
-            self.wait = Some(match left {
-                Some(left) => Wait::For(whole(left)),
-                None => self.hold(),
-            });
+            self.wait = Some(left.map_or(Wait::Taken, |left| Wait::For(whole(left))));
         }
     }
 
-    /// The next wait for a system that says nothing of when it takes a frame: frames at first,
-    /// then times twice as long each, up to the longest. Output: it.
-    fn hold(&mut self) -> Wait {
-        let slow = self.held.checked_sub(HELD_FRAMES);
-        self.held = self.held.saturating_add(1);
-        slow.map_or(Wait::Frame, |times| {
-            let wait = SLOW_FIRST.saturating_mul(2_u32.saturating_pow(times));
-            Wait::For(wait.min(SLOW_MOST))
-        })
-    }
-
     /// Notes that the view came to owe a frame on its own, or came back on screen: its host looks
-    /// at it on the next frame, however long it waited before.
+    /// at it soon, whatever it waited for before.
     pub fn owed(&mut self) {
         *self = Pace {
-            wait: Some(Wait::Frame),
+            wait: Some(Wait::For(SOON)),
             ..Pace::default()
         };
     }
 
-    /// Notes a draw that failed with its frame still owed. It is tried again on the next frame,
-    /// and the last of too many in a row leaves it until there is something new to draw.
+    /// Notes a draw that failed with its frame still owed. It is tried again a little later, and the last of too many in a row leaves it until there is something new to draw.
     pub fn missed(&mut self) {
         self.misses += 1;
         if self.misses < MISSES_MAX {
-            self.wait = Some(Wait::Frame);
+            self.wait = Some(Wait::For(RETRY));
         } else {
             self.rest();
         }
@@ -168,40 +151,19 @@ mod tests {
     }
 
     #[test]
-    fn a_view_held_back_by_its_frame_callback_arms_one_tick() {
+    fn a_view_held_back_waits_for_the_word_that_its_frame_was_taken() {
         let mut pace = Pace::default();
         assert_eq!(pace.wait(), None, "a view at rest waits for nothing");
         pace.held(None);
-        assert_eq!(pace.wait(), Some(Wait::Frame));
-        for _ in 0..100 {
-            pace.held(None);
-        }
-        assert_eq!(pace.wait(), Some(Wait::Frame), "a flood arms no second one");
-        pace.came();
-        pace.held(None);
-        assert_eq!(pace.wait(), Some(Wait::Frame), "it asks again");
-        pace.rest();
-        assert_eq!(pace.wait(), None, "the newest frame is drawn");
-    }
-
-    #[test]
-    fn a_view_the_system_goes_on_holding_back_asks_ever_less_often() {
-        let mut pace = Pace::default();
-        let frames = HELD_FRAMES as usize;
-        assert_eq!(waits(&mut pace, None, frames), vec![Wait::Frame; frames]);
-        let slow = [ms(16), ms(32), ms(64), ms(128), ms(250), ms(250)];
-        assert_eq!(waits(&mut pace, None, slow.len()), slow);
-        pace.held = u32::MAX;
-        assert_eq!(waits(&mut pace, None, 2), [ms(250), ms(250)]);
-
+        assert_eq!(pace.wait(), Some(Wait::Taken));
+        pace.held(Some(Duration::ZERO));
+        assert_eq!(pace.wait(), Some(Wait::Taken), "it waits for one thing");
+        assert_eq!(waits(&mut pace, None, 100), vec![Wait::Taken; 100]);
         pace.held(None);
         pace.owed();
-        assert_eq!(pace.wait(), Some(Wait::Frame), "it is back on screen");
-        pace.came();
-        assert_eq!(waits(&mut pace, None, 1), [Wait::Frame]);
-        waits(&mut pace, None, frames);
+        assert_eq!(pace.wait(), Some(Wait::For(SOON)), "it is back on screen");
         pace.rest();
-        assert_eq!(waits(&mut pace, None, 1), [Wait::Frame], "it drew since");
+        assert_eq!(pace.wait(), None, "the newest frame is drawn");
     }
 
     #[test]
@@ -219,7 +181,7 @@ mod tests {
         for _ in 0..2 {
             for _ in 1..MISSES_MAX {
                 pace.missed();
-                assert_eq!(pace.wait(), Some(Wait::Frame));
+                assert_eq!(pace.wait(), Some(Wait::For(RETRY)));
                 pace.came();
             }
             pace.missed();
