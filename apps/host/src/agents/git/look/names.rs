@@ -195,6 +195,20 @@ pub(super) fn is_marked(parts: &[Part], id: usize) -> Option<bool> {
     })
 }
 
+/// Whether an index holds an object for a file of some name in any folder. Inputs: the files of the
+/// index, the object and the name. Output: as [`any`].
+pub(super) fn holds(parts: &[Part], object: &str, name: &[u8]) -> Option<bool> {
+    let id = object.len() / 2;
+    any(parts, id, |entry, path| {
+        let is_named = path.rsplit(|byte| *byte == b'/').next() == Some(name);
+        is_named && hex(&entry[STAT..STAT + id]) == object
+    })
+}
+
+fn hex(id: &[u8]) -> String {
+    id.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// The most bytes the names decoded for one reading of a copy take together.
 pub(super) const NAMES_BYTES_MAX: usize = 512 << 20;
 
@@ -243,8 +257,7 @@ pub(super) fn listed(parts: &[Part], id: usize, left: &mut usize) -> Option<Vec<
     let (mut names, rest) = entries(&index.bytes, id, left)?;
     if let Some(link) = shared(rest, id) {
         let (of, list) = link.split_at_checked(id)?;
-        let hex: String = of.iter().map(|byte| format!("{byte:02x}")).collect();
-        let base = file(&[SHARED, hex.as_bytes()].concat())?;
+        let base = file(&[SHARED, hex(of).as_bytes()].concat())?;
         let (base, _) = entries(&base.bytes, id, left)?;
         let gone = match list.is_empty() {
             true => vec![false; base.len()],

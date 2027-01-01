@@ -7,6 +7,8 @@ use landing::{Lease, Verb};
 
 use super::super::{Git, Ran};
 use super::names;
+use crate::agents::land::large::UNREAD;
+use crate::agents::land::steps::at;
 
 /// The name of a file no copy has. An index that holds it in a folder has git take the files there as
 /// any others, and git drops it from the index as it stages them.
@@ -15,6 +17,9 @@ const NO_FILE: &[u8] = b".crazyagent-no-file";
 /// The most bytes the folders of the names of one index take, more than a folder for each of a million
 /// files does.
 const FOLDER_BYTES_MAX: usize = 256 << 20;
+
+/// How often git is run again at the most to look into repositories it found in those it looked into.
+const ROUNDS_MAX: usize = 8;
 
 /// The most bytes of a repository's `HEAD` that are read.
 const HEAD_BYTES_MAX: u64 = 4096;
@@ -69,7 +74,9 @@ impl Git<'_> {
     /// commit yet, which git neither takes nor holds a link for, are staged as any others: git names
     /// such repositories once all else is staged, and is run again to look into them. It is run once
     /// more where it could not stage something else, which may have been there for a moment. Inputs: the
-    /// lease of the copy and the verb. Output: how the last run ended.
+    /// lease of the copy and the verb. Output: how the last run ended, or the failure, which is
+    /// [`UNREAD`] past [`ROUNDS_MAX`] runs and where git left an entry in the index that only had it look
+    /// into a folder.
     pub(in super::super) fn staged_whole(
         &self,
         lease: &Lease,
@@ -77,7 +84,7 @@ impl Git<'_> {
     ) -> Result<Ran, &'static str> {
         let mut folders = BTreeSet::new();
         let mut ran = self.run(verb)?;
-        let mut again = true;
+        let (mut again, mut rounds, mut put) = (true, 0, None);
         while ran.code == STAGED_PARTLY && self.is_of_agent(&lease.gitdir) {
             let left = self.output(&Verb::Untracked {
                 lease: lease.clone(),
@@ -88,24 +95,34 @@ impl Git<'_> {
             if folders.len() == known && !std::mem::take(&mut again) {
                 break;
             }
-            self.looks_into(lease, &folders)?;
+            if rounds == ROUNDS_MAX {
+                return Err(UNREAD);
+            }
+            rounds += 1;
+            put = self.looks_into(lease, &folders)?;
+            at("repository named");
             ran = self.run(verb)?;
         }
         if let Some(look) = self.look.borrow_mut().as_mut() {
+            let left = |put: String| names::holds(&look.parts, &put, NO_FILE) != Some(false);
+            if put.is_some_and(left) {
+                return Err(UNREAD);
+            }
             look.unborn.append(&mut folders);
         }
         Ok(ran)
     }
 
     /// Has git take the files in some folders of an agent's copy as any others, though a repository is
-    /// there. Inputs: the lease of the copy and the folders. Output: done, or the failure.
+    /// there. Inputs: the lease of the copy and the folders. Output: the object of the entries that are
+    /// put in the index for it, none without a folder, or the failure.
     pub(super) fn looks_into(
         &self,
         lease: &Lease,
         folders: &BTreeSet<Vec<u8>>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<Option<String>, &'static str> {
         if folders.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let lease = || lease.clone();
         let any = self.id(&Verb::WriteTree { lease: lease() })?;
@@ -113,7 +130,7 @@ impl Git<'_> {
         let entry = |folder: &Vec<u8>| [start.as_bytes(), folder, b"/", NO_FILE, b"\0"].concat();
         let entries: Vec<u8> = folders.iter().flat_map(entry).collect();
         let put = self.told(&Verb::IndexInfo { lease: lease() }, &entries);
-        put.map(drop)
+        put.map(|_| Some(any))
     }
 
     /// The folders in which a look took files as any others, or had taken them before it: those with
