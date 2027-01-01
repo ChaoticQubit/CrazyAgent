@@ -9,7 +9,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use host_client::picker::{DIALOG_WAIT, FAILED, Title};
 
-use crate::gtk_picks::picked_folder;
+use crate::gtk_picks::{opened_since, picked_folder};
 
 /// The app's window on screen, which a dialog stands over and holds back; none before it opened.
 fn window() -> Option<gtk::Window> {
@@ -46,8 +46,17 @@ pub fn folder(title: Title) -> Result<Option<String>, &'static str> {
     on_loop(move || pick(title)).unwrap_or(Err(FAILED))
 }
 
+/// The file dialogs of the app's own windows that are open now.
+fn choosers() -> Vec<gtk::FileChooserDialog> {
+    gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|window| window.downcast().ok())
+        .collect()
+}
+
 /// The folder dialog itself, on GTK's loop. Input and output: as [`folder`].
 async fn pick(title: Title) -> Result<Option<String>, &'static str> {
+    let before = choosers();
     let dialog = gtk::FileChooserNative::new(
         Some(title.words()),
         window().as_ref(),
@@ -57,10 +66,8 @@ async fn pick(title: Title) -> Result<Option<String>, &'static str> {
     );
     dialog.set_modal(true);
     let (typed, mut entered) = tokio::sync::mpsc::unbounded_channel();
-    for window in gtk::Window::list_toplevels() {
-        if let Ok(window) = window.downcast::<gtk::FileChooserDialog>() {
-            take_as_typed(&window, &typed);
-        }
+    for window in opened_since(&before, choosers()) {
+        take_as_typed(&window, &typed);
     }
     let picked = tokio::select! {
         answer = dialog.run_future() => {
