@@ -32,6 +32,16 @@ fn a_command_not_started_by_the_launcher_is_refused_as_not_confined() {
     assert_eq!(start(&runs, Owner(1), launch).unwrap_err(), NOT_CONFINED);
 }
 
+/// A boundary that refuses a command for a reason with a plain line of its own is answered by
+/// that reason's code, and any other refusal by the code of a command it could not wrap.
+#[test]
+fn a_refused_wrap_keeps_the_boundarys_own_code() {
+    let refused = |reason: &str| wrap_refusal(&SandboxError::Unavailable(reason.to_owned()));
+    let strict = kernel_sandbox::lines::LINUX_NOT_FULL_LINE;
+    assert_eq!(refused(strict), "linux_sandbox_not_full");
+    assert_eq!(refused("no reason of its own"), WRAP_REFUSED);
+}
+
 /// The host of row 4: re-entered from this test binary with the secret in its own
 /// environment, it starts `/usr/bin/env` through the builder in a real boundary and writes
 /// the agent home and the child's output after the mark.

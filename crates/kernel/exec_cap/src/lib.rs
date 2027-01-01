@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use kernel_processes::exec::{Apart, Owner, RunId, Runs, Size};
+use kernel_sandbox::error::SandboxError;
 use kernel_sandbox::lines::refusal_code;
 use kernel_sandbox::net::SandboxRemote;
 use kernel_sandbox::profile::env::agent_variable_allowed;
@@ -612,6 +613,13 @@ fn inside(
     Ok(folder)
 }
 
+/// Logs why the boundary refused a command and names it. Input: the refusal. Output: the
+/// boundary's own code where it has one, else [`WRAP_REFUSED`].
+fn wrap_refusal(error: &SandboxError) -> &'static str {
+    eprintln!("{WRAP_REFUSED} {error}");
+    refusal_code(error).unwrap_or(WRAP_REFUSED)
+}
+
 /// Wraps a checked command in the boundary; its child starts in the checked folder by an open
 /// handle, which is its folder on macOS and Linux Landlock. Nested Linux bubblewrap enters the
 /// folder again by path, so the handle refuses only a swap before launch and Landlock bounds the
@@ -625,10 +633,9 @@ fn wrapped(
     folder: &Path,
 ) -> Result<ConfinedLaunch, &'static str> {
     let held = kernel_cwd_hold::hold(folder).map_err(|_| OUTSIDE_GRANT)?;
-    let command = installed.wrap(harness).map_err(|error| {
-        eprintln!("{WRAP_REFUSED} {error}");
-        refusal_code(&error).unwrap_or(WRAP_REFUSED)
-    })?;
+    let command = installed
+        .wrap(harness)
+        .map_err(|error| wrap_refusal(&error))?;
     #[cfg(unix)]
     let command = kernel_cwd_hold::apply(command, held);
     #[cfg(windows)]
