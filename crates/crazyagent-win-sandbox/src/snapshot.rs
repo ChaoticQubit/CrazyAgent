@@ -608,13 +608,8 @@ mod tests {
     /// One agent made a folder with an entry on it, a second one guards it, the first is released and
     /// then the second. Inputs: the entry, the second one's role, whether the first one's entries were
     /// off the list when its release looked first and whether the first one guards the folder, too.
-    /// Output: the second release and the list it found.
-    fn one_after_the_other(
-        entry: &[u8],
-        role: Access,
-        whole: bool,
-        both: bool,
-    ) -> (Release, Vec<u8>) {
+    /// Output: the second release.
+    fn one_after_the_other(entry: &[u8], role: Access, whole: bool, both: bool) -> Release {
         let own = ace(0, 3, FULL, &OWNER);
         let found = acl(&[own, entry.to_vec(), ace(0, 0x13, MODIFY, &CONTAINER)]);
         let mut now = converge(&found, &TEAMMATE, role, true).unwrap().unwrap();
@@ -638,8 +633,7 @@ mod tests {
             let kept = without_container(&saved, Some(&now), &GONE_CONTAINER).unwrap();
             saved = kept.unwrap_or(saved);
         }
-        let last = release(&saved, &now, &TEAMMATE, &GONE_TEAMMATE, false).unwrap();
-        (last, now)
+        release(&saved, &now, &TEAMMATE, &GONE_TEAMMATE, false).unwrap()
     }
 
     #[test]
@@ -669,7 +663,7 @@ mod tests {
                 Access::KeepEntries,
             ] {
                 for (whole, both) in [(true, false), (false, false), (true, true), (false, true)] {
-                    let (last, _) = one_after_the_other(entry, role, whole, both);
+                    let last = one_after_the_other(entry, role, whole, both);
                     assert_eq!(last, before, "{entry:x?} {role:?} {whole} {both}");
                 }
             }
