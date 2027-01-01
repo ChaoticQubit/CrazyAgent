@@ -29,13 +29,7 @@ fn has(case: &Case, live: &Live) -> bool {
 
 /// Whether a container is on the list of a folder. Inputs: the folder and the container's SID.
 fn is_listed(folder: &Path, sid: &[u8]) -> bool {
-    let mut asks = fs::OpenOptions::new();
-    let opens = asks.access_mode(READ_LIST).custom_flags(FOLDER_TOO);
-    let folder = opens.open(folder).expect("the folder opens");
-    let list = private::facts(&folder).expect("read").list;
-    let list = list.expect("a list");
-    let entries = dacl::entries(&list).expect("whole");
-    entries.iter().any(|entry| entry.sid == sid)
+    !held_on(folder, sid).is_empty()
 }
 
 /// How many files of runs the grants folder holds.
@@ -120,6 +114,54 @@ fn a_run_that_ended_has_no_access_left() {
     assert!(code.is_some(), "it ended by itself");
     assert!(!is_listed(&case.worktree, &container));
     assert_eq!((records(&case), case.leaves()), (0, (0, 0)));
+}
+
+/// The flags and rights of every entry a container has on a folder.
+fn held_on(folder: &Path, sid: &[u8]) -> Vec<(u8, u32)> {
+    let mut asks = fs::OpenOptions::new();
+    let opens = asks.access_mode(READ_LIST).custom_flags(FOLDER_TOO);
+    let folder = opens.open(folder).expect("the folder opens");
+    let list = private::facts(&folder).expect("read").list;
+    let list = list.expect("a list");
+    let entries = dacl::entries(&list).expect("whole");
+    let own = entries.iter().filter(|entry| entry.sid == sid);
+    own.map(|entry| (entry.flags, entry.mask)).collect()
+}
+
+/// Runs stopped one after another, each as soon as another one of the folders from the worktree up to
+/// the project shows its entry, so that some stop while Windows still passes the project's entry on
+/// below. None of these folders keeps an entry, whether its own or inherited.
+#[test]
+fn no_run_stopped_while_it_gets_its_access_keeps_any() {
+    const RUNS: usize = 40;
+    let case = Case::new();
+    let folders: Vec<&Path> = case
+        .worktree
+        .ancestors()
+        .take_while(|folder| folder.starts_with(&case.project))
+        .collect();
+    assert!(folders.len() > 2, "{folders:?}");
+    for run in 0..RUNS {
+        let (id, live) = started(&case, STAYS, &[]);
+        let container = container(&live);
+        held_once(&mut case.caps.held().runs, id.0, live);
+        let shows = folders[run % folders.len()];
+        let granted = poll_until(Instant::now() + WAIT, || is_listed(shows, &container));
+        assert!(granted, "run {run}: {} gets no entry", shows.display());
+
+        let stopped = case.stop(A, Run::from_kernel(id.0));
+        let left: Vec<_> = folders
+            .iter()
+            .map(|folder| (folder, held_on(folder, &container)))
+            .collect();
+        assert!(
+            stopped.is_ok() && left.iter().all(|(_, entries)| entries.is_empty()),
+            "run {run}: stop {:?}, records {}, left {left:x?}",
+            stopped.err(),
+            records(&case)
+        );
+        assert_eq!((records(&case), case.leaves()), (0, (0, 0)), "run {run}");
+    }
 }
 
 /// A run of a host that was killed: while its program is there nothing is taken from it, and

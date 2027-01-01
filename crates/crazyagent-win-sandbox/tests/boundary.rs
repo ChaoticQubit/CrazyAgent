@@ -1,6 +1,7 @@
 #![cfg(windows)]
 
 mod container_sids;
+mod left_access;
 
 use crazyagent_win_sandbox::private;
 use crazyagent_win_sandbox::profile::{BoundaryProfile, Guard, Guarded, HEADER, check_path};
