@@ -21,6 +21,9 @@ use crate::agents::tests::{Case, PLUGIN, finished, git, shown};
 /// How many new files a copy has.
 const FILES: usize = 40;
 
+/// Longer than the git runs of one look take on a busy machine.
+const SOON: Duration = Duration::from_secs(60);
+
 fn file(number: usize) -> String {
     format!("many/{number}.txt")
 }
@@ -574,6 +577,170 @@ fn a_look_that_goes_on_heeds_what_git_is_told_not_to_look_at() {
         }
     }
     assert_eq!(unlike, [], "looks that went on and showed something else");
+}
+
+/// Makes a repository with a commit in the place of what is at a path of a copy.
+fn repository(copy: &Path, at: &str) {
+    let inner = copy.join(at);
+    emptied(copy, at);
+    git(&inner, &["init", "-q"]);
+    git(&inner, &["config", "user.name", "a"]);
+    git(&inner, &["config", "user.email", "a@b"]);
+    fs::write(inner.join("z.txt"), at).expect("a file");
+    git(&inner, &["add", "-A"]);
+    git(&inner, &["commit", "-qm", "test: its own"]);
+}
+
+/// Puts an empty folder in the place of what is at a path of a copy.
+fn emptied(copy: &Path, at: &str) {
+    let inner = copy.join(at);
+    if fs::symlink_metadata(&inner).is_ok_and(|found| found.is_dir()) {
+        fs::remove_dir_all(&inner).expect("removed");
+    } else if inner.exists() {
+        fs::remove_file(&inner).expect("removed");
+    }
+    fs::create_dir(&inner).expect("a folder");
+}
+
+/// What an agent does in its copy before each look, the path it does it at, and the names and kinds
+/// the project holds there once the last look is accepted.
+type Linked = (
+    &'static str,
+    &'static str,
+    &'static [fn(&Path)],
+    &'static str,
+);
+
+const LINKED: [Linked; 6] = [
+    (
+        "a submodule at another commit, emptied",
+        "mod",
+        &[|copy| repository(copy, "mod"), |copy| emptied(copy, "mod")],
+        "commit mod",
+    ),
+    (
+        "a submodule at another commit, made anew and emptied",
+        "mod",
+        &[
+            |copy| repository(copy, "mod"),
+            |copy| {
+                fs::remove_dir_all(copy.join("mod/.git")).expect("gone");
+                git(&copy.join("mod"), &["init", "-q"]);
+            },
+            |copy| emptied(copy, "mod"),
+        ],
+        "commit mod",
+    ),
+    (
+        "a submodule that was a file, emptied",
+        "mod",
+        &[
+            |copy| {
+                fs::remove_dir_all(copy.join("mod")).expect("removed");
+                fs::write(copy.join("mod"), "file\n").expect("a file");
+            },
+            |copy| emptied(copy, "mod"),
+        ],
+        "commit mod",
+    ),
+    (
+        "a file that was a repository, emptied",
+        "same.txt",
+        &[
+            |copy| repository(copy, "same.txt"),
+            |copy| emptied(copy, "same.txt"),
+        ],
+        "",
+    ),
+    (
+        "a new repository that loses its commit and has packed refs",
+        "inner",
+        &[
+            |copy| repository(copy, "inner"),
+            |copy| {
+                let inner = copy.join("inner");
+                fs::remove_dir_all(inner.join(".git")).expect("gone");
+                git(&inner, &["init", "-q"]);
+                fs::write(inner.join(".git/packed-refs"), "").expect("a file");
+            },
+        ],
+        "blob inner/z.txt",
+    ),
+    (
+        "a new repository that loses its commit and has its git folder elsewhere",
+        "inner",
+        &[
+            |copy| repository(copy, "inner"),
+            |copy| {
+                let inner = copy.join("inner");
+                fs::remove_dir_all(inner.join(".git")).expect("gone");
+                let aside = copy.with_extension("git");
+                let set = format!("--separate-git-dir={}", aside.display());
+                git(&inner, &["init", "-q", &set]);
+            },
+        ],
+        "blob inner/z.txt",
+    ),
+];
+
+/// The names and kinds a commit of the project holds at a path.
+fn landed(case: &Case, commit: &str, at: &str) -> String {
+    let form = "--format=%(objecttype) %(path)";
+    git(&case.project, &["ls-tree", "-r", form, commit, "--", at])
+}
+
+/// Looks at a copy after each step of every row, and accepts the last look. Input: whether the copy has
+/// a split index. Output: the rows where a look was not as one that knows of no other, or where the
+/// project then held something else.
+fn unlike(split: bool) -> Vec<(&'static str, &'static str)> {
+    let mut unlike = Vec::new();
+    for (what, at, steps, holds) in LINKED {
+        let mut case = Case::new();
+        case.caps.git_limits.copy_within = SOON;
+        fs::write(case.project.join("same.txt"), "same\n").expect("a file");
+        fs::create_dir(case.project.join("mod")).expect("a folder");
+        repository(&case.project, "mod");
+        git(&case.project, &["add", "-A"]);
+        git(&case.project, &["commit", "-qm", "test: files"]);
+        let link = ["rev-parse", "HEAD:mod"];
+        let was = git(&case.project, &link);
+        let agent = finished(&case);
+        let copy = case.worktree(&agent);
+        if split {
+            git(&copy, &["config", "splitIndex.maxPercentChange", "100"]);
+            git(&copy, &["update-index", "--split-index"]);
+        }
+        let record = record(&case, &agent);
+        shown(&case, &agent);
+        let mut tree = String::new();
+        for act in steps {
+            act(&copy);
+            tree = staged(&case.caps.git(&record.root), &record);
+            let mut anew = case.caps.git(&record.root);
+            anew.looks = None;
+            if tree != staged(&anew, &record) {
+                unlike.push((what, "shown"));
+            }
+        }
+        let id = agent.id.clone();
+        let accepted = case.caps.accept(PLUGIN, id, tree, "agent: work".into());
+        let lands = accepted.is_ok_and(|done| landed(&case, &done.commit, at) == holds);
+        if !lands || git(&case.project, &link) != was {
+            unlike.push((what, "accepted"));
+        }
+    }
+    unlike
+}
+
+/// A link to a commit that only the copy had is not shown, nor accepted, once that commit is gone.
+#[test]
+fn a_repository_that_is_gone_since_the_last_look_leaves_no_link_to_it() {
+    assert_eq!(unlike(false), []);
+}
+
+#[test]
+fn a_repository_that_is_gone_leaves_no_link_to_it_in_a_split_index() {
+    assert_eq!(unlike(true), []);
 }
 
 /// A file the last look took, and that git would not take now or cannot, keeps no later look or

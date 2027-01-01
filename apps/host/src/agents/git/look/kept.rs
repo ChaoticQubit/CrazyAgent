@@ -150,11 +150,11 @@ fn is_back(last: &Kept, lease: &Lease) -> bool {
     let Ok(copy) = Below::open(&lease.path) else {
         return true;
     };
-    last.less.iter().any(|name| match copy.stood(&name.path) {
-        Ok(Stood::Nothing) => false,
-        Ok(Stood::Folder(_)) => name.is_link,
-        _ => true,
-    })
+    let is_gone = |name: &Name| {
+        let stood = copy.stood(&name.path);
+        matches!(stood, Ok(Stood::Nothing | Stood::Folder(_)))
+    };
+    !last.less.iter().all(is_gone)
 }
 
 /// The folders of the files an index holds and those above them, the copy itself among them, none
@@ -178,12 +178,7 @@ fn takes_alike(last: &Kept, lease: &Lease) -> bool {
 fn all_new(last: &Kept, listed: &[u8], lease: &Lease) -> bool {
     let mut new: Vec<&[u8]> = listed.split(|byte| *byte == 0).collect();
     new.sort_unstable();
-    let is_new = |name: &Name| match name.is_link {
-        true => new
-            .binary_search(&&[&name.path[..], b"/"].concat()[..])
-            .is_ok(),
-        false => new.binary_search(&&name.path[..]).is_ok(),
-    };
+    let is_new = |name: &Name| new.binary_search(&&name.path[..]).is_ok();
     let mut unlike = last.more.iter().filter(|name| !is_new(name)).peekable();
     if unlike.peek().is_none() {
         return true;
@@ -211,20 +206,6 @@ fn still_unborn(last: &Kept, lease: &Lease) -> Option<BTreeSet<Vec<u8>>> {
         }
     }
     Some(still)
-}
-
-/// Whether every link the last look added to the copy's own index is a repository that may have a
-/// commit still, without which git leaves a link as it was. Inputs: that look and the lease of the
-/// copy. Output: no also where it cannot be told.
-fn still_linked(last: &Kept, lease: &Lease) -> bool {
-    let mut links = last.more.iter().filter(|name| name.is_link).peekable();
-    if links.peek().is_none() {
-        return true;
-    }
-    let Ok(copy) = Below::open(&lease.path) else {
-        return false;
-    };
-    links.all(|link| matches!(now(&copy, &link.path), Ok(Now::Other)))
 }
 
 impl Git<'_> {
@@ -292,9 +273,7 @@ impl Git<'_> {
         let id = agent(&lease.gitdir);
         let last = id.zip(look.number).filter(|_| on);
         let last = last.and_then(|(id, own)| looks.of(id, own));
-        let last = last.filter(|last| {
-            !is_back(last, lease) && takes_alike(last, lease) && still_linked(last, lease)
-        });
+        let last = last.filter(|last| !is_back(last, lease) && takes_alike(last, lease));
         let Some(last) = last else {
             return Ok(None);
         };
@@ -350,8 +329,9 @@ impl Git<'_> {
 impl Look {
     /// This look as it is kept, none where the names its indexes hold cannot be told or they or their
     /// folders take too much, where git is told not to look at some file, a mark that staging takes from
-    /// it or gives it, or where it cannot be told whether git took all files in the same way. Inputs: the lease of
-    /// the copy and the bytes an object id takes.
+    /// it or gives it, where its links are not those of the copy's own index, since git leaves a link as
+    /// it was once the repository there is gone, or where it cannot be told whether git took all files in
+    /// the same way. Inputs: the lease of the copy and the bytes an object id takes.
     fn ended(&self, lease: &Lease, id: usize) -> Option<Kept> {
         let index = || self.parts.iter().filter(|part| part.is_index());
         let bytes: usize = index().map(|part| part.bytes.len()).sum();
@@ -390,6 +370,9 @@ impl Look {
         let mut left = names::NAMES_BYTES_MAX;
         let now = names::held(&self.parts, id, &mut left)?;
         let own = names::held(&self.own, id, &mut left)?;
+        if !names::links_alike((&self.parts, &now), (&self.own, &own), id)? {
+            return None;
+        }
         let folders = folders(&now)?;
         let copy = Below::open(&lease.path).ok()?;
         let attributes = Attributes::of(&copy, &folders).ok()?;
