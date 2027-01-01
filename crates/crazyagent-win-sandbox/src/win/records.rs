@@ -125,8 +125,18 @@ impl Others {
         self.guarded.as_ref().is_none_or(guards)
     }
 
-    /// What is taken off the saved list of a path: what the container being taken off leaves there, and
-    /// what those leave whose access is being taken back beside it. Inputs: the path, that container's
+    /// What the containers leave at a path whose access is being taken back. Input: the path.
+    pub(super) fn leaving<'a>(&'a self, path: &str) -> Vec<Reach<'a>> {
+        let leaving = self.leaving.iter().map(|leaving| Reach {
+            container: &leaving.sid,
+            wrote: leaving.wrote.iter().any(|root| within(path, root)),
+            own: false,
+        });
+        leaving.collect()
+    }
+
+    /// What is taken off the saved list of a path: first what the container being taken off leaves there, and
+    /// then what those leave whose access is being taken back beside it. Inputs: the path, that container's
     /// SID and whether its agent could write there.
     pub(super) fn reaches<'a>(&'a self, path: &str, sid: &'a [u8], wrote: bool) -> Vec<Reach<'a>> {
         let own = Reach {
@@ -134,12 +144,7 @@ impl Others {
             wrote,
             own: false,
         };
-        let beside = self.leaving.iter().map(|leaving| Reach {
-            container: &leaving.sid,
-            wrote: leaving.wrote.iter().any(|root| within(path, root)),
-            own: false,
-        });
-        std::iter::once(own).chain(beside).collect()
+        std::iter::once(own).chain(self.leaving(path)).collect()
     }
 }
 

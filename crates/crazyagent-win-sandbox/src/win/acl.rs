@@ -68,28 +68,47 @@ pub(super) fn needs(container: &Words, ace: &Ace, spot: &Spot) -> Result<Needs, 
     })
 }
 
-/// Gives one root its own entries for a role that does not cut, and nothing below it. Inputs: the
-/// container SID, the role and the root. Output: Ok, or the refusal or failed step.
-pub(super) fn give(container: &Words, ace: &Ace, spot: &Spot) -> Result<(), BoundaryError> {
+/// Gives one root its own entries for a role that does not cut, and nothing below it. On a root that others
+/// guard the snapshot is kept before each write, as [`cut`] does ([`snapshot::granted`]). Inputs: the
+/// container SID, the role, the root, its saved snapshot if any, the containers whose access is being taken
+/// back and what keeps a snapshot. Output: whether the list was written, or the refusal or failed step.
+pub(super) fn give(
+    container: &Words,
+    ace: &Ace,
+    spot: &Spot,
+    saved: Option<&Snapshot>,
+    leaving: &[Reach<'_>],
+    mut keep: impl FnMut(Snapshot) -> Result<(), BoundaryError>,
+) -> Result<bool, BoundaryError> {
     assert!(!ace.access.cuts());
     let sid = container.bytes();
-    let given = spot.change(&ace.path, |list, _, _| {
-        let target = converge(list, &sid, ace.access, spot.folder());
-        Ok(target.map_err(BoundaryError::Refused)?.map(Wanted::Same))
-    });
-    given.map(drop)
+    let refused = BoundaryError::Refused;
+    let mut kept: Option<Snapshot> = None;
+    spot.change(&ace.path, |list, cut, wrote| {
+        let target = converge(list, &sid, ace.access, spot.folder()).map_err(refused)?;
+        let before = if wrote { kept.as_ref() } else { saved };
+        if let (Some(target), Some(before)) = (&target, before) {
+            let noted = snapshot::guard(Some(before), &ace.path, &sid, cut, list, target, leaving)
+                .and_then(|noted| snapshot::granted(noted, &sid, ace.access, spot.folder()))
+                .map_err(refused)?;
+            keep(noted.clone())?;
+            kept = Some(noted);
+        }
+        Ok(target.map(Wanted::Same))
+    })
 }
 
 /// Cuts one guarded path for the container and nothing below it. The snapshot is kept before each write,
 /// worked out from the list right before it: the owner's change that comes before this call's first write
 /// is in the original then, and one that comes after it counts as made while guarded. Inputs: the container
-/// SID, the role, the path, its saved snapshot and what keeps a snapshot. Output: whether the list was
-/// written, or the refusal or failed step.
+/// SID, the role, the path, its saved snapshot, the containers whose access is being taken back and what keeps
+/// a snapshot. Output: whether the list was written, or the refusal or failed step.
 pub(super) fn cut(
     container: &Words,
     ace: &Ace,
     spot: &Spot,
     saved: Option<&Snapshot>,
+    leaving: &[Reach<'_>],
     mut keep: impl FnMut(Snapshot) -> Result<(), BoundaryError>,
 ) -> Result<bool, BoundaryError> {
     assert!(ace.access.cuts());
@@ -101,7 +120,7 @@ pub(super) fn cut(
         let rewrite = target.is_some() || !cut;
         let target = target.unwrap_or_else(|| list.to_vec());
         let before = if wrote { kept.as_ref() } else { saved };
-        let snapshot = snapshot::guard(before, &ace.path, &sid, cut, list, &target);
+        let snapshot = snapshot::guard(before, &ace.path, &sid, cut, list, &target, leaving);
         let snapshot = snapshot.map_err(BoundaryError::Refused)?;
         keep(snapshot.clone())?;
         kept = Some(snapshot);
@@ -127,10 +146,10 @@ pub(super) fn stands(container: &Words, ace: &Ace, spot: &Spot) -> Result<bool, 
     Ok(cut && same && !beyond(&list, &target, &sid, true).map_err(refused)?)
 }
 
-/// The snapshot of a path that only other containers guard, without what some leave there
-/// ([`snapshot::without_container`]). Inputs: the saved snapshot, the path, none when nothing is there, and
-/// what is taken off. Output: the snapshot to save, none when it stays as it is, or the refusal or failed
-/// step.
+/// The snapshot of a path that only other containers guard, without what some leave there, to save before the
+/// first of them is taken off the path ([`snapshot::without_container`]). Inputs: the saved snapshot, the path,
+/// none when nothing is there, and what is taken off. Output: the snapshot to save, none when it stays as it is,
+/// or the refusal or failed step.
 pub(super) fn unnamed(
     saved: &Snapshot,
     spot: Option<&Spot>,
@@ -154,16 +173,17 @@ fn private_list(folder: Option<bool>) -> Result<Vec<u8>, BoundaryError> {
 /// Takes the container off a path: its own entries go and every other entry stays; a path the shared
 /// record keeps a snapshot for is released through it, so the last container guarding it brings back the
 /// original list and protection unless the owner changed it. A path that is gone, or is now a link or
-/// junction, holds none of the boundary's entries. Nothing below the path is changed. Inputs: the container
-/// SID, the path by name and, when it is there, opened, its saved snapshot, what is taken off that one,
-/// this container's among it, and whether another container still guards the path. Output: the withdrawal,
-/// or the refusal or failed step.
+/// junction, holds none of the boundary's entries. Nothing below the path is changed. What the record is to say
+/// while the list is written is kept first. Inputs: the container SID, the path by name and, when it is there,
+/// opened, its saved snapshot, what is taken off that one, this container's first, whether another container still guards the path and what keeps a snapshot. Output:
+/// the withdrawal, or the refusal or failed step.
 pub(super) fn withdraw(
     container: &Words,
     (path, spot): (&str, Option<&Spot>),
     saved: Option<&Snapshot>,
     reaches: &[Reach<'_>],
     guarded_by_others: bool,
+    mut keep: impl FnMut(Snapshot) -> Result<(), BoundaryError>,
 ) -> Result<Withdrawal, BoundaryError> {
     let Some(spot) = spot else {
         let kept = match saved.filter(|_| guarded_by_others) {
@@ -203,6 +223,13 @@ pub(super) fn withdraw(
         let release = snapshot::release(saved, list, &sid, &gone, guarded_by_others)
             .map_err(BoundaryError::Refused)?;
         assert_eq!(guarded_by_others, release.snapshot.is_some());
+        let noted = match &release.snapshot {
+            Some(snapshot) => Some(snapshot.clone()),
+            None => {
+                snapshot::without_container(saved, None, &gone).map_err(BoundaryError::Refused)?
+            }
+        };
+        noted.map_or(Ok(()), &mut keep)?;
         withdrawal = Some(Withdrawal {
             snapshot: release.snapshot,
             owner_changed: release.owner_changed,

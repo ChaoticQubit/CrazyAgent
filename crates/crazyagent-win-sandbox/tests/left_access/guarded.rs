@@ -835,3 +835,51 @@ fn a_file_that_lets_an_agent_do_more_than_its_guard_refuses_the_start() {
     release(&case.profile, CONTAINER).unwrap();
     assert_eq!(entries(&brief), before);
 }
+
+/// What the owner lets one container do, or keeps one from, on a guarded folder is there still once an agent that
+/// guards the folder started again and the last guard ended: for a container nobody knows and for one of an agent
+/// that works in the project.
+#[test]
+fn an_owners_entry_for_one_container_outlives_the_guards() {
+    const GUARDS: &str = "crazyagent.test.guarded.owner";
+    const WRITES: &str = "crazyagent.test.guarded.owner.mate";
+    const NOBODY: &str = "crazyagent.test.guarded.owner.nobody";
+    for guard in [Guard::ReadOnly, Guard::Hidden] {
+        let case = case(GUARDS);
+        let context = case.project.join("context");
+        guards(&case, &[(&context, guard)]);
+        let writes = mate(&case, WRITES, &[]);
+        succeeds(starting(&writes, &case.project, None));
+        succeeds(starting(&case.profile, &case.project, None));
+
+        let known = entries(&context);
+        for container in [WRITES, NOBODY] {
+            let sid = sid_of(container);
+            icacls(&context, &["/deny", &format!("*{sid}:(OI)(CI)(W)")]);
+        }
+        if guard == Guard::ReadOnly {
+            let sid = sid_of(NOBODY);
+            icacls(&context, &["/grant", &format!("*{sid}:(OI)(CI)(RX)")]);
+        }
+        let changed = entries(&context);
+        let owners: Vec<&str> = changed
+            .split_inclusive(')')
+            .filter(|entry| entry.contains("S-1-15-2-") && !known.contains(entry))
+            .map(|entry| &entry[entry.find('(').unwrap()..])
+            .collect();
+        let wanted = if guard == Guard::ReadOnly { 3 } else { 2 };
+        assert_eq!(owners.len(), wanted, "{known}\n{changed}");
+
+        succeeds(starting(&case.profile, &case.project, None));
+        let again = entries(&context);
+        release(&case.profile, GUARDS).unwrap();
+        let last = entries(&context);
+        for entry in owners {
+            assert!(again.contains(entry), "{entry} after a start: {again}");
+            assert!(last.contains(entry), "{entry} after the guard: {last}");
+        }
+        assert!(!last.contains(&sid_of(GUARDS)), "{last}");
+        release(&writes, WRITES).unwrap();
+        assert!(!entries(&context).contains(&sid_of(WRITES)));
+    }
+}

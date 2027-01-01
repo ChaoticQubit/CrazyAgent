@@ -1,28 +1,47 @@
 use crate::back::Reach;
-use crate::dacl::{entries, explicit, package, spans, without};
-use crate::plan::same;
+use crate::dacl::{converge, entries, explicit, package, spans, without};
+use crate::plan::{Access, same};
 use crate::profile::check_path;
-use crate::ways::{joined, one_container, split};
+use crate::ways::{joined, split};
 
 /// The first line of the shared record of guarded paths, naming its format and version.
-pub const HEADER: &str = "crazyagent-win-protected 1";
+pub const HEADER: &str = "crazyagent-win-protected 2";
+/// The first line of a record from before lists were saved ahead of a write, which is read still.
+const HEADER_BEFORE: &str = "crazyagent-win-protected 1";
 /// The most guarded paths one record holds: a few per profile, for every agent on the machine.
 pub const PATHS_MAX: usize = 256;
 /// The longest access list kept for a guarded path; a path with a longer list is not guarded.
 pub const LIST_BYTES_MAX: usize = 8 * 1024;
-/// The largest record the helper reads: every path with two lists at the longest size.
-pub const RECORD_BYTES_MAX: usize = PATHS_MAX * (4 * LIST_BYTES_MAX + 1024 + 16);
+/// The largest record the helper reads: every path with three lists at the longest size.
+pub const RECORD_BYTES_MAX: usize = PATHS_MAX * (6 * LIST_BYTES_MAX + 1024 + 16);
 
 /// What the boundary keeps for one guarded path, shared by every container that guards it:
 /// whether its list was protected and its explicit entries before the first cut, the list the
-/// boundary last wrote, and whether the owner changed the list while it was guarded.
+/// boundary writes last, the one it found right before that write until the write is known to be done, and
+/// whether the owner changed the list while it was guarded. A list on the path is the boundary's own when it is
+/// one of those two, or one of them without entries of agents whose access is being taken back. Every other
+/// difference is the owner's change, whoever the entry is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
     pub path: String,
     pub protected: bool,
     pub original: Vec<u8>,
     pub set: Vec<u8>,
+    pub before: Option<Vec<u8>>,
     pub changed: bool,
+}
+
+impl Snapshot {
+    /// Whether a list is the boundary's own ([`Snapshot`]). Inputs: the list without ways and the containers
+    /// whose access is being taken back. Output: the answer, or why a list is malformed.
+    fn wrote(&self, list: &[u8], gone: &Gone<'_>) -> Result<bool, &'static str> {
+        for known in std::iter::once(&self.set).chain(&self.before) {
+            if gone.left_of(known, list)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 /// What releasing a guarded path does: the list to write (None leaves it), the protection to
@@ -59,10 +78,14 @@ impl Gone<'_> {
         Ok(left)
     }
 
-    /// Whether two lists are the same but for what the containers leave on them, as [`written`] has them.
-    fn same_apart(&self, one: &[u8], other: &[u8]) -> Result<bool, &'static str> {
-        let left = |list: &[u8]| written(self.taken(list)?.as_deref().unwrap_or(list));
-        Ok(left(one)? == left(other)?)
+    /// Whether a list is what is left of another one, as [`written`] has them: the same, or without some of what
+    /// the containers leave there. One with an entry the other does not have is not, also where that entry is
+    /// for one of the containers.
+    fn left_of(&self, whole: &[u8], list: &[u8]) -> Result<bool, &'static str> {
+        let others = |list: &[u8]| written(self.taken(list)?.as_deref().unwrap_or(list));
+        let known = written(whole)?;
+        let more = written(list)?.iter().any(|entry| !known.contains(entry));
+        Ok(!more && others(whole)? == others(list)?)
     }
 
     /// The list a path gets back at its last release, without what the containers leave on it. One
@@ -92,26 +115,16 @@ fn written(list: &[u8]) -> Result<Vec<Vec<u8>>, &'static str> {
     Ok(kept)
 }
 
-/// The entries of a list that count but for those of single containers. A start that was stopped after it saved
-/// a list and before it wrote it leaves the two different in nothing else. Input: the list. Output: as
-/// [`written`].
-fn written_by_others(list: &[u8]) -> Result<Vec<Vec<u8>>, &'static str> {
-    const SID_AT: usize = 8;
-    let mut kept = written(list)?;
-    kept.retain(|entry| entry[0] > 1 || !one_container(&entry[SID_AT..]));
-    Ok(kept)
-}
-
 /// The snapshot to save before a container cuts and sets a guarded path, called while the
 /// shared lock is held. A path seen for the first time keeps its protection and explicit
 /// entries as they are now, less the container's own, such as an older boundary's deny, unless a list
 /// that inherits nothing holds only those, which [`release`] replaces. A path already guarded is marked
-/// changed when its list is neither what the boundary last wrote nor its uncut original, apart from the entries
-/// of single containers, as when the owner edited it. A container's way through the path is no
+/// changed when its list is neither the boundary's own ([`Snapshot`]) nor its uncut original, as when the
+/// owner edited it. A container's way through the path is no
 /// such edit and is never kept ([`split`]). Inputs: the saved snapshot if any, the
-/// path, the container SID, whether its list is protected now, its list now and the list
-/// about to be written. Output: the snapshot, or the refusal when a list is malformed or
-/// longer than the boundary keeps.
+/// path, the container SID, whether its list is protected now, its list now, the list
+/// about to be written and the other containers whose access is being taken back. Output: the snapshot, or the
+/// refusal when a list is malformed or longer than the boundary keeps.
 pub fn guard(
     saved: Option<&Snapshot>,
     path: &str,
@@ -119,6 +132,7 @@ pub fn guard(
     protected: bool,
     current: &[u8],
     target: &[u8],
+    leaving: &[Reach<'_>],
 ) -> Result<Snapshot, &'static str> {
     assert_eq!(check_path(path), Ok(()));
     if current.len() > LIST_BYTES_MAX || target.len() > LIST_BYTES_MAX {
@@ -129,38 +143,63 @@ pub fn guard(
     let (current, _) = split(current)?;
     let (target, _) = split(target)?;
     let found = explicit(&current)?;
-    let found = match without(&found, sid)? {
-        Some(left) if !protected || !spans(&left)?.is_empty() => left,
-        _ => found,
-    };
     let Some(saved) = saved else {
+        let original = match without(&found, sid)? {
+            Some(left) if !protected || !spans(&left)?.is_empty() => left,
+            _ => found,
+        };
         return Ok(Snapshot {
             path: path.to_owned(),
             protected,
-            original: found,
+            original,
+            before: (current != target).then_some(current),
             set: target,
             changed: false,
         });
     };
     assert!(same(&saved.path, path));
+    let gone = Gone {
+        reaches: leaving,
+        private: &[],
+    };
     let uncut = protected == saved.protected && found == saved.original;
-    let changed =
-        saved.changed || (written_by_others(&current)? != written_by_others(&saved.set)? && !uncut);
+    let changed = saved.changed || !(uncut || saved.wrote(&current, &gone)?);
     Ok(Snapshot {
+        before: (current != target).then_some(current),
         set: target,
         changed,
         ..saved.clone()
     })
 }
 
+/// The snapshot to save before a container gets a folder granted that only others guard: the one [`guard`]
+/// gives for that write, with the container's entries in the original, too, so that it keeps its access when
+/// the guards end. Inputs: that snapshot, the container SID, a role that does not cut and whether the path is a
+/// folder. Output: the snapshot, or why the original cannot take the entries.
+pub fn granted(
+    noted: Snapshot,
+    sid: &[u8],
+    access: Access,
+    folder: bool,
+) -> Result<Snapshot, &'static str> {
+    assert!(!access.cuts(), "a role that cuts is a guard");
+    let Some(original) = converge(&noted.original, sid, access, folder)? else {
+        return Ok(noted);
+    };
+    if original.len() > LIST_BYTES_MAX {
+        return Err("a guarded path's access list is too long to keep");
+    }
+    Ok(Snapshot { original, ..noted })
+}
+
 /// What releasing one container's guard on a path does, called while the shared lock is held.
 /// While another container still guards the path, only this container's entries go and the
 /// path stays cut. When this was the last guard, the original list and protection come back
-/// only if the path still holds what the boundary last wrote, whatever is there or not there any more of
-/// the containers that are gone, and the owner never changed it; otherwise the owner's list stays with only this container's entries taken out.
+/// only if the path still holds the boundary's own list ([`Snapshot`]) and the owner never changed it; otherwise
+/// the owner's list stays with only this container's entries taken out.
 /// The ways other containers have through the path stay open and count as no change. What is kept
-/// for the path names no container that is gone. Inputs: the snapshot, the path's list now, the
-/// container SID, the containers that are gone, this one among them, and whether another container's
+/// for the path names no container that is gone once the list is written. Inputs: the snapshot, the path's list
+/// now, the container SID, the containers that are gone, this one among them, and whether another container's
 /// record still guards the path. Output: the release, or the refusal for a malformed list.
 pub fn release(
     saved: &Snapshot,
@@ -174,19 +213,20 @@ pub fn release(
     assert_eq!(check_path(&saved.path), Ok(()));
     let withdrawn = without(current, sid)?;
     let (bare, _) = split(current)?;
-    let changed = saved.changed || !gone.same_apart(&bare, &saved.set)?;
+    let changed = saved.changed || !saved.wrote(&bare, gone)?;
     let (set, ways) = split(withdrawn.as_deref().unwrap_or(current))?;
     let original = gone.original(saved)?;
     if guarded_by_others {
         return Ok(Release {
-            list: withdrawn,
-            protected: None,
             snapshot: Some(Snapshot {
                 original,
+                before: withdrawn.is_some().then_some(bare),
                 set,
                 changed,
                 ..saved.clone()
             }),
+            list: withdrawn,
+            protected: None,
             owner_changed: false,
         });
     }
@@ -206,29 +246,41 @@ pub fn release(
     })
 }
 
-/// The snapshot of a path that only other containers guard, once the entries of one that is gone are
-/// off it: the list written before as the path has it now, unless the owner changed it, so that the
+/// The snapshot of a path that only other containers guard, to save before the entries of one that is gone
+/// are taken off it: the list the path has now and the one it gets, unless the owner changed it, so that the
 /// later release of a container that guards the path does not take the difference for the owner's
 /// change, and in any case an original without them. Inputs: the saved snapshot, the path's list
-/// now, none when it cannot be told, and the containers that are gone. Output: the snapshot to save,
-/// none when it stays as it is, or why a list is malformed.
+/// now, none when it cannot be told, and the containers that are gone, first the one that is taken off the
+/// path. Output: the snapshot to save, none when it stays as it is, or why a list is malformed.
 pub fn without_container(
     saved: &Snapshot,
     current: Option<&[u8]>,
     gone: &Gone<'_>,
 ) -> Result<Option<Snapshot>, &'static str> {
+    assert!(!gone.reaches.is_empty(), "one container is taken off");
     let bare = current.map(split).transpose()?.map(|(bare, _)| bare);
-    let set = match bare {
-        Some(bare) if gone.same_apart(&bare, &saved.set)? => bare,
-        _ => saved.set.clone(),
+    let taken_off = Gone {
+        reaches: &gone.reaches[..1],
+        ..*gone
+    };
+    let (before, set) = match bare {
+        Some(bare) if saved.wrote(&bare, gone)? => match taken_off.taken(&bare)? {
+            Some(left) => (Some(bare), left),
+            None => (None, bare),
+        },
+        _ => (saved.before.clone(), saved.set.clone()),
     };
     let kept = Snapshot {
         original: gone.original(saved)?,
+        before,
         set,
         ..saved.clone()
     };
     Ok((kept != *saved).then_some(kept))
 }
+
+/// Stands in the record for a list that is not there.
+const NONE: &str = "-";
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -258,8 +310,8 @@ fn flag(word: &str) -> Option<bool> {
 }
 
 /// Writes the shared record as text: the header, then one line per path with its protection,
-/// changed flag, original explicit list and last written list in lowercase hex, and the path
-/// last, since a path may hold spaces. Input: the snapshots. Output: the text, or the refusal
+/// changed flag, original explicit list, last written list and the one found before it in lowercase hex, `-` for
+/// none, and the path last, since a path may hold spaces. Input: the snapshots. Output: the text, or the refusal
 /// when there are more than 256 paths.
 pub fn encode(snapshots: &[Snapshot]) -> Result<String, &'static str> {
     if snapshots.len() > PATHS_MAX {
@@ -270,12 +322,15 @@ pub fn encode(snapshots: &[Snapshot]) -> Result<String, &'static str> {
         assert_eq!(check_path(&snapshot.path), Ok(()));
         assert!(snapshot.original.len() <= LIST_BYTES_MAX);
         assert!(snapshot.set.len() <= LIST_BYTES_MAX);
+        let before = snapshot.before.as_deref();
+        assert!(before.is_none_or(|before| before.len() <= LIST_BYTES_MAX));
         text.push_str(&format!(
-            "{} {} {} {} {}\n",
+            "{} {} {} {} {} {}\n",
             u8::from(snapshot.protected),
             u8::from(snapshot.changed),
             hex(&snapshot.original),
             hex(&snapshot.set),
+            before.map_or_else(|| NONE.to_owned(), hex),
             snapshot.path
         ));
     }
@@ -285,7 +340,8 @@ pub fn encode(snapshots: &[Snapshot]) -> Result<String, &'static str> {
 
 /// Reads a record written by [`encode`], refusing anything else rather than guessing what a
 /// guarded path held: the header first, flags 0 or 1, well-formed access lists in lowercase
-/// hex, plain drive paths, each path once, at most 256 lines. Input: the text. Output: the
+/// hex, plain drive paths, each path once, at most 256 lines. A record of the version before has no list
+/// found before a write. Input: the text. Output: the
 /// snapshots, or the refusal.
 pub fn decode(text: &str) -> Result<Vec<Snapshot>, &'static str> {
     const DAMAGED: &str = "the record of guarded paths is damaged";
@@ -294,21 +350,31 @@ pub fn decode(text: &str) -> Result<Vec<Snapshot>, &'static str> {
     }
     let body = text.strip_suffix('\n').ok_or(DAMAGED)?;
     let mut lines = body.split('\n');
-    if lines.next() != Some(HEADER) {
-        return Err(DAMAGED);
-    }
+    let fields_each = match lines.next() {
+        Some(HEADER) => 6,
+        Some(HEADER_BEFORE) => 5,
+        _ => return Err(DAMAGED),
+    };
     let mut snapshots: Vec<Snapshot> = Vec::new();
     for line in lines {
-        let mut fields = line.splitn(5, ' ');
+        let mut fields = line.splitn(fields_each, ' ');
         let mut next = || fields.next().ok_or(DAMAGED);
         let protected = flag(next()?).ok_or(DAMAGED)?;
         let changed = flag(next()?).ok_or(DAMAGED)?;
         let original = unhex(next()?).ok_or(DAMAGED)?;
         let set = unhex(next()?).ok_or(DAMAGED)?;
+        let before = match fields_each {
+            6 => Some(next()?).filter(|text| *text != NONE),
+            _ => None,
+        };
+        let before = before.map(|text| unhex(text).ok_or(DAMAGED)).transpose()?;
         let path = next()?;
         check_path(path).map_err(|_| DAMAGED)?;
         entries(&original).map_err(|_| DAMAGED)?;
         entries(&set).map_err(|_| DAMAGED)?;
+        if let Some(before) = &before {
+            entries(before).map_err(|_| DAMAGED)?;
+        }
         if snapshots.len() == PATHS_MAX || snapshots.iter().any(|seen| same(&seen.path, path)) {
             return Err(DAMAGED);
         }
@@ -317,6 +383,7 @@ pub fn decode(text: &str) -> Result<Vec<Snapshot>, &'static str> {
             protected,
             original,
             set,
+            before,
             changed,
         });
     }
@@ -327,9 +394,9 @@ pub fn decode(text: &str) -> Result<Vec<Snapshot>, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dacl::{converge, with_allow, without_any};
+    use crate::dacl::{ALL_APPLICATION_PACKAGES, with_allow, without_any};
     use crate::places::CAPABILITY;
-    use crate::plan::{Access, MODIFY};
+    use crate::plan::{MODIFY, READ_EXECUTE};
     use crate::ways::WAY_RIGHTS;
 
     const HOOKS: &str = r"C:\Users\mira\Projects\shop\.git\hooks";
@@ -340,6 +407,26 @@ mod tests {
     const PRIVATE: [u8; 8] = [2, 0, 8, 0, 0, 0, 0, 0];
     const GONE_CONTAINER: Gone<'_> = gone(&[reach(&CONTAINER)]);
     const GONE_TEAMMATE: Gone<'_> = gone(&[reach(&TEAMMATE)]);
+
+    /// [`super::guard`] with no other container whose access is being taken back.
+    fn guard(
+        saved: Option<&Snapshot>,
+        path: &str,
+        sid: &[u8],
+        protected: bool,
+        current: &[u8],
+        target: &[u8],
+    ) -> Result<Snapshot, &'static str> {
+        super::guard(saved, path, sid, protected, current, target, &[])
+    }
+
+    /// A snapshot once its list is known to be on the path.
+    fn settled(snapshot: Snapshot) -> Snapshot {
+        Snapshot {
+            before: None,
+            ..snapshot
+        }
+    }
 
     const fn reach(container: &[u8]) -> Reach<'_> {
         Reach {
@@ -399,12 +486,14 @@ mod tests {
                 protected: false,
                 original: acl(&[ace(0, 0, 0x2, &OWNER)]),
                 set: cut(),
+                before: Some(uncut()),
                 changed: false,
             }
         );
         let again = guard(Some(&snapshot), HOOKS, &CONTAINER, true, &cut(), &cut()).unwrap();
         assert_eq!(
-            again, snapshot,
+            again,
+            settled(snapshot.clone()),
             "a path still at what was written stays unchanged"
         );
         let interrupted =
@@ -504,7 +593,7 @@ mod tests {
         let first = guard(None, HOOKS, &CONTAINER, false, &uncut(), &cut()).unwrap();
         let opened = way(&cut());
         let again = guard(Some(&first), HOOKS, &CONTAINER, true, &opened, &opened).unwrap();
-        assert_eq!(again, first, "nobody edited the list");
+        assert_eq!(again, settled(first.clone()), "nobody edited the list");
         let original = acl(&[ace(0, 0, 0x2, &OWNER)]);
         let released = release(&first, &opened, &CONTAINER, &GONE_CONTAINER, false).unwrap();
         assert!(!released.owner_changed);
@@ -527,14 +616,16 @@ mod tests {
             ..first.clone()
         };
         let text = encode(&[first.clone(), second.clone()]).unwrap();
-        assert!(text.starts_with("crazyagent-win-protected 1\n"));
+        assert!(text.starts_with("crazyagent-win-protected 2\n"));
         assert!(text.ends_with(" C:\\Users\\mira\\Projects\\shop\\my context\n"));
         assert_eq!(decode(&text).unwrap(), [first.clone(), second]);
         assert_eq!(decode(&encode(&[]).unwrap()).unwrap(), []);
         let good = encode(std::slice::from_ref(&first)).unwrap();
         for bad in [
             String::new(),
-            good.replace(HEADER, "crazyagent-win-protected 2"),
+            good.replace(HEADER, "crazyagent-win-protected 3"),
+            good.replace(HEADER, HEADER_BEFORE),
+            good.replacen(&hex(&uncut()), "", 1),
             good.replacen("\n0 0 ", "\n2 0 ", 1),
             good.replacen("\n0 0 ", "\n0 x ", 1),
             good.replace(HOOKS, r"Projects\shop\.git\hooks"),
@@ -554,6 +645,12 @@ mod tests {
             assert!(decode(&bad).is_err(), "{bad:?}");
         }
         assert!(decode(&"x".repeat(RECORD_BYTES_MAX + 1)).is_err());
+        let older = good.replace(HEADER, "crazyagent-win-protected 1").replacen(
+            &format!("{} C:", hex(&uncut())),
+            "C:",
+            1,
+        );
+        assert_eq!(decode(&older).unwrap(), [settled(first.clone())]);
         let many: Vec<Snapshot> = (0..=PATHS_MAX)
             .map(|n| Snapshot {
                 path: format!(r"C:\p{n}"),
@@ -883,5 +980,328 @@ mod tests {
             let next = guard(Some(&stopped), HOOKS, &TEAMMATE, true, &edited, &both).unwrap();
             assert!(next.changed);
         }
+    }
+
+    const THIRD: [u8; 20] = [1, 3, 0, 0, 0, 0, 0, 15, 2, 0, 0, 0, 6, 0, 0, 0, 5, 0, 0, 0];
+
+    /// Where the helper is stopped: nowhere, with what it is about to write saved, or with that written and not
+    /// yet noted.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Stop {
+        Never,
+        Saved,
+        Wrote,
+    }
+
+    /// What the helper does at one path: an agent that guards it starts, one that writes in it starts, or an
+    /// agent is released.
+    #[derive(Debug, Clone, Copy)]
+    enum Act {
+        Guards(&'static [u8]),
+        Writes(&'static [u8]),
+        Ends(&'static [u8]),
+    }
+
+    /// One path as it is on disk, and what the record has for it, changed in the order the helper does it.
+    struct Place {
+        list: Vec<u8>,
+        protected: bool,
+        role: Access,
+        saved: Option<Snapshot>,
+        guards: Vec<&'static [u8]>,
+        leaving: Vec<&'static [u8]>,
+    }
+
+    impl Place {
+        fn found(role: Access) -> Self {
+            Self {
+                list: Self::uncut(),
+                protected: false,
+                role,
+                saved: None,
+                guards: Vec::new(),
+                leaving: Vec::new(),
+            }
+        }
+
+        fn uncut() -> Vec<u8> {
+            acl(&[ace(0, 3, READ_EXECUTE, &OWNER), ace(0, 0x13, FULL, &OWNER)])
+        }
+
+        fn reads(sid: &'static [u8]) -> Reach<'static> {
+            Reach {
+                wrote: false,
+                ..reach(sid)
+            }
+        }
+
+        /// Saves a snapshot and then writes a list as far as the helper gets, cut from what is above, open to it
+        /// again or as the path was. Output: whether it goes on.
+        fn writes(
+            &mut self,
+            noted: Option<Snapshot>,
+            list: Option<(Vec<u8>, Option<bool>)>,
+            stop: Stop,
+        ) -> bool {
+            self.saved = noted.or(self.saved.take());
+            if stop == Stop::Saved {
+                return false;
+            }
+            if let Some((mut list, protected)) = list {
+                if protected == Some(false) {
+                    let mut all: Vec<Vec<u8>> = Vec::new();
+                    all.extend(
+                        spans(&list)
+                            .unwrap()
+                            .iter()
+                            .map(|span| list[span.range.clone()].to_vec()),
+                    );
+                    all.push(ace(0, 0x13, FULL, &OWNER));
+                    list = acl(&all);
+                }
+                (self.list, self.protected) = (list, protected.unwrap_or(self.protected));
+            }
+            stop == Stop::Never
+        }
+
+        fn settle(&mut self) {
+            self.saved = self.saved.take().map(settled);
+        }
+
+        fn does(&mut self, act: Act, stop: Stop) {
+            let done = match act {
+                Act::Guards(sid) | Act::Writes(sid) => {
+                    self.leaving.retain(|other| *other != sid);
+                    self.starts(sid, matches!(act, Act::Guards(_)), stop)
+                }
+                Act::Ends(sid) => {
+                    self.leaving.retain(|other| *other != sid);
+                    self.leaving.insert(0, sid);
+                    self.ends(sid, stop)
+                }
+            };
+            if done && let Act::Ends(sid) = act {
+                self.leaving.retain(|other| *other != sid);
+                self.guards.retain(|other| *other != sid);
+            }
+        }
+
+        fn starts(&mut self, sid: &'static [u8], guards: bool, stop: Stop) -> bool {
+            let leaving: Vec<_> = self.leaving.iter().map(|sid| Self::reads(sid)).collect();
+            let role = if guards { self.role } else { Access::Modify };
+            let target = converge(&self.list, sid, role, true).unwrap();
+            let target = target.unwrap_or_else(|| self.list.clone());
+            let noted = (guards || self.saved.is_some()).then(|| {
+                let (saved, cut, list) = (self.saved.as_ref(), self.protected, &self.list);
+                let noted = super::guard(saved, HOOKS, sid, cut, list, &target, &leaving).unwrap();
+                match guards {
+                    true => noted,
+                    false => granted(noted, sid, role, true).unwrap(),
+                }
+            });
+            if guards && !self.guards.contains(&sid) {
+                self.guards.push(sid);
+            }
+            let done = self.writes(noted, Some((target, guards.then_some(true))), stop);
+            if done {
+                self.settle();
+            }
+            done
+        }
+
+        fn ends(&mut self, sid: &'static [u8], stop: Stop) -> bool {
+            let reaches: Vec<_> = self.leaving.iter().map(|sid| Self::reads(sid)).collect();
+            let gone = gone(&reaches);
+            let Some(saved) = self.saved.clone() else {
+                let left = without(&self.list, sid).unwrap();
+                return self.writes(None, left.map(|left| (left, None)), stop);
+            };
+            if !self.guards.contains(&sid) {
+                let noted = without_container(&saved, Some(&self.list), &gone).unwrap();
+                let left = reaches[0].without(&self.list, 1).unwrap();
+                let done = self.writes(noted, left.map(|left| (left, None)), stop);
+                if done {
+                    self.settle();
+                }
+                return done;
+            }
+            let others = self.guards.len() > 1;
+            let last = release(&saved, &self.list, sid, &gone, others).unwrap();
+            let noted = match &last.snapshot {
+                Some(snapshot) => Some(snapshot.clone()),
+                None => without_container(&saved, None, &gone).unwrap(),
+            };
+            let done = self.writes(noted, last.list.map(|list| (list, last.protected)), stop);
+            if done {
+                self.saved = last.snapshot.map(settled);
+            }
+            done
+        }
+
+        fn has(&self, entry: &[u8]) -> bool {
+            let spans = spans(&self.list).unwrap();
+            spans
+                .iter()
+                .any(|span| &self.list[span.range.clone()] == entry)
+        }
+    }
+
+    const STOPS: [Stop; 3] = [Stop::Never, Stop::Saved, Stop::Wrote];
+    const ACTS: [Act; 5] = [
+        Act::Guards(&CONTAINER),
+        Act::Guards(&TEAMMATE),
+        Act::Writes(&THIRD),
+        Act::Ends(&TEAMMATE),
+        Act::Ends(&THIRD),
+    ];
+    const LAST: [[Act; 3]; 2] = [
+        [
+            Act::Ends(&THIRD),
+            Act::Ends(&TEAMMATE),
+            Act::Ends(&CONTAINER),
+        ],
+        [
+            Act::Ends(&CONTAINER),
+            Act::Ends(&TEAMMATE),
+            Act::Ends(&THIRD),
+        ],
+    ];
+
+    fn steps() -> impl Iterator<Item = (Act, Stop)> + Clone {
+        ACTS.into_iter()
+            .flat_map(|act| STOPS.map(|stop| (act, stop)))
+    }
+
+    /// What the owner adds or takes away stays so whatever the helper does before and after it, and wherever it
+    /// is stopped: for an account, a group, a container without a record, one with a record, all packages and
+    /// capabilities. An allow for a package stays as far as the role lets others in, here to read.
+    #[test]
+    fn an_owners_entry_of_any_kind_outlives_every_start_stop_and_release() {
+        const USER: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 9, 0, 0, 0];
+        const GROUP: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 34, 2, 0, 0];
+        const STRANGER: [u8; 20] = [1, 3, 0, 0, 0, 0, 0, 15, 2, 0, 0, 0, 5, 0, 0, 0, 5, 0, 0, 0];
+        const RECORDED: [u8; 20] = [1, 3, 0, 0, 0, 0, 0, 15, 2, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0];
+        const INTERNET: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 15, 3, 0, 0, 0, 1, 0, 0, 0];
+        let accounts: [(&[u8], bool); 7] = [
+            (&USER, false),
+            (&GROUP, false),
+            (&STRANGER, true),
+            (&RECORDED, true),
+            (&ALL_APPLICATION_PACKAGES, true),
+            (&CAPABILITY, true),
+            (&INTERNET, true),
+        ];
+        for role in [Access::ReadOnly, Access::Hidden] {
+            for (sid, packaged) in accounts {
+                for kind in [0, 1] {
+                    if role == Access::Hidden && packaged && kind == 0 {
+                        continue;
+                    }
+                    let entry = ace(kind, 3, READ_EXECUTE, sid);
+                    each_way(
+                        role,
+                        |place| {
+                            let held = spans(&place.list).unwrap().into_iter();
+                            let mut all = vec![entry.clone()];
+                            all.extend(held.map(|span| place.list[span.range].to_vec()));
+                            place.list = acl(&all);
+                        },
+                        |place, steps| assert!(place.has(&entry), "{role:?} {entry:x?} {steps:?}"),
+                    );
+                }
+            }
+            let entry = ace(0, 3, READ_EXECUTE, &OWNER);
+            each_way(
+                role,
+                |place| {
+                    let held = spans(&place.list).unwrap().into_iter();
+                    let mut all: Vec<_> =
+                        held.map(|span| place.list[span.range].to_vec()).collect();
+                    all.retain(|held| *held != entry);
+                    place.list = acl(&all);
+                },
+                |place, steps| assert!(!place.has(&entry), "{role:?} taken away {steps:?}"),
+            );
+        }
+    }
+
+    /// One guard starts, two more steps follow, and the last guard ends, with the owner's change after any of the
+    /// first three. Inputs: the guard's role, the change and what holds at the end.
+    fn each_way(role: Access, change: impl Fn(&mut Place), holds: impl Fn(&Place, &[(Act, Stop)])) {
+        for (first, second) in steps().flat_map(|one| steps().map(move |two| (one, two))) {
+            for (at, last) in (0..3).flat_map(|at| LAST.map(|last| (at, last))) {
+                let mut place = Place::found(role);
+                let begins = (Act::Guards(&CONTAINER), Stop::Never);
+                let mut done = vec![begins, first, second];
+                done.extend(last.map(|act| (act, Stop::Never)));
+                for (n, (act, stop)) in done.iter().enumerate() {
+                    place.does(*act, *stop);
+                    if n == at {
+                        change(&mut place);
+                    }
+                }
+                holds(&place, &done);
+            }
+        }
+    }
+
+    /// Nothing the helper leaves behind when it is stopped is taken for the owner's change: the path ends as it
+    /// was found, whatever was stopped in between.
+    #[test]
+    fn a_path_nobody_changed_comes_back_whatever_was_stopped() {
+        for role in [Access::ReadOnly, Access::Hidden] {
+            let two = steps().flat_map(|one| steps().map(move |two| [one, two]));
+            for (done, last) in two.flat_map(|two| {
+                steps().flat_map(move |three| LAST.map(|last| ([two[0], two[1], three], last)))
+            }) {
+                let mut place = Place::found(role);
+                for (act, stop) in done {
+                    place.does(act, stop);
+                }
+                for act in last {
+                    place.does(act, Stop::Never);
+                }
+                let whole = (place.list, place.protected, place.saved);
+                assert_eq!(whole, (Place::uncut(), false, None), "{role:?} {done:?}");
+            }
+        }
+    }
+
+    /// An agent that was granted a folder others guard keeps its own access when the last guard ends.
+    #[test]
+    fn a_grant_on_a_guarded_path_outlives_the_guards() {
+        for stop in STOPS {
+            let mut place = Place::found(Access::Hidden);
+            place.does(Act::Guards(&CONTAINER), Stop::Never);
+            place.does(Act::Writes(&THIRD), stop);
+            place.does(Act::Writes(&THIRD), Stop::Never);
+            place.does(Act::Ends(&CONTAINER), Stop::Never);
+            let wanted = converge(&Place::uncut(), &THIRD, Access::Modify, true);
+            assert_eq!(place.list, wanted.unwrap().unwrap(), "{stop:?}");
+            assert!(!place.protected && place.saved.is_none());
+        }
+    }
+
+    /// An entry of an agent that is being released may be gone at any time; one more of them is not the
+    /// helper's.
+    #[test]
+    fn an_entry_that_is_going_may_be_gone_and_none_may_be_new() {
+        let (saved, set) = guarded_beside_two_entries();
+        let saved = settled(saved);
+        let leaving = [reach(&CONTAINER)];
+        let changed = |list: &[u8], leaving: &[Reach<'_>]| {
+            let again = super::guard(Some(&saved), HOOKS, &TEAMMATE, true, list, list, leaving);
+            again.unwrap().changed
+        };
+        let fewer = without(&set, &CONTAINER).unwrap().unwrap();
+        assert!(!changed(&fewer, &leaving));
+        assert!(changed(&fewer, &[]), "nobody is going");
+        let mut more: Vec<_> = spans(&set)
+            .unwrap()
+            .into_iter()
+            .map(|span| set[span.range].to_vec())
+            .collect();
+        more.insert(0, ace(1, 3, MODIFY, &CONTAINER));
+        assert!(changed(&acl(&more), &leaving));
     }
 }
