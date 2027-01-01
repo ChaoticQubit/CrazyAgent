@@ -11,7 +11,6 @@ use rustix::fs::{
     AtFlags, CWD, FileType, Mode, OFlags, RenameFlags, Timespec, Timestamps, UTIME_NOW, UTIME_OMIT,
 };
 use rustix::io::Errno;
-use rustix::net::SocketAddrUnix;
 use rustix::process::{
     DumpableBehavior, Gid, Pid, PidfdFlags, PidfdGetfdFlags, Signal, Uid, WaitOptions,
 };
@@ -645,7 +644,8 @@ impl Job<'_> {
 
     /// Connects for the caller: the address is copied, judged against the ports the agent
     /// may reach, and used on a copy of the caller's socket, so neither can change after
-    /// the check. Output: zero, or the connect's own error; `EACCES` when refused.
+    /// the check. Output: zero, or the connect's own error; `EACCES` for a port the agent may not
+    /// reach and for every Unix-domain address, as the agent's own `socket` call gives for one.
     fn connect(&self) -> Result<Answer, Errno> {
         let reach = self.server.config.reach.as_ref().ok_or(Errno::NOSYS)?;
         let [socket, at, len, ..] = self.notice.args;
@@ -658,27 +658,11 @@ impl Job<'_> {
         let connected = match rules::dest(&bytes) {
             Dest::Ip(_) if !reach.allows(&rules::address(&bytes)) => Err(Errno::ACCESS),
             Dest::Ip(to) => rustix::net::connect(&socket, &to),
-            Dest::UnixName(name) => {
-                rustix::net::connect(&socket, &SocketAddrUnix::new_abstract_name(&name)?)
-            }
-            Dest::UnixPath(path) if path.is_empty() => Err(Errno::INVAL),
-            Dest::UnixPath(path) => {
-                rustix::net::connect(&socket, &SocketAddrUnix::new(self.unix_path(&path))?)
-            }
             Dest::Unspec => rustix::net::connect_unspec(&socket),
+            Dest::Unix => Err(Errno::ACCESS),
             Dest::Other => Err(Errno::AFNOSUPPORT),
         };
         connected.map(|()| Answer::Value(0))
-    }
-
-    /// The path a Unix socket address names, as this process must spell it: a relative
-    /// one starts at the calling thread's working folder. Input: the path bytes.
-    fn unix_path(&self, path: &[u8]) -> PathBuf {
-        let path = Path::new(OsStr::from_bytes(path));
-        if path.is_absolute() {
-            return path.to_path_buf();
-        }
-        PathBuf::from(format!("{}/cwd", self.caller.task())).join(path)
     }
 
     /// Tells whether a signal's target is inside the agent: a program it started, the
