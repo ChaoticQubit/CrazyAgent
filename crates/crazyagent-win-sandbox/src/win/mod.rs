@@ -37,7 +37,7 @@ pub use owner::{
 };
 pub use pipe_name::makes_a_pipe;
 pub use places::{Place, PlaceError, closed_to_agents, fixed_drives};
-pub use system::system_folder;
+pub use system::{file_version, program_files, system_folder};
 pub use tree::ProcessTree;
 pub use turn::access_lock;
 pub use ways::Blocked;
