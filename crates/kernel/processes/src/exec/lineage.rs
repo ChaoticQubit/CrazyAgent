@@ -3,7 +3,7 @@ use crate::{fd_wait, spawn_gate};
 use crazyagent_macos_fs::{Birth, Forks, all_pids, birth, signal_born};
 use rustix::event::{PollFd, PollFlags};
 use rustix::process::{Pid, Signal};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::process::{Child, Command};
 use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
@@ -17,6 +17,9 @@ const UNSURE_TIME: Duration = Duration::from_millis(500);
 
 /// The wait between two looks of a stop, for processes it signalled to be gone.
 const END_PAUSE: Duration = Duration::from_micros(200);
+
+/// The wait between two looks of a stop, for a process it must not signal to end by itself.
+const UNSURE_PAUSE: Duration = Duration::from_millis(5);
 
 /// The longest time between two looks while a run is followed. The shorter it is, the fewer
 /// processes of other programs fall into the time in which a run may have started one unseen.
@@ -62,6 +65,18 @@ impl Kin {
             Self::Perhaps(runs) => runs.contains(&run),
         }
     }
+}
+
+/// What one look of a stop found of its run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Found {
+    /// Every process of the run that the look found had ended before the look, and each of them
+    /// started what it did by then, so none of the run is left.
+    Nothing,
+    /// Only processes the run may have started.
+    Unsure,
+    /// A process the run surely started, or the look may have left one unseen.
+    Sure,
 }
 
 /// What is known of one followed run besides its processes.
@@ -264,39 +279,68 @@ impl Seen {
         }
     }
 
-    /// The processes that run now and may belong to a run, oldest first. Input: the run. Output:
-    /// each one's number, its birth and whether the run surely started it.
+    /// The processes that may belong to a run and were there at the last look, ended ones too.
+    /// Input: the run. Output: each one's number, its birth and whether the run surely started it.
+    fn members(&self, run: u64) -> impl Iterator<Item = (i32, &Birth, bool)> {
+        self.numbers.iter().filter_map(move |(pid, born)| {
+            let kin = self.kin.get(&born.ids.unique)?;
+            kin.may_be_of(run)
+                .then_some((*pid, born, *kin == Kin::Of(run)))
+        })
+    }
+
+    /// Those of [`Self::members`] that run now, oldest first. Input: the run. Output: as there,
+    /// with the birth read now.
     fn running(&self, run: u64) -> Vec<(i32, Birth, bool)> {
         let mut running: Vec<(i32, Birth, bool)> = self
-            .numbers
-            .iter()
-            .filter_map(|(pid, seen)| {
-                let unique = seen.ids.unique;
-                let kin = self.kin.get(&unique).filter(|kin| kin.may_be_of(run))?;
-                let born = birth(*pid).filter(|born| born.ids.unique == unique && !born.ended)?;
-                Some((*pid, born, *kin == Kin::Of(run)))
+            .members(run)
+            .filter_map(|(pid, seen, sure)| {
+                let same = |born: &Birth| born.ids.unique == seen.ids.unique && !born.ended;
+                Some((pid, birth(pid).filter(same)?, sure))
             })
             .collect();
         running.sort_unstable_by_key(|(_, born, _)| born.ids.unique);
         running
     }
 
-    /// Signals what a run surely started and looks whether any of it is left. Inputs: the queue and
-    /// the run. Output: whether none was left before the look that says so, or why nothing can tell.
-    fn ended(&mut self, forks: &Forks, run: u64) -> Result<bool, &'static str> {
-        let left = |seen: &Self| {
-            let mut left = false;
-            for (pid, born, _) in seen.running(run).iter().filter(|(_, _, sure)| *sure) {
-                left = true;
+    /// Signals what a run surely started and, once none of that runs, looks for what is left. A
+    /// process that ended after the look began counts as left, since it may have started another
+    /// one that the look did not find. Inputs: the queue and the run. Output: what was found, or why
+    /// nothing can tell.
+    fn ended(&mut self, forks: &Forks, run: u64) -> Result<Found, &'static str> {
+        let signalled = |running: &[(i32, Birth, bool)]| {
+            let mut any = false;
+            for (pid, born, _) in running.iter().filter(|(_, _, sure)| *sure) {
+                any = true;
                 let _ = signal_born(*pid, born, Signal::KILL.as_raw());
             }
-            left
+            any
         };
-        if left(self) {
-            return Ok(false);
+        let running = self.running(run);
+        if signalled(&running) {
+            return Ok(Found::Sure);
         }
+        let running: HashSet<u64> = running.iter().map(|(_, born, _)| born.ids.unique).collect();
+        let over: HashSet<u64> = self
+            .members(run)
+            .map(|(_, born, _)| born.ids.unique)
+            .filter(|unique| !running.contains(unique))
+            .collect();
         self.look(forks).map_err(|_| UNREAD)?;
-        Ok(!left(self) && !self.runs.get(&run).is_some_and(|run| run.stirred))
+        signalled(&self.running(run));
+        let mut found = match self.runs.get(&run) {
+            Some(run) if run.stirred => Found::Sure,
+            _ => Found::Nothing,
+        };
+        for (_, born, sure) in self.members(run) {
+            found = match sure {
+                _ if over.contains(&born.ids.unique) => found,
+                true => Found::Sure,
+                false if found == Found::Nothing => Found::Unsure,
+                false => found,
+            };
+        }
+        Ok(found)
     }
 }
 
@@ -367,35 +411,33 @@ impl Lineages {
         Some(run)
     }
 
-    /// Ends everything a run started. Inputs: the run and how long to try. Output: Ok once none of
-    /// it runs, otherwise the cause.
+    /// Ends everything a run started. Inputs: the run and how long to try. Output: Ok once a look
+    /// found that none of it runs, otherwise the cause.
     fn end(&self, run: u64, wait: Duration) -> Result<(), &'static str> {
         let until = Instant::now() + wait;
-        let ended = loop {
-            match locked(&self.seen).ended(&self.forks, run) {
-                Ok(true) => break Ok(()),
-                Ok(false) if Instant::now() < until => {}
-                Ok(false) => break Err(LEFT),
-                Err(cause) => break Err(cause),
-            }
-            std::thread::sleep(END_PAUSE);
-        };
-        let until = Instant::now() + UNSURE_TIME;
+        let mut unsure_until = None;
         loop {
             let mut seen = locked(&self.seen);
-            let unsure = ended.is_ok() && !seen.running(run).is_empty();
-            if unsure && Instant::now() < until {
-                drop(seen);
-                std::thread::sleep(END_PAUSE);
-                continue;
-            }
-            let followed = seen.runs.remove(&run).ok_or(UNREAD)?;
-            ended?;
-            return match (followed.unfollowed, unsure) {
-                (true, _) => Err(UNREAD),
-                (_, true) => Err(UNSURE),
-                _ => Ok(()),
+            let found = seen.ended(&self.forks, run);
+            let now = Instant::now();
+            let (answer, pause) = match found {
+                Ok(Found::Nothing) => (Some(Ok(())), END_PAUSE),
+                Ok(Found::Sure) => ((now >= until).then_some(Err(LEFT)), END_PAUSE),
+                Ok(Found::Unsure) => {
+                    let until = *unsure_until.get_or_insert(now + UNSURE_TIME);
+                    ((now >= until).then_some(Err(UNSURE)), UNSURE_PAUSE)
+                }
+                Err(cause) => (Some(Err(cause)), END_PAUSE),
             };
+            if let Some(answer) = answer {
+                let followed = seen.runs.remove(&run).ok_or(UNREAD)?;
+                return match followed.unfollowed {
+                    true => answer.and(Err(UNREAD)),
+                    false => answer,
+                };
+            }
+            drop(seen);
+            std::thread::sleep(pause);
         }
     }
 }

@@ -234,3 +234,90 @@ fn a_process_still_there_when_the_time_is_over_is_told() {
     let _ = kill_process(Pid::from_child(&leader), Signal::KILL);
     leader.wait().expect("reaped");
 }
+
+/// Starts a shell with its input and output piped and follows it. Inputs: what it runs and the
+/// words after it.
+fn led(script: &str, words: &[&str]) -> (Child, u64) {
+    let lineages = shared();
+    let mut leader = Command::new("/bin/sh");
+    leader.args(["-c", script]).args(words);
+    leader.stdin(Stdio::piped()).stdout(Stdio::piped());
+    locked(&lineages.seen).look(&lineages.forks).expect("seen");
+    let leader = spawn_gate::spawn(&mut leader).expect("a leader");
+    let run = lineages.begin(&leader).expect("a run");
+    (leader, run)
+}
+
+/// The next line of a leader's output, read byte by byte so none of the one after it is lost.
+fn line_of(leader: &mut Child) -> String {
+    let out = leader.stdout.as_mut().expect("its output");
+    let mut line = Vec::new();
+    while line.last() != Some(&b'\n') {
+        let mut next = [0_u8; 1];
+        std::io::Read::read_exact(out, &mut next).expect("a line");
+        line.extend(next);
+    }
+    String::from_utf8(line).expect("text")
+}
+
+fn reaped(mut leader: Child) {
+    let _ = leader.kill();
+    leader.wait().expect("reaped");
+}
+
+/// Starts one process after another, each in a session of its own and ended once it started the
+/// next, while the second file is there, and writes to the first one: an x a process and an e from
+/// the last one.
+const CHAIN: &str = r#"open(my $told, ">>", $ARGV[0]) or exit 1;
+    for (1 .. 50_000) {
+        last if !-e $ARGV[1];
+        my $next = fork();
+        POSIX::_exit(0) if $next || !defined $next;
+        POSIX::setsid();
+        syswrite($told, "x");
+    }
+    syswrite($told, "e");"#;
+
+/// Stops a run of several [`CHAIN`]s many times. Input: whether no look sees the chains start, so
+/// that the run only may have started them. Output: how many stops were confirmed, and how many of
+/// those while a chain went on.
+fn chains_stopped(unseen: bool) -> (usize, usize) {
+    const STOPS: usize = 25;
+    let folder = tempfile::tempdir().expect("a folder");
+    let script = r#"read -r go
+        for each in 1 2 3 4; do /usr/bin/perl -mPOSIX -e "$0" "$1" "$2"; done; echo; read -r go"#;
+    let (mut confirmed, mut wrong) = (0, 0);
+    for stop in 0..STOPS {
+        let [told, go] = ["told", "go"].map(|name| folder.path().join(format!("{name}{stop}")));
+        std::fs::write(&go, "").expect("written");
+        let words = [&told, &go].map(|path| path.to_str().expect("text"));
+        let (mut leader, run) = led(script, &[CHAIN, words[0], words[1]]);
+        settled();
+        let held = unseen.then(|| locked(&shared().seen));
+        std::io::Write::write_all(leader.stdin.as_mut().expect("its input"), b"go\n")
+            .expect("told");
+        line_of(&mut leader);
+        drop(held);
+        let end = shared().end(run, END_TIME);
+        std::fs::remove_file(&go).expect("removed");
+        let went_on = poll_until(Instant::now() + Duration::from_millis(100), || {
+            std::fs::read(&told).is_ok_and(|said| said.contains(&b'e'))
+        });
+        confirmed += usize::from(end.is_ok());
+        wrong += usize::from(end.is_ok() && went_on);
+        reaped(leader);
+    }
+    (confirmed, wrong)
+}
+
+#[test]
+fn a_stop_is_never_confirmed_while_processes_that_each_start_one_and_end_go_on() {
+    let (confirmed, wrong) = chains_stopped(false);
+    assert_eq!(wrong, 0, "of {confirmed} confirmed stops");
+}
+
+#[test]
+fn a_stop_is_never_confirmed_while_unsure_processes_that_each_start_one_and_end_go_on() {
+    let (confirmed, wrong) = chains_stopped(true);
+    assert_eq!(wrong, 0, "of {confirmed} confirmed stops");
+}
