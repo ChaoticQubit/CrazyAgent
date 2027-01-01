@@ -1,33 +1,22 @@
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 use rustix::path::Arg;
-use serde::Deserialize;
-use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub(crate) const MANIFEST_BYTES_MAX: u64 = 64 * 1024;
-pub(crate) const NATIVE_BYTES_MAX: u64 = 1 << 30;
-pub(crate) const PLACEHOLDER_BYTES_MAX: u64 = 4096;
+#[cfg(test)]
+use super::manifests::MANIFEST_BYTES_MAX;
+use super::manifests::{self, Package, Wrapper};
+pub(crate) use super::manifests::{
+    KIND, MISSING, NATIVE_BYTES_MAX, PLACE, PLACEHOLDER_BYTES_MAX, PLATFORM, SIZE,
+};
 
-const _: () = assert!(PLACEHOLDER_BYTES_MAX < NATIVE_BYTES_MAX);
-
-pub(crate) const PLATFORM: &str = "install_native_platform";
 pub(crate) const TRANSLATED: &str = "install_native_translated";
-pub(crate) const MISSING: &str = "install_native_missing";
 pub(crate) const LINK: &str = "install_native_link";
-pub(crate) const KIND: &str = "install_native_kind";
-pub(crate) const SIZE: &str = "install_native_size";
-pub(crate) const MANIFEST: &str = "install_native_manifest";
-pub(crate) const MISMATCH: &str = "install_native_mismatch";
-pub(crate) const PLACE: &str = "install_native_place";
-
-const WRAPPER_NAME: &str = "@anthropic-ai/claude-code";
 const PLATFORM_PREFIX: &str = "claude-code-";
-const WRAPPER_BIN: &str = "bin/claude.exe";
 const DEST: &str = "claude.exe";
 /// The name a staged copy starts with. A call's own staging file is `STAGING.<pid>.<count>`;
 /// the bare name is what an earlier build left.
@@ -95,26 +84,6 @@ pub(crate) fn row(target: &str, translated: bool) -> Result<Row, &'static str> {
         key,
         binary: BINARY,
     })
-}
-
-#[derive(Deserialize)]
-struct Bin {
-    claude: String,
-}
-
-#[derive(Deserialize)]
-struct Wrapper {
-    name: String,
-    version: String,
-    bin: Bin,
-    #[serde(rename = "optionalDependencies")]
-    optional: HashMap<String, String>,
-}
-
-#[derive(Deserialize)]
-struct Platform {
-    name: String,
-    version: String,
 }
 
 fn assert_component(name: &str) {
@@ -205,45 +174,6 @@ fn open_file(parent: impl AsFd, name: &str) -> Result<(File, u64), &'static str>
         Ok(held) if held.is_file() => Ok((file, held.len())),
         _ => Err(KIND),
     }
-}
-
-fn read_manifest<T: for<'de> Deserialize<'de>>(folder: impl AsFd) -> Result<T, &'static str> {
-    let fits = |length: u64| {
-        if length <= MANIFEST_BYTES_MAX {
-            Ok(())
-        } else {
-            Err(SIZE)
-        }
-    };
-    let (manifest, listed) = open_file(folder, "package.json")?;
-    fits(listed)?;
-    let mut body = Vec::new();
-    let read = manifest
-        .take(MANIFEST_BYTES_MAX + 1)
-        .read_to_end(&mut body)
-        .map_err(|_| MANIFEST)?;
-    fits(read as u64)?;
-    serde_json::from_slice(&body).map_err(|_| MANIFEST)
-}
-
-fn check_manifests(wrapper: &Wrapper, platform: &Platform, key: &str) -> Result<(), &'static str> {
-    let platform_name = format!("{WRAPPER_NAME}-{key}");
-    let Some(optional) = wrapper.optional.get(&platform_name) else {
-        return Err(MANIFEST);
-    };
-    if wrapper.version.is_empty() || platform.version.is_empty() || optional.is_empty() {
-        return Err(MANIFEST);
-    }
-    if wrapper.name != WRAPPER_NAME
-        || wrapper.bin.claude != WRAPPER_BIN
-        || platform.name != platform_name
-    {
-        return Err(MISMATCH);
-    }
-    if wrapper.version != *optional || wrapper.version != platform.version {
-        return Err(MISMATCH);
-    }
-    Ok(())
 }
 
 fn staging_name() -> String {
@@ -385,9 +315,12 @@ pub(crate) fn place(state_root: &Path, target: &str, translated: bool) -> Result
         platform_folder = open_dir(&platform_folder, name)?;
     }
     let platform_folder = open_dir(&platform_folder, &format!("{PLATFORM_PREFIX}{}", found.key))?;
-    let wrapper: Wrapper = read_manifest(&wrapper_folder)?;
-    let platform: Platform = read_manifest(&platform_folder)?;
-    check_manifests(&wrapper, &platform, found.key)?;
+    let told = |folder: &OwnedFd| open_file(folder, "package.json");
+    let (wrapper, listed) = told(&wrapper_folder)?;
+    let wrapper: Wrapper = manifests::read(wrapper, listed)?;
+    let (platform, listed) = told(&platform_folder)?;
+    let platform: Package = manifests::read(platform, listed)?;
+    manifests::check(&wrapper, &platform, found.key)?;
     let (source, size) = open_file(&platform_folder, found.binary)?;
     if size <= PLACEHOLDER_BYTES_MAX || size > NATIVE_BYTES_MAX {
         return Err(SIZE);

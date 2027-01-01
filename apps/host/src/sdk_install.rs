@@ -283,6 +283,8 @@ mod archive;
 mod context_mode;
 pub mod drain;
 #[cfg(unix)]
+mod manifests;
+#[cfg(unix)]
 mod native;
 mod pinned;
 pub mod programs;

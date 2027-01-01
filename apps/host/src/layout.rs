@@ -89,15 +89,12 @@ pub(crate) const NODE_FOLDER: &str = "node";
 pub(crate) const UV_FOLDER: &str = "uv";
 
 /// The leaf of the home folder an install child sees, inside the setup folder.
-#[cfg(unix)]
 const SETUP_HOME_FOLDER: &str = "home";
 
 /// The leaf of the empty npm user config file inside the setup folder.
-#[cfg(unix)]
 const USER_CONFIG: &str = "npmrc-user";
 
 /// The leaf of the empty npm global config file inside the setup folder.
-#[cfg(unix)]
 const GLOBAL_CONFIG: &str = "npmrc-global";
 
 /// The leaf of the file whose exclusive lock serializes the writers of the harness prefix.
@@ -244,11 +241,8 @@ impl HostLayout {
             uv: setup.join(UV_FOLDER),
             #[cfg(unix)]
             prefix: setup.join(HARNESSES_FOLDER),
-            #[cfg(unix)]
             home: setup.join(SETUP_HOME_FOLDER),
-            #[cfg(unix)]
             user_config: setup.join(USER_CONFIG),
-            #[cfg(unix)]
             global_config: setup.join(GLOBAL_CONFIG),
             prefix_lock: setup.join(PREFIX_LOCK),
             setup,
@@ -380,22 +374,25 @@ pub(crate) struct SetupFolders {
     pub(crate) uv: PathBuf,
     #[cfg(unix)]
     pub(crate) prefix: PathBuf,
-    #[cfg(unix)]
     pub(crate) home: PathBuf,
-    #[cfg(unix)]
     pub(crate) user_config: PathBuf,
-    #[cfg(unix)]
     pub(crate) global_config: PathBuf,
     pub(crate) prefix_lock: PathBuf,
 }
 
 impl SetupFolders {
-    /// Makes the setup folder private. Output: done, or `install_setup_unsafe` for one that is
-    /// a link, shared or on a disk that keeps no rights.
+    /// Makes the setup folder and the install home private, and the two npm config files empty
+    /// and private. Output: done, or `install_setup_unsafe` for one that is a link, shared or on
+    /// a disk that keeps no rights.
     #[cfg(windows)]
     pub(crate) fn prepare(&self) -> Result<(), &'static str> {
-        let made = kernel_storage::private_files::make_folder(&self.setup);
-        made.map_err(|_| "install_setup_unsafe")
+        use kernel_storage::private_files::{emptied, make_folder};
+        make_folder(&self.setup)
+            .and_then(|()| make_folder(&self.home))
+            .and_then(|()| emptied(&self.user_config))
+            .and_then(|_| emptied(&self.global_config))
+            .map(drop)
+            .map_err(|_| "install_setup_unsafe")
     }
 
     /// Makes the setup folder, the prefix and the install home private and checks each, then

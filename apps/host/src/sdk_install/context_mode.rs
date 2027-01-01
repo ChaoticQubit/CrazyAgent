@@ -13,11 +13,11 @@ use installers::{IGNORE_SCRIPTS, NpmPin};
 use kernel_processes::finding::permission_fix::tighten_setup;
 use kernel_processes::install::{self as kernel_install, Step};
 use kernel_processes::run::{private_folder, staging_folder};
+use kernel_storage::folder::Below;
 use serde_json::Value;
 use sha2::{Digest as _, Sha512};
 
 use super::Ran;
-use crate::agents::Below;
 use crate::layout::SetupFolders;
 
 #[cfg(test)]
