@@ -882,6 +882,20 @@ impl Job<'_> {
             .ok_or(Errno::ACCESS)
     }
 
+    /// Refuses what a whole git guard keeps where it is ([`GitOwn::leaves`]). Input: the real path.
+    /// Output: Ok, or `EACCES`.
+    fn left(&self, real: &Path) -> Result<(), Errno> {
+        let git = self.server.config.git.as_ref();
+        let allowed = git.is_none_or(|git| git.leaves(real));
+        allowed.then_some(()).ok_or(Errno::ACCESS)
+    }
+
+    /// Tells whether a file reached through a link the kernel follows is pinned and judged first.
+    fn pins(&self) -> bool {
+        let whole = self.server.config.git.as_ref().is_some_and(|git| git.whole);
+        whole || self.server.nodes.is_some()
+    }
+
     /// Refuses to move away a folder that holds one of the agent's own git folders; with
     /// no git guard every move passes here.
     fn moved(&self, place: &Place) -> Result<(), Errno> {
@@ -952,23 +966,28 @@ impl Job<'_> {
     /// Refuses a file reached through a link the kernel follows itself, a procfs magic
     /// link or a followed link source, once pinned: a held node, a held name, or a file in
     /// a held tree, found from the folder its real path names once that folder is shown to
-    /// hold this very node. Pipes, sockets and devices pass. Input: the pinned descriptor.
-    /// Output: Ok, or `EACCES`.
+    /// hold this very node, or one a whole git guard keeps. Pipes, sockets and devices pass.
+    /// Input: the pinned descriptor. Output: Ok, or `EACCES`.
     fn kept_pin(&self, pin: BorrowedFd<'_>) -> Result<(), Errno> {
-        let (Some(held), Some(nodes)) = (&self.server.config.held, &self.server.nodes) else {
+        if !self.pins() {
             return Ok(());
-        };
+        }
         let stat = rustix::fs::fstat(pin)?;
         if !holdable(&stat) {
             return Ok(());
         }
         let real = real_of(pin)?;
+        self.left(&real)?;
+        let (Some(held), Some(nodes)) = (&self.server.config.held, &self.server.nodes) else {
+            return Ok(());
+        };
         free_itself(held, nodes, &stat, &real)?;
         if !reaches(nodes, node_of(&stat)) {
             return Ok(());
         }
         let spot = spot_of(pin, &stat, real.clone(), false)?;
         if spot.real != real {
+            self.left(&spot.real)?;
             free_itself(held, nodes, &stat, &spot.real)?;
         }
         free_around(held, nodes, node_of(&stat), &spot)
@@ -992,6 +1011,7 @@ impl Job<'_> {
         if !places.covers(node_of(&stat), &spot.chain) {
             return Err(Errno::ACCESS);
         }
+        self.left(&spot.real)?;
         match (&self.server.config.held, &self.server.nodes) {
             (Some(held), Some(nodes)) if holdable(&stat) => {
                 free_itself(held, nodes, &stat, &spot.real)?;
@@ -1098,6 +1118,7 @@ impl Job<'_> {
                 Errno::NOTDIR
             });
         }
+        self.left(&place.entry())?;
         self.kept(&place, true)?;
         rustix::fs::unlinkat(&place.folder, place.name(), how)?;
         Ok(Answer::Value(0))
@@ -1282,7 +1303,7 @@ impl Job<'_> {
                 errno => errno,
             })?;
             let (folder, name) = (&place.folder, place.name());
-            let held = self.server.nodes.is_some() && writes(asked);
+            let held = self.pins() && writes(asked);
             if place.proc && held && !asked.contains(OFlags::PATH) {
                 if asked.contains(OFlags::CREATE | OFlags::EXCL) {
                     return Err(Errno::EXIST);
@@ -1371,6 +1392,7 @@ impl Job<'_> {
         let from = self.place(&Base::of(old.0), &old.1)?;
         let to = self.place(&Base::of(new.0), &new.1)?;
         self.judged(&to)?;
+        self.left(&from.entry())?;
         let (follows, exchange) = match &pair {
             Pair::Link(flags) => {
                 let flags = AtFlags::from_bits_retain(*flags as u32);
@@ -1396,7 +1418,7 @@ impl Job<'_> {
             Pair::Link(flags) => {
                 let follow = AtFlags::from_bits_retain(flags as u32) & AtFlags::SYMLINK_FOLLOW;
                 self.kept(&to, false)?;
-                if self.server.nodes.is_some() && !follow.is_empty() {
+                if self.pins() && !follow.is_empty() {
                     let pin = OFlags::PATH | OFlags::CLOEXEC;
                     let pin = rustix::fs::openat(a.0, a.1, pin, Mode::empty())?;
                     self.kept_pin(pin.as_fd())?;

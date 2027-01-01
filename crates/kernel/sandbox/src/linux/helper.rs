@@ -94,6 +94,9 @@ pub(crate) const GUARD_LOOPBACK: &str = "--guard-loopback";
 
 pub(crate) const GUARD_GIT: &str = "--guard-git";
 
+/// Keeps every git folder that is not an own one as it is ([`GitOwn::leaves`]).
+pub(crate) const GUARD_GIT_WHOLE: &str = "--guard-git-whole";
+
 pub(crate) const OWN_TREE: &str = "--own-tree";
 
 pub(crate) const OWN_KIDS: &str = "--own-kids";

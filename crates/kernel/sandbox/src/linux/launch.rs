@@ -1194,6 +1194,7 @@ pub(crate) fn git_own(sandbox: &ProjectSandbox) -> GitOwn {
         trees: working.into_iter().map(Path::to_path_buf).collect(),
         kids,
         exact: common.into_iter().collect(),
+        whole: false,
     };
     assert!(!own.trees.is_empty());
     assert!(

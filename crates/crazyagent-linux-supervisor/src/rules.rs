@@ -181,15 +181,23 @@ pub fn plainly_named(name: &OsStr, held: &[&OsStr], there: impl Fn(&OsStr) -> bo
 
 /// The git folders an agent may make entries in: the top-level `.git` of each working
 /// tree in `trees`, the `.git` of each folder directly inside a folder in `kids`, and the
-/// `exact` paths. Every other entry named `.git`, and everything below one, is refused.
+/// `exact` paths. Every other entry named `.git`, and everything below one, is refused. With
+/// `whole` such an entry is also not linked, moved off, removed or changed in mode, owner or times.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GitOwn {
     pub trees: Vec<PathBuf>,
     pub kids: Vec<PathBuf>,
     pub exact: Vec<PathBuf>,
+    pub whole: bool,
 }
 
 impl GitOwn {
+    /// Tells whether what is at a path may be linked elsewhere, moved off, removed or changed in
+    /// mode, owner or times. Input: as [`GitOwn::allows`]. Output: as it with `whole`, else true.
+    pub fn leaves(&self, real: &Path) -> bool {
+        !self.whole || self.allows(real)
+    }
+
     /// Tells whether a new entry may be made at a path. Input: the real, absolute path
     /// of the entry, its folder resolved and no `.` or `..` in it. Output: true when every
     /// component named `.git` in any letter case is one of the agent's own, at most one,
@@ -523,6 +531,37 @@ mod tests {
             trees: vec!["/work/project".into(), "/work/project/worktrees/a1".into()],
             kids: vec!["/work/clone/teammates".into()],
             exact: vec!["/work/setup/one/.git".into()],
+            whole: false,
+        }
+    }
+
+    /// A guard that keeps whole what lies in no own git folder lets nothing there be linked, moved
+    /// off, removed or changed, as it lets nothing be made; every other guard says nothing of it.
+    #[test]
+    fn only_a_whole_git_guard_keeps_what_is_in_another_repository() {
+        let (agents, whole) = (
+            own(),
+            GitOwn {
+                whole: true,
+                ..own()
+            },
+        );
+        for (path, kept) in [
+            ("/work/project/sub/.git", true),
+            ("/work/project/sub/.git/config", true),
+            ("/work/project/sub/.GIT/hooks/pre-commit", true),
+            ("/work/project/.git/worktrees/one/.git", true),
+            ("/home/me/.git/config", true),
+            ("/work/project/.git/config", false),
+            ("/work/setup/one/.git/config", false),
+            ("/work/project/sub/file", false),
+            ("/work/project/sub", false),
+        ] {
+            let path = Path::new(path);
+            assert_eq!(!whole.leaves(path), kept, "{}", path.display());
+            assert!(agents.leaves(path), "{}", path.display());
+            assert_eq!(whole.allows(path), agents.allows(path));
+            assert_eq!(whole.moves(path), agents.moves(path));
         }
     }
 

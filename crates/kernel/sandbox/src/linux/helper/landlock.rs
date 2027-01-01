@@ -105,6 +105,9 @@ impl Guard {
                     args.push(path.into());
                 }
             }
+            if git.whole {
+                args.push(GUARD_GIT_WHOLE.into());
+            }
         }
         if self.signals {
             args.push(GUARD_SIGNALS.into());
@@ -221,6 +224,10 @@ pub(super) fn guard_flag(
         }
         Some(GUARD_GIT) if guard.git.is_none() => {
             guard.git = Some(GitOwn::default());
+            return Ok(true);
+        }
+        Some(GUARD_GIT_WHOLE) if let Some(git) = &mut guard.git => {
+            git.whole = true;
             return Ok(true);
         }
         Some(flag) if flag.starts_with(GUARD_HELD) => {

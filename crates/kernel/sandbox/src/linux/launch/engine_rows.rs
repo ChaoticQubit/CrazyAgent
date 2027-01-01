@@ -1279,7 +1279,7 @@ fn a_supervised_agent_owns_the_git_of_each_tree_it_works_in_and_of_each_engine_w
     let expected = GitOwn {
         trees: vec![project.clone(), lease],
         kids: vec![project.join("worktrees"), state.join("worktrees")],
-        exact: Vec::new(),
+        ..GitOwn::default()
     };
     assert_eq!(git_own(&worked), expected);
 }

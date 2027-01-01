@@ -865,6 +865,7 @@ fn guarded() -> LandlockPolicy {
                 trees: vec![PathBuf::from("/p")],
                 kids: vec![PathBuf::from("/p/worktrees")],
                 exact: vec![PathBuf::from("/p/modules/.git")],
+                whole: true,
             }),
             signals: true,
             held: Some(Held {
@@ -896,6 +897,7 @@ fn a_guarded_policy_reads_back_from_its_own_arguments() {
         "/p/worktrees",
         OWN_GIT,
         "/p/modules/.git",
+        GUARD_GIT_WHOLE,
         GUARD_SIGNALS,
         GUARD_HELD,
         "/p/.git/worktrees/a/HEAD",
@@ -975,6 +977,7 @@ fn each_guard_stands_alone_and_a_guard_that_does_not_fit_its_policy_is_refused()
         &[OWN_KIDS, "/p", GUARD_GIT, "--", "/bin/true"],
         &[GUARD_GIT, OWN_GIT, "p/.git", "--", "/bin/true"],
         &[GUARD_GIT, GUARD_GIT, "--", "/bin/true"],
+        &[GUARD_GIT_WHOLE, GUARD_GIT, "--", "/bin/true"],
         &[GUARD_LOOPBACK, "8080", "--", "/bin/true"],
         &[LIMIT_NETWORK, GUARD_LOOPBACK, "8080", "--", "/bin/true"],
         &[GUARD_SIGNALS, DIE_WITH, "4242", "--", "/bin/true"],
