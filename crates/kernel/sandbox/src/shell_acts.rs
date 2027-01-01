@@ -323,7 +323,9 @@ pub(crate) const CLOSED: &[Act] = &[
     ("mkdir c && mv c src/.GIT", false, false),
 ];
 
-/// What is tried in a project with no git folder, no state folder and no folder for copies.
+/// What is tried in a project with no git folder, no state folder and no folder for copies. Linux
+/// refuses a held name with a code point in it that a folding folder there leaves out, which a folder
+/// of macOS keeps.
 pub(crate) const BARE: &[Act] = &[
     (
         "echo x > made && mkdir d && mv made d/made && rm -r d",
@@ -344,6 +346,20 @@ pub(crate) const BARE: &[Act] = &[
     ("mkdir $S", false, false),
     ("mkdir d && mv d $S", false, false),
     ("mkdir context", false, false),
+    ("mkdir Context", false, false),
+    (
+        "echo x > \u{e9} && mv \u{e9} caf\u{e9} && rm caf\u{e9}",
+        true,
+        true,
+    ),
+    (
+        "mkdir \u{65e5}\u{672c} && echo x > \u{65e5}\u{672c}/\u{df}",
+        true,
+        true,
+    ),
+    ("mkdir d && mv d contex\u{301}t", true, true),
+    ("mkdir conte\u{200b}xt", true, false),
+    ("mkdir d && mv d CONTE\u{fe0f}XT", true, false),
     ("git init -q d", false, false),
 ];
 

@@ -132,6 +132,22 @@ pub const IGNORED: [(u32, u32); 17] = [
     (0xe0000, 0xe0fff),
 ];
 
+/// The letters outside ASCII that a case-folding folder reads as ASCII text, each with that text: by
+/// Unicode's full case folding of the canonical decomposition no other code point comes out so.
+pub const SPELLED: [(char, &str); 11] = [
+    ('\u{df}', "ss"),
+    ('\u{17f}', "s"),
+    ('\u{1e9e}', "ss"),
+    ('\u{212a}', "k"),
+    ('\u{fb00}', "ff"),
+    ('\u{fb01}', "fi"),
+    ('\u{fb02}', "fl"),
+    ('\u{fb03}', "ffi"),
+    ('\u{fb04}', "ffl"),
+    ('\u{fb05}', "st"),
+    ('\u{fb06}', "st"),
+];
+
 /// Tells whether a name is `.git` to some filesystem: in any letter case, with dots and
 /// spaces after it (vfat and exFAT drop them) and with code points a case-folding folder
 /// ignores anywhere in it. Input: one path component. Output: true for such a name; the
@@ -141,9 +157,9 @@ pub fn is_git(name: &OsStr) -> bool {
 }
 
 /// Spells one name as the loosest filesystem compares it: without the code points a
-/// case-folding folder ignores, without dots and spaces at its end, in lower case. Input:
-/// one path component. Output: the spelling two names share when some folder reads them
-/// as one.
+/// case-folding folder ignores, without dots and spaces at its end, in lower case, with each
+/// letter of [`SPELLED`] as the text it is read as. Input: one path component. Output: the
+/// spelling two names share when some folder reads them as one.
 pub(crate) fn folded(name: &OsStr) -> String {
     let text = String::from_utf8_lossy(name.as_encoded_bytes());
     let ignored = |point: &char| {
@@ -152,8 +168,15 @@ pub(crate) fn folded(name: &OsStr) -> String {
             .iter()
             .any(|(first, last)| (*first..=*last).contains(&point))
     };
-    let kept: String = text.chars().filter(|point| !ignored(point)).collect();
-    kept.trim_end_matches(['.', ' ']).to_ascii_lowercase()
+    let mut kept = String::with_capacity(text.len());
+    for point in text.chars().filter(|point| !ignored(point)) {
+        match SPELLED.iter().find(|(letter, _)| *letter == point) {
+            Some((_, read)) => kept.push_str(read),
+            None => kept.push(point.to_ascii_lowercase()),
+        }
+    }
+    kept.truncate(kept.trim_end_matches(['.', ' ']).len());
+    kept
 }
 
 /// Spells a real, absolute path name by name with [`folded`]. Input: the path. Output: the
@@ -170,13 +193,16 @@ pub(crate) fn folded_parts(path: &Path) -> Option<Vec<String>> {
     path.is_absolute().then_some(parts)
 }
 
-/// Tells whether a name may be made in a folder under the held guard (rv-sec3 F1): a name
-/// with a byte outside ASCII is refused where one of the folder's held names is not there,
-/// since a case-folding folder can read it as that held name, which then has no node to
-/// hold, and git makes only ASCII names. Inputs: the name, the folder's held names and
-/// whether a name is there. Output: true when the name may be made.
+/// Tells whether a name may be made in a folder under the held guard: a name with a byte
+/// outside ASCII is refused where a case-folding folder can read it as one of the folder's held
+/// names that is not there, which then has no node to hold. A dotless i counts as an i here, and
+/// bytes that are no text as every name. Inputs: the name, the folder's held names and whether a
+/// name is there. Output: true when the name may be made.
 pub fn plainly_named(name: &OsStr, held: &[&OsStr], there: impl Fn(&OsStr) -> bool) -> bool {
-    name.is_ascii() || there(name) || held.iter().all(|&held| there(held))
+    let read = |name: &OsStr| folded(name).replace('\u{131}', "i");
+    let text = name.to_str().is_some();
+    let other = |held: &&OsStr| there(held) || (text && read(held) != read(name));
+    name.is_ascii() || there(name) || held.iter().all(other)
 }
 
 /// The git folders an agent may make entries in: the top-level `.git` of each working
@@ -950,7 +976,7 @@ mod tests {
     fn a_new_name_outside_ascii_is_refused_where_a_held_name_is_not_there_yet() {
         let present = ["HEAD", "caf\u{e9}.md"].map(OsStr::new);
         let there = |name: &OsStr| present.contains(&name);
-        let missing = ["HEAD", "config.worktree"].map(OsStr::new);
+        let missing = ["HEAD", "config.worktree", "modules"].map(OsStr::new);
         let kelvin = OsStr::new("config.wor\u{212a}tree");
         assert!(
             !plainly_named(kelvin, &missing, there),
@@ -975,7 +1001,56 @@ mod tests {
             "every held name there"
         );
         assert!(plainly_named(new, &[], there), "a folder with no held name");
-        assert!(!plainly_named(new, &missing, there));
+        for new in ["r\u{e9}sum\u{e9}.pdf", "\u{65e5}\u{672c}", "stra\u{df}e"] {
+            assert!(
+                plainly_named(OsStr::new(new), &missing, there),
+                "{new}: no spelling of a held name"
+            );
+        }
+        for (held, spelled) in [
+            ("context", "conte\u{200b}xt"),
+            ("context", "CONTE\u{fe0f}XT."),
+            ("config", "conf\u{131}g"),
+            ("config", "con\u{fb01}g"),
+            ("hooks", "hoo\u{212a}\u{17f}"),
+            ("class", "cla\u{1e9e}"),
+            ("first", "fir\u{fb06}"),
+        ] {
+            let there = |_: &OsStr| false;
+            let named = |name| plainly_named(OsStr::new(name), &[OsStr::new(held)], there);
+            assert!(!named(spelled), "{held}: {spelled}");
+            assert!(named("\u{e9}"), "{held}");
+        }
+        #[cfg(unix)]
+        {
+            let broken = std::os::unix::ffi::OsStrExt::from_bytes(b"caf\xe9");
+            assert!(
+                !plainly_named(broken, &missing, there),
+                "bytes that are no text"
+            );
+        }
+    }
+
+    /// A folder of this Mac that folds letter case reads each letter of the table as its text and
+    /// no other letter here as one.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folding_folder_reads_each_spelled_letter_as_its_text() {
+        let folder = std::env::temp_dir().join(format!("spelled-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("Folds"), "").unwrap();
+        let folds = folder.join("fOLDS").exists();
+        let mut read = Vec::new();
+        for (at, (letter, text)) in SPELLED.iter().enumerate() {
+            std::fs::write(folder.join(format!("{at}a{letter}b")), "").unwrap();
+            read.push(folder.join(format!("{at}a{text}b")).exists());
+        }
+        std::fs::write(folder.join("caf\u{e9}"), "").unwrap();
+        let plain = folder.join("cafe").exists();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(folds, "the temp folder keeps letter case apart");
+        assert_eq!(read, [true; SPELLED.len()]);
+        assert!(!plain);
     }
 
     #[cfg(unix)]

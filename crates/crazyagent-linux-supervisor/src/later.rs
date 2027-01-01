@@ -11,15 +11,9 @@ fn begins(name: &OsStr, beginning: &OsStr) -> bool {
     !name.is_ascii() || lower(name).starts_with(&lower(beginning))
 }
 
-/// Tells whether two names are one to a folder that ignores letter case, the long s and the Kelvin
-/// sign included.
+/// Tells whether two names are one to a folder that ignores letter case ([`folded`]).
 fn alike(name: &OsStr, held: &OsStr) -> bool {
-    let plain = |name: &OsStr| {
-        folded(name)
-            .replace('\u{17f}', "s")
-            .replace('\u{212a}', "k")
-    };
-    plain(name) == plain(held)
+    folded(name) == folded(held)
 }
 
 /// The folder and the last name of a held shape. Output: none for a path with neither.
