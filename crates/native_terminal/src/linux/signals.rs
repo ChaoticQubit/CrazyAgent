@@ -423,12 +423,11 @@ impl Inner {
         taken
     }
 
-    /// Notes that the input method left a key or is done with it. Input: the event.
+    /// Notes that the input method left a key or is done with it. A method that answers at once
+    /// may have marked the event as put back by now, so its mark says nothing here. Input: the
+    /// event.
     fn done(&self, event: &EventKey) {
-        let event = event.as_ref();
-        if !put_back(event) {
-            HANDED.with_borrow_mut(|handed| handed.done(key(event)));
-        }
+        HANDED.with_borrow_mut(|handed| handed.done(key(event.as_ref())));
     }
 
     /// Shows what the input method composes now.

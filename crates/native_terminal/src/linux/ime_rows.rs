@@ -352,6 +352,73 @@ fn keys_a_hung_ibus_had_as_the_view_let_go_type_nothing() {
     gets(&desk, "2");
 }
 
+/// Puts a field of GTK's own on the page's window, under the page. Input: the stage. Output: the
+/// field, with the keyboard.
+fn field(stage: &Stage) -> gtk::Entry {
+    let column = stage.window.child().expect("a column");
+    let column = column.downcast::<gtk::Box>().expect("a box");
+    let field = gtk::Entry::new();
+    column.pack_end(&field, false, false, 0);
+    field.show();
+    field.grab_focus();
+    run_for(QUIET);
+    field
+}
+
+#[test]
+fn keys_a_hung_ibus_had_from_the_page_type_nothing_in_a_terminal() {
+    let row = "keys_a_hung_ibus_had_from_the_page_type_nothing_in_a_terminal";
+    let Some(stage) = Stage::set(row, &[System::X11]) else {
+        return;
+    };
+    engine(KOREAN);
+    let desk = Desk::open(&stage, style(false), ROOM).expect("a view");
+    desk.drawn();
+    Hands::new().focus(&stage.window);
+    let field = field(&stage);
+    let typed = |text: &str| {
+        pump_until(&format!("{text:?} in the field"), || field.text() == text);
+        run_for(QUIET);
+        assert_eq!(field.text(), text, "each key once");
+        gets_nothing(&desk, "the field has the keyboard");
+        field.set_text("");
+    };
+    let blurs = || {
+        desk.with(|state| state.view.as_ref().expect("a view").blur());
+        assert!(field.has_focus(), "the field has the keyboard again");
+        run_for(QUIET);
+    };
+    let held = |key| {
+        let hung = Hung::new();
+        strikes(&stage, &[(&[], key), (&[], "Return")]);
+        run_for(QUIET);
+        assert_eq!(field.text(), "", "IBus has the keys");
+        hung
+    };
+    drop(held("1"));
+    typed("1");
+
+    let hung = held("2");
+    sits(&stage, &desk);
+    drop(hung);
+    gets_nothing(&desk, "typed in the field, before a key in the terminal");
+    strikes(&stage, &[(&[], "3"), (&[], "Return")]);
+    gets(&desk, "3\r");
+
+    blurs();
+    let hung = held("4");
+    sits(&stage, &desk);
+    strikes(&stage, &[(&[], "5")]);
+    drop(hung);
+    gets(&desk, "5");
+    gets_nothing(&desk, "typed in the field, and a key in the terminal since");
+    assert_eq!(field.text(), "", "nor in the field it was typed in");
+
+    blurs();
+    drop(held("6"));
+    typed("6");
+}
+
 /// The windows on screen that no window manager places, such as an input method's. Output: the
 /// corner of each in the screen's own pixels.
 fn popups() -> Vec<(i32, i32)> {
