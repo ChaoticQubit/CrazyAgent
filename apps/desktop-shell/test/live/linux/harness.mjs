@@ -136,6 +136,8 @@ export async function start({ messages = false, env = {} } = {}) {
       const under = await page(`const found = document.elementFromPoint(${x}, ${y}); return found === null ? null : (found.closest("button, a, [role]") ?? found).outerHTML.slice(0, 200)`);
       appendFileSync(join(kept, "presses.log"), `${new Date().toISOString()} page ${x},${y} screen ${at.map(Math.round)} on ${under}\n`);
       await click(at);
+      const over = await page(`return [...document.querySelectorAll(":hover")].at(-1)?.outerHTML.slice(0, 120) ?? null`).catch((error) => error.message);
+      appendFileSync(join(kept, "presses.log"), `  the pointer is then over ${over}\n`);
     },
     key: (text) => type(text),
     stroke: (text) => {
