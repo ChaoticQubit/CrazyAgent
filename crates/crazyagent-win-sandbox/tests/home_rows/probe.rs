@@ -7,7 +7,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{OpenOptionsExt, symlink_dir};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
     FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_REPARSE_POINT, NtCreateFile,
@@ -18,13 +18,18 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
-use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use windows_sys::Win32::Security::{
+    DACL_SECURITY_INFORMATION, InitializeSecurityDescriptor, PSECURITY_DESCRIPTOR,
+    SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SetFileSecurityW, SetSecurityDescriptorDacl,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FileCaseSensitiveInfo, READ_CONTROL,
+    SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
+use windows_sys::Win32::System::SystemServices::SECURITY_DESCRIPTOR_REVISION;
 
 /// The file that names the acts of [`acting_child`], one a line, its parts apart by `|`.
 const ACTS: &str = "CRAZYAGENT_TEST_ACTS";
@@ -68,14 +73,35 @@ fn act(parts: &[&str]) -> io::Result<()> {
         ["junction", folder, target] => to_junction(Path::new(folder), target),
         ["file", path, list] => with_list(path, list, false),
         ["folder", path, list] => with_list(path, list, true),
+        ["lists", folder, one, other] => lists(Path::new(folder), [one, other]),
         ["deep", folder, units] => deep(folder, units.parse().unwrap()).map(drop),
         _ => panic!("unknown act {parts:?}"),
     }
 }
 
-/// Has an agent do `acts` in its box, started from its project, and runs `meanwhile` at the act
-/// `wait`, with the agent still there. Output: one answer for every other act.
-pub(super) fn acts(case: &Case, acts: &[String], meanwhile: impl FnOnce()) -> Vec<String> {
+/// How many files [`lists`] makes and goes on with.
+pub(super) const LISTED: usize = 200;
+
+/// Makes files in a folder that have the first list, says so, and then gives each of them one list
+/// after the other until the process is killed or may no longer. Inputs: the folder and the lists.
+fn lists(folder: &Path, lists: [&str; 2]) -> io::Result<()> {
+    let files: Vec<PathBuf> = (0..LISTED)
+        .map(|file| folder.join(file.to_string()))
+        .collect();
+    for file in &files {
+        with_list(file.to_str().unwrap(), lists[0], false)?;
+    }
+    println!("ACT waiting");
+    for list in lists.iter().rev().cycle() {
+        for file in &files {
+            super::super::write_raw(file, list);
+        }
+    }
+    Ok(())
+}
+
+/// The command that has an agent do `acts` in its box, started from its project.
+pub(super) fn acting(case: &Case, acts: &[String]) -> Command {
     let program = case.project.join("acting.exe");
     if !program.is_file() {
         fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
@@ -83,15 +109,20 @@ pub(super) fn acts(case: &Case, acts: &[String], meanwhile: impl FnOnce()) -> Ve
     let list = case.project.join("acts.txt");
     fs::write(&list, acts.join("\n")).unwrap();
     let mut command = agent(&case.profile, &case.project, &plain(&program));
-    let mut child = command
+    command
         .env(ACTS, &list)
         .arg("home_rows::probe::acting_child")
         .args(&CHILD[1..])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped());
+    command
+}
+
+/// Has an agent do `acts` ([`acting`]) and runs `meanwhile` at the act `wait`, with the agent still
+/// there. Output: one answer for every other act.
+pub(super) fn acts(case: &Case, acts: &[String], meanwhile: impl FnOnce()) -> Vec<String> {
+    let mut child = acting(case, acts).spawn().unwrap();
     let mut meanwhile = Some(meanwhile);
     let mut answers = Vec::new();
     for line in BufReader::new(child.stdout.take().unwrap()).lines() {
@@ -121,10 +152,31 @@ pub(super) fn wait() -> String {
     WAIT.to_owned()
 }
 
+/// The tag no program knows that a folder with files in it may have.
+const FOLDER_TAG: u32 = 0x1000_0042;
+const TAGGED_BY: [u8; 16] = *b"crazyagent rows ";
+
+/// Gives a folder that may hold files a reparse tag of a folder, or takes it off again. Inputs: the
+/// folder and whether to give it.
+pub(super) fn tagged(folder: &Path, give: bool) -> io::Result<()> {
+    const FSCTL_DELETE_REPARSE_POINT: u32 = 0x0009_00ac;
+    let more: &[u8] = if give { b"row " } else { b"" };
+    let length = u32::try_from(more.len()).unwrap();
+    let head = [FOLDER_TAG.to_le_bytes(), length.to_le_bytes()].concat();
+    let data = [&head, &TAGGED_BY[..], more].concat();
+    let code = if give {
+        FSCTL_SET_REPARSE_POINT
+    } else {
+        FSCTL_DELETE_REPARSE_POINT
+    };
+    controlled(folder, code, &data)
+}
+
+const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00a4;
+
 /// Makes an empty folder a junction. Inputs: the folder and the drive path it leads to.
 pub(in super::super) fn to_junction(folder: &Path, target: &str) -> io::Result<()> {
     const MOUNT_POINT: u32 = 0xa000_0003;
-    const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00a4;
     let real: Vec<u8> = utf16(&format!(r"\??\{target}"));
     let shown: Vec<u8> = utf16(target);
     let length = |bytes: usize| u16::try_from(bytes).unwrap().to_le_bytes();
@@ -141,6 +193,11 @@ pub(in super::super) fn to_junction(folder: &Path, target: &str) -> io::Result<(
     ]
     .concat();
     let data = [head, vec![0, 0], body].concat();
+    controlled(folder, FSCTL_SET_REPARSE_POINT, &data)
+}
+
+/// Sends a folder itself one control code. Inputs: the folder, the code and its data.
+fn controlled(folder: &Path, code: u32, data: &[u8]) -> io::Result<()> {
     let held = OpenOptions::new()
         .access_mode(FILE_GENERIC_WRITE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
@@ -151,7 +208,7 @@ pub(in super::super) fn to_junction(folder: &Path, target: &str) -> io::Result<(
     let set = unsafe {
         DeviceIoControl(
             held.as_raw_handle(),
-            FSCTL_SET_REPARSE_POINT,
+            code,
             data.as_ptr().cast(),
             u32::try_from(data.len()).unwrap(),
             std::ptr::null_mut(),
@@ -164,6 +221,51 @@ pub(in super::super) fn to_junction(folder: &Path, target: &str) -> io::Result<(
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// Has a folder tell apart names that differ only in letter case. Input: the folder, empty.
+pub(super) fn tells_case(folder: &Path) -> io::Result<()> {
+    const TELLS: u32 = 1;
+    let held = OpenOptions::new()
+        .access_mode(FILE_GENERIC_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(folder)?;
+    // SAFETY: the handle stays open for the call, which reads the four bytes told.
+    let set = unsafe {
+        SetFileInformationByHandle(
+            held.as_raw_handle(),
+            FileCaseSensitiveInfo,
+            std::ptr::from_ref(&TELLS).cast(),
+            size_of::<u32>() as u32,
+        )
+    };
+    if set == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Gives a file exactly the list whose bytes are told. Inputs: the file and the list.
+pub(super) fn list_bytes(file: &Path, list: &[u8]) -> io::Result<()> {
+    let words: Vec<u32> = list
+        .chunks(4)
+        .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
+        .collect();
+    let path = wide(file.as_os_str());
+    let mut descriptor = SECURITY_DESCRIPTOR::default();
+    let to: PSECURITY_DESCRIPTOR = (&raw mut descriptor).cast();
+    // SAFETY: the path ends in a zero, and it, the descriptor and the aligned list outlive the
+    // calls.
+    let set = unsafe {
+        InitializeSecurityDescriptor(to, SECURITY_DESCRIPTOR_REVISION) != 0
+            && SetSecurityDescriptorDacl(to, 1, words.as_ptr().cast(), 0) != 0
+            && SetFileSecurityW(path.as_ptr(), DACL_SECURITY_INFORMATION, to) != 0
+    };
+    if set {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 /// A text as the bytes of its UTF-16 units and the zero after them.
