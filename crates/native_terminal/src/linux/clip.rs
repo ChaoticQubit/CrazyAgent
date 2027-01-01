@@ -86,6 +86,129 @@ impl Clip {
     }
 }
 
+/// The boards on GTK's thread.
+#[cfg(target_os = "linux")]
+pub mod desktop {
+    use super::super::caught;
+    use super::{Answer, Board, Boards, Clip};
+    use gtk::gdk::{self, EventType};
+    use gtk::prelude::GtkSettingsExt;
+    use std::cell::RefCell;
+
+    /// Whether an event is the owner pressing a key or a button. Input: its type. Output: the
+    /// answer.
+    fn presses(kind: EventType) -> bool {
+        matches!(kind, EventType::KeyPress | EventType::ButtonPress)
+    }
+
+    /// Whether GTK is handing over such an event now. Output: the answer.
+    fn pressing() -> bool {
+        gtk::current_event().is_some_and(|event| presses(event.event_type()))
+    }
+
+    /// Whether the desktop's own setting lets a middle click paste. Output: the answer, yes
+    /// with no settings to read.
+    fn middle_click_pastes() -> bool {
+        gtk::Settings::default().is_none_or(|settings| settings.is_gtk_enable_primary_paste())
+    }
+
+    /// The desktop's boards. GTK answers from its main loop, or at once for text of this app.
+    pub struct Desktop;
+
+    impl Boards for Desktop {
+        fn pressing(&self) -> bool {
+            pressing()
+        }
+
+        fn ask(&self, board: Board, answer: Answer) {
+            let atom = match board {
+                Board::Clipboard => gdk::SELECTION_CLIPBOARD,
+                Board::Primary if middle_click_pastes() => gdk::SELECTION_PRIMARY,
+                Board::Primary => return answer(None),
+            };
+            gtk::Clipboard::get(&atom).request_text(move |_, text| {
+                caught((), || answer(text));
+            });
+        }
+
+        fn put(&self, text: &str) -> bool {
+            gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD).set_text(text);
+            true
+        }
+    }
+
+    /// A clipboard in process memory and an empty primary selection.
+    #[derive(Default)]
+    pub struct Private {
+        held: RefCell<Option<String>>,
+    }
+
+    impl Boards for Private {
+        fn pressing(&self) -> bool {
+            pressing()
+        }
+
+        fn ask(&self, board: Board, answer: Answer) {
+            let held = self.held.borrow().clone();
+            answer(held.as_deref().filter(|_| board == Board::Clipboard));
+        }
+
+        fn put(&self, text: &str) -> bool {
+            *self.held.borrow_mut() = Some(text.to_owned());
+            true
+        }
+    }
+
+    impl Clip {
+        /// The views' boards: ones in process memory for rows and driven builds, so a driven
+        /// copy or paste never touches the owner's, else the desktop's. Output: them.
+        pub fn new() -> Clip {
+            if cfg!(any(test, feature = "native-webdriver")) {
+                Clip::over(Private::default())
+            } else {
+                Clip::over(Desktop)
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::rc::Rc;
+
+        #[test]
+        fn only_a_key_or_a_button_going_down_is_the_owner_asking() {
+            assert!(presses(EventType::KeyPress) && presses(EventType::ButtonPress));
+            for other in [
+                EventType::KeyRelease,
+                EventType::ButtonRelease,
+                EventType::MotionNotify,
+                EventType::Scroll,
+                EventType::FocusChange,
+                EventType::OwnerChange,
+                EventType::Expose,
+            ] {
+                assert!(!presses(other), "{other:?}");
+            }
+        }
+
+        #[test]
+        fn a_driven_build_and_a_row_keep_their_copies_in_the_process() {
+            let clip = Clip::new();
+            assert!(clip.write("one"));
+            let taken = Rc::new(RefCell::new(String::new()));
+            let into = Rc::clone(&taken);
+            clip.read_command(move |text| *into.borrow_mut() = text);
+            assert_eq!(*taken.borrow(), "one");
+            let primary = Rc::new(RefCell::new(Some("unanswered".to_owned())));
+            let into = Rc::clone(&primary);
+            let answer = move |text: Option<&str>| *into.borrow_mut() = text.map(str::to_owned);
+            Private::default().ask(Board::Primary, Box::new(answer));
+            assert_eq!(*primary.borrow(), None);
+        }
+    }
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;

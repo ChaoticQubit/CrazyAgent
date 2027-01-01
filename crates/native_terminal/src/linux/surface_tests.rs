@@ -56,7 +56,7 @@ const BOX: [f64; 4] = [100.0, 80.0, 200.0, 120.0];
 const BAR: i32 = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum System {
+pub(super) enum System {
     X11,
     Weston,
     Sway,
@@ -76,7 +76,7 @@ fn named() -> Option<System> {
 }
 
 /// Runs GTK's loop until a condition holds. Inputs: what is awaited and the condition.
-fn pump_until(what: &str, mut done: impl FnMut() -> bool) {
+pub(super) fn pump_until(what: &str, mut done: impl FnMut() -> bool) {
     let tick = glib::timeout_add_local(Duration::from_millis(4), || ControlFlow::Continue);
     let end = Instant::now() + STEP_WAIT;
     let mut met = done();
@@ -88,13 +88,13 @@ fn pump_until(what: &str, mut done: impl FnMut() -> bool) {
     assert!(met, "no {what} in {STEP_WAIT:?}");
 }
 
-fn run_for(time: Duration) {
+pub(super) fn run_for(time: Duration) {
     let end = Instant::now() + time;
     pump_until("end of a wait", || Instant::now() >= end);
 }
 
 /// Runs a tool to its end while GTK goes on. Input: the command.
-fn run(command: &mut Command) {
+pub(super) fn run(command: &mut Command) {
     let name = format!("{command:?}");
     let started = command.stdin(Stdio::null()).spawn();
     let mut tool = started.unwrap_or_else(|error| panic!("{name}: {error}"));
@@ -141,11 +141,11 @@ fn painted(color: Rgb) -> gtk::DrawingArea {
 /// A window that fills the screen, white where its page is, with a bar at its bottom that is
 /// blue and hidden at first, and what stands in for the host: it draws the child whenever that
 /// owes a frame.
-struct Stage {
+pub(super) struct Stage {
     row: &'static str,
-    system: System,
-    window: gtk::Window,
-    page: gtk::DrawingArea,
+    pub(super) system: System,
+    pub(super) window: gtk::Window,
+    pub(super) page: gtk::DrawingArea,
     bar: gtk::DrawingArea,
     child: Option<Child>,
     shared: Shared,
@@ -161,7 +161,7 @@ impl Stage {
     /// Sets a stage for a row. Inputs: the row and the systems it runs under. Output: the
     /// stage, or none when the environment names none of them. A named system with no display
     /// fails the row.
-    fn set(row: &'static str, under: &[System]) -> Option<Stage> {
+    pub(super) fn set(row: &'static str, under: &[System]) -> Option<Stage> {
         let Some(system) = named().filter(|system| under.contains(system)) else {
             eprintln!("{row}: {DISPLAY} names none of {under:?}, so nothing was shown");
             return None;
@@ -411,7 +411,7 @@ fn near(asked: Rgb, seen: Option<Rgb>) -> bool {
     })
 }
 
-const SCREENS: [System; 3] = [System::X11, System::Weston, System::Sway];
+pub(super) const SCREENS: [System; 3] = [System::X11, System::Weston, System::Sway];
 
 #[test]
 fn a_placed_child_shows_its_pixels_and_the_page_shows_beside_it() {

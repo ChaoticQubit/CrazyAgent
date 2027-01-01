@@ -3,6 +3,8 @@ mod keys;
 mod place;
 mod seat;
 #[cfg(target_os = "linux")]
+mod signals;
+#[cfg(target_os = "linux")]
 mod surface;
 #[cfg(all(test, target_os = "linux"))]
 mod surface_tests;

@@ -867,7 +867,7 @@ impl Native {
                 let _ = entry.platform.events.send(NativeEvent::Menu { x, y });
                 Action::Nothing
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             ViewEvent::Copy => {
                 if let Ok(text) = entry.pane.copy(false) {
                     let _ = clip.write(&text);

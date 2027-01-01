@@ -1,0 +1,683 @@
+use std::cell::{Cell, RefCell};
+use std::fs::File;
+use std::process::{Command, Stdio};
+use std::rc::Rc;
+use std::time::Duration;
+
+use gtk::gdk::{self, EventType};
+use gtk::glib::Propagation;
+use gtk::glib::translate::ToGlibPtr;
+use gtk::prelude::*;
+use x11_dl::{xlib, xtest};
+
+use super::super::clip::desktop::Desktop;
+use super::super::clip::tests::Slow;
+use super::super::clip::{Board, Clip};
+use super::super::surface_tests::{SCREENS, Stage, System, pump_until, run, run_for};
+use super::Signals;
+use crate::event::{MouseKind, ViewEvent};
+use crate::pane::{Action, Input, Pane};
+
+/// The view's box on the page, in CSS pixels, and the cells its pane has.
+const BOX: [f64; 4] = [100.0, 80.0, 400.0, 200.0];
+const COLUMNS: u16 = 40;
+const ROWS: u16 = 10;
+
+/// One cell of the pane, in pixels.
+const CELL: (f64, f64) = (10.0, 20.0);
+
+/// How long a row waits before it says that nothing came.
+const QUIET: Duration = Duration::from_millis(500);
+
+const KEYED: [System; 2] = [System::X11, System::Sway];
+
+/// The physical C, Q, 2 and 3 keys, which have one number on every PC keyboard.
+const C_KEY: u32 = 54;
+const Q_KEY: u32 = 24;
+const TWO_KEY: u32 = 11;
+const THREE_KEY: u32 = 12;
+
+/// What stands in for a view's host: a pane fed each event as the host feeds it, and what the
+/// pane asks to send.
+struct Seen {
+    pane: RefCell<Pane>,
+    sent: RefCell<Vec<u8>>,
+    menus: RefCell<Vec<(f64, f64)>>,
+    active: Cell<bool>,
+    clip: Rc<Clip>,
+}
+
+impl Seen {
+    fn new(clip: &Rc<Clip>) -> Rc<Seen> {
+        let mut pane = Pane::new(true);
+        assert!(pane.on_attached(COLUMNS, ROWS));
+        Rc::new(Seen {
+            pane: RefCell::new(pane),
+            sent: RefCell::default(),
+            menus: RefCell::default(),
+            active: Cell::new(false),
+            clip: Rc::clone(clip),
+        })
+    }
+
+    fn hear(&self, event: ViewEvent) {
+        let cell = |point: (f64, f64)| {
+            let across = (point.0 / CELL.0).max(0.0) as usize;
+            (across, (point.1 / CELL.1).max(0.0) as usize)
+        };
+        let input = match event {
+            ViewEvent::Key(input) => input,
+            ViewEvent::Copy => {
+                let text = self.pane.borrow().copy(false).expect("a selection");
+                assert!(self.clip.write(&text), "the board takes a copy");
+                return;
+            }
+            ViewEvent::Mouse {
+                kind,
+                point,
+                option,
+                clicks,
+            } => match kind {
+                MouseKind::Press => Input::Press {
+                    cell: cell(point),
+                    option,
+                    clicks,
+                },
+                MouseKind::Drag => Input::Drag {
+                    cell: cell(point),
+                    option,
+                },
+                MouseKind::Release => Input::Release {
+                    cell: cell(point),
+                    option,
+                },
+            },
+            ViewEvent::Wheel { point, delta, .. } => Input::Wheel {
+                lines: delta as i32,
+                cell: cell(point),
+            },
+            ViewEvent::Menu { point } => return self.menus.borrow_mut().push(point),
+            ViewEvent::Focus(active) => return self.active.set(active),
+            other => panic!("no view sends {other:?}"),
+        };
+        let mut pane = self.pane.borrow_mut();
+        let bytes = match pane.apply(input) {
+            Action::Input { bytes, .. } => bytes,
+            Action::Paste { text } => pane.paste_bytes(&text),
+            Action::Local | Action::Nothing => return,
+        };
+        self.sent.borrow_mut().extend(bytes);
+    }
+
+    /// Prints what a program would into the pane. Input: the output.
+    fn prints(&self, output: &[u8]) {
+        assert!(self.pane.borrow_mut().on_output(output));
+    }
+
+    /// Waits for what the program is sent and takes it. Input: the bytes.
+    fn gets(&self, bytes: &[u8]) {
+        let wanted = String::from_utf8_lossy(bytes).escape_debug().to_string();
+        pump_until(&format!("{wanted} sent"), || {
+            self.sent.borrow().len() >= bytes.len()
+        });
+        let sent = self.sent.take();
+        assert_eq!(
+            String::from_utf8_lossy(&sent).escape_debug().to_string(),
+            wanted
+        );
+    }
+
+    fn gets_nothing(&self, why: &str) {
+        run_for(QUIET);
+        let sent = self.sent.take();
+        assert!(sent.is_empty(), "{why}: {}", sent.escape_ascii());
+    }
+
+    fn selected(&self) -> Option<String> {
+        self.pane.borrow().copy(false).ok()
+    }
+}
+
+/// A view's input over the page of a stage.
+fn open(stage: &Stage, clip: &Rc<Clip>, css: [f64; 4]) -> (Signals, Rc<Seen>) {
+    let seen = Seen::new(clip);
+    let told = Rc::clone(&seen);
+    let page = stage.page.upcast_ref();
+    let tell = move |event| told.hear(event);
+    let signals = Signals::new(&stage.window, page, Rc::clone(clip), tell).expect("its input");
+    signals.place(css).expect("a place");
+    signals.show(true);
+    (signals, seen)
+}
+
+/// The keyboard and mouse of an X server, driven by its own test extension.
+struct Hands {
+    xlib: xlib::Xlib,
+    test: xtest::Xf86vmode,
+    display: gdkx11::X11Display,
+}
+
+impl Hands {
+    fn new() -> Hands {
+        let display = gdk::Display::default().expect("a display");
+        Hands {
+            xlib: xlib::Xlib::open().expect("libX11"),
+            test: xtest::Xf86vmode::open().expect("libXtst"),
+            display: display.downcast().expect("an X11 display"),
+        }
+    }
+
+    fn raw(&self) -> *mut xlib::Display {
+        // SAFETY: `display` is a live X11 display object, which keeps its connection open.
+        unsafe { gdkx11::ffi::gdk_x11_display_get_xdisplay(self.display.to_glib_none().0) }.cast()
+    }
+
+    /// Gives a window the keyboard, as a window manager does. Input: the window.
+    fn focus(&self, window: &gtk::Window) {
+        let over = window.window().expect("a window on screen");
+        let over = over.downcast::<gdkx11::X11Window>().expect("an X11 window");
+        // SAFETY: the connection is open and the window is on screen.
+        unsafe {
+            (self.xlib.XSetInputFocus)(self.raw(), over.xid(), xlib::RevertToParent, 0);
+            (self.xlib.XFlush)(self.raw());
+        }
+        pump_until("keyboard in the window", || window.has_toplevel_focus());
+    }
+
+    fn code(&self, name: &str) -> u32 {
+        let name = std::ffi::CString::new(name).expect("a key's name");
+        // SAFETY: the name ends with its nul and the connection is open.
+        let code = unsafe {
+            let symbol = (self.xlib.XStringToKeysym)(name.as_ptr());
+            (self.xlib.XKeysymToKeycode)(self.raw(), symbol)
+        };
+        assert_ne!(code, 0, "no key types {name:?}");
+        u32::from(code)
+    }
+
+    /// Presses a key and lets go of it with modifiers held. Inputs: their names and its number.
+    fn tap(&self, mods: &[&str], code: u32) {
+        let held: Vec<u32> = mods.iter().map(|name| self.code(modifier(name))).collect();
+        // SAFETY: the connection is open and every key is one the server named.
+        unsafe {
+            for key in &held {
+                (self.test.XTestFakeKeyEvent)(self.raw(), *key, 1, 0);
+            }
+            for down in [1, 0] {
+                (self.test.XTestFakeKeyEvent)(self.raw(), code, down, 0);
+            }
+            for key in held.iter().rev() {
+                (self.test.XTestFakeKeyEvent)(self.raw(), *key, 0, 0);
+            }
+            (self.xlib.XFlush)(self.raw());
+        }
+    }
+
+    fn point(&self, at: (i32, i32)) {
+        // SAFETY: the connection is open.
+        unsafe {
+            (self.test.XTestFakeMotionEvent)(self.raw(), -1, at.0, at.1, 0);
+            (self.xlib.XFlush)(self.raw());
+        }
+    }
+
+    fn button(&self, button: u32, down: bool) {
+        // SAFETY: the connection is open.
+        unsafe {
+            (self.test.XTestFakeButtonEvent)(self.raw(), button, i32::from(down), 0);
+            (self.xlib.XFlush)(self.raw());
+        }
+    }
+
+    fn click(&self, button: u32, at: (i32, i32)) {
+        self.point(at);
+        self.button(button, true);
+        self.button(button, false);
+    }
+
+    fn drag(&self, from: (i32, i32), to: (i32, i32)) {
+        self.point(from);
+        self.button(1, true);
+        self.point(to);
+        self.button(1, false);
+    }
+
+    /// Loads a keyboard layout and waits until GTK reads keys by it. Inputs: the layouts and
+    /// what the C key types then.
+    fn layout(&self, layouts: &str, c: gdk::keys::Key) {
+        run(Command::new("setxkbmap").args(["-layout", layouts]));
+        let keymap = gdk::Keymap::for_display(self.display.upcast_ref()).expect("a keymap");
+        let none = gdk::ModifierType::empty();
+        pump_until(layouts, || {
+            let found = keymap.translate_keyboard_state(C_KEY, none, 0);
+            found.is_some_and(|found| found.0 == *c)
+        });
+    }
+}
+
+fn modifier(name: &str) -> &'static str {
+    match name {
+        "ctrl" => "Control_L",
+        "shift" => "Shift_L",
+        "alt" => "Alt_L",
+        other => panic!("no modifier is named {other}"),
+    }
+}
+
+/// Presses a key as the system's own test tool does. Inputs: the system, the modifiers and the
+/// key's name. The tool under sway stays a while, as its keyboard goes with it.
+fn press(system: System, mods: &[&str], key: &str) {
+    if system == System::X11 {
+        let hands = Hands::new();
+        return hands.tap(mods, hands.code(key));
+    }
+    let mut tool = Command::new("wtype");
+    tool.args(["-s", "300"]);
+    for name in mods {
+        tool.args(["-M", name]);
+    }
+    tool.args(["-k", key]);
+    for name in mods {
+        tool.args(["-m", name]);
+    }
+    run(tool.args(["-s", "700"]));
+}
+
+/// Gives the view its window's keyboard, and the window the system's.
+fn sit(stage: &Stage, signals: &Signals) {
+    if stage.system == System::X11 {
+        Hands::new().focus(&stage.window);
+    }
+    signals.focus(true);
+    assert!(signals.inner.seat.borrow().keyboard());
+}
+
+/// Puts text on a board as another app does. Inputs: the system, the board and the text.
+fn fill(system: System, board: Board, text: &str) {
+    let folder = tempfile::tempdir().expect("a folder");
+    let file = folder.path().join("text");
+    std::fs::write(&file, text).expect("the text");
+    let mut tool = if system == System::X11 {
+        let mut tool = Command::new("xclip");
+        let name = match board {
+            Board::Clipboard => "clipboard",
+            Board::Primary => "primary",
+        };
+        tool.args(["-selection", name, "-in"]).arg(&file);
+        tool
+    } else {
+        let mut tool = Command::new("wl-copy");
+        if board == Board::Primary {
+            tool.arg("--primary");
+        }
+        tool.args(["--type", "text/plain;charset=utf-8", "--", text]);
+        tool
+    };
+    run(tool.stdout(Stdio::null()).stderr(Stdio::null()));
+    run_for(Duration::from_millis(200));
+}
+
+/// What another app pastes from the clipboard. Input: the system. Output: the text.
+fn pasted_elsewhere(system: System) -> String {
+    let folder = tempfile::tempdir().expect("a folder");
+    let file = folder.path().join("text");
+    let mut tool = if system == System::X11 {
+        let mut tool = Command::new("xclip");
+        tool.args(["-selection", "clipboard", "-out"]);
+        tool
+    } else {
+        let mut tool = Command::new("wl-paste");
+        tool.arg("--no-newline");
+        tool
+    };
+    run(tool.stdout(File::create(&file).expect("a file")));
+    std::fs::read_to_string(&file).expect("the text")
+}
+
+/// An event of the left button or of a key that GTK never handed over itself. Inputs: the
+/// widget it is for, its type and its point or key.
+fn made(on: &gtk::Widget, kind: EventType, at: (f64, f64), key: u32) -> gdk::Event {
+    let event = gdk::Event::new(kind);
+    let window = on.window().expect("a window of its own");
+    let raw: *mut gdk::ffi::GdkEvent = event.to_glib_none().0;
+    // SAFETY: the event is a new one of `kind`, so the fields written are those of its type, and
+    // it owns the window reference it is given.
+    unsafe {
+        (*raw).any.window = window.to_glib_full();
+        if kind == EventType::KeyPress {
+            (*raw).key.keyval = key;
+            (*raw).key.state = gdk::ffi::GDK_CONTROL_MASK | gdk::ffi::GDK_SHIFT_MASK;
+        } else {
+            (*raw).button.button = 1;
+            (*raw).button.x = at.0;
+            (*raw).button.y = at.1;
+        }
+    }
+    event
+}
+
+#[test]
+fn typed_keys_reach_the_program_as_a_terminal_sends_them() {
+    let row = "typed_keys_reach_the_program_as_a_terminal_sends_them";
+    let Some(stage) = Stage::set(row, &KEYED) else {
+        return;
+    };
+    let clip = Rc::new(Clip::new());
+    let (signals, seen) = open(&stage, &clip, BOX);
+    sit(&stage, &signals);
+    for (mods, key, bytes) in [
+        (&[][..], "a", &b"a"[..]),
+        (&[], "Return", b"\r"),
+        (&["ctrl"], "c", b"\x03"),
+        (&["alt"], "x", b"\x1bx"),
+        (&[], "Up", b"\x1b[A"),
+        (&["ctrl"], "Left", b"\x1b[1;5D"),
+        (&[], "F5", b"\x1b[15~"),
+        (&[], "BackSpace", b"\x7f"),
+    ] {
+        press(stage.system, mods, key);
+        seen.gets(bytes);
+    }
+    assert!(seen.active.get(), "the host was told that keys come");
+    seen.prints(b"\x1b[?1h");
+    press(stage.system, &[], "Up");
+    seen.gets(b"\x1bOA");
+    signals.cursor((30.0, 40.0));
+    press(stage.system, &[], "Menu");
+    pump_until("menu", || *seen.menus.borrow() == [(30.0, 40.0)]);
+    signals.focus(false);
+    press(stage.system, &[], "a");
+    seen.gets_nothing("the keyboard is the page's");
+}
+
+#[test]
+fn keys_of_other_layouts_send_what_linux_terminals_send() {
+    use gdk::keys::constants as key;
+    let row = "keys_of_other_layouts_send_what_linux_terminals_send";
+    let Some(stage) = Stage::set(row, &[System::X11]) else {
+        return;
+    };
+    let clip = Rc::new(Clip::new());
+    let (signals, seen) = open(&stage, &clip, BOX);
+    sit(&stage, &signals);
+    let hands = Hands::new();
+    hands.layout("ru,us", key::Cyrillic_es);
+    hands.tap(&[], C_KEY);
+    seen.gets("с".as_bytes());
+    hands.tap(&["ctrl"], C_KEY);
+    seen.gets(b"\x03");
+    seen.prints(b"hello world");
+    let mark = |clicks| Input::Press {
+        cell: (1, 0),
+        option: false,
+        clicks,
+    };
+    assert_eq!(seen.pane.borrow_mut().apply(mark(2)), Action::Local);
+    hands.tap(&["ctrl", "shift"], C_KEY);
+    run_for(QUIET);
+    let copied = Rc::new(RefCell::new(String::new()));
+    let into = Rc::clone(&copied);
+    clip.read_command(move |text| *into.borrow_mut() = text);
+    assert_eq!(*copied.borrow(), "hello");
+    hands.layout("fr", key::c);
+    hands.tap(&["ctrl"], Q_KEY);
+    seen.gets(b"\x01");
+    hands.tap(&[], TWO_KEY);
+    seen.gets("é".as_bytes());
+    hands.tap(&["ctrl"], TWO_KEY);
+    seen.gets("é".as_bytes());
+    hands.tap(&["ctrl", "shift"], THREE_KEY);
+    seen.gets(b"\x1b");
+}
+
+#[test]
+fn the_owners_keys_paste_from_and_copy_to_other_apps() {
+    let row = "the_owners_keys_paste_from_and_copy_to_other_apps";
+    let Some(stage) = Stage::set(row, &KEYED) else {
+        return;
+    };
+    let clip = Rc::new(Clip::over(Desktop));
+    let (signals, seen) = open(&stage, &clip, BOX);
+    sit(&stage, &signals);
+    let chord = &["ctrl", "shift"][..];
+    fill(stage.system, Board::Clipboard, "a\nb\u{1b}[201~\u{3}c");
+    press(stage.system, chord, "v");
+    seen.gets(b"a\rb[201~c");
+    seen.prints(b"\x1b[?2004h");
+    press(stage.system, &["shift"], "Insert");
+    seen.gets(b"\x1b[200~a\rb[201~c\x1b[201~");
+
+    fill(stage.system, Board::Clipboard, &"x".repeat(70_000));
+    press(stage.system, chord, "v");
+    seen.gets(format!("\x1b[200~{}\x1b[201~", "x".repeat(70_000)).as_bytes());
+
+    seen.prints(b"hello world");
+    let word = Input::Press {
+        cell: (1, 0),
+        option: false,
+        clicks: 2,
+    };
+    assert_eq!(seen.pane.borrow_mut().apply(word), Action::Local);
+    press(stage.system, &["ctrl"], "c");
+    seen.gets(b"\x03");
+    press(stage.system, chord, "c");
+    seen.gets_nothing("a copy types nothing");
+    assert_eq!(pasted_elsewhere(stage.system), "hello");
+}
+
+#[test]
+fn a_desktop_board_is_not_read_outside_the_owners_key() {
+    let row = "a_desktop_board_is_not_read_outside_the_owners_key";
+    let Some(stage) = Stage::set(row, &KEYED) else {
+        return;
+    };
+    let clip = Rc::new(Clip::over(Desktop));
+    let (signals, seen) = open(&stage, &clip, BOX);
+    sit(&stage, &signals);
+    fill(stage.system, Board::Clipboard, "secret");
+    fill(stage.system, Board::Primary, "secret");
+    for board in [Board::Clipboard, Board::Primary] {
+        signals.inner.paste(board);
+        let inner = Rc::clone(&signals.inner);
+        gtk::glib::timeout_add_local_once(Duration::from_millis(5), move || inner.paste(board));
+    }
+    let chord = made(
+        stage.window.upcast_ref(),
+        EventType::KeyPress,
+        (0.0, 0.0),
+        u32::from('V'),
+    );
+    stage.window.event(&chord);
+    seen.prints(b"\x1b]52;c;?\x07");
+    seen.gets_nothing("nobody pressed a key");
+    press(stage.system, &["ctrl", "shift"], "v");
+    seen.gets(b"secret");
+    signals.paste_command();
+    seen.gets(b"secret");
+}
+
+#[test]
+fn clicks_select_report_scroll_and_paste() {
+    let row = "clicks_select_report_scroll_and_paste";
+    let Some(stage) = Stage::set(row, &[System::X11]) else {
+        return;
+    };
+    let clip = Rc::new(Clip::over(Desktop));
+    let (signals, seen) = open(&stage, &clip, BOX);
+    let on_page = Rc::new(Cell::new(0));
+    let count = Rc::clone(&on_page);
+    stage.page.connect_button_press_event(move |_, _| {
+        count.set(count.get() + 1);
+        Propagation::Stop
+    });
+    let hands = Hands::new();
+    hands.focus(&stage.window);
+    seen.prints(b"hello world\r\nsecond line");
+    hands.click(1, (50, 50));
+    pump_until("click on the page", || on_page.get() == 1);
+    assert!(!signals.inner.seat.borrow().keyboard());
+
+    let settings = gtk::Settings::default().expect("settings");
+    settings.set_gtk_double_click_time(3_000);
+    let first = (115, 90);
+    hands.click(1, first);
+    hands.click(1, first);
+    pump_until("word", || seen.selected().as_deref() == Some("hello"));
+    assert!(seen.active.get(), "a click gives the view the keyboard");
+    hands.click(1, first);
+    pump_until("line", || {
+        seen.selected()
+            .is_some_and(|text| text.trim_end() == "hello world")
+    });
+    settings.set_gtk_double_click_time(200);
+    run_for(QUIET);
+    hands.drag((102, 110), (157, 110));
+    pump_until("dragged text", || {
+        seen.selected().as_deref() == Some("second")
+    });
+    seen.gets_nothing("selecting types nothing");
+
+    seen.prints(b"\x1b[?1000h\x1b[?1002h\x1b[?1006h");
+    run_for(QUIET);
+    hands.drag((102, 90), (122, 110));
+    seen.gets(b"\x1b[<0;1;1M\x1b[<32;3;2M\x1b[<0;3;2m");
+    hands.point(first);
+    hands.button(4, true);
+    hands.button(4, false);
+    hands.button(5, true);
+    hands.button(5, false);
+    seen.gets(b"\x1b[<64;2;1M\x1b[<65;2;1M");
+    let shift = hands.code("Shift_L");
+    // SAFETY: the connection is open and the key is the server's own.
+    unsafe { (hands.test.XTestFakeKeyEvent)(hands.raw(), shift, 1, 0) };
+    run_for(QUIET);
+    hands.drag((102, 90), (147, 90));
+    pump_until("text selected with Shift", || {
+        seen.selected().as_deref() == Some("hello")
+    });
+    // SAFETY: as above.
+    unsafe { (hands.test.XTestFakeKeyEvent)(hands.raw(), shift, 0, 0) };
+    seen.gets_nothing("Shift keeps the mouse from the program");
+
+    fill(stage.system, Board::Primary, "one\u{7}two");
+    hands.click(2, first);
+    seen.gets(b"onetwo");
+    hands.click(3, first);
+    pump_until("menu", || *seen.menus.borrow() == [(15.0, 10.0)]);
+    assert_eq!(on_page.get(), 1, "the page heard only its own click");
+    signals.show(false);
+    hands.click(1, first);
+    pump_until("click through a hidden view", || on_page.get() == 2);
+}
+
+#[test]
+fn an_answer_after_the_focus_moved_or_the_view_went_types_nothing() {
+    let row = "an_answer_after_the_focus_moved_or_the_view_went_types_nothing";
+    let Some(stage) = Stage::set(row, &SCREENS) else {
+        return;
+    };
+    let slow = Rc::new(Slow::default());
+    slow.pressing.set(true);
+    let clip = Rc::new(Clip::over(Rc::clone(&slow)));
+    stage.page.set_can_focus(true);
+    stage.page.grab_focus();
+    let (signals, seen) = open(&stage, &clip, BOX);
+    let ask = || {
+        signals.focus(true);
+        signals.inner.paste(Board::Clipboard);
+        assert_eq!(slow.asked.borrow().len(), 1);
+    };
+    ask();
+    slow.answer(Some("kept"));
+    seen.gets(b"kept");
+    ask();
+    stage.page.grab_focus();
+    assert!(!signals.inner.seat.borrow().keyboard(), "the page took it");
+    signals.focus(true);
+    slow.answer(Some("late"));
+    seen.gets_nothing("the page had the keyboard meanwhile");
+    ask();
+    signals.show(false);
+    signals.show(true);
+    slow.answer(Some("late"));
+    seen.gets_nothing("the view was hidden meanwhile");
+    ask();
+    drop(signals);
+    slow.answer(Some("late"));
+    seen.gets_nothing("the view is gone");
+}
+
+#[test]
+fn a_view_that_goes_leaves_no_handler_and_the_page_its_keyboard() {
+    let row = "a_view_that_goes_leaves_no_handler_and_the_page_its_keyboard";
+    let Some(stage) = Stage::set(row, &SCREENS) else {
+        return;
+    };
+    let clip = Rc::new(Clip::new());
+    stage.page.set_can_focus(true);
+    stage.page.grab_focus();
+    let on_page = || stage.window.focused_widget().as_ref() == Some(stage.page.upcast_ref());
+    assert!(on_page());
+    let (first, _) = open(&stage, &clip, BOX);
+    let (second, _) = open(&stage, &clip, [600.0, 80.0, 100.0, 100.0]);
+    let keyboard = |view: &Signals| view.inner.seat.borrow().keyboard();
+    first.focus(true);
+    assert!(keyboard(&first) && !on_page());
+    second.focus(true);
+    assert!(keyboard(&second) && !keyboard(&first) && !on_page());
+    let inner = Rc::clone(&second.inner);
+    assert!(Rc::weak_count(&inner) > 1, "its handlers know it");
+    drop(second);
+    assert_eq!((Rc::weak_count(&inner), Rc::strong_count(&inner)), (0, 1));
+    assert!(on_page(), "the page has its keyboard back");
+
+    first.focus(true);
+    let inner = Rc::clone(&first.inner);
+    // SAFETY: nothing of the row uses the window's widgets after this but through GTK, which
+    // refuses a destroyed one.
+    unsafe { stage.window.destroy() };
+    assert!(
+        inner.closed.get(),
+        "the window took the view's input with it"
+    );
+    first.focus(true);
+    first.show(false);
+    first.show(true);
+    first.focus(true);
+    assert!(!keyboard(&first));
+    run_for(Duration::from_millis(100));
+    drop(first);
+    assert_eq!((Rc::weak_count(&inner), Rc::strong_count(&inner)), (0, 1));
+}
+
+#[test]
+fn a_panic_in_the_host_closes_the_views_input_and_stays_out_of_gtk() {
+    let row = "a_panic_in_the_host_closes_the_views_input_and_stays_out_of_gtk";
+    let Some(stage) = Stage::set(row, &SCREENS) else {
+        return;
+    };
+    let page: &gtk::Widget = stage.page.upcast_ref();
+    page.set_can_focus(true);
+    page.grab_focus();
+    let heard = Rc::new(Cell::new(0));
+    let count = Rc::clone(&heard);
+    let tell = move |event| {
+        if matches!(event, ViewEvent::Mouse { .. }) {
+            count.set(count.get() + 1);
+            panic!("a host's bug");
+        }
+    };
+    let clip = Rc::new(Clip::new());
+    let signals = Signals::new(&stage.window, page, clip, tell).expect("its input");
+    signals.place(BOX).expect("a place");
+    signals.show(true);
+    let click = made(page, EventType::ButtonPress, (115.0, 90.0), 0);
+    page.event(&click);
+    assert_eq!(heard.get(), 1, "the press reached the host");
+    assert!(signals.inner.closed.get());
+    let focused = stage.window.focused_widget();
+    assert_eq!(focused.as_ref(), Some(page), "the page has the keyboard");
+    page.event(&click);
+    run_for(Duration::from_millis(100));
+    assert_eq!(heard.get(), 1, "a closed view tells nothing more");
+}
