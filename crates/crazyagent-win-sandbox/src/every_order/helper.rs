@@ -603,9 +603,11 @@ impl<'v, 't> Helper<'v, 't> {
         let guards = grants::guards(&recorded, &[], |path| shared.snapshots.find(path).is_some());
         let roots = grants::to_clear(&grants::off(&recorded), &left);
         let clearing = grants::clearing(&roots);
-        self.save(grants::ended(&recorded, &guards), clearing.clone())?;
+        self.save(grants::ended(&recorded, &guards), clearing)?;
         let others = self.others()?;
         let mut back = self.withdraw_all(&mut shared, &recorded, &[], &others)?;
+        let clearing =
+            grants::clearing(&grants::to_clear(&[&roots[..], &back.roots].concat(), &[]));
         back.roots = grants::to_clear(&back.roots, &left);
         let still = grants::unguarded(grants::undone(&recorded, &back.undone()), &[], &back.ended);
         self.save(grants::with_roots(&recorded, still), clearing)?;

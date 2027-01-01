@@ -397,12 +397,14 @@ impl Record {
             clearing: unfinished,
         } = self.saved.clone();
         let mut shared = Shared::open(&self.folder, queue)?;
-        let clearing = grants::to_clear(&grants::off(&recorded), &unfinished);
-        let clearing = grants::clearing(&clearing);
+        let roots = grants::to_clear(&grants::off(&recorded), &unfinished);
+        let clearing = grants::clearing(&roots);
         let ending = grants::ended(&recorded, &shared.guards(&recorded, &[]));
-        self.save(ending, clearing.clone())?;
+        self.save(ending, clearing)?;
         let others = records::others(&self.folder, &self.path);
         let mut back = shared.withdraw_all(container, &recorded, &[], &others);
+        let clearing =
+            grants::clearing(&grants::to_clear(&[&roots[..], &back.roots].concat(), &[]));
         back.roots = grants::to_clear(&back.roots, &unfinished);
         back.roots.retain(|root| !acl::away(root.path));
         let mut walk = Walk::new(container, shared.turn.leave());
