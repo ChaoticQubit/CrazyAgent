@@ -126,6 +126,27 @@ fn held(file: &Path, share: u32) -> File {
     options.open(file).expect("held")
 }
 
+/// Requires a file held with nothing shared to be closed to this account, for an open with the flag
+/// that opens folders too and for one without. Input: the file.
+fn keeps_this_account_out(file: &Path) {
+    let another = |flags| {
+        let mut options = OpenOptions::new();
+        options.read(true).share_mode(SHARE_ALL).custom_flags(flags);
+        options
+            .open(file)
+            .err()
+            .and_then(|error| error.raw_os_error())
+    };
+    let kept_out = [another(0), another(FOLDERS_TOO)];
+    assert_eq!(
+        kept_out,
+        [Some(32); 2],
+        "the hold itself keeps nobody out; when only the second open passes, this process has the \
+         right to back files up switched on, as an administrator's from Git's shell has, and the \
+         row belongs to an ordinary user"
+    );
+}
+
 fn stopped_at<T: std::fmt::Debug>(done: io::Result<T>, path: &str, open: bool) {
     let error = done.expect_err(path);
     let stopped = Stopped::of(&error).unwrap_or_else(|| panic!("{path}: {error:?}"));
@@ -405,16 +426,7 @@ fn a_file_kept_from_every_reader_is_named_and_can_still_be_looked_at() {
     let case = Case::new();
     let file = case.write("alone.txt", "alone");
     let handle = held(&file, 0);
-    let another = |flags| {
-        let mut options = OpenOptions::new();
-        options.read(true).share_mode(SHARE_ALL).custom_flags(flags);
-        options
-            .open(&file)
-            .err()
-            .and_then(|error| error.raw_os_error())
-    };
-    let kept_out = [another(0), another(FOLDERS_TOO)];
-    assert_eq!(kept_out, [Some(32); 2], "the hold itself keeps nobody out");
+    keeps_this_account_out(&file);
     stopped_at(case.below.file(b"alone.txt"), "alone.txt", true);
     assert_eq!(case.mark("alone.txt").size(), 5);
     drop(handle);
@@ -986,7 +998,12 @@ fn a_file_another_program_keeps_to_itself_is_looked_at_and_not_taken_for_absent(
     let case = Case::new();
     let file = case.write("alone.txt", "alone");
     let handle = held(&file, 0);
+    keeps_this_account_out(&file);
     stopped_at(case.below.plain(b"alone.txt"), "alone.txt", true);
+    for by_path in [plain(&file), linked(&file)] {
+        let told = by_path.as_ref().err().and_then(io::Error::raw_os_error);
+        assert_eq!(told, Some(32), "{by_path:?}");
+    }
     let found = case
         .below
         .look(b"alone.txt")
