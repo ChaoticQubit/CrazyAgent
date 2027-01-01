@@ -365,6 +365,25 @@ test("a dialog that does not open is said on a sheet", async () => {
   assert.deepEqual(settled, []);
 });
 
+const UNREADABLE = "The name of that folder, or of a folder it is in, is not readable text. Rename it in your file manager, then pick it again.";
+
+test("a picked folder whose name cannot be read is said as that, on the sheet and on another pick", async () => {
+  const first = picking(FOLDER, { failed: "folder_name_unreadable" });
+  first.hostCall(1);
+  await tick();
+  assert.ok(texts(first.root).includes(UNREADABLE));
+  assert.ok(!texts(first.root).join(" ").includes("folder_name_unreadable"));
+  const again = picking(FOLDER, { failed: "folder_dialog_failed" }, { failed: "folder_name_unreadable" });
+  again.hostCall(1);
+  await tick();
+  again.fire(ARM_MS);
+  where(again.root, (node) => node.tag === "button" && node.className.includes("primary"))[0].click(trusted());
+  await tick();
+  assert.deepEqual(again.chosen, [7, 7]);
+  assert.ok(texts(again.root).includes(UNREADABLE));
+  assert.deepEqual(again.settled, []);
+});
+
 test("a slow owner does not stop the page, and the cap starts again when the sheet closes", async () => {
   const { worker, hostCall, fire, caps, settled, shell, confirm, frame } = acting(asking);
   assert.equal(caps(), 1);

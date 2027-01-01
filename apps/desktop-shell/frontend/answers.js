@@ -1,4 +1,4 @@
-import { NO_DIALOG } from "./ask.js";
+import { folderFailure } from "./ask.js";
 
 export const FROZEN = "This page will not update by itself.";
 export const UNCERTAIN = "We couldn't confirm that change. The page shows what the app has now.";
@@ -40,7 +40,7 @@ export function createAnswers({ ask, session, places, at, now, changed, claim })
     dialog = null;
     changed();
     if (opened.dropped || press.route !== at()) return { approve: false };
-    if (picked.failed !== undefined) return owner(plugin, request, { failed: NO_DIALOG });
+    if (picked.failed !== undefined) return owner(plugin, request, { failed: folderFailure(picked.failed) });
     if (picked.path === undefined) return { approve: false };
     if (request.review !== false) return owner(plugin, request, { picked: picked.path });
     return { approve: true };

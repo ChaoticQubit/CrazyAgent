@@ -9,6 +9,8 @@ use gtk::glib;
 use gtk::prelude::*;
 use host_client::picker::{DIALOG_WAIT, FAILED, Title};
 
+use crate::gtk_picks::picked_folder;
+
 /// The app's window on screen, which a dialog stands over and holds back; none before it opened.
 fn window() -> Option<gtk::Window> {
     gtk::Window::list_toplevels()
@@ -38,7 +40,8 @@ fn on_loop<T: Send + 'static, W: Future<Output = T> + 'static>(
 ///
 /// # Errors
 ///
-/// `folder_dialog_failed` for a folder whose path is no text, or when the app is closing.
+/// `folder_name_unreadable` for a folder whose path is no text, `folder_dialog_failed` when the
+/// dialog named no folder or the app is closing.
 pub fn folder(title: Title) -> Result<Option<String>, &'static str> {
     on_loop(move || pick(title)).unwrap_or(Err(FAILED))
 }
@@ -70,8 +73,7 @@ async fn pick(title: Title) -> Result<Option<String>, &'static str> {
     let Some(picked) = picked else {
         return Ok(None);
     };
-    let path = picked.and_then(|path| path.into_os_string().into_string().ok());
-    path.map(Some).ok_or(FAILED)
+    picked_folder(picked)
 }
 
 /// Makes a path the owner types into the folder dialog count as it stands. GTK writes the only

@@ -3,6 +3,8 @@ mod editor_commands;
 mod editor_view;
 #[cfg(target_os = "linux")]
 mod gtk_dialogs;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod gtk_picks;
 #[cfg(test)]
 #[path = "../../../crates/test_support/host_binary/mod.rs"]
 mod host_binary;

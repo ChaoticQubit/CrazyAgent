@@ -45,6 +45,11 @@ function line(text) {
 
 export const NO_DIALOG = "The folder window did not open. Try again.";
 
+const UNREADABLE_NAME = "The name of that folder, or of a folder it is in, is not readable text. Rename it in your file manager, then pick it again.";
+
+/** The sentence for a folder dialog that gave no folder. Input: its failure's code. */
+export const folderFailure = (code) => (code === "folder_name_unreadable" ? UNREADABLE_NAME : NO_DIALOG);
+
 const DECLINED = Object.freeze({ approve: false });
 
 const ACCESS = Object.freeze({ sandboxed: "Sandboxed", own_branch: "Own branch", full: "Full access" });
@@ -369,7 +374,7 @@ export function createAsk({ document: doc, root, timers, changed }) {
       entry.choose().then((answer) => {
         if (sheet === null || sheet.entry !== entry) return;
         choosing = false;
-        if (answer.failed !== undefined) detail.textContent = NO_DIALOG;
+        if (answer.failed !== undefined) detail.textContent = folderFailure(answer.failed);
         if (answer.path === undefined) return;
         picked = true;
         detail.textContent = shown(answer.path);
