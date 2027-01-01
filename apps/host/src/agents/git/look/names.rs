@@ -1,9 +1,7 @@
 use super::{INDEX, Part, SHARED};
 
-/// The kinds of an entry that is a link to a commit of another repository, and of one that stands for
-/// a folder whose files the index does not name.
+/// The kind of an entry that is a link to a commit of another repository.
 const LINK: u32 = 0o160_000;
-const FOLDER: u32 = 0o040_000;
 
 /// The bytes of an index before its first entry, and those of an entry before its object.
 const HEADER: usize = 12;
@@ -49,10 +47,31 @@ fn left_out(index: &[u8], mut at: usize) -> Option<(usize, usize)> {
     Some((number, at + 1))
 }
 
+/// What the file of an index says of its entries, without the times and the numbers of their files on
+/// the disk, which git writes anew whenever it looks at a file. Inputs: its bytes and the bytes an
+/// object id takes. Output: that, none for an index that shares entries or cannot be read.
+pub(super) fn without_times(index: &[u8], id: usize) -> Option<Vec<u8>> {
+    let mut said = Vec::with_capacity(index.len());
+    let (_, rest) = entries_with(index, id, |entry| {
+        said.extend_from_slice(&entry[MODE..MODE + 4]);
+        said.extend_from_slice(&entry[STAT..]);
+    })?;
+    shared(rest, id).is_none().then_some(said)
+}
+
 /// The entries of the file of an index in their order. Inputs: its bytes and the bytes an object id
 /// takes. Output: the names, empty for an entry that takes the place of a shared one, and what comes
 /// after the entries.
 fn entries(index: &[u8], id: usize) -> Option<(Vec<Name>, &[u8])> {
+    entries_with(index, id, |_| {})
+}
+
+/// [`entries`], with what is given the bytes of each entry.
+fn entries_with(
+    index: &[u8],
+    id: usize,
+    mut each: impl FnMut(&[u8]),
+) -> Option<(Vec<Name>, &[u8])> {
     let version = word(index, 4)?;
     if !index.starts_with(b"DIRC") || !(2..=4).contains(&version) {
         return None;
@@ -75,13 +94,11 @@ fn entries(index: &[u8], id: usize) -> Option<(Vec<Name>, &[u8])> {
         let length = rest.iter().position(|byte| *byte == 0)?;
         path.extend_from_slice(&rest[..length]);
         let end = start + length;
+        each(&index[at..end + 1]);
         at = match version {
             4 => end + 1,
             _ => at + ((end - at) / 8 + 1) * 8,
         };
-        if mode == FOLDER {
-            return None;
-        }
         let is_link = mode == LINK;
         names.push(Name { path, is_link });
     }
@@ -135,6 +152,15 @@ fn gone(list: &[u8], count: usize) -> Option<Vec<bool>> {
 /// The paths an index holds, sorted, each once. Inputs: its files and the bytes an object id takes.
 /// Output: them, none for an index that does not name them all or that cannot be read.
 pub(super) fn held(parts: &[Part], id: usize) -> Option<Vec<Name>> {
+    let names = listed(parts, id)?;
+    let all = names.iter().all(|name| !name.path.ends_with(b"/"));
+    all.then_some(names)
+}
+
+/// The entries of an index, sorted, each once. Inputs: its files and the bytes an object id takes.
+/// Output: them, one that stands for a folder of files not on the disk with a slash at its end, or
+/// none for an index that cannot be read.
+pub(super) fn listed(parts: &[Part], id: usize) -> Option<Vec<Name>> {
     let file = |name: &[u8]| parts.iter().find(|part| part.name == name);
     let Some(index) = file(INDEX) else {
         return Some(Vec::new());

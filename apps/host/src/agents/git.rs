@@ -16,6 +16,7 @@ use kernel_sandbox::host::GitGap;
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use landing::diff::DIFF_BYTES_MAX;
 use landing::reads::{self, Tip};
+use landing::write::STAGED_PARTLY;
 use landing::{Identity, LISTING_BYTES_MAX, Lease, Prefix, Verb};
 
 use super::land::large::UNREAD;
@@ -190,6 +191,10 @@ pub(crate) struct Git<'a> {
     /// Whether the last run writes the index of a copy and another git held it as it began.
     locked: Cell<bool>,
     look: RefCell<Option<Look>>,
+    /// Whether the next look begins with the copy's own index, since one that went on failed.
+    anew: Cell<bool>,
+    /// Whether git could not stage some file of a copy when it was last to stage all of it.
+    partly: Cell<bool>,
     /// The looks that ended before, none where each begins with the copy's own index.
     pub(crate) looks: Option<&'a Looks>,
     owner: OnceCell<Identity>,
@@ -205,6 +210,8 @@ struct Hooks {
     differs: bool,
     safecrlf: bool,
     names: Vec<String>,
+    /// The settings themselves, without those of branches and of other repositories.
+    of_files: Vec<u8>,
 }
 
 /// Drops the NUL-ended lines `keep` does not take from those `out` has in full past `whole`.
@@ -375,6 +382,8 @@ impl<'a> Git<'a> {
             locked: Cell::new(false),
             sift: Cell::new(None),
             look: RefCell::default(),
+            anew: Cell::default(),
+            partly: Cell::default(),
             looks: None,
             owner: OnceCell::new(),
             hooks: RefCell::default(),
@@ -478,7 +487,9 @@ impl<'a> Git<'a> {
         })
     }
 
-    /// Stages everything in a working copy, as one pack while the project has few of them.
+    /// Stages everything in a working copy, as one pack while the project has few of them. Of an
+    /// agent's copy that is also what lies outside its sparse checkout and what is in a repository
+    /// without a commit.
     pub(crate) fn stage_all(&self, lease: &Lease) -> Result<(), &'static str> {
         let packs = fs::read_dir(self.root.join(".git/objects/pack")).map_or(0, |found| {
             let packs = found.flatten().map(|entry| entry.path());
@@ -487,11 +498,13 @@ impl<'a> Git<'a> {
                 .take(PACKS_MAX)
                 .count()
         });
-        let staged = self.run(&Verb::StageAll {
+        let verb = Verb::StageAll {
             eol: self.safecrlf(lease)?,
             lease: lease.clone(),
             packed: packs < PACKS_MAX,
-        })?;
+            whole: self.is_of_agent(&lease.gitdir),
+        };
+        let staged = self.staged_whole(lease, &verb)?;
         let (_, said) = staged.heard()?;
         match passed_over(&said, &lease.path) {
             true => Err(UNREAD),
@@ -626,7 +639,10 @@ impl<'a> Git<'a> {
                 self.confined(&installed, &leaves, program, words, input, &enough)
             })
             .and_then(|ran| {
-                self.looked(&leaves.home, stages && ran.code == 0)?;
+                self.looked(
+                    &leaves.home,
+                    stages && matches!(ran.code, 0 | STAGED_PARTLY),
+                )?;
                 then(&leaves.home, ran)
             });
         let ended = (self.cut() || self.broken.get()) && !self.left.get();
@@ -900,6 +916,7 @@ impl<'a> Git<'a> {
             safecrlf: refuses_loss(&settings),
             gitdir: lease.gitdir.clone(),
             names,
+            of_files: of_files(&settings),
         });
         Ok(settings)
     }
@@ -946,6 +963,18 @@ impl<'a> Git<'a> {
     fn safecrlf(&self, lease: &Lease) -> Result<bool, &'static str> {
         let (own, differs) = self.read_in(lease, |read| (read.safecrlf, read.differs))?;
         Ok(own || (differs && self.read_in(&self.whole(), |read| read.safecrlf)?))
+    }
+
+    /// The settings that say how git takes the files of a copy: its own, and the project's where the two
+    /// may differ. Input: the lease. Output: them, or the failure of [`Git::settings`].
+    fn settings_of_files(&self, lease: &Lease) -> Result<Vec<u8>, &'static str> {
+        let own = self.read_in(lease, |read| (read.of_files.clone(), read.differs))?;
+        let (mut all, differs) = own;
+        if differs {
+            all.push(0);
+            all.extend(self.read_in(&self.whole(), |read| read.of_files.clone())?);
+        }
+        Ok(all)
     }
 
     /// Makes the project's `worktrees` folder under its state folder, refusing a link or a
@@ -1034,6 +1063,25 @@ fn refuses_loss(settings: &[u8]) -> bool {
 /// included on a condition, or a worktree has settings of its own.
 fn differ_by_folder(settings: &[u8]) -> bool {
     keys(settings).any(|key| key.starts_with("includeif.") || key == "extensions.worktreeconfig")
+}
+
+/// Listed settings without those that say nothing of files, of branches, of other repositories and of
+/// the owner, which change as work goes on.
+fn of_files(settings: &[u8]) -> Vec<u8> {
+    const NOT: [&[u8]; 4] = [b"branch.", b"remote.", b"url.", b"user."];
+    let says = |entry: &&[u8]| {
+        let is_of = |of: &&[u8]| {
+            let start = entry.get(..of.len());
+            start.is_some_and(|start| start.eq_ignore_ascii_case(of))
+        };
+        !NOT.iter().any(is_of)
+    };
+    settings
+        .split_inclusive(|byte| *byte == 0)
+        .filter(says)
+        .flatten()
+        .copied()
+        .collect()
 }
 
 /// The keys of listed settings, in lower case.

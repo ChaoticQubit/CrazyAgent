@@ -1,0 +1,126 @@
+use std::collections::BTreeSet;
+use std::io::{self, Read as _};
+
+use kernel_storage::folder::{Below, Stood, folders_of};
+use landing::write::STAGED_PARTLY;
+use landing::{Lease, Verb};
+
+use super::super::{Git, Ran};
+use super::names;
+
+/// The name of a file no copy has. An index that holds it in a folder has git take the files there as
+/// any others, and git drops it from the index as it stages them.
+const NO_FILE: &[u8] = b".crazyagent-no-file";
+
+/// The most bytes of a repository's `HEAD` that are read.
+const HEAD_BYTES_MAX: u64 = 4096;
+
+/// What stands now in a folder that was a repository without a commit.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Now {
+    /// No repository.
+    Plain,
+    Unborn,
+    /// One that has a commit, or may have.
+    Other,
+}
+
+/// Looks at a folder that was a repository without a commit. Inputs: the copy and the path of the
+/// folder. Output: what stands there, or the failure.
+pub(super) fn now(copy: &Below, folder: &[u8]) -> io::Result<Now> {
+    let of = |name: &[u8]| [folder, b"/.git", name].concat();
+    match copy.stood(&of(b""))? {
+        Stood::Nothing => return Ok(Now::Plain),
+        Stood::Thing(_) => return Ok(Now::Other),
+        Stood::Folder(_) => {}
+    }
+    let mut head = Vec::new();
+    if let Some(file) = copy.file(&of(b"/HEAD"))? {
+        file.take(HEAD_BYTES_MAX).read_to_end(&mut head)?;
+    }
+    let branch = head.strip_prefix(b"ref: ");
+    let Some(branch) = branch.and_then(|branch| branch.strip_suffix(b"\n")) else {
+        return Ok(Now::Other);
+    };
+    let branch = [b"/", branch].concat();
+    for place in [&branch[..], b"/packed-refs", b"/reftable", b"/commondir"] {
+        if copy.stood(&of(place))? != Stood::Nothing {
+            return Ok(Now::Other);
+        }
+    }
+    Ok(Now::Unborn)
+}
+
+impl Git<'_> {
+    /// Runs a verb that stages all of a copy. The files of a repository in an agent's copy that has no
+    /// commit yet, which git neither takes nor holds a link for, are staged as any others: git names
+    /// such repositories once all else is staged, and is run again to look into them. It is run once
+    /// more where it could not stage something else, which may have been there for a moment. Inputs: the
+    /// lease of the copy and the verb. Output: how the last run ended.
+    pub(in super::super) fn staged_whole(
+        &self,
+        lease: &Lease,
+        verb: &Verb,
+    ) -> Result<Ran, &'static str> {
+        let mut folders = BTreeSet::new();
+        let mut ran = self.run(verb)?;
+        let mut again = true;
+        while ran.code == STAGED_PARTLY && self.is_of_agent(&lease.gitdir) {
+            let left = self.output(&Verb::Untracked {
+                lease: lease.clone(),
+            })?;
+            let left = left.split(|byte| *byte == 0);
+            let known = folders.len();
+            folders.extend(left.filter_map(|path| Some(path.strip_suffix(b"/")?.to_vec())));
+            if folders.len() == known && !std::mem::take(&mut again) {
+                break;
+            }
+            self.looks_into(lease, &folders)?;
+            ran = self.run(verb)?;
+        }
+        self.partly.set(ran.code == STAGED_PARTLY);
+        if let Some(look) = self.look.borrow_mut().as_mut() {
+            look.unborn.append(&mut folders);
+        }
+        Ok(ran)
+    }
+
+    /// Has git take the files in some folders of an agent's copy as any others, though a repository is
+    /// there. Inputs: the lease of the copy and the folders. Output: done, or the failure.
+    pub(super) fn looks_into(
+        &self,
+        lease: &Lease,
+        folders: &BTreeSet<Vec<u8>>,
+    ) -> Result<(), &'static str> {
+        if folders.is_empty() {
+            return Ok(());
+        }
+        let lease = || lease.clone();
+        let any = self.id(&Verb::WriteTree { lease: lease() })?;
+        let start = format!("100644 {any} 0\t");
+        let entry = |folder: &Vec<u8>| [start.as_bytes(), folder, b"/", NO_FILE, b"\0"].concat();
+        let entries: Vec<u8> = folders.iter().flat_map(entry).collect();
+        let put = self.told(&Verb::IndexInfo { lease: lease() }, &entries);
+        put.map(drop)
+    }
+
+    /// The folders in which a look took files as any others, or had taken them before it: those with
+    /// something in the index as the look began or as it is now, and those with a repository without a
+    /// commit. Input: the bytes an object id takes. Output: them, sorted, or none without a look or for
+    /// an index that cannot be read.
+    pub(crate) fn staged_folders(&self, id: usize) -> Option<BTreeSet<Vec<u8>>> {
+        let look = self.look.borrow();
+        let look = look.as_ref()?;
+        let mut folders = look.unborn.clone();
+        for parts in [&look.own, &look.parts] {
+            for name in names::listed(parts, id)? {
+                for folder in folders_of(&name.path) {
+                    if !folders.contains(folder) {
+                        folders.insert(folder.to_vec());
+                    }
+                }
+            }
+        }
+        Some(folders)
+    }
+}

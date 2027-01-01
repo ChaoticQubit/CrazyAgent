@@ -197,3 +197,50 @@ fn an_ignored_file_written_before_the_moves_is_set_aside_with_the_others() {
     let late = fs::read_to_string(copy.join("tool/late.txt"));
     assert_eq!(late.expect("a file"), "late\n");
 }
+
+/// The names by which a file git takes is ignored too.
+const TWICE: [&str; 3] = [".env", "tool/state", "node_modules/a.js"];
+
+#[test]
+fn a_file_git_takes_that_is_ignored_by_another_name_does_not_stop_a_discard() {
+    let (case, agent, copy, _) = changed();
+    let taken = |at: usize| copy.join(format!("taken-{at}.txt"));
+    for (at, name) in TWICE.iter().enumerate() {
+        fs::hard_link(copy.join(name), taken(at)).expect("a second name");
+    }
+    let tree = shown(&case, &agent);
+    discard(&case, &agent, &tree).expect("discarded");
+    assert!(!copy.join("new.txt").exists());
+    let restored = case.caps.restore(PLUGIN, agent.id.clone());
+    restored.expect("restored");
+    assert_eq!(shown(&case, &agent), tree);
+    for path in [copy.join(".env"), copy.join("tool/state"), taken(0)] {
+        let text = fs::read_to_string(&path);
+        assert_eq!(text.expect("a file"), "the agent's\n", "{path:?}");
+    }
+}
+
+/// A file with several names that is written over with its size and time, by the name git takes or by
+/// one outside of the copy.
+#[test]
+fn a_file_with_another_name_that_changes_meanwhile_stops_a_discard() {
+    for outside in [false, true] {
+        for point in ["ignored file out", "ignored files out"] {
+            let (case, agent, copy, _) = changed();
+            let (taken, third) = (copy.join("taken.txt"), case.project.with_file_name("third"));
+            for name in [&taken, &third] {
+                fs::hard_link(copy.join(".env"), name).expect("another name");
+            }
+            let tree = shown(&case, &agent);
+            let at = if outside { third } else { taken };
+            let (act, acted) = once(point, move || {
+                let had = fs::metadata(&at).expect("a file").modified();
+                fs::write(&at, "THE AGENT'S\n").expect("written");
+                dated(&at, had.expect("a time"));
+            });
+            let refused = acting(act, || discard(&case, &agent, &tree));
+            assert_eq!(code(refused), "agents_changes_moved", "{point} {outside}");
+            assert!(acted.get(), "{point} {outside}");
+        }
+    }
+}

@@ -239,6 +239,7 @@ impl Project {
             copied(name);
             run(Verb::StageAll {
                 eol: false,
+                whole: true,
                 lease: lease(),
                 packed,
             });

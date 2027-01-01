@@ -35,7 +35,7 @@ mod shared;
 pub(super) mod steps;
 pub(super) mod swap;
 pub(super) mod update;
-mod way;
+pub(super) mod way;
 
 /// The most bytes of the first task line a commit message quotes.
 const SUBJECT_BYTES_MAX: usize = 72;
@@ -113,6 +113,7 @@ struct Made {
     old: String,
     new: String,
     checked_out: Vec<Vec<u8>>,
+    beside: Vec<Vec<u8>>,
 }
 
 /// An agent's copy as it was read and looked through while every other agent went on.
@@ -124,6 +125,8 @@ struct Looked {
     tree: String,
     /// The folders in it whose files and commits an accept does not take.
     checked_out: Vec<Vec<u8>>,
+    /// The folders in it whose files it takes, but not the repositories there.
+    beside: Vec<Vec<u8>>,
 }
 
 impl AgentCaps {
@@ -199,6 +202,7 @@ impl AgentCaps {
             snapshot,
             tree,
             checked_out: behind.checked_out,
+            beside: behind.beside,
         })
     }
 
@@ -417,8 +421,8 @@ impl AgentCaps {
     /// as the chosen kind of commit with `message` as typed, refused when the agent merged work the
     /// project does not have, which Activity names, or when it decided on lines of the branch the
     /// diff does not show ([`CONFLICT`]). Every agent can be looked at meanwhile.
-    /// A copy that was written to since it was read, or that has a submodule checked out, is not
-    /// removed.
+    /// A copy that was written to since it was read, that has a submodule checked out, or that holds
+    /// a repository beside the files it takes, is not removed.
     fn accepted(
         &self,
         held: &mut Turn<'_>,
@@ -436,6 +440,7 @@ impl AgentCaps {
             old,
             new,
             checked_out,
+            beside,
         } = made?;
         let to = Move {
             branch: &target,
@@ -444,9 +449,11 @@ impl AgentCaps {
             why: Why::Accept,
         };
         let indexed = self.landed(held, git, &to, record.clone())?;
-        if record.copy_changed {
-            let told = Told::LeftOut(&checked_out);
-            activity::tell(self.layout.state_root(), &record, told, now_ms());
+        let left = [Told::LeftOut(&checked_out), Told::Beside(&beside)];
+        for (told, folders) in left.into_iter().zip([&checked_out, &beside]) {
+            if !folders.is_empty() {
+                activity::tell(self.layout.state_root(), &record, told, now_ms());
+            }
         }
         let once = Self::cleanup_settings(held).mode == CleanupMode::OnceLanded;
         Ok(Landed {
@@ -472,6 +479,7 @@ impl AgentCaps {
             snapshot,
             tree,
             checked_out,
+            beside,
         } = looked;
         let to = landing.map(|landing| {
             let chosen = landing.branch.is_some();
@@ -488,7 +496,7 @@ impl AgentCaps {
         }
         let (mode, chosen, target, tip) = to?;
         let (old, _) = tip.map_err(failed)?;
-        record.copy_changed = !checked_out.is_empty();
+        record.copy_changed = !checked_out.is_empty() || !beside.is_empty();
         let mut kept = snapshot.clone();
         let mut own = None;
         if mode == LandingMode::Merge {
@@ -535,6 +543,7 @@ impl AgentCaps {
             old,
             new,
             checked_out,
+            beside,
         })
     }
 
@@ -921,3 +930,7 @@ mod window_tests;
 #[cfg(test)]
 #[path = "land/stop_tests.rs"]
 mod stop_tests;
+
+#[cfg(test)]
+#[path = "land/unborn_tests.rs"]
+mod unborn_tests;

@@ -162,13 +162,13 @@ pub(super) fn staged_again(
         })
     };
     let tree = staged()
-        .or_else(|code| match git.look_forgotten() {
+        .or_else(|code| match git.look_failed() {
             true => staged(),
             false => Err(code),
         })
         .map_err(|code| of_index(git, code))?;
     if entries.is_empty() {
-        git.look_ended(&tree);
+        git.look_ended(&lease, &tree);
     }
     Ok(tree)
 }
