@@ -17,12 +17,14 @@ pub struct Key {
     pub down: bool,
 }
 
-/// A key a method has, whose turn it was typed in, and since when.
+/// A key a method has, whose turn it was typed in, since when, and whether the program it was
+/// typed for has ended.
 #[derive(Debug)]
 struct Held {
     key: Key,
     turn: u64,
     since: Instant,
+    ended: bool,
 }
 
 /// The keys input methods have and the turn of the keyboard each was typed in. A turn is one
@@ -63,6 +65,19 @@ impl Handed {
         }
     }
 
+    /// Refuses what a turn brought once the program it was typed for has ended: a kept key goes on
+    /// nowhere, and one that is not kept only when it is from a key typed since. The method still
+    /// has them, as `holds` says. Nothing changes unless that turn runs. Input: the turn.
+    pub fn forget(&mut self, turn: u64) {
+        if self.runs != Some(turn) {
+            return;
+        }
+        self.before = self.latest;
+        self.first = None;
+        let held = self.keys.iter_mut().filter(|held| held.turn == turn);
+        held.for_each(|held| held.ended = true);
+    }
+
     /// Notes a new key on its way to an input method. One typed while no turn runs is not kept,
     /// and is from then on what a key like it that comes back is taken for. Inputs: the key and
     /// the time now.
@@ -83,6 +98,7 @@ impl Handed {
             key,
             turn,
             since: now,
+            ended: false,
         });
         assert!(self.keys.len() <= KEYS_MAX, "the list is bounded");
     }
@@ -100,13 +116,13 @@ impl Handed {
 
     /// Takes a key a method puts back, the earliest of those alike, or one it made itself. Inputs:
     /// the key and the time now. Output: whether it goes on. A key that is kept does in its own
-    /// turn. Any other does while no turn runs, and in a turn when it is not from before it.
+    /// turn, unless its program has ended. Any other does while no turn runs, and in a turn when it is not from before it.
     pub fn back(&mut self, key: Key, now: Instant) -> bool {
         self.age(now);
         self.returned = Some(key);
         let at = self.keys.iter().position(|held| held.key == key);
         match at.and_then(|at| self.keys.remove(at)) {
-            Some(held) => self.runs == Some(held.turn),
+            Some(held) => !held.ended && self.runs == Some(held.turn),
             None => self.runs.is_none() || self.since_it_began(key.time_ms),
         }
     }
@@ -330,5 +346,36 @@ mod tests {
         assert!(handed.holds(now));
         assert!(handed.back(key(0, 1), now));
         assert!(!handed.holds(now));
+    }
+
+    #[test]
+    fn a_key_held_as_its_program_ends_goes_to_no_program_after() {
+        let (mut handed, now) = (Handed::default(), Instant::now());
+        let old = handed.begin();
+        handed.take(key(10, 1), now);
+        handed.take(key(20, 2), now);
+        handed.forget(old);
+        assert!(handed.holds(now), "the method has not answered");
+        assert!(!handed.back(key(10, 1), now));
+        assert!(!handed.back(key(20, 9), now), "sent on under another code");
+        handed.take(key(30, 3), now);
+        assert!(handed.back(key(30, 3), now), "typed since");
+        assert!(!handed.back(key(20, 2), now));
+        assert!(!handed.holds(now));
+    }
+
+    #[test]
+    fn a_program_that_ends_in_a_view_without_the_keys_changes_nothing() {
+        let (mut handed, now) = (Handed::default(), Instant::now());
+        let other = handed.begin();
+        let turn = handed.begin();
+        handed.take(key(10, 1), now);
+        handed.forget(other);
+        assert!(handed.back(key(10, 9), now));
+        assert!(handed.back(key(10, 1), now), "its turn runs");
+        handed.end(turn);
+        handed.take(key(20, 1), now);
+        handed.forget(turn);
+        assert!(handed.back(key(20, 1), now), "the page's own key");
     }
 }
