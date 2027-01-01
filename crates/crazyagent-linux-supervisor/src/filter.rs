@@ -120,6 +120,16 @@ pub enum Call {
     AddKey,
     RequestKey,
     Keyctl,
+    Semget,
+    Semop,
+    Semtimedop,
+    Semctl,
+    Msgget,
+    Msgsnd,
+    Msgrcv,
+    Msgctl,
+    MqOpen,
+    MqUnlink,
 }
 
 /// The calls that make a new name in a folder whatever their arguments say.
@@ -212,6 +222,22 @@ pub const STEERING: [Call; 7] = [
 /// The calls that reach the kernel's keyrings, which hold what other programs of the user put there.
 pub const KEYS: [Call; 3] = [Call::AddKey, Call::RequestKey, Call::Keyctl];
 
+/// The calls that reach a System V semaphore or message queue, whose numbers a program may guess, and
+/// those that open or remove a POSIX message queue by name. All programs of a user in one IPC
+/// namespace share them. System V shared memory is not among them.
+pub const QUEUES: [Call; 10] = [
+    Call::Semget,
+    Call::Semop,
+    Call::Semtimedop,
+    Call::Semctl,
+    Call::Msgget,
+    Call::Msgsnd,
+    Call::Msgrcv,
+    Call::Msgctl,
+    Call::MqOpen,
+    Call::MqUnlink,
+];
+
 /// One architecture's system call numbers: its audit id, whether it has the x32 number
 /// space beside its own, and the number of each [`Call`] it has. An architecture without
 /// the calls that take no folder descriptor leaves them out.
@@ -234,6 +260,13 @@ impl Calls {
             (Call::Sendmsg, 46),
             (Call::Clone, 56),
             (Call::Kill, 62),
+            (Call::Semget, 64),
+            (Call::Semop, 65),
+            (Call::Semctl, 66),
+            (Call::Msgget, 68),
+            (Call::Msgsnd, 69),
+            (Call::Msgrcv, 70),
+            (Call::Msgctl, 71),
             (Call::Fcntl, 72),
             (Call::Truncate, 76),
             (Call::Rename, 82),
@@ -265,8 +298,11 @@ impl Calls {
             (Call::Fremovexattr, 199),
             (Call::Tkill, 200),
             (Call::SchedSetaffinity, 203),
+            (Call::Semtimedop, 220),
             (Call::Tgkill, 234),
             (Call::Utimes, 235),
+            (Call::MqOpen, 240),
+            (Call::MqUnlink, 241),
             (Call::AddKey, 248),
             (Call::RequestKey, 249),
             (Call::Keyctl, 250),
@@ -345,6 +381,16 @@ impl Calls {
             (Call::Tgkill, 131),
             (Call::RtSigqueueinfo, 138),
             (Call::Setpriority, 140),
+            (Call::MqOpen, 180),
+            (Call::MqUnlink, 181),
+            (Call::Msgget, 186),
+            (Call::Msgctl, 187),
+            (Call::Msgrcv, 188),
+            (Call::Msgsnd, 189),
+            (Call::Semget, 190),
+            (Call::Semctl, 191),
+            (Call::Semtimedop, 192),
+            (Call::Semop, 193),
             (Call::Connect, 203),
             (Call::Sendto, 206),
             (Call::Sendmsg, 211),
@@ -537,9 +583,11 @@ pub fn everywhere() -> Vec<Rule> {
 /// The rules of every launch under the Landlock helper, with a call supervisor or without: those of
 /// [`everywhere`], no call of [`MOUNTING`], no mount namespace made or joined, and `clone3` answered as on a kernel without
 /// it, so programs fall back to `clone`, whose flags a filter can read. Other namespaces stay open
-/// to a program that shuts itself in one. Input: whether no supervisor judges the calls of
-/// [`STEERING`], which then name no other process at all. Output: the rules.
-pub fn standing(alone: bool) -> Vec<Rule> {
+/// to a program that shuts itself in one. Inputs: whether no supervisor judges the calls of
+/// [`STEERING`], which then name no other process at all, and whether the launch shares this
+/// computer's IPC namespace, where each call of [`QUEUES`] is answered as on a kernel built without
+/// them. Output: the rules.
+pub fn standing(alone: bool, shared: bool) -> Vec<Rule> {
     let mounts = |arg| Test::AnySet {
         arg,
         mask: CLONE_NEWNS,
@@ -555,6 +603,9 @@ pub fn standing(alone: bool) -> Vec<Rule> {
     ]);
     if alone {
         rules.extend(steering(ERRNO | EPERM));
+    }
+    if shared {
+        rules.extend(QUEUES.map(|call| refused(call, Test::Always, ENOSYS)));
     }
     rules
 }
@@ -1001,7 +1052,7 @@ mod tests {
             arch: calls.arch,
             args,
         };
-        run(&assembled(calls, &standing(alone)), &data)
+        run(&assembled(calls, &standing(alone, true)), &data)
     }
 
     #[test]
@@ -1035,14 +1086,14 @@ mod tests {
     }
 
     /// What each launch answers a call: one on bubblewrap alone, then one under the Landlock helper
-    /// with no call supervisor and one with it.
+    /// with no call supervisor and one with it, each in an IPC namespace of its own.
     fn launched(calls: &Calls, call: Call, args: [u64; 6]) -> [u32; 3] {
         let data = Data {
             nr: calls.number(call).unwrap(),
             arch: calls.arch,
             args,
         };
-        [everywhere(), standing(true), standing(false)]
+        [everywhere(), standing(true, false), standing(false, false)]
             .map(|rules| run(&assembled(calls, &rules), &data))
     }
 
@@ -1066,6 +1117,48 @@ mod tests {
         }
         for calls in [Calls::X86_64, Calls::AARCH64] {
             assert_eq!(launched(&calls, Call::Openat, [0; 6]), [ALLOW; 3]);
+        }
+    }
+
+    #[test]
+    fn a_launch_on_the_shared_ipc_namespace_has_no_semaphores_and_no_message_queues() {
+        let pinned = [
+            (Call::Semget, 64, 190),
+            (Call::Semop, 65, 193),
+            (Call::Semtimedop, 220, 192),
+            (Call::Semctl, 66, 191),
+            (Call::Msgget, 68, 186),
+            (Call::Msgsnd, 69, 189),
+            (Call::Msgrcv, 70, 188),
+            (Call::Msgctl, 71, 187),
+            (Call::MqOpen, 240, 180),
+            (Call::MqUnlink, 241, 181),
+        ];
+        assert_eq!(pinned.map(|(call, _, _)| call), QUEUES);
+        for (call, x86, arm) in pinned {
+            assert_eq!(Calls::X86_64.number(call), Some(x86), "{call:?}");
+            assert_eq!(Calls::AARCH64.number(call), Some(arm), "{call:?}");
+            for calls in [Calls::X86_64, Calls::AARCH64] {
+                for alone in [true, false] {
+                    let shared = stands(&calls, alone, call, [0; 6]);
+                    assert_eq!(shared, ERRNO | ENOSYS, "{call:?}");
+                }
+                assert_eq!(launched(&calls, call, [0; 6]), [ALLOW; 3], "{call:?}");
+            }
+        }
+        for (calls, memory) in [
+            (Calls::X86_64, [29, 30, 31, 67]),
+            (Calls::AARCH64, [194, 195, 196, 197]),
+        ] {
+            let program = assembled(&calls, &standing(true, true));
+            for nr in memory {
+                let data = Data {
+                    nr,
+                    arch: calls.arch,
+                    args: [0; 6],
+                };
+                assert_eq!(run(&program, &data), ALLOW, "{nr}");
+            }
         }
     }
 

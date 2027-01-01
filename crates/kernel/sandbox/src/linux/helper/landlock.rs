@@ -426,11 +426,12 @@ pub(super) fn refuse_sockets(tcp_only: bool, plain_tcp: bool) -> Result<(), Stri
 
 /// Installs the seccomp filter every launch under the helper's Landlock rules keeps
 /// ([`filter::standing`]): no mount and no mount namespace, and no `clone3`, so programs start
-/// processes and threads by `clone`, which cannot name another control group for the child. Input:
-/// whether the launch runs without the call supervisor. Output: the installed filter, or the reason
-/// this kernel or architecture cannot hold it.
-pub(super) fn refuse_standing(alone: bool) -> Result<(), String> {
-    refuse(&filter::standing(alone))
+/// processes and threads by `clone`, which cannot name another control group for the child. Inputs:
+/// whether the launch runs without the call supervisor, and whether it shares this computer's IPC
+/// namespace. Output: the installed filter, or the reason this kernel or architecture cannot hold
+/// it.
+pub(super) fn refuse_standing(alone: bool, shared: bool) -> Result<(), String> {
+    refuse(&filter::standing(alone, shared))
 }
 
 /// Installs the seccomp filter of some rules, which this process and its children keep. Input: the

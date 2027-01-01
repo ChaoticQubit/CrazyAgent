@@ -956,7 +956,7 @@ fn hold(
         eprintln!("crazyagent-landlock: {reason}");
         return ExitCode::from(3);
     }
-    if let Err(reason) = refuse_standing(policy.guard == Guard::default()) {
+    if let Err(reason) = refuse_standing(policy.guard == Guard::default(), !policy.nested) {
         eprintln!("crazyagent-landlock: {reason}");
         return ExitCode::from(3);
     }

@@ -136,3 +136,39 @@ fn a_nested_agent_has_a_shared_memory_folder_of_its_own() {
         assert_eq!(printed, "shared 7\n", "{name}: {said}");
     }
 }
+
+/// A launch in the IPC namespace of the programs outside is told that the kernel has no System V
+/// semaphores and message queues and no POSIX message queues; one in a namespace of its own has
+/// them. A piece of System V shared memory is made, written, read and removed in both.
+#[test]
+fn an_agent_shares_no_semaphore_and_no_message_queue_with_programs_outside() {
+    let site = Site::new();
+    let calls = [
+        ("semget", libc::SYS_semget, "0x63726177, 0, 0"),
+        ("semop", libc::SYS_semop, "-1, $room, 1"),
+        ("semtimedop", libc::SYS_semtimedop, "-1, $room, 1, 0"),
+        ("semctl", libc::SYS_semctl, "-1, 0, 0, 0"),
+        ("msgget", libc::SYS_msgget, "0x63726177, 0"),
+        ("msgsnd", libc::SYS_msgsnd, "-1, $room, 1, 2048"),
+        ("msgrcv", libc::SYS_msgrcv, "-1, $room, 1, 0, 2048"),
+        ("msgctl", libc::SYS_msgctl, "-1, 0, 0"),
+        ("mq_open", libc::SYS_mq_open, "$none, 0, 0, 0"),
+        ("mq_unlink", libc::SYS_mq_unlink, "$none"),
+    ];
+    let asked = asking(&calls);
+    assert_eq!(outside(&asked), all(&calls, "there"));
+    let memory = r#"perl -e '
+        my $id = shmget(0, 56, 01600) // die "$!";
+        my $seen;
+        shmwrite($id, "kept", 0, 4) && shmread($id, $seen, 0, 4) or die "$!";
+        shmctl($id, 0, 0) or die "$!";
+        print "memory $seen\n";'"#;
+    let script = format!("{asked}\n{memory}");
+    let shared = landlocked(&site).map(|launch| (launch, "absent"));
+    let own = nested(&site).map(|launch| (launch, "there"));
+    for ((name, launch), answer) in shared.into_iter().chain(own) {
+        let (_, printed, said) = site.run(&launch, &site.project, &script);
+        let expected = all(&calls, answer) + "memory kept\n";
+        assert_eq!(printed, expected, "{name}: {said}");
+    }
+}
