@@ -4,6 +4,7 @@ use crate::acts;
 use crate::filter::{self, Call, Calls, Guards};
 use crate::rules::{self, Dest, GitOwn, Held, HeldNodes, Node, Reach, Stamps, Target};
 use crate::sys::{self, Notice};
+use crate::writes::{self, Writes};
 use rustix::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use rustix::fs::{
     AtFlags, CWD, FileType, Mode, OFlags, RenameFlags, Timespec, Timestamps, UTIME_NOW, UTIME_OMIT,
@@ -33,6 +34,7 @@ pub const STOPPED_EXIT: i32 = 125;
 pub const NOT_PUT_BACK_EXIT: i32 = 122;
 const PATH_BYTES_MAX: usize = 4096;
 const LINK_HOPS_MAX: usize = 40;
+const SPOT_TRIES_MAX: usize = 4;
 const AT_FDCWD: i32 = -100;
 const F_OWNER_PID: i32 = 1;
 const F_OWNER_PGRP: i32 = 2;
@@ -41,13 +43,15 @@ const CGROUP2_SUPER_MAGIC: rustix::fs::FsWord = 0x6367_7270;
 
 /// What one agent's supervisor holds: the ports it may reach and where, when its connects
 /// are guarded; its own git folders, when new entries are guarded; whether its signals
-/// stay inside the programs it started; and the entries it may not change (DEC-185 S2).
+/// stay inside the programs it started; the entries it may not change (DEC-185 S2); and the
+/// places it may write, outside which it changes no file's mode, owner or times.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Supervised {
     pub reach: Option<Reach>,
     pub git: Option<GitOwn>,
     pub signals: bool,
     pub held: Option<Held>,
+    pub writes: Option<Writes>,
 }
 
 impl Supervised {
@@ -60,6 +64,7 @@ impl Supervised {
             signal: self.signals,
             held: self.held.is_some(),
             steer: true,
+            change: self.writes.is_some(),
         }
     }
 }
@@ -173,6 +178,79 @@ fn real_of(held: BorrowedFd<'_>) -> Result<PathBuf, Errno> {
 /// What the kernel knows an entry as, whatever its name. Input: its stat. Output: its node.
 fn node_of(stat: &rustix::fs::Stat) -> Node {
     (stat.st_dev, stat.st_ino)
+}
+
+/// Where a pinned file lies: its real path, its folder held open, and the nodes of that folder and
+/// of each folder above it up to the root, nearest first.
+struct Spot {
+    real: PathBuf,
+    folder: OwnedFd,
+    chain: Vec<Node>,
+}
+
+/// Finds where a pinned file lies, from the folder its real path names once that folder is shown to
+/// hold this very file; the path is read again a few times while something moves the file. Inputs:
+/// the pin, its stat, its real path and whether a file with no name left is found by its folder
+/// alone. Output: the spot, or `EACCES` where none is shown.
+fn spot_of(
+    pin: BorrowedFd<'_>,
+    stat: &rustix::fs::Stat,
+    mut real: PathBuf,
+    nameless: bool,
+) -> Result<Spot, Errno> {
+    let up = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let nameless = nameless && stat.st_nlink == 0;
+    for _ in 0..SPOT_TRIES_MAX {
+        let (Some(folder), Some(name)) = (real.parent(), real.file_name()) else {
+            return Err(Errno::ACCESS);
+        };
+        match rustix::fs::openat(CWD, folder, up, Mode::empty()) {
+            Ok(folder) => {
+                let named = rustix::fs::statat(&folder, name, AtFlags::SYMLINK_NOFOLLOW);
+                if nameless || named.is_ok_and(|named| node_of(&named) == node_of(stat)) {
+                    let chain = chain_of(folder.as_fd())?;
+                    return Ok(Spot {
+                        real,
+                        folder,
+                        chain,
+                    });
+                }
+            }
+            Err(Errno::NOENT | Errno::NOTDIR) => {}
+            Err(errno) => return Err(errno),
+        }
+        real = real_of(pin)?;
+    }
+    Err(Errno::ACCESS)
+}
+
+/// Tells whether the held rules judge a pinned file: a regular file or a folder.
+fn holdable(stat: &rustix::fs::Stat) -> bool {
+    let kind = FileType::from_raw_mode(stat.st_mode);
+    matches!(kind, FileType::RegularFile | FileType::Directory)
+}
+
+/// Refuses a pinned file that is held itself, by its real path, its node or another of its names
+/// ([`linked`]). Inputs: the held places, their nodes, the file's stat and its real path. Output:
+/// Ok, or `EACCES`.
+fn free_itself(
+    held: &Held,
+    nodes: &HeldNodes,
+    stat: &rustix::fs::Stat,
+    real: &Path,
+) -> Result<(), Errno> {
+    let node = node_of(stat);
+    let kept = held.holds(real) || nodes.holds(Some(node), &[]) || linked(held, stat);
+    (!kept).then_some(()).ok_or(Errno::ACCESS)
+}
+
+/// Refuses a pinned file that lies in a held tree, or that a held name has come to be since the
+/// nodes were taken. Inputs: the nodes, the file's node and its spot. Output: Ok, or `EACCES`.
+fn free_around(nodes: &HeldNodes, node: Node, spot: &Spot) -> Result<(), Errno> {
+    let entered = nodes.entered(&spot.chain, &spot.real);
+    let now = |up: usize, name: &OsStr| seen_above(spot.folder.as_fd(), up, name);
+    let kept = nodes.holds(Some(node), &entered) || nodes.late(Some(node), &spot.chain, now);
+    (!kept).then_some(()).ok_or(Errno::ACCESS)
 }
 
 /// Stats one held path without following a link, for [`HeldNodes::taken`]. Input: the
@@ -874,33 +952,46 @@ impl Job<'_> {
             return Ok(());
         };
         let stat = rustix::fs::fstat(pin)?;
-        let kind = FileType::from_raw_mode(stat.st_mode);
-        if !matches!(kind, FileType::RegularFile | FileType::Directory) {
+        if !holdable(&stat) {
             return Ok(());
         }
-        let node = node_of(&stat);
         let real = real_of(pin)?;
-        if held.holds(&real) || nodes.holds(Some(node), &[]) || linked(held, &stat) {
-            return Err(Errno::ACCESS);
-        }
-        if !reaches(nodes, node) {
+        free_itself(held, nodes, &stat, &real)?;
+        if !reaches(nodes, node_of(&stat)) {
             return Ok(());
         }
-        let (Some(folder), Some(name)) = (real.parent(), real.file_name()) else {
-            return Err(Errno::ACCESS);
+        let spot = spot_of(pin, &stat, real.clone(), false)?;
+        if spot.real != real {
+            free_itself(held, nodes, &stat, &spot.real)?;
+        }
+        free_around(nodes, node_of(&stat), &spot)
+    }
+
+    /// Refuses a change of a pinned file the agent may not write: one that neither is a writable
+    /// place nor lies in one, or that the held guard keeps. Nothing of the path the call named
+    /// decides it, only where the pinned file lies now. What lies in no folder passes
+    /// ([`writes::lies_nowhere`]); a file with no name left is judged by the folder it was in.
+    /// Input: the pinned descriptor. Output: Ok, or `EACCES`, as a refused write gives.
+    fn changeable(&self, pin: BorrowedFd<'_>) -> Result<(), Errno> {
+        let Some(places) = &self.server.config.writes else {
+            return self.kept_pin(pin);
         };
-        let up = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
-        let folder = rustix::fs::openat(CWD, folder, up, Mode::empty())?;
-        let named = rustix::fs::statat(&folder, name, AtFlags::SYMLINK_NOFOLLOW);
-        if named.map(|stat| node_of(&stat)) != Ok(node) {
+        let stat = rustix::fs::fstat(pin)?;
+        let real = real_of(pin)?;
+        if writes::lies_nowhere(&real, stat.st_nlink == 0) {
+            return Ok(());
+        }
+        let spot = spot_of(pin, &stat, real, true)?;
+        if !places.covers(node_of(&stat), &spot.chain) {
             return Err(Errno::ACCESS);
         }
-        let chain = chain_of(folder.as_fd())?;
-        let entered = nodes.entered(&chain, &real);
-        let now = |up: usize, name: &OsStr| seen_above(folder.as_fd(), up, name);
-        (!nodes.holds(Some(node), &entered) && !nodes.late(Some(node), &chain, now))
-            .then_some(())
-            .ok_or(Errno::ACCESS)
+        match (&self.server.config.held, &self.server.nodes) {
+            (Some(held), Some(nodes)) if holdable(&stat) => {
+                free_itself(held, nodes, &stat, &spot.real)?;
+                free_around(nodes, node_of(&stat), &spot)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Tells whether the filesystem reads an entry just made as `.git` although its name
@@ -1005,10 +1096,10 @@ impl Job<'_> {
         Ok(Answer::Value(0))
     }
 
-    /// Changes a file's mode, owner or times for the caller once the held guard lets it: a
+    /// Changes a file's mode, owner or times for the caller where the caller may also write: a
     /// path form pins the file its call names ([`Job::pinned`]), a descriptor form (`fchmod`,
     /// `fchown`, a null path on a time call) takes a copy of the caller's descriptor, refused
-    /// for an `O_PATH` one, the pin is judged ([`Job::kept_pin`]) and the change is made on it.
+    /// for an `O_PATH` one, the pin is judged ([`Job::changeable`]) and the change is made on it.
     /// Nothing of a control group is changed, which the engine ends the agent's run through.
     /// An owner or group of -1 stays as it is. Input: which call. Output: zero, or the error.
     fn change(&self, call: Call) -> Result<Answer, Errno> {
@@ -1063,7 +1154,7 @@ impl Job<'_> {
             }
             _ => return Err(Errno::NOSYS),
         };
-        self.kept_pin(pin.as_fd())?;
+        self.changeable(pin.as_fd())?;
         if rustix::fs::fstatfs(&pin)?.f_type == CGROUP2_SUPER_MAGIC {
             return Err(Errno::ACCESS);
         }

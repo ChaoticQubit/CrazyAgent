@@ -10,3 +10,5 @@ pub mod rules;
 pub mod serve;
 #[cfg(target_os = "linux")]
 mod sys;
+#[cfg(unix)]
+pub mod writes;

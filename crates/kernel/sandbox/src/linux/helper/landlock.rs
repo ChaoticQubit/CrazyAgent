@@ -135,6 +135,7 @@ impl Guard {
             git: self.git.clone(),
             signals: self.signals,
             held: self.held.clone(),
+            writes: None,
         }
     }
 }

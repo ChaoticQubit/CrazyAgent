@@ -156,8 +156,8 @@ pub const CHANGING: [Call; 11] = [
     Call::Utimensat,
 ];
 
-/// The calls that set or remove an extended attribute, refused whole under the held guard
-/// with the answer a filesystem without extended attributes gives (DEC-185 S2a).
+/// The calls that set or remove an extended attribute, refused whole under the held guard and
+/// the change guard with the answer a filesystem without extended attributes gives (DEC-185 S2a).
 pub const MARKING: [Call; 8] = [
     Call::Setxattr,
     Call::Lsetxattr,
@@ -392,8 +392,9 @@ impl Calls {
 /// Which guards an agent's filter carries: the connect guard (a port on this computer is
 /// reached on loopback only), the create guard (no new `.git` entry), the signal guard
 /// (signals stay inside the agent), the held guard (no write, move, link or removal of
-/// a held entry, DEC-185 S2) and the steer guard (the limits and priorities of no process
-/// outside the agent change, [`STEERING`]).
+/// a held entry, DEC-185 S2), the steer guard (the limits and priorities of no process
+/// outside the agent change, [`STEERING`]) and the change guard (the mode, owner, times and
+/// extended attributes of no file outside the agent's writable places change).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Guards {
     pub connect: bool,
@@ -401,6 +402,7 @@ pub struct Guards {
     pub signal: bool,
     pub held: bool,
     pub steer: bool,
+    pub change: bool,
 }
 
 /// What a rule asks of a call's arguments, read from the registers only: nothing, any bit
@@ -425,7 +427,8 @@ pub struct Rule {
 /// is never tested here: it is trapped whole, or refused whole where a trap could not be
 /// served (`openat2`, `open_by_handle_at`, `fchmodat2`, the extended attribute calls, a
 /// send that opens a connection). Under the held guard every open that may write is
-/// trapped, not only one that may create. Input: the guards. Output: the rules.
+/// trapped, not only one that may create; the change guard traps the calls of [`CHANGING`]
+/// alone. Input: the guards. Output: the rules.
 pub fn rules(guards: Guards) -> Vec<Rule> {
     let mut rules = Vec::new();
     let mut add = |call, test, action| rules.push(Rule { call, test, action });
@@ -450,14 +453,19 @@ pub fn rules(guards: Guards) -> Vec<Rule> {
         add(Call::Openat2, Test::Always, ERRNO | ENOSYS);
     }
     if guards.held {
-        for call in REMOVING.into_iter().chain(CHANGING) {
+        for call in REMOVING {
+            add(call, Test::Always, NOTIFY);
+        }
+        add(Call::OpenByHandleAt, Test::Always, ERRNO | EPERM);
+    }
+    if guards.held || guards.change {
+        for call in CHANGING {
             add(call, Test::Always, NOTIFY);
         }
         for call in MARKING {
             add(call, Test::Always, ERRNO | EOPNOTSUPP);
         }
         add(Call::Fchmodat2, Test::Always, ERRNO | ENOSYS);
-        add(Call::OpenByHandleAt, Test::Always, ERRNO | EPERM);
     }
     if guards.signal {
         for call in SIGNALLING {
@@ -647,18 +655,25 @@ mod tests {
         signal: true,
         held: false,
         steer: true,
+        change: false,
     };
 
     const HELD: Guards = Guards { held: true, ..ALL };
 
+    const CHANGE: Guards = Guards {
+        change: true,
+        ..ALL
+    };
+
     fn every_guard_set() -> Vec<Guards> {
-        (0..32u8)
+        (0..64u8)
             .map(|bits| Guards {
                 connect: bits & 1 != 0,
                 create: bits & 2 != 0,
                 signal: bits & 4 != 0,
                 held: bits & 8 != 0,
                 steer: bits & 16 != 0,
+                change: bits & 32 != 0,
             })
             .collect()
     }
@@ -713,15 +728,16 @@ mod tests {
                 let on = |held: bool, action| if held { action } else { ALLOW };
                 for (call, _) in calls.numbers {
                     let names = guards.create || guards.held;
+                    let changes = guards.held || guards.change;
                     let wanted = match call {
                         Call::Connect => on(guards.connect, NOTIFY),
                         Call::Openat2 => on(names, ERRNO | ENOSYS),
                         Call::OpenByHandleAt => on(guards.held, ERRNO | EPERM),
                         call if CREATING.contains(call) => on(names, NOTIFY),
                         call if REMOVING.contains(call) => on(guards.held, NOTIFY),
-                        Call::Fchmodat2 => on(guards.held, ERRNO | ENOSYS),
-                        call if CHANGING.contains(call) => on(guards.held, NOTIFY),
-                        call if MARKING.contains(call) => on(guards.held, ERRNO | EOPNOTSUPP),
+                        Call::Fchmodat2 => on(changes, ERRNO | ENOSYS),
+                        call if CHANGING.contains(call) => on(changes, NOTIFY),
+                        call if MARKING.contains(call) => on(changes, ERRNO | EOPNOTSUPP),
                         call if SIGNALLING.contains(call) => on(guards.signal, NOTIFY),
                         _ => ALLOW,
                     };
@@ -839,6 +855,13 @@ mod tests {
         }
     }
 
+    /// Each architecture with each guard that judges the calls that change a file.
+    fn changing() -> Vec<(Calls, Guards)> {
+        let both = [Calls::X86_64, Calls::AARCH64].into_iter();
+        both.flat_map(|calls| [(calls, HELD), (calls, CHANGE)])
+            .collect()
+    }
+
     fn on_create(flags: u64) -> u32 {
         if flags & u64::from(O_CREAT) != 0 {
             NOTIFY
@@ -883,39 +906,39 @@ mod tests {
     }
 
     #[test]
-    fn a_held_guard_traps_mode_and_owner_changes_and_refuses_extended_attributes() {
-        for calls in [Calls::X86_64, Calls::AARCH64] {
+    fn mode_and_owner_changes_are_trapped_and_extended_attributes_refused() {
+        for (calls, guards) in changing() {
             for call in CHANGING {
                 if let Some(nr) = calls.number(call) {
-                    assert_eq!(told(&calls, HELD, nr, [0; 6]), NOTIFY, "{call:?}");
+                    assert_eq!(told(&calls, guards, nr, [0; 6]), NOTIFY, "{call:?}");
                     assert_eq!(told(&calls, ALL, nr, [0; 6]), ALLOW, "{call:?}");
                 }
             }
             for call in MARKING {
                 let nr = calls.number(call).unwrap();
                 assert_eq!(
-                    told(&calls, HELD, nr, [0; 6]),
+                    told(&calls, guards, nr, [0; 6]),
                     ERRNO | EOPNOTSUPP,
                     "{call:?}"
                 );
                 assert_eq!(told(&calls, ALL, nr, [0; 6]), ALLOW, "{call:?}");
             }
             let two = calls.number(Call::Fchmodat2).unwrap();
-            assert_eq!(told(&calls, HELD, two, [0; 6]), ERRNO | ENOSYS);
+            assert_eq!(told(&calls, guards, two, [0; 6]), ERRNO | ENOSYS);
             assert_eq!(told(&calls, ALL, two, [0; 6]), ALLOW);
         }
     }
 
     #[test]
-    fn a_held_guard_traps_every_call_that_sets_a_files_times() {
+    fn every_call_that_sets_a_files_times_is_trapped() {
         let times = [Call::Utime, Call::Utimes, Call::Futimesat, Call::Utimensat];
         let empty_path = [0, 0, 0, 0x1000, 0, 0];
-        for calls in [Calls::X86_64, Calls::AARCH64] {
+        for (calls, guards) in changing() {
             let mut trapped = 0;
             for call in times {
                 if let Some(nr) = calls.number(call) {
                     for args in [[0; 6], empty_path] {
-                        assert_eq!(told(&calls, HELD, nr, args), NOTIFY, "{call:?}");
+                        assert_eq!(told(&calls, guards, nr, args), NOTIFY, "{call:?}");
                         assert_eq!(told(&calls, ALL, nr, args), ALLOW, "{call:?}");
                     }
                     trapped += 1;
