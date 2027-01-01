@@ -163,7 +163,8 @@ impl<'a> Inside<'a> {
 /// behind a junction, is walked by its own path afterwards. What fails is counted and the rest goes
 /// on, but for [`Stopped::Busy`] and the limit, which end the walk and count for each of its roots; a
 /// folder is read piece by piece. The limit takes note of the folder that holds the most. Inputs: the
-/// roots, the first one around the others, what the pass may still do and the visit. Output: what is left in each root, nothing for one that is gone.
+/// roots, the first one around the others, what the pass may still do and the visit. Output: what is left
+/// in each root, nothing for one that is gone.
 pub(super) fn walked<'a>(
     roots: &[Root<'a>],
     limit: &mut Limit,
@@ -191,7 +192,8 @@ pub(super) fn walked<'a>(
     left
 }
 
-/// One walk of [`walked`]. Inputs: the roots, the folder that held the most so far and the visit. Output: what is left in each root and which ones the walk came to.
+/// One walk of [`walked`]. Inputs: the roots, the folder that held the most so far and the visit.
+/// Output: what is left in each root and which ones the walk came to.
 fn walked_once<'a>(
     roots: &[Root<'a>],
     most: &mut (String, u64),

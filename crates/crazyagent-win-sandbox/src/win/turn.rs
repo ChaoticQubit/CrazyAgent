@@ -164,8 +164,9 @@ pub(super) struct Files {
 impl Files {
     /// Does a step on the list of one open file or folder while no other helper changes that list or
     /// has the turn, so nothing another one writes there is lost. The step changes no other list and
-    /// waits for no other helper. The time until it may begin counts as waited ([`waits`]). Inputs: the file and the step. Output: what the step gives, or
-    /// `TimedOut`, from then on for every file at once, when the others take too long.
+    /// waits for no other helper. The time others make it wait counts as waited ([`waits`]). Inputs: the
+    /// file and the step. Output: what the step gives, or `TimedOut`, from then on for every file at once,
+    /// when the others take too long.
     ///
     /// # Panics
     ///
@@ -185,9 +186,17 @@ impl Files {
     }
 
     fn place(&self, wait: &Wait, at: u64, alone: bool) -> io::Result<Place<'_>> {
-        let asked = Instant::now();
-        let locked = wait.answer(|| unless_busy(private::lock_at(&self.places, at, alone)));
-        waits(asked.elapsed());
+        let busy = Cell::new(None);
+        let locked = wait.answer(|| {
+            let locked = unless_busy(private::lock_at(&self.places, at, alone))?;
+            if locked.is_none() && busy.get().is_none() {
+                busy.set(Some(Instant::now()));
+            }
+            Ok::<_, io::Error>(locked)
+        });
+        if let Some(since) = busy.get() {
+            waits(since.elapsed());
+        }
         let locked = locked?;
         if locked.is_none() {
             self.over.set(true);

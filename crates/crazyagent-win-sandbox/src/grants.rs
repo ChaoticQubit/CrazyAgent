@@ -186,31 +186,59 @@ pub fn undone(recorded: &[Ace], paths: &[&str]) -> Vec<Ace> {
     kept
 }
 
-/// The record of a start that is about to hand some roots on to what lies below them: each of those is
-/// named twice until all below it has its entry, so a start that was stopped is known by it. Inputs:
-/// the record, which names each of the roots, and the roots. Output: the record to save first.
-pub fn begun(recorded: &[Ace], roots: &[&str]) -> Vec<Ace> {
+/// The record of a start that is about to change what some paths pass on to what lies below them: each of
+/// those is named twice until all below it has that, so a start that was stopped is known by it. Inputs:
+/// the record, which names each of the paths, and the paths. Output: the record to save first.
+pub fn begun(recorded: &[Ace], paths: &[&str]) -> Vec<Ace> {
     let mut entries = recorded.to_vec();
-    for root in roots.iter().filter(|root| !unfinished(recorded, root)) {
+    for path in paths.iter().filter(|path| !unfinished(recorded, path)) {
         let named = recorded
             .iter()
-            .rfind(|entry| passes_on(entry) && same(&entry.path, root));
-        entries.push(named.expect("the record names the root").clone());
+            .rfind(|entry| !passes(entry) && same(&entry.path, path));
+        entries.push(named.expect("the record names the path").clone());
     }
-    assert!(roots.iter().all(|root| unfinished(&entries, root)));
+    assert!(paths.iter().all(|path| unfinished(&entries, path)));
     entries
 }
 
-/// Whether a start was stopped before all below a root had its entry ([`begun`]). Inputs: the record
-/// and the root.
-pub fn unfinished(recorded: &[Ace], root: &str) -> bool {
+/// Whether a start was stopped before all below a path had what the path passes on ([`begun`]), or a
+/// release after the path's guard ended ([`ended`]). Inputs: the record and the path.
+pub fn unfinished(recorded: &[Ace], path: &str) -> bool {
     recorded.iter().enumerate().any(|(index, entry)| {
-        passes_on(entry) && same(&entry.path, root) && recorded[..index].contains(entry)
+        !passes(&entry) && same(&entry.path, path) && recorded[..index].contains(entry)
     })
 }
 
-fn passes_on(entry: &Ace) -> bool {
-    entry.access == Access::ReadExecute || entry.access.writes_below()
+/// How often the record names a path whose guard ended.
+const ENDED: usize = 3;
+
+/// The record while what lies below some paths, whose guards ended, still has what the guards passed on:
+/// each of those is named three times as a path that is read, which guards nothing for the other records.
+/// Inputs: the record and the paths. Output: the record to save.
+pub fn ended(recorded: &[Ace], paths: &[&str]) -> Vec<Ace> {
+    let mut entries = recorded.to_vec();
+    for path in paths {
+        let named = Ace {
+            path: (*path).to_owned(),
+            access: Access::ReadExecute,
+        };
+        let there = reads(&entries, path);
+        entries.extend(std::iter::repeat_n(named, ENDED.saturating_sub(there)));
+    }
+    assert!(paths.iter().all(|path| has_ended(&entries, path)));
+    entries
+}
+
+/// Whether the record says that a path's guard ended and what lies below it is to follow ([`ended`]).
+pub fn has_ended(recorded: &[Ace], path: &str) -> bool {
+    reads(recorded, path) >= ENDED
+}
+
+fn reads(recorded: &[Ace], path: &str) -> usize {
+    let named = recorded
+        .iter()
+        .filter(|entry| entry.access == Access::ReadExecute && same(&entry.path, path));
+    named.count()
 }
 
 /// The record once a start took back what its plan does not keep: the plan, and every recorded entry
@@ -512,6 +540,38 @@ mod tests {
             &union(&planned, &undone(&marked, &[])),
             PROJECT
         ));
+    }
+
+    /// A path whose guard ended guards nothing in any record written until what lies below it follows, and
+    /// is taken back or guarded anew like any other path.
+    #[test]
+    fn a_path_whose_guard_ended_stays_known_and_guards_nothing() {
+        let recorded = [
+            ace(CONTEXT, Access::ReadOnly),
+            ace(PROJECT, Access::RootAnchor),
+            ace(TOOLS, Access::ReadExecute),
+        ];
+        let marked = ended(&undone(&recorded, &[PROJECT, TOOLS]), &[CONTEXT]);
+        assert_eq!(ended(&marked, &[CONTEXT]), marked);
+        let read = decode(&encode(&marked).unwrap()).unwrap();
+        let planned = [
+            ace(PROJECT, Access::Modify),
+            ace(DOCUMENTS, Access::ReadExecute),
+        ];
+        for record in [
+            read,
+            union(&marked, &planned),
+            undone(&marked, &[PROJECT, CONTEXT]),
+            taken_back(&marked, &planned, &[CONTEXT]),
+        ] {
+            assert!(has_ended(&record, &CONTEXT.to_uppercase()), "{record:?}");
+            assert!(!has_ended(&record, TOOLS) && !has_ended(&record, PROJECT));
+            assert!(!record.iter().any(|entry| entry.access.cuts()));
+        }
+        assert_eq!(withdrawn(&marked, &planned), [TOOLS, CONTEXT]);
+        assert!(shut(&marked, &[ace(CONTEXT, Access::ReadOnly)]).len() == 1);
+        assert!(!has_ended(&begun(&recorded, &[TOOLS]), TOOLS));
+        assert!(!has_ended(&union(&planned, &undone(&marked, &[])), CONTEXT));
     }
 
     /// Two roles of one path are no mark: a record lists both while one takes the other's place.
