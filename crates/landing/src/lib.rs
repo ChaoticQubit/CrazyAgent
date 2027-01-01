@@ -305,7 +305,8 @@ pub enum Verb {
     /// file each. `eol` has git refuse a line ending change it could not undo; without it,
     /// git warns of no line ending, and it never warns of a repository inside. `whole` stages
     /// what lies outside a sparse checkout too, and what git cannot stage does not keep it from
-    /// the rest: git then ends with [`write::STAGED_PARTLY`].
+    /// the rest: git then ends with [`write::STAGED_PARTLY`]. At a line ending `eol` refuses, git
+    /// ends with 128, also with `whole`, and stages nothing more.
     StageAll {
         lease: Lease,
         packed: bool,
