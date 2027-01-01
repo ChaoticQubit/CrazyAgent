@@ -91,3 +91,48 @@ fn an_agent_reaches_no_kernel_key_and_keeps_a_sign_in_in_a_file() {
         assert_eq!(printed, expected, "{name}: {said}");
     }
 }
+
+/// Two programs that share a lock and a piece of memory by name, as Python's own modules do.
+const SHARING: &str = r#"python3 -c '
+from multiprocessing import get_context, shared_memory
+fork = get_context("fork")
+def other(lock, name):
+    with lock:
+        seen = shared_memory.SharedMemory(name=name)
+        seen.buf[1] = seen.buf[0] + 1
+        seen.close()
+lock = fork.Lock()
+own = shared_memory.SharedMemory(create=True, size=16)
+own.buf[0] = 6
+child = fork.Process(target=other, args=(lock, own.name))
+child.start()
+child.join()
+print("shared", own.buf[1])
+own.close()
+own.unlink()
+'"#;
+
+/// An agent in namespaces of its own sees none of the shared memory of the programs outside and
+/// leaves none there, and its own programs share memory in every launch.
+#[test]
+fn a_nested_agent_has_a_shared_memory_folder_of_its_own() {
+    let site = Site::new();
+    let beside = tempfile::Builder::new()
+        .prefix("crazyagent-row-")
+        .tempfile_in("/dev/shm")
+        .unwrap();
+    let left = beside.path().with_extension("own");
+    let script = format!(
+        "ls -A /dev/shm; echo mine > '{0}' && cat '{0}' && rm '{0}'\n{SHARING}\necho x > '{0}'",
+        left.display()
+    );
+    for (name, launch) in nested(&site) {
+        let (_, printed, said) = site.run(&launch, &site.project, &script);
+        assert_eq!(printed, "mine\nshared 7\n", "{name}: {said}");
+        assert!(!left.exists(), "{name}");
+    }
+    for (name, launch) in landlocked(&site) {
+        let (_, printed, said) = site.run(&launch, &site.project, SHARING);
+        assert_eq!(printed, "shared 7\n", "{name}: {said}");
+    }
+}

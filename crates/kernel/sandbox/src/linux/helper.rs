@@ -115,10 +115,11 @@ const OTHERS_WRITE_BITS: u32 = 0o022;
 
 /// The bubblewrap arguments a nested agent starts under: its own user, process, IPC and
 /// host-name namespaces and `/proc`, root and devices bound through, so the helper's
-/// Landlock rules stay the only file policy; a bridged or routed agent adds `--unshare-net`
+/// Landlock rules stay the only file policy, and an empty `/dev/shm` of its own, so no program
+/// outside shares memory with it; a bridged or routed agent adds `--unshare-net`
 /// ([`nest_command`]). `--die-with-parent` kills bubblewrap's outer process, which the
 /// helper becomes, and the agent with it, once the engine thread that started it exits.
-pub const NEST_ARGS: [&str; 10] = [
+pub const NEST_ARGS: [&str; 12] = [
     "--die-with-parent",
     "--unshare-user",
     "--unshare-pid",
@@ -129,6 +130,8 @@ pub const NEST_ARGS: [&str; 10] = [
     "/",
     "--proc",
     "/proc",
+    "--tmpfs",
+    "/dev/shm",
 ];
 
 /// How the helper says the kernel holds the ruleset only in part or not at all, the one probe
