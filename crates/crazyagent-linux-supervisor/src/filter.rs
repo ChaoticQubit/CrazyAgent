@@ -10,6 +10,7 @@ pub const X32_BIT: u32 = 0x4000_0000;
 pub const ENOSYS: u32 = 38;
 pub const EOPNOTSUPP: u32 = 95;
 pub const EPERM: u32 = 1;
+pub const EACCES: u32 = 13;
 pub const O_CREAT: u32 = 0o100;
 pub const O_WRITES: u32 = 0o1103;
 pub const MSG_FASTOPEN: u32 = 0x2000_0000;
@@ -18,6 +19,10 @@ pub const F_SETOWN_EX: u32 = 15;
 pub const FIOSETOWN: u32 = 0x8901;
 pub const SIOCSPGRP: u32 = 0x8902;
 pub const CLONE_NEWNS: u32 = 0x0002_0000;
+/// The bit of a socket type that a datagram socket (2) and a raw one (3), which a Unix-domain pair
+/// takes as a datagram one, have and a stream (1), a sequenced packet socket (5) and the flags
+/// beside the type have not.
+pub const SOCK_DATAGRAM: u32 = 2;
 pub const PROGRAM_MAX: usize = 4096;
 
 const LOAD: u16 = 0x20;
@@ -117,6 +122,20 @@ pub enum Call {
     SchedSetattr,
     Setpriority,
     IoprioSet,
+    AddKey,
+    RequestKey,
+    Keyctl,
+    Semget,
+    Semop,
+    Semtimedop,
+    Semctl,
+    Msgget,
+    Msgsnd,
+    Msgrcv,
+    Msgctl,
+    MqOpen,
+    MqUnlink,
+    Socketpair,
 }
 
 /// The calls that make a new name in a folder whatever their arguments say.
@@ -206,6 +225,25 @@ pub const STEERING: [Call; 7] = [
     Call::IoprioSet,
 ];
 
+/// The calls that reach the kernel's keyrings, which hold what other programs of the user put there.
+pub const KEYS: [Call; 3] = [Call::AddKey, Call::RequestKey, Call::Keyctl];
+
+/// The calls that reach a System V semaphore or message queue, whose numbers a program may guess, and
+/// those that open or remove a POSIX message queue by name. All programs of a user in one IPC
+/// namespace share them. System V shared memory is not among them.
+pub const QUEUES: [Call; 10] = [
+    Call::Semget,
+    Call::Semop,
+    Call::Semtimedop,
+    Call::Semctl,
+    Call::Msgget,
+    Call::Msgsnd,
+    Call::Msgrcv,
+    Call::Msgctl,
+    Call::MqOpen,
+    Call::MqUnlink,
+];
+
 /// One architecture's system call numbers: its audit id, whether it has the x32 number
 /// space beside its own, and the number of each [`Call`] it has. An architecture without
 /// the calls that take no folder descriptor leaves them out.
@@ -226,8 +264,16 @@ impl Calls {
             (Call::Connect, 42),
             (Call::Sendto, 44),
             (Call::Sendmsg, 46),
+            (Call::Socketpair, 53),
             (Call::Clone, 56),
             (Call::Kill, 62),
+            (Call::Semget, 64),
+            (Call::Semop, 65),
+            (Call::Semctl, 66),
+            (Call::Msgget, 68),
+            (Call::Msgsnd, 69),
+            (Call::Msgrcv, 70),
+            (Call::Msgctl, 71),
             (Call::Fcntl, 72),
             (Call::Truncate, 76),
             (Call::Rename, 82),
@@ -259,8 +305,14 @@ impl Calls {
             (Call::Fremovexattr, 199),
             (Call::Tkill, 200),
             (Call::SchedSetaffinity, 203),
+            (Call::Semtimedop, 220),
             (Call::Tgkill, 234),
             (Call::Utimes, 235),
+            (Call::MqOpen, 240),
+            (Call::MqUnlink, 241),
+            (Call::AddKey, 248),
+            (Call::RequestKey, 249),
+            (Call::Keyctl, 250),
             (Call::IoprioSet, 251),
             (Call::Openat, 257),
             (Call::Mkdirat, 258),
@@ -336,9 +388,23 @@ impl Calls {
             (Call::Tgkill, 131),
             (Call::RtSigqueueinfo, 138),
             (Call::Setpriority, 140),
+            (Call::MqOpen, 180),
+            (Call::MqUnlink, 181),
+            (Call::Msgget, 186),
+            (Call::Msgctl, 187),
+            (Call::Msgrcv, 188),
+            (Call::Msgsnd, 189),
+            (Call::Semget, 190),
+            (Call::Semctl, 191),
+            (Call::Semtimedop, 192),
+            (Call::Semop, 193),
+            (Call::Socketpair, 199),
             (Call::Connect, 203),
             (Call::Sendto, 206),
             (Call::Sendmsg, 211),
+            (Call::AddKey, 217),
+            (Call::RequestKey, 218),
+            (Call::Keyctl, 219),
             (Call::Clone, 220),
             (Call::RtTgsigqueueinfo, 240),
             (Call::Prlimit64, 261),
@@ -505,34 +571,55 @@ fn steering(action: u32) -> Vec<Rule> {
     rules
 }
 
-/// The rules of every launch under the Landlock helper, with a call supervisor or without: no call
-/// of [`MOUNTING`], no mount namespace made or joined, and `clone3` answered as on a kernel without
-/// it, so programs fall back to `clone`, whose flags a filter can read. Other namespaces stay open
-/// to a program that shuts itself in one. Input: whether no supervisor judges the calls of
-/// [`STEERING`], which then name no other process at all. Output: the rules.
-pub fn standing(alone: bool) -> Vec<Rule> {
-    let rule = |call, test, error| Rule {
+/// A rule that answers a call with an error. Inputs: the call, when and the error. Output: the rule.
+fn refused(call: Call, test: Test, error: u32) -> Rule {
+    Rule {
         call,
         test,
         action: ERRNO | error,
+    }
+}
+
+/// The rules of every launch on every backend: each call of [`KEYS`] is answered as on a kernel
+/// built without keys, which programs that keep a secret elsewhere then do, and no pair of datagram
+/// sockets of any family is made, since either end could send to any socket file by its path. No
+/// input. Output: the rules.
+pub fn everywhere() -> Vec<Rule> {
+    let datagram = Test::AnySet {
+        arg: 1,
+        mask: SOCK_DATAGRAM,
     };
+    let keys = KEYS.map(|call| refused(call, Test::Always, ENOSYS));
+    let pairs = [refused(Call::Socketpair, datagram, EACCES)];
+    keys.into_iter().chain(pairs).collect()
+}
+
+/// The rules of every launch under the Landlock helper, with a call supervisor or without: those of
+/// [`everywhere`], no call of [`MOUNTING`], no mount namespace made or joined, and `clone3` answered as on a kernel without
+/// it, so programs fall back to `clone`, whose flags a filter can read. Other namespaces stay open
+/// to a program that shuts itself in one. Inputs: whether no supervisor judges the calls of
+/// [`STEERING`], which then name no other process at all, and whether the launch shares this
+/// computer's IPC namespace, where each call of [`QUEUES`] is answered as on a kernel built without
+/// them. Output: the rules.
+pub fn standing(alone: bool, shared: bool) -> Vec<Rule> {
     let mounts = |arg| Test::AnySet {
         arg,
         mask: CLONE_NEWNS,
     };
-    let mut rules: Vec<Rule> = MOUNTING
-        .into_iter()
-        .map(|call| rule(call, Test::Always, EPERM))
-        .collect();
+    let mut rules = everywhere();
+    rules.extend(MOUNTING.map(|call| refused(call, Test::Always, EPERM)));
     rules.extend([
-        rule(Call::Unshare, mounts(0), EPERM),
-        rule(Call::Clone, mounts(0), EPERM),
-        rule(Call::Setns, mounts(1), EPERM),
-        rule(Call::Setns, Test::Equals { arg: 1, value: 0 }, EPERM),
-        rule(Call::Clone3, Test::Always, ENOSYS),
+        refused(Call::Unshare, mounts(0), EPERM),
+        refused(Call::Clone, mounts(0), EPERM),
+        refused(Call::Setns, mounts(1), EPERM),
+        refused(Call::Setns, Test::Equals { arg: 1, value: 0 }, EPERM),
+        refused(Call::Clone3, Test::Always, ENOSYS),
     ]);
     if alone {
         rules.extend(steering(ERRNO | EPERM));
+    }
+    if shared {
+        rules.extend(QUEUES.map(|call| refused(call, Test::Always, ENOSYS)));
     }
     rules
 }
@@ -979,7 +1066,7 @@ mod tests {
             arch: calls.arch,
             args,
         };
-        run(&assembled(calls, &standing(alone)), &data)
+        run(&assembled(calls, &standing(alone, true)), &data)
     }
 
     #[test]
@@ -1008,6 +1095,106 @@ mod tests {
                 assert_eq!(told(Call::Setns, [3, 0x4000_0000, 0, 0, 0, 0]), ALLOW);
                 assert_eq!(told(Call::Clone3, [0; 6]), ERRNO | ENOSYS);
                 assert_eq!(told(Call::Openat, [0; 6]), ALLOW);
+            }
+        }
+    }
+
+    /// What each launch answers a call: one on bubblewrap alone, then one under the Landlock helper
+    /// with no call supervisor and one with it, each in an IPC namespace of its own.
+    fn launched(calls: &Calls, call: Call, args: [u64; 6]) -> [u32; 3] {
+        let data = Data {
+            nr: calls.number(call).unwrap(),
+            arch: calls.arch,
+            args,
+        };
+        [everywhere(), standing(true, false), standing(false, false)]
+            .map(|rules| run(&assembled(calls, &rules), &data))
+    }
+
+    #[test]
+    fn every_launch_answers_the_kernels_keys_as_missing() {
+        let pinned = [
+            (Call::AddKey, 248, 217),
+            (Call::RequestKey, 249, 218),
+            (Call::Keyctl, 250, 219),
+        ];
+        assert_eq!(pinned.map(|(call, _, _)| call), KEYS);
+        for (call, x86, arm) in pinned {
+            assert_eq!(Calls::X86_64.number(call), Some(x86), "{call:?}");
+            assert_eq!(Calls::AARCH64.number(call), Some(arm), "{call:?}");
+            for calls in [Calls::X86_64, Calls::AARCH64] {
+                for args in [[0; 6], [u64::MAX; 6]] {
+                    let told = launched(&calls, call, args);
+                    assert_eq!(told, [ERRNO | ENOSYS; 3], "{call:?}");
+                }
+            }
+        }
+        for calls in [Calls::X86_64, Calls::AARCH64] {
+            assert_eq!(launched(&calls, Call::Openat, [0; 6]), [ALLOW; 3]);
+        }
+    }
+
+    #[test]
+    fn no_launch_makes_a_pair_of_datagram_sockets_and_every_launch_makes_the_other_pairs() {
+        let (stream, datagram, raw, packets) = (1, 2, 3, 5);
+        let (nonblock, cloexec) = (0o4000, 0o2000000);
+        for (calls, nr) in [(Calls::X86_64, 53), (Calls::AARCH64, 199)] {
+            assert_eq!(calls.number(Call::Socketpair), Some(nr));
+            for flags in [0, nonblock, cloexec, nonblock | cloexec] {
+                let told = |kind| {
+                    let args = [1, kind | flags, 0, 0, 0, 0];
+                    launched(&calls, Call::Socketpair, args)
+                };
+                for kind in [datagram, raw] {
+                    assert_eq!(told(kind), [ERRNO | EACCES; 3], "{kind} {flags:#o}");
+                }
+                for kind in [stream, packets] {
+                    assert_eq!(told(kind), [ALLOW; 3], "{kind} {flags:#o}");
+                }
+            }
+            let elsewhere = [datagram, stream, datagram, datagram, 0, 0];
+            assert_eq!(launched(&calls, Call::Socketpair, elsewhere), [ALLOW; 3]);
+        }
+    }
+
+    #[test]
+    fn a_launch_on_the_shared_ipc_namespace_has_no_semaphores_and_no_message_queues() {
+        let pinned = [
+            (Call::Semget, 64, 190),
+            (Call::Semop, 65, 193),
+            (Call::Semtimedop, 220, 192),
+            (Call::Semctl, 66, 191),
+            (Call::Msgget, 68, 186),
+            (Call::Msgsnd, 69, 189),
+            (Call::Msgrcv, 70, 188),
+            (Call::Msgctl, 71, 187),
+            (Call::MqOpen, 240, 180),
+            (Call::MqUnlink, 241, 181),
+        ];
+        assert_eq!(pinned.map(|(call, _, _)| call), QUEUES);
+        for (call, x86, arm) in pinned {
+            assert_eq!(Calls::X86_64.number(call), Some(x86), "{call:?}");
+            assert_eq!(Calls::AARCH64.number(call), Some(arm), "{call:?}");
+            for calls in [Calls::X86_64, Calls::AARCH64] {
+                for alone in [true, false] {
+                    let shared = stands(&calls, alone, call, [0; 6]);
+                    assert_eq!(shared, ERRNO | ENOSYS, "{call:?}");
+                }
+                assert_eq!(launched(&calls, call, [0; 6]), [ALLOW; 3], "{call:?}");
+            }
+        }
+        for (calls, memory) in [
+            (Calls::X86_64, [29, 30, 31, 67]),
+            (Calls::AARCH64, [194, 195, 196, 197]),
+        ] {
+            let program = assembled(&calls, &standing(true, true));
+            for nr in memory {
+                let data = Data {
+                    nr,
+                    arch: calls.arch,
+                    args: [0; 6],
+                };
+                assert_eq!(run(&program, &data), ALLOW, "{nr}");
             }
         }
     }

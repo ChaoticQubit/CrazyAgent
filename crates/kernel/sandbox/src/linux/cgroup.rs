@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// The variable that names to the helper the control group folder of the run it starts. A launch
-/// sets it empty where it may start only with such a group.
+/// sets it empty where it may start only with such a group, and the helper refuses it empty.
 pub(crate) const RUN_GROUP: &str = "CRAZYAGENT_RUN_GROUP";
 
 /// The word a watcher writes once it holds its run's group and has left the engine's session.

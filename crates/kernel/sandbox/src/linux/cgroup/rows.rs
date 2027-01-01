@@ -475,14 +475,14 @@ fn the_stop_of_an_installed_agent_ends_what_it_detached() {
 }
 
 #[test]
-fn a_helper_whose_group_is_gone_starts_no_harness() {
+fn a_helper_whose_group_is_gone_or_not_named_starts_no_harness() {
     let here = delegated();
     let case = Case::new();
     let mut command = case.agent("echo started");
     let group = Group::made(&here).unwrap();
     let gone = group.path.clone();
     group.end(FIRE_TIME).unwrap();
-    for given in [gone, here] {
+    for given in [gone, here, PathBuf::new()] {
         command.env(RUN_GROUP, &given).stdin(Stdio::null());
         let ran = spawn_gate::collected(&mut command).unwrap();
         assert_eq!(ran.status.code(), Some(3), "{given:?}");

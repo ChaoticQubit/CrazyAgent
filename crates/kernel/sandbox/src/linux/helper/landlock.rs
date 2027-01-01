@@ -4,7 +4,7 @@ use ::landlock::{
     ABI, Access, AccessFs, AccessNet, BitFlags, NetPort, PathBeneath, RestrictionStatus, Ruleset,
     RulesetAttr, RulesetCreatedAttr, RulesetError, Scope, make_bitflags,
 };
-use crazyagent_linux_supervisor::filter::{self, Calls, Insn};
+use crazyagent_linux_supervisor::filter::{self, Calls, Insn, Rule};
 use crazyagent_linux_supervisor::rules::{GitOwn, Held, Node, Reach};
 use crazyagent_linux_supervisor::serve::Supervised;
 use crazyagent_linux_supervisor::writes::Writes;
@@ -426,10 +426,17 @@ pub(super) fn refuse_sockets(tcp_only: bool, plain_tcp: bool) -> Result<(), Stri
 
 /// Installs the seccomp filter every launch under the helper's Landlock rules keeps
 /// ([`filter::standing`]): no mount and no mount namespace, and no `clone3`, so programs start
-/// processes and threads by `clone`, which cannot name another control group for the child. Input:
-/// whether the launch runs without the call supervisor. Output: the installed filter, or the reason
-/// this kernel or architecture cannot hold it.
-pub(super) fn refuse_standing(alone: bool) -> Result<(), String> {
+/// processes and threads by `clone`, which cannot name another control group for the child. Inputs:
+/// whether the launch runs without the call supervisor, and whether it shares this computer's IPC
+/// namespace. Output: the installed filter, or the reason this kernel or architecture cannot hold
+/// it.
+pub(super) fn refuse_standing(alone: bool, shared: bool) -> Result<(), String> {
+    refuse(&filter::standing(alone, shared))
+}
+
+/// Installs the seccomp filter of some rules, which this process and its children keep. Input: the
+/// rules. Output: the installed filter, or the reason this kernel or architecture cannot hold it.
+fn refuse(rules: &[Rule]) -> Result<(), String> {
     let calls = Calls::host().ok_or("seccomp: no call numbers for this architecture")?;
     let kernel = |insn: Insn| sock_filter {
         code: insn.code,
@@ -437,7 +444,7 @@ pub(super) fn refuse_standing(alone: bool) -> Result<(), String> {
         jf: insn.jf,
         k: insn.k,
     };
-    let program = filter::assembled(&calls, &filter::standing(alone));
+    let program = filter::assembled(&calls, rules);
     let program: BpfProgram = program.into_iter().map(kernel).collect();
     seccompiler::apply_filter(&program).map_err(|error| format!("seccomp: {error}"))
 }
@@ -508,9 +515,10 @@ pub(super) fn refused_sockets(tcp_only: bool, plain_tcp: bool) -> Result<Vec<Sec
 /// Starts a harness bubblewrap launched, after a private mount tree if it hides folders ([`cut`]),
 /// behind the socket filter a Landlock agent with a network limit gets ([`refuse_sockets`] with
 /// `tcp_only`): no Unix-domain socket, no io_uring ring, no family but TCP and routing netlink, so
-/// no AF_VSOCK leaves the closed network. Each bound grant root is checked first to be the place
+/// no AF_VSOCK leaves the closed network; and behind the rules of every launch
+/// ([`filter::everywhere`]). Each bound grant root is checked first to be the place
 /// the engine opened at wrap ([`held_roots`]). Inputs: the harness, the covers and the bound
-/// roots. Output: 3 when the cut, the check or the filter fails, 126 when the harness cannot
+/// roots. Output: 3 when the cut, the check or a filter fails, 126 when the harness cannot
 /// start.
 pub(super) fn filtered(
     program: &Path,
@@ -528,7 +536,7 @@ pub(super) fn filtered(
         eprintln!("crazyagent-landlock: {reason}");
         return ExitCode::from(3);
     }
-    if let Err(reason) = refuse_sockets(true, false) {
+    if let Err(reason) = refuse_sockets(true, false).and_then(|()| refuse(&filter::everywhere())) {
         eprintln!("crazyagent-landlock: {reason}");
         return ExitCode::from(3);
     }

@@ -1391,6 +1391,8 @@ mod guard_rows;
 #[cfg(test)]
 mod home_rows;
 #[cfg(test)]
+mod ipc_rows;
+#[cfg(test)]
 pub(in crate::linux) mod own_git_rows;
 #[cfg(test)]
 mod scratch_rows;

@@ -115,10 +115,11 @@ const OTHERS_WRITE_BITS: u32 = 0o022;
 
 /// The bubblewrap arguments a nested agent starts under: its own user, process, IPC and
 /// host-name namespaces and `/proc`, root and devices bound through, so the helper's
-/// Landlock rules stay the only file policy; a bridged or routed agent adds `--unshare-net`
+/// Landlock rules stay the only file policy, and an empty `/dev/shm` of its own, so no program
+/// outside shares memory with it; a bridged or routed agent adds `--unshare-net`
 /// ([`nest_command`]). `--die-with-parent` kills bubblewrap's outer process, which the
 /// helper becomes, and the agent with it, once the engine thread that started it exits.
-pub const NEST_ARGS: [&str; 10] = [
+pub const NEST_ARGS: [&str; 12] = [
     "--die-with-parent",
     "--unshare-user",
     "--unshare-pid",
@@ -129,6 +130,8 @@ pub const NEST_ARGS: [&str; 10] = [
     "/",
     "--proc",
     "/proc",
+    "--tmpfs",
+    "/dev/shm",
 ];
 
 /// How the helper says the kernel holds the ruleset only in part or not at all, the one probe
@@ -770,10 +773,11 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
 }
 
 /// Moves the helper into the control group the engine made for its run ([`RUN_GROUP`]), before it
-/// starts any process. Output: done, also when it was given none, or why it cannot join it, as
-/// after the run's stop removed it.
+/// starts any process. Output: done, also when the variable is not set, or why it cannot join it, as
+/// after the run's stop removed it or for an empty variable, which names a run that may start only
+/// in a group and was given none.
 fn joined() -> std::io::Result<()> {
-    match std::env::var_os(RUN_GROUP).filter(|group| !group.is_empty()) {
+    match std::env::var_os(RUN_GROUP) {
         Some(group) => Group::opened(Path::new(&group))?.join(),
         None => Ok(()),
     }
@@ -953,7 +957,7 @@ fn hold(
         eprintln!("crazyagent-landlock: {reason}");
         return ExitCode::from(3);
     }
-    if let Err(reason) = refuse_standing(policy.guard == Guard::default()) {
+    if let Err(reason) = refuse_standing(policy.guard == Guard::default(), !policy.nested) {
         eprintln!("crazyagent-landlock: {reason}");
         return ExitCode::from(3);
     }

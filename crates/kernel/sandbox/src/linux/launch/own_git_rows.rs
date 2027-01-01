@@ -108,16 +108,17 @@ impl Site {
         launch
     }
 
-    /// Runs a script in a launch. Inputs: the launch, the folder it starts in and the script,
-    /// which finds the project in `P` and the folder beside it in `O`. Output: whether it ended
-    /// well, what it printed and what it said.
+    /// Runs a script in a launch, in no control group of its own. Inputs: the launch, the folder it
+    /// starts in and the script, which finds the project in `P` and the folder beside it in `O`.
+    /// Output: whether it ended well, what it printed and what it said.
     pub(in crate::linux) fn run(
         &self,
         launch: &impl Sandbox,
         folder: &Path,
         script: &str,
     ) -> (bool, String, String) {
-        collected(&mut self.wrapped(launch, folder, script))
+        let mut command = self.wrapped(launch, folder, script);
+        collected(command.env_remove(RUN_GROUP))
     }
 
     /// The command [`Site::run`] starts for a script.
