@@ -982,9 +982,12 @@ fn each_exec_code_has_one_class() {
         kernel_sandbox::profile::consts::LINUX_HIDDEN_MOUNTED_AGAIN,
         kernel_sandbox::profile::consts::LINUX_HIDDEN_MOUNTS_NOT_PRIVATE,
         kernel_sandbox::profile::consts::LINUX_HIDDEN_NEEDS_NAMESPACES,
+        kernel_sandbox::profile::consts::LINUX_LIMITED_NETWORK_OFF,
         kernel_sandbox::profile::consts::LINUX_NOT_FULL,
     ];
-    let mut distinct = codes.to_vec();
+    let lacking = kernel_sandbox::profile::consts::AGENT_GAP_CODES;
+    let codes = [&codes[..], &lacking].concat();
+    let mut distinct = codes.clone();
     distinct.sort_unstable();
     distinct.dedup();
     assert_eq!(distinct.len(), codes.len());

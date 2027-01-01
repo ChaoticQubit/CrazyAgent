@@ -10,8 +10,9 @@ use crate::ports::BRIDGE_PORT_MIN;
 use crate::ports::{OWNER_PORTS, PROXY_PORTS, RELAY_PORTS, REMOTES_MAX};
 use crate::profile::consts::{
     ADMIN_LINKS, ADMIN_STATE, ADMIN_WRITES, GIT_FALLBACK, GIT_STATE_FILES, GIT_STATE_TREES,
-    LINUX_HARNESS_UNCHECKED, LINUX_LIMITED_NETWORK_OFF, LINUX_OPEN_NETWORK_NEEDS_LANDLOCK,
-    LINUX_RESOLVER_NEEDS_UDP, MULTI_PACK_INDEX, STORE_ALTERNATES,
+    LINUX_HARNESS_UNCHECKED, LINUX_HELPER_MISSING, LINUX_LIMITED_NETWORK_OFF, LINUX_NO_BOUNDARY,
+    LINUX_OPEN_NETWORK_NEEDS_LANDLOCK, LINUX_PORTS_NEED_LANDLOCK, LINUX_RESOLVER_NEEDS_UDP,
+    MULTI_PACK_INDEX, STORE_ALTERNATES,
 };
 use crate::profile::env::{Handed, Routed, agent_process_env, agent_process_env_handing};
 use crate::profile::home_names::SKILLS;
@@ -90,8 +91,6 @@ const PROBE_FOLDER_TRIES_MAX: usize = 4;
 /// How often [`passes_within`] looks whether its probe has ended.
 const PROBE_POLL: Duration = Duration::from_millis(20);
 const RESOLVER_ROOT: &str = "/run/systemd/resolve";
-pub(crate) const HELPER_MISSING: &str = "CrazyAgent's sandbox helper is missing, and no Linux agent \
-     starts without it; reinstall CrazyAgent.";
 /// How a refusal starts when the probe failed for any reason but the kernel's answer.
 const PROBE_FAILED: &str = "the sandbox check failed";
 /// The most bytes of the probe's own reason a refusal carries.
@@ -106,7 +105,7 @@ const LINUX_NEST_NOT_STARTED: &str = "bubblewrap did not start this agent's sand
      computer again";
 const DNS_PORT: u16 = 53;
 const DNS_OVER_TCP: &str = "use-vc";
-const LIMITED_NETWORK_OFF: &str = "the Linux limited-network sockets setting is 'Do not start \
+pub(crate) const LIMITED_NETWORK_OFF: &str = "the Linux limited-network sockets setting is 'Do not start \
      limited-network agents'; choose 'TCP only' or 'TCP ports only' in Settings";
 const RESOLVER_NEEDS_UDP: &str = "this harness cannot look up names over TCP, which the Linux \
      limited-network sockets setting 'TCP only' needs; choose 'TCP ports only' in Settings, which \
@@ -336,11 +335,7 @@ impl LinuxSandbox {
                     ));
                 }
                 SandboxNetwork::Only(remotes) if !remotes.is_empty() => {
-                    return Err(SandboxError::Unavailable(
-                        "limiting an agent's network to a few ports needs Landlock network \
-                         rules (Linux 6.7 or newer); bubblewrap cannot limit ports"
-                            .into(),
-                    ));
+                    return Err(SandboxError::Unavailable(LINUX_PORTS_NEED_LANDLOCK.into()));
                 }
                 SandboxNetwork::Only(_) => {}
             }
@@ -436,7 +431,7 @@ impl LinuxSandbox {
         admitted(&sandbox)?;
         if !clean_absolute(helper) || !helper.is_file() {
             eprintln!("linux_helper_missing: expected at {}", helper.display());
-            return Err(SandboxError::Unavailable(HELPER_MISSING.into()));
+            return Err(SandboxError::Unavailable(LINUX_HELPER_MISSING.into()));
         }
         let mut probe = Command::new(helper);
         probe.arg(PROBE);
@@ -492,8 +487,9 @@ impl LinuxSandbox {
         }
         let limited =
             matches!(sandbox.network(), SandboxNetwork::Only(remotes) if !remotes.is_empty());
-        if let Some(reason) = named.as_ref().filter(|_| limited) {
-            return Err(SandboxError::Unavailable(reason.clone()));
+        if limited {
+            let reason = named.unwrap_or_else(|| LINUX_PORTS_NEED_LANDLOCK.into());
+            return Err(SandboxError::Unavailable(reason));
         }
         match bwraps.iter().find(|path| path.is_file()) {
             Some(bwrap) => Self::new(
@@ -503,11 +499,9 @@ impl LinuxSandbox {
                     helper: helper.to_path_buf(),
                 },
             ),
-            None => Err(SandboxError::Unavailable(named.unwrap_or_else(|| {
-                "this Linux cannot fully enforce Landlock file rules (Linux 6.2 or newer) and \
-                 has no bubblewrap; install bubblewrap"
-                    .into()
-            }))),
+            None => Err(SandboxError::Unavailable(
+                named.unwrap_or_else(|| LINUX_NO_BOUNDARY.into()),
+            )),
         }
     }
 

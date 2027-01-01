@@ -14,8 +14,10 @@ use kernel_sandbox::lines::{MODEL_LOOPBACK_UNAVAILABLE_WINDOWS, refusal_code};
 use kernel_sandbox::net::SandboxNetwork;
 use kernel_sandbox::paths::{canonical, windows_plain};
 use kernel_sandbox::profile::consts::{
+    AGENTS_AS_ROOT, AGENTS_HELPER_MISSING, AGENTS_NEED_LANDLOCK, AGENTS_NEED_LANDLOCK_PORTS,
+    AGENTS_RUN_GROUP_UNAVAILABLE, AGENTS_SUPERVISOR_OFF, AGENTS_SUPERVISOR_UNAVAILABLE,
     LINUX_HIDDEN_MOUNTED_AGAIN, LINUX_HIDDEN_MOUNTS_NOT_PRIVATE, LINUX_HIDDEN_NEEDS_NAMESPACES,
-    LINUX_NOT_FULL,
+    LINUX_LIMITED_NETWORK_OFF, LINUX_NOT_FULL,
 };
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use kernel_sandbox::toolchains;
@@ -73,7 +75,7 @@ const REJECTED: [&str; 11] = [
 ];
 
 /// The codes the host met while serving a well-formed call.
-const FAILED: [&str; 19] = [
+const FAILED: [&str; 27] = [
     CLEANUP_UNCONFIRMED,
     RUN_UNBOUND,
     PROGRAM_MISSING,
@@ -92,6 +94,14 @@ const FAILED: [&str; 19] = [
     LINUX_HIDDEN_NEEDS_NAMESPACES,
     LINUX_HIDDEN_MOUNTED_AGAIN,
     LINUX_HIDDEN_MOUNTS_NOT_PRIVATE,
+    LINUX_LIMITED_NETWORK_OFF,
+    AGENTS_SUPERVISOR_OFF,
+    AGENTS_AS_ROOT,
+    AGENTS_NEED_LANDLOCK,
+    AGENTS_NEED_LANDLOCK_PORTS,
+    AGENTS_SUPERVISOR_UNAVAILABLE,
+    AGENTS_RUN_GROUP_UNAVAILABLE,
+    AGENTS_HELPER_MISSING,
     MODEL_LOOPBACK_UNAVAILABLE_WINDOWS,
 ];
 

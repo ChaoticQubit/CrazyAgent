@@ -31,6 +31,66 @@ pub enum GitGap {
     SupervisorFails,
 }
 
+/// Why this Linux cannot hold an agent confined to a worktree of its own: what keeps the app's own
+/// git from writing ([`GitGap`]) keeps nothing safe from the agent either, or no control group can
+/// be made for its run, so a process that left the run would outlive its stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentGap {
+    SupervisorOff,
+    Root,
+    NoLandlock,
+    SupervisorFails,
+    NoRunGroup,
+}
+
+impl AgentGap {
+    /// What an agent of its own worktree lacks here. Inputs: why no call supervisor holds its
+    /// launch, if none does, whether the end of its outer process ends every process it started,
+    /// and the question whether a control group can be made, asked only when nothing else ends
+    /// them. Output: the first thing missing, or none when the launch is held.
+    pub fn of(
+        unsupervised: Option<GitGap>,
+        ends_every_session: bool,
+        makes_groups: impl FnOnce() -> bool,
+    ) -> Option<Self> {
+        match unsupervised {
+            Some(GitGap::SupervisorOff) => Some(Self::SupervisorOff),
+            Some(GitGap::Root) => Some(Self::Root),
+            Some(GitGap::NoLandlock) => Some(Self::NoLandlock),
+            Some(GitGap::SupervisorFails) => Some(Self::SupervisorFails),
+            None if ends_every_session || makes_groups() => None,
+            None => Some(Self::NoRunGroup),
+        }
+    }
+
+    /// The reason the refusal of such an agent carries, which
+    /// [`refusal_code`](crate::lines::refusal_code) gives a code of its own. Output: the reason.
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::SupervisorOff => {
+                "an agent in its own worktree needs the Linux call supervisor, which is off in \
+                 Settings"
+            }
+            Self::Root => {
+                "an agent in its own worktree needs the Linux call supervisor, which does not \
+                 start as root"
+            }
+            Self::NoLandlock => {
+                "an agent in its own worktree needs Landlock file rules (Linux 6.2 or newer); \
+                 bubblewrap alone cannot give the git folders their own rights"
+            }
+            Self::SupervisorFails => {
+                "an agent in its own worktree needs the Linux call supervisor to keep the \
+                 project's git folder, and it does not hold on this Linux"
+            }
+            Self::NoRunGroup => {
+                "an agent in its own worktree needs a control group of its own, so that its stop \
+                 ends every process it started, and CrazyAgent may make none here"
+            }
+        }
+    }
+}
+
 impl LinuxHost {
     /// What this Linux holds under the owner's Linux call supervisor setting: supervised
     /// only while it is On, and run as root only while it is not Off, so the root line says

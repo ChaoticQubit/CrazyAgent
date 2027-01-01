@@ -600,10 +600,12 @@ fn a_failed_probe_names_its_own_reason_and_only_an_enforcement_answer_names_the_
             Ok(LinuxBackend::Bubblewrap { .. })
         )
     };
-    let no_bubblewrap = |helper: &Path| {
-        let (_folders, sandbox) = project(SandboxNetwork::Only(Vec::new()));
+    let without_bubblewrap = |helper: &Path, network: SandboxNetwork| {
+        let (_folders, sandbox) = project(network);
         refusal(LinuxSandbox::detect_among(sandbox, helper, &[]))
     };
+    let no_bubblewrap =
+        |helper: &Path| without_bubblewrap(helper, SandboxNetwork::Only(Vec::new()));
     for status in ["PartiallyEnforced", "NotEnforced"] {
         let said =
             format!("crazyagent-landlock: this kernel cannot hold the boundary ({status})\\n");
@@ -617,6 +619,7 @@ fn a_failed_probe_names_its_own_reason_and_only_an_enforcement_answer_names_the_
             limited.starts_with("limiting an agent's network to a few ports needs Landlock"),
             "{limited}"
         );
+        assert_eq!(without_bubblewrap(&helper, ports()), limited);
         assert!(falls_back(&helper), "{status}");
         let pinned = no_bubblewrap(&helper);
         assert!(
