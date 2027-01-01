@@ -461,6 +461,52 @@ fn a_folder_whose_guard_ended_in_a_stopped_start_is_the_agents_again() {
     assert_eq!(lists(&paths), first);
 }
 
+/// An agent reads a folder that another one guards, and then has the folder around it hidden. It reads nothing
+/// there any more, the other one goes on, a file with a guard of its own in there stays readable, and all has
+/// its list back at the end.
+#[test]
+fn a_folder_an_agent_read_is_hidden_from_it_below_another_ones_guard() {
+    const READS_IT: &str = "crazyagent.test.guarded.reads";
+    const GUARDS: &str = "crazyagent.test.guarded.notes";
+    let case = case(READS_IT);
+    let [context, readme] = ["context", "readme.txt"].map(|name| case.project.join(name));
+    let (notes, brief) = (context.join("notes"), context.join("brief.md"));
+    fs::create_dir(&notes).unwrap();
+    fs::write(notes.join("file.txt"), "x").unwrap();
+    let paths = [
+        notes.clone(),
+        notes.join("file.txt"),
+        brief.clone(),
+        context.clone(),
+    ];
+    let before = lists(&paths);
+    let [reader, other] = [READS_IT, GUARDS].map(sid_of);
+    let names = |path: &Path, sid: &str| read_sddl(path).contains(sid);
+    let both = |sid: &str| [names(&paths[0], sid), names(&paths[1], sid)];
+
+    guards(&case, &[(&readme, Guard::ReadOnly)]);
+    let guard = mate(&case, GUARDS, &[(&notes, Guard::ReadOnly)]);
+    succeeds(starting(&case.profile, &case.project, None));
+    succeeds(starting(&guard, &case.project, None));
+    assert_eq!(both(&reader), [true; 2], "the situation is made");
+
+    let hidden = [
+        (context.as_path(), Guard::Hidden),
+        (brief.as_path(), Guard::ReadOnly),
+    ];
+    guards(&case, &hidden);
+    for _ in 0..2 {
+        succeeds(starting(&case.profile, &case.project, None));
+        assert_eq!(both(&reader), [false; 2], "{:?}", lists(&paths));
+        assert_eq!(both(&other), [true; 2], "{:?}", lists(&paths));
+        assert!(names(&brief, &reader), "{}", read_sddl(&brief));
+    }
+    release(&guard, GUARDS).unwrap();
+    assert_eq!(both(&reader), [false; 2], "{:?}", lists(&paths));
+    release(&case.profile, READS_IT).unwrap();
+    assert_eq!(lists(&paths), before);
+}
+
 /// An agent starts while another one has a folder hidden from everybody: whichever comes first, no file in
 /// there lets the first one in afterwards, and each has its list back at the end.
 #[test]

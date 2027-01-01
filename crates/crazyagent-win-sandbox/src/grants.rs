@@ -1,3 +1,4 @@
+use crate::back::Root;
 use crate::plan::{Access, Ace, same, within};
 use crate::profile::check_path;
 
@@ -108,24 +109,39 @@ pub fn withdrawn<'a>(recorded: &'a [Ace], planned: &[Ace]) -> Vec<&'a str> {
     paths
 }
 
-/// The planned guards on paths the container could write in until now, each once: what it made there may
-/// have entries of its own, which go before the guard comes. A finished start records its guards before
-/// the folders around them, so a guard that comes after one is from a start that was stopped. Inputs:
-/// the record and the new plan. Output: the paths.
-pub fn shut<'a>(recorded: &[Ace], planned: &'a [Ace]) -> Vec<&'a str> {
-    let first = |wanted: &dyn Fn(&Ace) -> bool| recorded.iter().position(wanted);
-    let mut paths: Vec<&'a str> = Vec::new();
+/// The planned guards on paths the container could do more on until now than the guard lets it, each once with
+/// whether it could write there: what it has on things below may be more than the guard, and goes before the
+/// guard comes. A finished start records its guards before the folders around them, so a guard that comes after
+/// one is from a start that was stopped, as is one that is not done yet ([`unfinished`]). Inputs: the record and
+/// the new plan. Output: the paths.
+pub fn shut<'a>(recorded: &[Ace], planned: &'a [Ace]) -> Vec<Root<'a>> {
+    let mut shut: Vec<Root<'a>> = Vec::new();
     for guard in planned.iter().filter(|plan| plan.access.shuts()) {
-        let path = &guard.path;
-        let wrote = first(&|entry| entry.access.writes_below() && within(path, &entry.path));
-        let known = first(&|entry| entry.access.shuts() && same(path, &entry.path));
-        let new = wrote.is_some_and(|wrote| known.is_none_or(|known| known > wrote));
-        if new && !paths.iter().any(|seen| same(seen, path)) {
-            paths.push(path);
+        let path = guard.path.as_str();
+        let first = |wanted: &dyn Fn(Access) -> bool, here: bool| {
+            let at = |entry: &Ace| within(path, &entry.path) && (!here || same(path, &entry.path));
+            recorded
+                .iter()
+                .position(|entry| wanted(entry.access) && at(entry))
+        };
+        let before = |more: Option<usize>, guarded: Option<usize>| {
+            more.is_some_and(|more| guarded.is_none_or(|guarded| guarded > more))
+        };
+        let hides = guard.access == Access::Hidden;
+        let guards = |access: Access| access == Access::Hidden || (!hides && access.shuts());
+        let reads = |access: Access| hides && !matches!(access, Access::Pass | Access::Hidden);
+        let more = first(&|access| access.writes_below() || reads(access), false);
+        let wrote = first(&Access::writes_below, false);
+        let stopped = more.is_some() && unfinished(recorded, path);
+        if (stopped || before(more, first(&guards, true)))
+            && !shut.iter().any(|seen| same(seen.path, path))
+        {
+            let wrote = before(wrote, first(&Access::shuts, true));
+            shut.push(Root { path, wrote });
         }
     }
-    assert!(paths.len() <= planned.len());
-    paths
+    assert!(shut.len() <= planned.len());
+    shut
 }
 
 /// The recorded folders the container passed and the new plan does not name, each once, in record
@@ -354,28 +370,38 @@ mod tests {
     fn a_guard_that_comes_to_a_folder_the_container_wrote_in_is_told() {
         let [guard, root] = [ace(CONTEXT, Access::ReadOnly), ace(PROJECT, Access::Modify)];
         let plan = [guard.clone(), root.clone()];
-        assert_eq!(shut(std::slice::from_ref(&root), &plan), [CONTEXT]);
+        let comes = |path, wrote| vec![Root { path, wrote }];
+        let wrote = || comes(CONTEXT, true);
+        assert_eq!(shut(std::slice::from_ref(&root), &plan), wrote());
         let stopped = union(std::slice::from_ref(&root), &plan);
-        assert_eq!(
-            shut(&stopped, &plan),
-            [CONTEXT],
-            "after a start was stopped"
-        );
+        assert_eq!(shut(&stopped, &plan), wrote(), "after a start was stopped");
         assert!(shut(&plan, &plan).is_empty(), "a guard that was there");
         assert!(shut(&[], &plan).is_empty(), "the first start");
         let reads = ace(PROJECT, Access::ReadExecute);
         assert!(
-            shut(&[reads], &plan).is_empty(),
+            shut(std::slice::from_ref(&reads), &plan).is_empty(),
             "nothing was written there"
         );
         let anchored = [ace(CONTEXT, Access::Anchor), root.clone()];
+        assert_eq!(shut(&anchored, &plan), wrote(), "it wrote below an anchor");
+
+        let hidden = [ace(CONTEXT, Access::Hidden), root.clone()];
+        let read = || comes(CONTEXT, false);
+        assert_eq!(shut(&plan, &hidden), read(), "what it read is hidden");
         assert_eq!(
-            shut(&anchored, &plan),
-            [CONTEXT],
-            "it wrote below an anchor"
+            shut(std::slice::from_ref(&reads), &hidden),
+            read(),
+            "what it read by the folder around it is hidden"
         );
-        let hidden = [ace(CONTEXT, Access::Hidden), root];
-        assert!(shut(&plan, &hidden).is_empty(), "one guard for another");
+        assert_eq!(shut(&[root], &hidden), wrote(), "what it wrote is hidden");
+        let stopped = union(&plan, &hidden);
+        assert_eq!(shut(&stopped, &hidden), read(), "after a start was stopped");
+        assert!(shut(&hidden, &hidden).is_empty(), "it was hidden");
+        assert!(shut(&hidden, &plan).is_empty(), "less was read there");
+        for guards in [&plan, &hidden] {
+            let stopped = begun(guards, &[CONTEXT]);
+            assert_eq!(shut(&stopped, guards), read(), "not all below is done");
+        }
     }
 
     #[test]

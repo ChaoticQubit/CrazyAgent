@@ -147,7 +147,8 @@ struct Giving<'f> {
 }
 
 impl Giving<'_> {
-    /// Hands on to one file or folder and opens a folder to be listed.
+    /// Hands on to one file or folder and opens a folder to be listed. A path of the plan below another one
+    /// has a role of its own, so the other one's does not bound it.
     fn visited<'a>(&mut self, seen: Seen<'_, 'a>) -> Visited<'a> {
         let (held, changeable) = match opened(seen.above, seen.name) {
             Ok(Some(opened)) => opened,
@@ -168,7 +169,7 @@ impl Giving<'_> {
             Ok(true)
         } else {
             let whole = around.iter().any(|one| one.whole);
-            let strict = around.iter().any(|one| one.strict);
+            let strict = !seen.root && around.iter().any(|one| one.strict);
             self.given(
                 seen.above,
                 &held,
@@ -227,7 +228,7 @@ impl Giving<'_> {
             _ => Ok(None),
         };
         let found = list::read(held)?;
-        if found.cut() || (!strict && found.list.is_none()) {
+        if !strict && (found.cut() || found.list.is_none()) {
             return Ok(!found.cut());
         }
         let passed = self.passed_to(above, held, folder, whole)?;

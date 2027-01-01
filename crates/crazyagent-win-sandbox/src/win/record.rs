@@ -201,12 +201,9 @@ impl Record {
         self.save(grants::ended(&taken_back, &back.ended))?;
         std::mem::take(&mut back.left).refusal()?;
         let granted = granting(aces);
-        let guards = grants::shut(&before, aces);
-        let guards = guards
-            .into_iter()
-            .filter(|path| spot::present(path, &granted));
-        back.roots
-            .extend(guards.map(|path| Root { path, wrote: true }));
+        let mut guards = grants::shut(&before, aces);
+        guards.retain(|guard| spot::present(guard.path, &granted));
+        back.roots.append(&mut guards);
         if !back.roots.is_empty() {
             drop(shared);
             let files = queue.files()?;
@@ -283,8 +280,15 @@ impl Record {
             }
         }
         drop(shared);
-        for (_, _, at, _) in giving.iter().rev().filter(|(.., follows)| !*follows) {
-            handed.remove(*at);
+        let strict: Vec<&str> = giving
+            .iter()
+            .filter(|(ace, .., follows)| *follows && ace.access.shuts())
+            .map(|(ace, ..)| ace.path.as_str())
+            .collect();
+        for (ace, _, at, follows) in giving.iter().rev() {
+            if !follows && !strict.iter().any(|guard| within(&ace.path, guard)) {
+                handed.remove(*at);
+            }
         }
         let mut lacking = Vec::new();
         if !handed.is_empty() {

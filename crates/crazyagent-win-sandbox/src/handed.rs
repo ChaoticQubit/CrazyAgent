@@ -83,19 +83,20 @@ pub fn uncut(own: &[u8], passed: &[u8]) -> Result<(Vec<u8>, bool), &'static str>
 
 /// Whether a list lets a container do more than another one does, on the file or folder itself or on what
 /// will lie in it, through an entry for itself, for every packaged program or for a capability. Inputs: the
-/// list, the other one, the container's SID and whether only what the list inherited counts. Output: the
-/// answer, or why a list is malformed.
+/// list, the other one, the container's SID and whether, of entries that are not for the container alone, only
+/// those the list inherited count. Output: the answer, or why a list is malformed.
 pub fn beyond(
     list: &[u8],
     other: &[u8],
     sid: &[u8],
     inherited: bool,
 ) -> Result<bool, &'static str> {
-    let rights = |list: &[u8], counts: &dyn Fn(u8) -> bool| {
+    let rights = |list: &[u8], place: &dyn Fn(u8) -> bool, all: bool| {
         let found = entries(list)?;
-        let reaching = found
-            .iter()
-            .filter(|entry| entry.allows && counts(entry.flags) && reaches(entry.sid, sid));
+        let reaching = found.iter().filter(|entry| {
+            let counts = all || entry.flags & INHERITED != 0 || entry.sid == sid;
+            entry.allows && counts && place(entry.flags) && reaches(entry.sid, sid)
+        });
         Ok::<_, &'static str>(reaching.fold(0, |rights, entry| rights | specific(entry.mask)))
     };
     let (here, below) = (
@@ -103,10 +104,7 @@ pub fn beyond(
         |flags: u8| flags & PASSES_ON != 0,
     );
     for place in [&here as &dyn Fn(u8) -> bool, &below] {
-        let has = rights(list, &|flags| {
-            place(flags) && (!inherited || flags & INHERITED != 0)
-        })?;
-        if has & !rights(other, place)? != 0 {
+        if rights(list, place, !inherited)? & !rights(other, place, true)? != 0 {
             return Ok(true);
         }
     }
@@ -375,6 +373,8 @@ mod tests {
             (vec![entry(0x10, MODIFY, &everyone)], true, true),
             (vec![entry(0, MODIFY, &everyone)], true, false),
             (vec![entry(0, MODIFY, &everyone)], false, true),
+            (vec![entry(0, MODIFY, &CONTAINER)], true, true),
+            (vec![entry(0, READ, &CONTAINER)], true, false),
             (vec![entry(0x10, MODIFY, &OTHER)], false, false),
             (vec![entry(0x10, FULL, &OWNER)], false, false),
         ] {
