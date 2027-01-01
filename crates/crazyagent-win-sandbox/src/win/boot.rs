@@ -13,7 +13,7 @@ const SYSTEM: u64 = 4;
 /// Where an entry of the process list holds its id, and when it was made.
 const ID: usize = offset_of!(SYSTEM_PROCESS_INFORMATION, UniqueProcessId);
 const MADE: usize = offset_of!(SYSTEM_PROCESS_INFORMATION, Reserved1) + 24;
-const _: () = assert!(ID % 8 == 0 && MADE % 8 == 0);
+const _: () = assert!(ID.is_multiple_of(8) && MADE.is_multiple_of(8));
 
 /// The words of the first buffer for the process list, and how often a longer one is tried.
 const FIRST_WORDS: usize = 64 * 1024;
