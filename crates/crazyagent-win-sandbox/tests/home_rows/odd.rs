@@ -31,6 +31,7 @@ fn as_saved(case: &Case, list: &str) -> String {
     fs::write(&file, "").unwrap();
     write_raw(&file, list);
     let saved = read_sddl(&file);
+    fs::remove_file(&file).unwrap();
     assert!(!saved.contains("S:"), "{saved}");
     saved
 }
