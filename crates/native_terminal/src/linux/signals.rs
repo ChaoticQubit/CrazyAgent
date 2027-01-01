@@ -518,6 +518,19 @@ impl Signals {
         }
     }
 
+    /// Whether the view has its window's keyboard, whoever has the window's. Output: the answer.
+    pub fn keyboard(&self) -> bool {
+        self.inner.seat.borrow().keyboard()
+    }
+
+    /// Drops what waits for a paste and that paste, as the program they are for has ended.
+    pub fn forget(&self) {
+        self.inner.change(true, |seat| {
+            seat.forget();
+            None
+        });
+    }
+
     /// Notes where the menu key opens the menu. Input: a point of the view, under its cursor.
     pub fn cursor(&self, point: (f64, f64)) {
         self.inner.cursor.set(point);

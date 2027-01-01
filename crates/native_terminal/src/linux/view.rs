@@ -356,6 +356,16 @@ impl View {
         self.signals.focus(false);
     }
 
+    /// Whether the view has its window's keyboard, or takes it once it shows. Output: the answer.
+    pub fn keyboard(&self) -> bool {
+        self.signals.keyboard() || self.wanted.get()
+    }
+
+    /// Drops what the owner typed after a paste whose text has not come, and that paste.
+    pub fn forget_waiting(&self) {
+        self.signals.forget();
+    }
+
     /// Types the clipboard's text for the page's own Paste command.
     pub fn paste(&self) {
         self.signals.paste_command();

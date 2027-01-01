@@ -50,6 +50,9 @@ pub enum ViewEvent {
     /// the GPU refused.
     #[cfg(windows)]
     Faulted,
+    /// The paste chord, told where the host itself reads the board; a Linux view reads it and
+    /// tells the text as a key.
+    #[cfg(not(target_os = "linux"))]
     Paste,
     #[cfg(target_os = "macos")]
     SelectAll,
