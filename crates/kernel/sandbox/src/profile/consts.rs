@@ -345,8 +345,9 @@ pub const ADMIN_LINKS: [&str; 2] = ["commondir", "gitdir"];
 pub const ADMIN_WRITES: [&str; 2] = ["HEAD", "config.worktree"];
 
 /// The folders in a linked worktree's admin folder that hold a rebase or a sequence of commits
-/// half done, whose lines a later git runs. The Linux call supervisor holds each with everything
-/// below it.
+/// half done. A git that continues one can run the programs its files name, so no confined agent
+/// writes them. Seatbelt, in every letter case, and the Linux call supervisor each hold every
+/// folder with everything below it.
 pub const ADMIN_STATE: [&str; 3] = ["rebase-merge", "rebase-apply", "sequencer"];
 
 /// The files in an object store's `info` folder that send git to another store: no confined agent

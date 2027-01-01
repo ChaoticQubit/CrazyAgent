@@ -192,10 +192,15 @@ impl ProjectSandbox {
         if let Some(checkout) = &self.checkout {
             text.push_str(&checkout.object_denies());
             let [head, _] = ADMIN_WRITES.map(any_case);
+            let admin = seatbelt_pattern(&checkout.admin);
             text.push_str(&format!(
-                "(deny file-write*\n  (regex #\"^{}/{head}$\"))\n",
-                seatbelt_pattern(&checkout.admin)
+                "(deny file-write*\n  (regex #\"^{admin}/{head}$\"))\n(deny file-write* file-link"
             ));
+            for name in ADMIN_STATE {
+                let held = at_or_below(&format!("{admin}/{}", any_case(name)));
+                text.push_str(&format!("\n  {held}"));
+            }
+            text.push_str(")\n");
         }
         if let Some(clone) = &self.clone {
             text.push_str(&clone_store_denies(clone));
