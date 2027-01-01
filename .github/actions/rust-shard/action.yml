@@ -62,6 +62,12 @@ runs:
       with:
         name: farm-archive-${{ inputs.os }}
         path: ${{ runner.temp }}/archive
+    - name: Mark the target folder as cargo's
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p target
+        [ -f target/CACHEDIR.TAG ] || printf 'Signature: 8a477f597d28d172789f06886806bc55\n' > target/CACHEDIR.TAG
     - name: Run this slice of the workspace tests
       shell: bash
       run: bash scripts/ci/farm-rust-shard.sh "$RUNNER_TEMP/archive/farm-${{ inputs.os }}.tar.zst" "${{ inputs.part }}" "${{ inputs.parts }}"

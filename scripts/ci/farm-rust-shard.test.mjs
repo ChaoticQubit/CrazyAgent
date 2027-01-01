@@ -105,3 +105,20 @@ test("a shard refuses a bad k/N, a missing archive or another nextest profile be
     assert.deepEqual(run.args, [], "cargo never ran");
   }
 });
+
+test("the shard action marks the target folder as cargo's before it unpacks the archive there, for rows that look for that folder, and Linux has the program that shows a notification", () => {
+  const action = readFileSync(join(REPO, ".github/actions/rust-shard/action.yml"), "utf8").split(/^(?= {4}- )/m);
+  const mark = action.findIndex((step) => step.startsWith("    - name: Mark the target folder as cargo's\n"));
+  const rows = action.findIndex((step) => step.includes("bash scripts/ci/farm-rust-shard.sh "));
+  assert(mark >= 0 && mark < rows, "the mark is there before the rows run");
+  const command = action[mark].split("      run: |\n")[1].replace(/^ {8}/gm, "");
+  const folder = mkdtempSync(join(tmpdir(), "farm-mark-"));
+  try {
+    for (let times = 0; times < 2; times += 1) assert.equal(spawnSync("bash", ["-c", command], { cwd: folder }).status, 0);
+    assert.equal(readFileSync(join(folder, "target/CACHEDIR.TAG"), "utf8"), "Signature: 8a477f597d28d172789f06886806bc55\n");
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+  const packages = readFileSync(join(REPO, "scripts/ci/linux-packages.sh"), "utf8");
+  assert.match(packages, /^packages=\(.*\blibnotify-bin\b.*\)$/m);
+});
