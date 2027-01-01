@@ -14,6 +14,7 @@ use std::sync::atomic::Ordering;
 const STAYS: &str = "sort.exe";
 const READ_LIST: u32 = 0x0002_0000 | 0x0080;
 const FOLDER_TOO: u32 = 0x0200_0000;
+const LIST_FOLDER: u32 = 0x1;
 
 /// The SID of the container of a run.
 fn container(live: &Live) -> Vec<u8> {
@@ -360,6 +361,7 @@ fn a_very_large_worktree_holds_up_neither_its_stop_nor_another_agent() {
         !first_record.exists()
     );
     assert!(ran, "the second agent ends");
+    assert!(!as_first.1.is_empty(), "{as_first:?} says something");
     assert_eq!(
         as_second, as_first,
         "the second agent runs as the first one did"
@@ -425,18 +427,9 @@ fn a_worktree_can_be_moved_and_removed_right_after_a_stop() {
     }
 }
 
-/// A SID as text, of an authority below 256.
-fn sid_text(sid: &[u8]) -> String {
-    let parts = sid[8..].as_chunks::<4>().0.iter();
-    let parts: String = parts
-        .map(|part| format!("-{}", u32::from_le_bytes(*part)))
-        .collect();
-    format!("S-{}-{}{parts}", sid[0], sid[7])
-}
-
-/// A file whose list names a run and may not be changed by this account: the run still ends, its
-/// record stays and the owner is told of it, once, until the file is gone and a start of the host
-/// finds nothing left.
+/// A folder another program holds without sharing can be listed by no account, so what is in it
+/// keeps the run's access: the run still ends, its record stays and the owner is told of it, once,
+/// until the folder is let go and a start of the host takes the rest back.
 #[test]
 fn access_that_stays_is_told_once_and_tried_again_at_the_next_start() {
     let case = Case::new();
@@ -445,26 +438,15 @@ fn access_that_stays_is_told_once_and_tried_again_at_the_next_start() {
     granted(&case, &live);
     let sandbox = live.installed.sandbox();
     let name = container_for(sandbox.project_root(), sandbox.agent_home());
-    let file = case.worktree.join("held.txt");
+    let sid = container(&live);
+    let folder = case.worktree.join("held");
+    fs::create_dir(&folder).expect("a folder");
+    let file = folder.join("held.txt");
     fs::write(&file, b"").expect("a file");
-    let icacls = |args: &[&str]| {
-        let done = Command::new("icacls.exe").arg(&file).args(args).output();
-        let done = done.expect("icacls starts");
-        assert!(done.status.success(), "{done:?}");
-    };
-    let owner = sid_text(&private::user_sid().expect("the account"));
-    let (modify, read) = (
-        format!("*{owner}:(M)"),
-        format!("*{}:(R)", sid_text(&container(&live))),
-    );
-    let args = [
-        "/inheritance:r",
-        "/grant:r",
-        &modify,
-        &read,
-        "*S-1-3-4:(RC)",
-    ];
-    icacls(&args);
+    assert!(is_listed(&file, &sid), "the file takes the run's entry");
+    let mut asks = fs::OpenOptions::new();
+    let asks = asks.access_mode(LIST_FOLDER).share_mode(0);
+    let holds = asks.custom_flags(FOLDER_TOO).open(&folder).expect("held");
     held_once(&mut case.caps.held().runs, id.0, live);
 
     assert_eq!(case.stop(A, Run::from_kernel(id.0)), Ok(()));
@@ -477,10 +459,12 @@ fn access_that_stays_is_told_once_and_tried_again_at_the_next_start() {
     assert_eq!(fs::read_to_string(&told).expect("told"), name);
     assert!(records(&case) > 0);
 
-    fs::remove_file(&file).expect("the file goes");
+    assert!(is_listed(&file, &sid), "the file keeps it while held");
+    drop(holds);
     sweep_leftovers(&case.caps.layout);
     assert!(!told.exists());
     assert_eq!(records(&case), 0);
+    assert!(!is_listed(&file, &sid), "the file keeps nothing");
 }
 
 /// A profile file nobody can read stops no removal, and the run is released from its record.
