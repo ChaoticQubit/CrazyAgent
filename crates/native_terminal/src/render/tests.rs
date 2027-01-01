@@ -387,6 +387,181 @@ fn glyphs(buffer: &Buffer) -> Vec<(usize, f32, u16)> {
         .collect()
 }
 
+/// The name of the font each glyph of a text is drawn with. Inputs: the renderer, the text and
+/// whether it is bold and italic.
+fn faces(shared: &mut Shared, text: &str, heavy: bool) -> Vec<String> {
+    let mut buffer = shared.row_buffer();
+    let drawn = Span {
+        bold: heavy,
+        italic: heavy,
+        ..cluster(text, 0)
+    };
+    shared.shape_row(&mut buffer, &[drawn]);
+    let runs = buffer.layout_runs();
+    let ids = runs.flat_map(|run| run.glyphs.iter().map(|glyph| glyph.font_id));
+    ids.map(|id| {
+        let face = shared.fonts.db().face(id).expect("a loaded face");
+        face.post_script_name.clone()
+    })
+    .collect()
+}
+
+/// A cell's text, whether it is bold and italic, and the font it is drawn with.
+type Probe = (&'static str, bool, &'static str);
+
+/// Checks which font draws each probe's first glyph. Inputs: the renderer and the probes.
+fn draws(shared: &mut Shared, probes: &[Probe]) {
+    for (text, heavy, face) in probes {
+        let drawn = faces(shared, text, *heavy);
+        assert_eq!(
+            drawn.first().map(String::as_str),
+            Some(*face),
+            "{text:?} {heavy}"
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+const COLOUR: &str = "AppleColorEmoji";
+#[cfg(target_os = "linux")]
+const COLOUR: &str = "NotoColorEmoji";
+#[cfg(windows)]
+const COLOUR: &str = "SegoeUIEmoji";
+
+#[test]
+#[cfg(not(target_os = "linux"))]
+fn emoji_follow_the_order_of_the_fallback_fonts_off_linux() {
+    let mut shared = shared_at(1.0);
+    assert!(shared.emoji.is_none(), "no font is asked of by name");
+    draws(
+        &mut shared,
+        &[
+            ("\u{1f600}", false, COLOUR),
+            ("\u{1f600}", true, COLOUR),
+            ("\u{26a1}", false, "JetBrainsMono-Regular"),
+            ("a", false, "JetBrainsMono-Regular"),
+        ],
+    );
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn emoji_asked_of_the_colour_font_by_name_come_before_the_plain_glyphs_of_others() {
+    let mut shared = shared_at(1.0);
+    let (family, source) = font_for("Menlo").expect("a system font");
+    let style = Style {
+        family,
+        source,
+        font_px: 13.0,
+        blink: false,
+        theme: Theme::default(),
+    };
+    shared.set_style(&style).expect("a style");
+    let plain = "Menlo-Regular";
+    draws(
+        &mut shared,
+        &[
+            ("\u{2648}", false, plain),
+            ("\u{263a}\u{fe0f}", false, plain),
+        ],
+    );
+    shared.emoji = emoji::font(&mut shared.fonts);
+    draws(
+        &mut shared,
+        &[
+            ("\u{2648}", false, COLOUR),
+            ("\u{2648}", true, COLOUR),
+            ("\u{2648}\u{fe0e}", false, plain),
+            ("\u{263a}", false, plain),
+            ("\u{263a}\u{fe0f}", false, COLOUR),
+            ("\u{263a}\u{fe0f}", true, COLOUR),
+            ("1\u{fe0f}\u{20e3}", false, COLOUR),
+            ("a", false, plain),
+        ],
+    );
+}
+
+/// Where the fonts of this row are installed, an emoji is in colour although DejaVu Sans, which
+/// comes first among the fallbacks, has a plain glyph for it.
+#[test]
+#[cfg(target_os = "linux")]
+fn emoji_are_in_colour_beside_a_font_with_plain_glyphs_for_them() {
+    let installed = |name: &str| {
+        let mut files = FALLBACKS.iter().filter_map(FontSource::file);
+        files.any(|file| file.ends_with(name) && file.is_file())
+    };
+    let mut shared = shared_at(1.0);
+    if !installed("NotoColorEmoji.ttf") || !installed("DejaVuSans.ttf") {
+        return eprintln!("no colour font beside a plain one, so no font was asked");
+    }
+    let plain = "DejaVuSans";
+    draws(
+        &mut shared,
+        &[
+            ("\u{1f600}", false, COLOUR),
+            ("\u{1f600}", true, COLOUR),
+            ("\u{1f600}\u{fe0e}", false, plain),
+            ("\u{263a}", false, plain),
+            ("\u{263a}\u{fe0f}", false, COLOUR),
+            ("\u{26a1}", false, COLOUR),
+            ("a", false, "JetBrainsMono-Regular"),
+        ],
+    );
+    shared.emoji = None;
+    draws(&mut shared, &[("\u{1f600}", false, plain)]);
+}
+
+/// The shortest of many times some work takes. Input: the work. Output: the time.
+fn shortest(mut work: impl FnMut()) -> std::time::Duration {
+    let times = (0..60).map(|_| {
+        let started = std::time::Instant::now();
+        work();
+        started.elapsed()
+    });
+    times.min().expect("some times")
+}
+
+/// Prints what a row of text and a row of emoji take to shape with no font asked of by name and
+/// with one, and what a new glyph of each takes to rasterise.
+#[test]
+fn asking_for_the_colour_font_makes_no_row_twice_as_slow() {
+    let mut shared = shared_at(1.0);
+    let named = emoji::font(&mut shared.fonts);
+    if named.is_none() {
+        return eprintln!("no colour font is installed, so nothing was timed");
+    }
+    shared.emoji = named;
+    let text = [span(&"plain text ".repeat(7), 0, false)];
+    let faces = (0..40).map(|n| char::from_u32(0x1f600 + n).expect("an emoji"));
+    let faces: Vec<Span> = faces
+        .enumerate()
+        .map(|(n, face)| span(&face.to_string(), n * 2, true))
+        .collect();
+    let mut buffer = shared.row_buffer();
+    for (what, row) in [("77 letters", &text[..]), ("40 emoji", &faces[..])] {
+        let on = shortest(|| _ = shared.shape_row(&mut buffer, row));
+        let held = shared.emoji.take();
+        let off = shortest(|| _ = shared.shape_row(&mut buffer, row));
+        let glyph = |shared: &mut Shared, buffer: &mut Buffer| {
+            shared.shape_row(buffer, row);
+            let run = buffer.layout_runs().next().expect("a row");
+            let key = run.glyphs[0].physical((0.0, 0.0), 1.0).cache_key;
+            shortest(|| {
+                let image = shared.swash.get_image_uncached(&mut shared.fonts, key);
+                assert!(image.is_some_and(|image| !image.data.is_empty()));
+            })
+        };
+        let plain = glyph(&mut shared, &mut buffer);
+        shared.emoji = held;
+        let asked = glyph(&mut shared, &mut buffer);
+        eprintln!(
+            "a row of {what} is shaped in {off:?}, and in {on:?} with the colour font asked for; a \
+             new glyph is rasterised in {plain:?}, and in {asked:?} then"
+        );
+        assert!(on < off * 2, "{what}: {on:?} against {off:?}");
+    }
+}
+
 #[test]
 fn every_glyph_starts_on_its_cell() {
     for scale in [1.0, 2.0] {
@@ -424,7 +599,7 @@ fn zero_width_characters_draw_in_their_cell_and_shift_nothing() {
         let mut buffer = shared.row_buffer();
         for first in ["e\u{301}", "\u{2764}\u{fe0f}"] {
             let row = [cluster(first, 0), span("xy", 1, false)];
-            assert_eq!(places(&row).len(), 3);
+            assert_eq!(places(&row, true).len(), 3);
             shared.shape_row(&mut buffer, &row);
             let all = glyphs(&buffer);
             assert!(all.iter().any(|g| g.0 == 0), "{first:?} draws");
