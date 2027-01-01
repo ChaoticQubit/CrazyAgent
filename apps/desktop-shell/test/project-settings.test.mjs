@@ -229,11 +229,18 @@ test("hiding a folder says before the save what agents can still read in the Git
   }
 });
 
-test("a system that is not macOS is told what hidden folders do there and no more", async () => {
-  const { desktop, tui } = await (await settings()).renderBoth({ ...SANDBOX, modifier: "Ctrl" });
-  for (const shown of [desktop.page, tui.page]) {
-    assert.ok(texts(shown).includes("Hidden folders work only on macOS for now."));
-    assert.ok(!texts(shown).includes(MEANS));
+test("hidden folders are called unheld only where the host says its boundary cannot hold them", async () => {
+  const UNHELD = "Hidden folders work only on macOS and Linux for now.";
+  const held = async (hidden_unheld) => (await settings({
+    "project_policy.get": ok({ policy: null, read_paths: [], hidden_paths: [], version: "0", hidden_unheld }),
+  })).renderBoth({ ...SANDBOX, modifier: "Ctrl" });
+  for (const shown of Object.values(await held(false))) {
+    assert.ok(texts(shown.page).includes(MEANS));
+    assert.ok(!texts(shown.page).includes(UNHELD));
+  }
+  for (const shown of Object.values(await held(true))) {
+    assert.ok(texts(shown.page).includes(UNHELD));
+    assert.ok(!texts(shown.page).includes(MEANS));
   }
 });
 

@@ -864,6 +864,7 @@ impl project_policy::Provide for PolicyCaps<'_> {
             read_paths: held.read_paths,
             hidden_paths: held.hidden_paths,
             version: held.version,
+            hidden_unheld: HIDDEN_UNHELD,
         })
     }
 

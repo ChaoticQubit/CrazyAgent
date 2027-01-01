@@ -25,6 +25,8 @@ const LISTS: readonly {
   },
 ];
 
+const UNHELD = "Hidden folders work only on macOS and Linux for now.";
+
 const FAILURES: { readonly [code: string]: string } = {
   stale_revision: "Agent access changed since you opened it. The page now shows the saved access; make your change again.",
   read_path_not_absolute: "Type the full path of a folder.",
@@ -44,7 +46,7 @@ const FAILURES: { readonly [code: string]: string } = {
   hidden_path_tracked: "Git tracks files in that folder. Pick a folder Git ignores.",
   hidden_path_unchecked: "CrazyAgent couldn't check that folder against Git. Try again.",
   hidden_path_name_unchecked: "A folder path with non-English letters or symbols can't be checked against Git on this system yet. Pick another.",
-  hidden_paths_need_macos: "Hidden folders work only on macOS for now. Remove them all and save.",
+  hidden_paths_need_macos: "Hidden folders work only on macOS and Linux for now. Remove them all and save.",
   ...HIDDEN_SAVE_REFUSALS,
   hidden_paths_too_many: "A project can hide at most 8 folders. Remove one and save again.",
 };
@@ -156,7 +158,7 @@ function folders(held: StoredPolicy, each: (typeof LISTS)[number], means: string
 /** The Sandbox section: the extra folders agents may read and the folders they may not open,
  * with unsaved changes. Inputs: the host, the project id and whether the client is on macOS.
  * Output: the section's tree. */
-export async function foldersSection(host: Host, project: string, mac: boolean): Promise<Tree> {
+export async function foldersSection(host: Host, project: string): Promise<Tree> {
   const read = await get(host, project);
   if (!read.ok) {
     shown = null;
@@ -173,7 +175,7 @@ export async function foldersSection(host: Host, project: string, mac: boolean):
   return stack(
     titled("Sandbox", saved),
     folders(read.value, LISTS[0]!, LISTS[0]!.means, await readsOf(host, project, read.value.read_paths)),
-    folders(read.value, LISTS[1]!, mac ? LISTS[1]!.means : "Hidden folders work only on macOS for now."),
+    folders(read.value, LISTS[1]!, read.value.hidden_unheld ? UNHELD : LISTS[1]!.means),
   );
 }
 

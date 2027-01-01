@@ -219,6 +219,7 @@ fn a_save_is_checked_versioned_and_read_back() {
         assert_eq!(code(save(None, &[], &[], 0)), "stale_revision");
         let stored = policies.get("project-ui", PROJECT.to_owned()).unwrap();
         assert_eq!((stored.hidden_paths, stored.version), (kept.clone(), 1));
+        assert_eq!(stored.hidden_unheld, HIDDEN_UNHELD);
         let launched = launch_paths(storage, PROJECT);
         match AgentAccess::Sandboxed.refusal() {
             None => assert_eq!(launched.unwrap().hidden, kept),

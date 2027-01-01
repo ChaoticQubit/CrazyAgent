@@ -2789,6 +2789,7 @@ interface project-policy-types {
     read-paths: list<string>,
     hidden-paths: list<string>,
     version: u64,
+    hidden-unheld: bool,
   }
 
   record toolchain-row {

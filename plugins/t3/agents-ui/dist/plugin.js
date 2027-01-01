@@ -1101,6 +1101,7 @@ function encodeStoredPolicy(value              )       {
     read_paths: value.read_paths,
     hidden_paths: value.hidden_paths,
     version: encodeU64(value.version),
+    hidden_unheld: value.hidden_unheld,
   };
 }
 
@@ -1114,6 +1115,7 @@ function decodeStoredPolicy(value      )               {
     read_paths: record.read_paths                     ,
     hidden_paths: record.hidden_paths                     ,
     version: decodeU64(record.version),
+    hidden_unheld: record.hidden_unheld           ,
   };
 }
 

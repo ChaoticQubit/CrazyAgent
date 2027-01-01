@@ -1588,6 +1588,7 @@ function encodeStoredPolicy(value              )       {
     read_paths: value.read_paths,
     hidden_paths: value.hidden_paths,
     version: encodeU64(value.version),
+    hidden_unheld: value.hidden_unheld,
   };
 }
 
@@ -1601,6 +1602,7 @@ function decodeStoredPolicy(value      )               {
     read_paths: record.read_paths                     ,
     hidden_paths: record.hidden_paths                     ,
     version: decodeU64(record.version),
+    hidden_unheld: record.hidden_unheld           ,
   };
 }
 
@@ -3948,6 +3950,8 @@ const LISTS
   },
 ];
 
+const UNHELD = "Hidden folders work only on macOS and Linux for now.";
+
 const FAILURES                                      = {
   stale_revision: "Agent access changed since you opened it. The page now shows the saved access; make your change again.",
   read_path_not_absolute: "Type the full path of a folder.",
@@ -3967,7 +3971,7 @@ const FAILURES                                      = {
   hidden_path_tracked: "Git tracks files in that folder. Pick a folder Git ignores.",
   hidden_path_unchecked: "CrazyAgent couldn't check that folder against Git. Try again.",
   hidden_path_name_unchecked: "A folder path with non-English letters or symbols can't be checked against Git on this system yet. Pick another.",
-  hidden_paths_need_macos: "Hidden folders work only on macOS for now. Remove them all and save.",
+  hidden_paths_need_macos: "Hidden folders work only on macOS and Linux for now. Remove them all and save.",
   ...HIDDEN_SAVE_REFUSALS,
   hidden_paths_too_many: "A project can hide at most 8 folders. Remove one and save again.",
 };
@@ -4065,7 +4069,7 @@ function folders(held              , each                        , means        
   );
 }
 
-async function foldersSection(host      , project        , mac         )                {
+async function foldersSection(host      , project        )                {
   const read = await get(host, project);
   if (!read.ok) {
     shown = null;
@@ -4082,7 +4086,7 @@ async function foldersSection(host      , project        , mac         )        
   return stack(
     titled("Sandbox", saved),
     folders(read.value, LISTS[0] , LISTS[0] .means, await readsOf(host, project, read.value.read_paths)),
-    folders(read.value, LISTS[1] , mac ? LISTS[1] .means : "Hidden folders work only on macOS for now."),
+    folders(read.value, LISTS[1] , read.value.hidden_unheld ? UNHELD : LISTS[1] .means),
   );
 }
 
