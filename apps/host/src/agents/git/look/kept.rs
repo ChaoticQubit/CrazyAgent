@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-use kernel_storage::folder::{Below, Stood, folders_of};
+use kernel_storage::folder::{Below, Stood};
 use landing::{Lease, Verb};
 
 use super::super::{FAILED, Git};
@@ -157,15 +157,12 @@ fn is_back(last: &Kept, lease: &Lease) -> bool {
     })
 }
 
-/// The folders of the files an index holds and those above them, the copy itself among them.
-fn folders(names: &[Name]) -> BTreeSet<Vec<u8>> {
+/// The folders of the files an index holds and those above them, the copy itself among them, none
+/// once they take more than a kept look may.
+fn folders(names: &[Name]) -> Option<BTreeSet<Vec<u8>>> {
     let mut folders = BTreeSet::from([Vec::new()]);
-    for folder in names.iter().flat_map(|name| folders_of(&name.path)) {
-        if !folders.contains(folder) {
-            folders.insert(folder.to_vec());
-        }
-    }
-    folders
+    names::add_folders(&mut folders, names, &mut BYTES_MAX.clone())?;
+    Some(folders)
 }
 
 /// Whether what says in the folders of the last look how git takes the files there is what it was.
@@ -334,8 +331,8 @@ impl Git<'_> {
 }
 
 impl Look {
-    /// This look as it is kept, none where the names its indexes hold cannot be told, or whether git
-    /// took all files in the same way. Inputs: the lease of the copy and the bytes an object id takes.
+    /// This look as it is kept, none where the names its indexes hold cannot be told or they or their
+    /// folders take too much, or where it cannot be told whether git took all files in the same way. Inputs: the lease of the copy and the bytes an object id takes.
     fn ended(&self, lease: &Lease, id: usize) -> Option<Kept> {
         let index = || self.parts.iter().filter(|part| part.is_index());
         let bytes: usize = index().map(|part| part.bytes.len()).sum();
@@ -368,8 +365,10 @@ impl Look {
                 ..kept
             });
         }
-        let (now, own) = (names::held(&self.parts, id)?, names::held(&self.own, id)?);
-        let folders = folders(&now);
+        let mut left = names::NAMES_BYTES_MAX;
+        let now = names::held(&self.parts, id, &mut left)?;
+        let own = names::held(&self.own, id, &mut left)?;
+        let folders = folders(&now)?;
         let copy = Below::open(&lease.path).ok()?;
         let attributes = Attributes::of(&copy, &folders).ok()?;
         let held = now.iter().map(|name| &name.path[..]);
