@@ -1,4 +1,5 @@
 use crate::back::Root;
+use crate::held::Declared;
 use crate::plan::{Access, Ace, same, within};
 use crate::profile::check_path;
 
@@ -42,6 +43,27 @@ pub struct Clearing {
 pub struct Record {
     pub entries: Vec<Ace>,
     pub clearing: Vec<Clearing>,
+}
+
+impl Record {
+    /// What a helper may change without the turn by this record, which is the one that is saved: all below the
+    /// roots it names as being cleared, and below the paths it names as ones whose list what is below is to
+    /// follow ([`begun`], [`ended`]). Input: the folders it is about to go through.
+    ///
+    /// # Panics
+    ///
+    /// When the record names one of them not so.
+    pub fn declares(&self, paths: &[&str]) -> Declared {
+        let marked = self.entries.iter().map(|entry| entry.path.as_str());
+        let marked =
+            marked.filter(|path| unfinished(&self.entries, path) || has_ended(&self.entries, path));
+        let clearing = self.clearing.iter().map(|root| root.path.as_str());
+        let declared = Declared::new(clearing.chain(marked).map(str::to_owned).collect());
+        for path in paths {
+            declared.covers(path);
+        }
+        declared
+    }
 }
 
 impl From<Vec<Ace>> for Record {
@@ -502,6 +524,24 @@ mod tests {
         let clearing = format!("{HEADER_BEFORE}\nclears {PROJECT}\n");
         assert!(decode(&clearing).is_err());
         assert!(decode(&clearing.replace(HEADER_BEFORE, HEADER)).is_ok());
+    }
+
+    /// What a helper changes without the turn is what its record names: a root it clears, a path it hands on.
+    #[test]
+    fn a_record_declares_what_it_clears_and_what_follows() {
+        let record = Record {
+            entries: ended(&begun(&[ace(TOOLS, Access::Modify)], &[TOOLS]), &[CONTEXT]),
+            clearing: vec![clears(DOCUMENTS, true)],
+        };
+        record.declares(&[TOOLS, CONTEXT, DOCUMENTS]);
+        record.declares(&[&format!(r"{CONTEXT}\old")]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the record names what is changed without the turn")]
+    fn a_root_that_is_only_granted_is_not_declared() {
+        let record = Record::from(vec![ace(PROJECT, Access::Modify)]);
+        record.declares(&[PROJECT]);
     }
 
     /// What an earlier helper left is cleared with the rest, each root once.
