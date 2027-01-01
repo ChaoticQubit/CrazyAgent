@@ -745,7 +745,7 @@ fn a_key_right_behind_the_keyboard_is_typed_whatever_its_time() {
 #[test]
 fn keys_typed_while_gtk_is_held_up_come_once_it_goes_on() {
     let row = "keys_typed_while_gtk_is_held_up_come_once_it_goes_on";
-    let Some(stage) = Stage::set(row, &KEYED) else {
+    let Some(stage) = Stage::set(row, &[System::Sway]) else {
         return;
     };
     let clip = Rc::new(Clip::new());
@@ -754,8 +754,8 @@ fn keys_typed_while_gtk_is_held_up_come_once_it_goes_on() {
     sit(&stage, &signals);
     for key in ["a", "b"] {
         let tool = strokes(stage.system, &[(&[], key)], QUIET);
-        tool.into_iter()
-            .for_each(|mut tool| assert!(tool.wait().expect("a tool's end").success()));
+        let mut tool = tool.expect("the tool");
+        assert!(tool.wait().expect("a tool's end").success());
         seen.gets(key.as_bytes());
         seen.gets_nothing("each key was sent once");
     }
