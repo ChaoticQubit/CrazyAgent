@@ -18,6 +18,7 @@ use crate::profile::env::{Handed, Routed, agent_process_env, agent_process_env_h
 use crate::profile::home_names::SKILLS;
 use crate::profile::{ProjectSandbox, command::Sandbox, linux_holds_fully};
 use crate::settings::{LinuxSockets, LinuxSupervisor};
+use crate::toolchains::with_agent_git;
 use ::landlock::RulesetStatus;
 use crazyagent_linux_supervisor::rules::{GitOwn, Held, is_git};
 use std::ffi::{OsStr, OsString};
@@ -670,10 +671,12 @@ impl LinuxSandbox {
                 bwrap_command(bwrap, helper, &grants, &bound, cwd, self.sandbox.network())
             }
         };
+        let toolchain = self.sandbox.hooks.toolchain;
+        let path = with_agent_git(toolchain, self.sandbox.agent_home(), AGENT_PATH.into());
         let mut base = vec![
             ("HOME", self.sandbox.agent_home().as_os_str()),
             ("TMPDIR", self.sandbox.agent_tmp().as_os_str()),
-            ("PATH", OsStr::new(AGENT_PATH)),
+            ("PATH", OsStr::new(&path)),
             ("LANG", OsStr::new("C")),
             ("LC_ALL", OsStr::new("C")),
         ];
