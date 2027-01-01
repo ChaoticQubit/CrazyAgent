@@ -1,4 +1,11 @@
 use super::*;
+use std::path::Path;
+
+#[cfg(not(target_os = "linux"))]
+#[path = "../../../../test_support/zip_support/mod.rs"]
+mod zip_support;
+#[cfg(not(target_os = "linux"))]
+use zip_support::{LINK, PLAIN, zip};
 
 fn npm(package: &str, flags: &[&str]) -> InstallRecipe {
     InstallRecipe::NpmGlobal {
@@ -134,29 +141,25 @@ fn a_system_package_name_a_manager_reads_as_a_version_or_pattern_is_refused() {
     }
 }
 
-/// On Windows a download recipe is refused as a template mismatch rather than built, since
-/// its curl and tar are Unix paths, which Windows does not read as absolute.
+/// On Windows a download recipe is built from the curl and the tar of the system folder, and a
+/// source that is no https or file address is refused.
 #[cfg(windows)]
 #[test]
-fn a_download_recipe_is_refused_on_windows() {
-    let paths = |member: Option<&str>| InstallPaths {
-        archive: Some(std::path::PathBuf::from(r"C:\s\stage\archive.tar.gz")),
-        out: Some(std::path::PathBuf::from(r"C:\s\stage\out")),
-        source: Some("https://example.test/uv.tar.gz".to_owned()),
-        member: member.map(str::to_owned),
-        ..InstallPaths::default()
-    };
-    let uv = release("0.13.5", "x86_64-pc-windows-msvc", HASH);
-    let node = InstallRecipe::NodeArchive {
-        version: "26.13.1".to_owned(),
-        target: "x86_64-pc-windows-msvc".to_owned(),
-        sha256: HASH.to_owned(),
+fn a_download_recipe_is_built_on_windows() {
+    let system = crazyagent_win_sandbox::system_folder().expect("the system folder");
+    let (curl, tar) = (system.join("curl.exe"), system.join("tar.exe"));
+    let built = |source: &str| {
+        let uv = release("0.13.5", "x86_64-pc-windows-msvc", HASH);
+        let paths = download_paths(Path::new(r"C:\s\stage"), source, Some("uv.exe"));
+        steps(&uv, &paths).map(|built| built.into_iter().map(|step| step.program).collect())
     };
     assert_eq!(
-        steps(&uv, &paths(Some("uv-x86_64-pc-windows-msvc/uv"))),
-        Err(TEMPLATE_MISMATCH)
+        built("https://example.test/uv.zip"),
+        Ok(vec![curl, tar.clone(), tar])
     );
-    assert_eq!(steps(&node, &paths(None)), Err(TEMPLATE_MISMATCH));
+    for source in ["http://example.test/uv.zip", r"C:\uv.zip", ""] {
+        assert_eq!(built(source), Err(TEMPLATE_MISMATCH), "{source}");
+    }
 }
 
 /// A self-update whose arguments are well-formed words but not a bundled list is refused.
@@ -292,4 +295,167 @@ fn npm_flags_past_their_bound_are_refused() {
     for flag in NPM_FLAGS_ALLOWED {
         assert!(option(flag), "{flag}");
     }
+}
+
+fn powershell(triple: &str) -> InstallRecipe {
+    InstallRecipe::PowershellArchive {
+        version: "7.6.11".to_owned(),
+        target: triple.to_owned(),
+        sha256: HASH.to_owned(),
+    }
+}
+
+/// A PowerShell archive is one of a Windows target: every other target is refused.
+#[test]
+fn powershell_is_downloaded_for_windows_alone() {
+    for triple in TARGETS {
+        let wanted = if triple.contains("windows") {
+            Ok(())
+        } else {
+            Err(TARGET_INVALID)
+        };
+        assert_eq!(validate(&powershell(triple)), wanted, "{triple}");
+    }
+}
+
+/// The paths of one download below a folder. Inputs: the folder, the source and the member.
+fn download_paths(folder: &Path, source: &str, member: Option<&str>) -> InstallPaths {
+    InstallPaths {
+        archive: Some(folder.join("archive")),
+        out: Some(folder.join("out")),
+        source: Some(source.to_owned()),
+        member: member.map(str::to_owned),
+        ..InstallPaths::default()
+    }
+}
+
+fn words(step: &Step) -> Vec<String> {
+    let text = |word: &std::ffi::OsString| word.to_str().expect("text").to_owned();
+    step.args.iter().map(text).collect()
+}
+
+/// A Windows target's archive is fetched over https alone, listed, then unpacked as the zip it
+/// is, each by the system's own program; PowerShell, over 100 MB, has longer to arrive.
+#[test]
+fn a_windows_download_is_fetched_over_https_listed_and_unpacked() {
+    let folder = std::env::temp_dir();
+    let (archive, out) = (folder.join("archive"), folder.join("out"));
+    let (archive, out) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    let source = "https://example.test/tool.zip";
+    let triple = "x86_64-pc-windows-msvc";
+    let node = InstallRecipe::NodeArchive {
+        version: "26.13.1".to_owned(),
+        target: triple.to_owned(),
+        sha256: HASH.to_owned(),
+    };
+    for (recipe, member, seconds) in [
+        (release("0.13.5", triple, HASH), Some("uv.exe"), "300"),
+        (node, None, "300"),
+        (powershell(triple), None, "900"),
+    ] {
+        let built = steps(&recipe, &download_paths(&folder, source, member)).expect("steps");
+        let programs: Vec<_> = built.iter().map(|step| step.program.clone()).collect();
+        assert_eq!(programs, [curl_path(), tar_path(), tar_path()]);
+        let fetch = [
+            "-q",
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--max-filesize",
+            "134217728",
+            "--max-time",
+            seconds,
+            "-o",
+            archive,
+            source,
+        ];
+        assert_eq!(words(&built[0]), fetch);
+        assert_eq!(words(&built[1]), ["-tPf", archive]);
+        let mut unpack = vec![
+            "--no-same-owner",
+            "--no-same-permissions",
+            "-xf",
+            archive,
+            "-C",
+            out,
+        ];
+        unpack.extend(member);
+        assert_eq!(words(&built[2]), unpack);
+    }
+    for (triple, member) in [(triple, "uv"), ("aarch64-apple-darwin", "uv.exe")] {
+        let paths = download_paths(&folder, source, Some(member));
+        let refused = steps(&release("0.13.5", triple, HASH), &paths);
+        assert_eq!(refused, Err(TEMPLATE_MISMATCH), "{triple} {member}");
+    }
+}
+
+/// The system's own curl and tar, started with the fixed environment alone, fetch, list and
+/// unpack a zip, and a download that is not there fails.
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn the_systems_curl_and_tar_fetch_list_and_unpack_a_zip() {
+    let temp = tempfile::tempdir().expect("a folder");
+    let folder = temp.path();
+    let packed = zip(&[
+        ("pwsh.exe", PLAIN, b"MZ one"),
+        ("Modules/a b/c.psd1", PLAIN, b"two"),
+    ]);
+    std::fs::write(folder.join("made.zip"), packed).expect("the archive");
+    std::fs::create_dir(folder.join("out")).expect("the out folder");
+    let limit = std::time::Duration::from_secs(60);
+    let ran = |step: &Step| run(step, &system_env(), folder, limit).map(|ran| ran.code);
+    let steps_from = |name: &str| {
+        let source = url::Url::from_file_path(folder.join(name)).expect("an address");
+        let paths = download_paths(folder, source.as_str(), None);
+        steps(&powershell("x86_64-pc-windows-msvc"), &paths).expect("steps")
+    };
+    assert_eq!(ran(&steps_from("gone.zip")[0]), Ok(1));
+    let built = steps_from("made.zip");
+    assert_eq!(ran(&built[0]), Ok(0));
+    let named = steps::check_names(&built[1], &system_env(), folder, limit);
+    assert_eq!(named, Ok(()));
+    assert_eq!(ran(&built[2]), Ok(0));
+    let held = |name: &str| std::fs::read(folder.join("out").join(name)).expect(name);
+    assert_eq!(held("pwsh.exe"), b"MZ one");
+    assert_eq!(held("Modules/a b/c.psd1"), b"two");
+}
+
+/// An archive with one name that leads out of its folder, or that Windows would change or
+/// cannot hold, is refused from the system tar's own listing, before anything is unpacked. So
+/// are an empty archive and a file that is none.
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn an_archive_with_a_name_windows_cannot_hold_is_refused() {
+    let temp = tempfile::tempdir().expect("a folder");
+    let archive = temp.path().join("archive");
+    let listed = |bytes: &[u8]| {
+        std::fs::write(&archive, bytes).expect("the archive");
+        let paths = download_paths(temp.path(), "file:///made.zip", None);
+        let built = steps(&powershell("x86_64-pc-windows-msvc"), &paths).expect("steps");
+        let limit = std::time::Duration::from_secs(60);
+        steps::check_names(&built[1], &system_env(), temp.path(), limit)
+    };
+    let holding = |name: &str| zip(&[("good.txt", PLAIN, b"1"), (name, PLAIN, b"2")]);
+    for good in ["a/b.txt", "folder/", "con-man.txt", "pwsh.exe"] {
+        assert_eq!(listed(&holding(good)), Ok(()), "{good}");
+    }
+    assert_eq!(listed(&zip(&[("to", LINK, b"good.txt")])), Ok(()));
+    for bad in [
+        "../out.txt",
+        "a/../../out.txt",
+        "/out.txt",
+        "C:/out.txt",
+        "a\\..\\out.txt",
+        "a:stream",
+        "nul",
+        "a/CON.txt",
+        "a./b",
+        "a /b",
+        "what?.txt",
+        "a\nb",
+    ] {
+        assert_eq!(listed(&holding(bad)), Err(TEMPLATE_MISMATCH), "{bad:?}");
+    }
+    assert_eq!(listed(&zip(&[])), Err(TEMPLATE_MISMATCH));
+    assert_eq!(listed(b"no archive"), Err(TEMPLATE_MISMATCH));
 }

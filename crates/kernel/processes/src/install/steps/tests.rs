@@ -73,7 +73,7 @@ fn curl_and_tar(member: Option<&str>) -> Vec<Step> {
                 "-q",
                 "-fsSL",
                 "--proto",
-                "=https,file",
+                "=https",
                 "--max-filesize",
                 "134217728",
                 "--max-time",
