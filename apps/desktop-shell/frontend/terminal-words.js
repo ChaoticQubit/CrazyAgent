@@ -13,9 +13,19 @@ const HIDDEN = Object.freeze({
   hidden_paths_too_many: "This project hides more than 8 folders, so nothing started. Fix the list in the project's settings.",
 });
 
+/** What is said where no terminal can be drawn. The view opens before its program, so these start
+ * nothing. */
+const UNDRAWN = Object.freeze({
+  native_terminal_surface_unavailable:
+    "This computer can't draw a terminal yet, usually because its graphics driver is missing or too old, so nothing was started. Install your system's updates and the driver for its graphics card, restart the computer, then try again. The rest of CrazyAgent works without it.",
+  native_terminal_window_hidden: "CrazyAgent's window was out of sight, so the terminal couldn't be drawn and nothing was started. Try again.",
+});
+
 /** What the terminal says for each refusal and end code of an opening and of a run. */
 export const REFUSED = Object.freeze({
   ...HIDDEN,
+  ...UNDRAWN,
+  native_terminal_gpu: "This computer's graphics driver stopped, so the terminal can't be shown. Nothing that runs in a terminal was ended. Try again to show it.",
   agents_sandbox_refused: "The agent sandbox couldn't start, so the agent didn't.",
   agents_already_running: "This agent is running. Stop it to open a terminal.",
   agents_already_closed: "This agent is closed, so it has no terminal.",
@@ -53,7 +63,6 @@ export const REFUSED = Object.freeze({
     "The program that was found has a second name on this disk, and a change made under that name would change it too, so CrazyAgent didn't start it. If you installed it with pnpm, install it again with npm or its own installer. If it is Git, uninstall it, then right-click Git's installer and choose \"Run as administrator\". Then try again.",
   terminal_limit: "Too many terminals are open. Close one first.",
   terminal_unserved: "Terminals are not available on this system yet.",
-  native_terminal_unsupported: "Terminals are not drawn on this system yet.",
   native_terminal_views_full: "Too many terminal views are open. Close one first.",
   terminal_connection_lost: "The connection to the app's service was lost.",
   terminal_ended: "The program ended. Close the terminal when you have read it.",
@@ -71,6 +80,7 @@ export const RUN_REFUSED = Object.freeze({
   terminal_unserved: NO_SHELL,
   terminal_shell_refused: NO_SHELL,
   ...HIDDEN,
+  ...UNDRAWN,
   terminal_shells_full: "Too many terminals are open. Close one first.",
   terminal_limit: "Too many terminals are open. Close one first.",
   agents_project_unknown: "The project's folder could not be found, so nothing ran.",
