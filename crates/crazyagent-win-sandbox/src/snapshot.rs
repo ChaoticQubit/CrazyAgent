@@ -130,6 +130,27 @@ pub fn release(
     })
 }
 
+/// The snapshot of a path that only other containers guard, once one container's entries are off it:
+/// the same list as written before, without them, so that the later release of a container that guards
+/// the path does not take the difference for the owner's change. Inputs: the saved snapshot, the
+/// path's list now and the SID of the container that is off it. Output: the snapshot to save, none
+/// when it holds no entry of that container or the owner changed the list, or why a list is malformed.
+pub fn without_container(
+    saved: &Snapshot,
+    current: &[u8],
+    sid: &[u8],
+) -> Result<Option<Snapshot>, &'static str> {
+    assert!(package(sid));
+    let Some(set) = without(&saved.set, sid)? else {
+        return Ok(None);
+    };
+    let (bare, _) = split(current)?;
+    Ok((bare == set).then(|| Snapshot {
+        set,
+        ..saved.clone()
+    }))
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -479,5 +500,31 @@ mod tests {
         assert!(list.len() > LIST_BYTES_MAX);
         assert!(guard(None, HOOKS, &CONTAINER, false, &list, &cut()).is_err());
         assert!(guard(None, HOOKS, &CONTAINER, false, &uncut(), &list).is_err());
+    }
+
+    /// A teammate guards a path this container only has an entry on. Once that entry is off, the
+    /// teammate's release gives the path its own list back; an owner's change is still seen.
+    #[test]
+    fn a_container_that_goes_first_leaves_the_others_guard_whole() {
+        let before = acl(&[ace(0, 0x13, 0x001f_01ff, &OWNER)]);
+        let reads = ace(0, 3, 0x0012_00a9, &CONTAINER);
+        let guards = ace(0, 3, 0x0012_00a9, &TEAMMATE);
+        let own = ace(0, 3, 0x001f_01ff, &OWNER);
+        let set = acl(&[own.clone(), reads, guards.clone()]);
+        let saved = guard(None, HOOKS, &TEAMMATE, false, &before, &set).unwrap();
+        let now = without(&set, &CONTAINER).unwrap().unwrap();
+        let stale = release(&saved, &now, &TEAMMATE, false).unwrap();
+        assert!(stale.owner_changed, "what an old snapshot leads to");
+
+        let kept = without_container(&saved, &now, &CONTAINER)
+            .unwrap()
+            .unwrap();
+        assert_eq!(without_container(&kept, &now, &CONTAINER), Ok(None));
+        let freed = release(&kept, &now, &TEAMMATE, false).unwrap();
+        assert_eq!((freed.protected, freed.owner_changed), (Some(false), false));
+        assert_eq!(freed.list, Some(saved.original.clone()));
+
+        let changed = acl(&[own, guards, ace(0, 0, 0x2, &OWNER)]);
+        assert_eq!(without_container(&saved, &changed, &CONTAINER), Ok(None));
     }
 }

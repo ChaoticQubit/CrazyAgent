@@ -1,4 +1,4 @@
-use crate::dacl::{ALL_APPLICATION_PACKAGES, without_any};
+use crate::dacl::{ALL_APPLICATION_PACKAGES, without, without_any};
 use crate::places::CAPABILITY;
 use crate::plan::{same, within};
 use std::ffi::OsStr;
@@ -51,6 +51,16 @@ impl Reach<'_> {
         }
         assert!(left.as_ref().is_none_or(|left| left.len() < list.len()));
         Ok(left)
+    }
+
+    /// Whether [`Self::without`] leaves an entry for ALL APPLICATION PACKAGES, one the file did not
+    /// inherit, where the agent could have put it. Inputs: the list and how many names the file has.
+    /// Output: the answer, or why the list is malformed.
+    pub fn leaves(&self, list: &[u8], names: u32) -> Result<bool, &'static str> {
+        if !self.wrote || (self.own && names == 1) {
+            return Ok(false);
+        }
+        Ok(without(list, &ALL_APPLICATION_PACKAGES)?.is_some())
     }
 }
 
@@ -214,6 +224,27 @@ mod tests {
         assert!(same_entries(&after(true, true, 1), &with(&[])));
         assert!(same_entries(&after(true, true, 2), &with(&[all])));
         assert_eq!(entries(&with(&[])).unwrap().len(), 3);
+    }
+
+    /// An entry for every packaged program that stays is told only where the agent could write and the
+    /// folder above did not hand it on.
+    #[test]
+    fn an_entry_for_every_program_that_stays_is_known() {
+        let reach = |wrote, own| Reach {
+            container: &CONTAINER,
+            wrote,
+            own,
+        };
+        let all = list(&[entry(0, 0, &ALL_APPLICATION_PACKAGES)]);
+        assert_eq!(reach(true, false).leaves(&all, 1), Ok(true));
+        assert_eq!(reach(true, true).leaves(&all, 2), Ok(true));
+        assert_eq!(reach(true, true).leaves(&all, 1), Ok(false));
+        assert_eq!(reach(false, false).leaves(&all, 1), Ok(false));
+        let inherited = list(&[
+            entry(0, 0x10, &ALL_APPLICATION_PACKAGES),
+            entry(0, 0, &SYSTEM),
+        ]);
+        assert_eq!(reach(true, false).leaves(&inherited, 1), Ok(false));
     }
 
     #[test]

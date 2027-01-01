@@ -163,6 +163,51 @@ pub fn undone(recorded: &[Ace], paths: &[&str]) -> Vec<Ace> {
     kept
 }
 
+/// The record of a start that is about to hand some roots on to what lies below them: each of those is
+/// named twice until all below it has its entry, so a start that was stopped is known by it. Inputs:
+/// the record, which names each of the roots, and the roots. Output: the record to save first.
+pub fn begun(recorded: &[Ace], roots: &[&str]) -> Vec<Ace> {
+    let mut entries = recorded.to_vec();
+    for root in roots.iter().filter(|root| !unfinished(recorded, root)) {
+        let named = recorded
+            .iter()
+            .rfind(|entry| passes_on(entry) && same(&entry.path, root));
+        entries.push(named.expect("the record names the root").clone());
+    }
+    assert!(roots.iter().all(|root| unfinished(&entries, root)));
+    entries
+}
+
+/// Whether a start was stopped before all below a root had its entry ([`begun`]). Inputs: the record
+/// and the root.
+pub fn unfinished(recorded: &[Ace], root: &str) -> bool {
+    recorded.iter().enumerate().any(|(index, entry)| {
+        passes_on(entry) && same(&entry.path, root) && recorded[..index].contains(entry)
+    })
+}
+
+fn passes_on(entry: &Ace) -> bool {
+    entry.access == Access::ReadExecute || entry.access.writes_below()
+}
+
+/// The record once a start took back what its plan does not keep: the plan, and every recorded entry
+/// but the roles on paths that are done, so that a guarded path that is done guards nothing for the
+/// other records. Inputs: the record, the plan and the paths not done. Output: the entries.
+pub fn taken_back(recorded: &[Ace], planned: &[Ace], undone: &[&str]) -> Vec<Ace> {
+    let withdrawn = withdrawn(recorded, planned);
+    let done = |entry: &Ace| {
+        entry.access != Access::Pass
+            && withdrawn.iter().any(|path| same(path, &entry.path))
+            && !undone.iter().any(|path| same(path, &entry.path))
+    };
+    let kept: Vec<Ace> = recorded
+        .iter()
+        .filter(|entry| !done(entry))
+        .cloned()
+        .collect();
+    union(&kept, planned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,5 +425,69 @@ mod tests {
             ]
         );
         assert_eq!(union(&[], &after), after);
+    }
+
+    /// A root stays marked through every record written until its start is done, and no longer.
+    #[test]
+    fn a_root_that_is_not_handed_on_yet_stays_known() {
+        let planned = [
+            ace(CONTEXT, Access::ReadOnly),
+            ace(PROJECT, Access::RootAnchor),
+            ace(TOOLS, Access::ReadExecute),
+        ];
+        let marked = begun(&planned, &[PROJECT, TOOLS]);
+        assert_eq!(marked.len(), planned.len() + 2);
+        assert_eq!(begun(&marked, &[PROJECT, TOOLS]), marked);
+        let read = decode(&encode(&marked).unwrap()).unwrap();
+        let narrower = [ace(PROJECT, Access::Modify)];
+        for record in [
+            read,
+            union(&marked, &planned),
+            undone(&marked, &[PROJECT, TOOLS]),
+            taken_back(&marked, &planned, &[]),
+            union(&marked, &narrower),
+        ] {
+            assert!(unfinished(&record, &PROJECT.to_uppercase()), "{record:?}");
+            assert!(unfinished(&record, TOOLS), "{record:?}");
+            assert!(!unfinished(&record, CONTEXT));
+        }
+        assert_eq!(withdrawn(&marked, &[]), [CONTEXT, PROJECT, TOOLS]);
+        assert!(!unfinished(
+            &union(&planned, &undone(&marked, &[])),
+            PROJECT
+        ));
+    }
+
+    /// Two roles of one path are no mark: a record lists both while one takes the other's place.
+    #[test]
+    fn a_change_of_role_is_no_mark() {
+        let both = [ace(PROJECT, Access::Modify), ace(PROJECT, Access::RootKeep)];
+        assert!(!unfinished(&both, PROJECT));
+        let marked = begun(&both, &[PROJECT]);
+        assert_eq!(marked[2], ace(PROJECT, Access::RootKeep));
+    }
+
+    /// A guarded path the start took back guards nothing for others from then on; one that failed, a
+    /// way and a path whose role only changes stay.
+    #[test]
+    fn a_guard_that_is_done_leaves_the_record_before_the_start_is() {
+        let recorded = [
+            ace(CONTEXT, Access::ReadOnly),
+            ace(GIT, Access::Anchor),
+            ace(PROJECT, Access::RootAnchor),
+            ace(DOCUMENTS, Access::Hidden),
+            ace(DOCUMENTS, Access::Pass),
+        ];
+        let planned = [ace(PROJECT, Access::Modify), ace(DOCUMENTS, Access::Modify)];
+        assert_eq!(
+            taken_back(&recorded, &planned, &[GIT]),
+            [
+                ace(GIT, Access::Anchor),
+                ace(PROJECT, Access::RootAnchor),
+                ace(DOCUMENTS, Access::Pass),
+                ace(PROJECT, Access::Modify),
+                ace(DOCUMENTS, Access::Modify),
+            ]
+        );
     }
 }
