@@ -60,9 +60,24 @@ const ENTRIES_MAX: usize = 1_048_576;
 /// How long one step waits for another program to let go of a file, how long all steps below
 /// one held folder do, after which each is tried once more only, and how long it is between two
 /// tries. One try takes up to half a second when that program does not answer.
-const STEP_WAIT: Duration = Duration::from_secs(2);
+pub(super) const STEP_WAIT: Duration = Duration::from_secs(2);
 const WAIT_IN_ALL: Duration = Duration::from_secs(10);
-const BETWEEN: Duration = Duration::from_millis(25);
+pub(super) const BETWEEN: Duration = Duration::from_millis(25);
+
+/// One try that another program stopped: how long it took with the pause before it, and whether
+/// the wait it is part of was over then.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Try {
+    pub(super) took: Duration,
+    pub(super) last: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The tries of this thread's steps, in order.
+    pub(super) static TRIES: std::cell::RefCell<Vec<Try>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 
 /// What tells an open file from another program's of its name. Input: the file, as [`Below`]
 /// opens or makes one.
@@ -479,10 +494,14 @@ impl Below {
                 done => return done,
             };
             let now = Instant::now();
-            let passed = u64::try_from((now - tried).as_millis()).expect("a short time");
+            let took = now - tried;
+            let passed = u64::try_from(took.as_millis()).expect("a short time");
             self.waited.fetch_add(passed, Ordering::Relaxed);
             tried = now;
-            if began.elapsed() >= STEP_WAIT || self.waited_enough() {
+            let last = began.elapsed() >= STEP_WAIT || self.waited_enough();
+            #[cfg(test)]
+            TRIES.with_borrow_mut(|tries| tries.push(Try { took, last }));
+            if last {
                 let open = error.raw_os_error() == Some(SHARED);
                 let kind = if open {
                     ErrorKind::ResourceBusy
