@@ -49,6 +49,7 @@ pub(crate) mod detached;
 #[cfg(target_os = "macos")]
 mod editor_shell;
 mod harness_file;
+mod holding;
 #[cfg(target_os = "macos")]
 mod home_caches;
 #[cfg(target_os = "macos")]

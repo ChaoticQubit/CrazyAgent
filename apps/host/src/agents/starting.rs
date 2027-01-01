@@ -144,7 +144,8 @@ impl AgentCaps {
     }
 
     /// Starts the harness of an agent that is neither accepted nor discarded again. Input:
-    /// its id. Output: nothing, or the refusal.
+    /// its id. Output: nothing, or the refusal; where this computer can hold no agent the run it
+    /// has goes on.
     pub(super) fn start_again(&self, held: &mut Turn<'_>, id: &str) -> Result<(), Refusal> {
         let record = Self::record(held, id)?;
         if matches!(record.state, State::Accepted | State::Discarded) {
@@ -153,6 +154,7 @@ impl AgentCaps {
         if record.is_session() {
             return Err(rejected("agents_terminal_only"));
         }
+        held.apart(|| self.holds_agents(&record.project, &record.root))?;
         self.halt_for(held, id, None)?;
         let picked = held
             .apart(|| {
@@ -197,6 +199,7 @@ impl AgentCaps {
         let access = paths.policy().access;
         let git = self.git(&root);
         Self::room(held, &root)?;
+        held.apart(|| self.holds_agents(&project, &root))?;
         held.apart(|| git.worktrees_folder()).map_err(failed)?;
         let chosen = Self::landing_of(held, &project)?.branch;
         let (base, target) = held.apart(|| Self::begins_at(&git, chosen))?;

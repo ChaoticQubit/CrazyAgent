@@ -587,6 +587,8 @@ impl AgentCaps {
     /// Starts an agent's harness on a terminal again, in its worktree. Inputs: what is
     /// held, the id of an agent that is not running, and the size.
     pub(super) fn reopen(&self, held: &mut Turn<'_>, id: &str, size: Size) -> Result<(), Refusal> {
+        let record = Self::record(held, id)?;
+        held.apart(|| self.holds_agents(&record.project, &record.root))?;
         self.halt(held, id)?;
         let record = Self::record(held, id)?;
         let picked = held

@@ -467,10 +467,7 @@ impl AgentCaps {
             unread,
             packs.hook_folder(),
         )
-        .map_err(|error| {
-            eprintln!("agents_sandbox_refused {error}");
-            failed(crate::project_policy::refusal(&error).unwrap_or("agents_sandbox_refused"))
-        })?;
+        .map_err(|error| super::holding::refused(&error))?;
         let servers = servers.read_by(&added.servers, |folder| {
             bundle::opens(&installed, [&record.root, &worktree], folder)
         });

@@ -30,9 +30,13 @@ use kernel_sandbox::settings::{LinuxSockets, LinuxStrict, LinuxSupervisor, Sandb
 use kernel_sandbox::toolchains::ToolchainHooks;
 use kernel_storage::StorageError;
 
+#[cfg(any(unix, windows_agents))]
+mod held;
 mod hooks;
 #[cfg(unix)]
 mod removal;
+#[cfg(any(unix, windows_agents))]
+pub(crate) use held::agents_held;
 #[cfg(unix)]
 pub(crate) use hooks::NoHookFolder;
 pub(crate) use hooks::remove_hooks;
