@@ -988,6 +988,35 @@ fn a_terminal_run_is_its_childs_controlling_terminal_and_takes_a_new_size() {
     runs.stop(owner, id).expect("stopped");
 }
 
+/// The program starts from a process that leads no group, and its shim reads its parent's group as
+/// 0, as in a process namespace which that group's leader is outside of.
+#[cfg(unix)]
+#[test]
+fn a_program_whose_parents_group_is_out_of_sight_gets_the_terminal() {
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let [perl, modules, rest @ ..] = TERMINAL_SHIM;
+    let shell = Path::new("/bin/sh");
+    let mut command = Command::new(shell);
+    command.env_clear().env("PATH", "/usr/bin:/bin");
+    command
+        .args(["-c", "\"$@\"; exit $?", "sh", perl, modules, "-e"])
+        .arg("BEGIN { *CORE::GLOBAL::getpgrp = sub { 0 } }")
+        .args(rest)
+        .args(["/bin/sh", "-c"])
+        .arg(
+            "trap 'echo interrupted; exit' INT; stty size </dev/tty; while :; do sleep 0.05; done",
+        );
+    let size = Size { rows: 24, cols: 80 };
+    let id = runs
+        .start_terminal(owner, &mut command, shell, true, size)
+        .expect("started");
+    waited_for(&runs, owner, id, b"24 80");
+    runs.write(owner, id, b"\x03").expect("written");
+    waited_for(&runs, owner, id, b"interrupted");
+    runs.stop(owner, id).expect("stopped");
+}
+
 /// A containment that never confirms.
 struct Unconfirming;
 

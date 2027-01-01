@@ -26,8 +26,10 @@ macro_rules! take_request {
 /// The words a program on a terminal starts through, followed by the program and its
 /// arguments. It takes the terminal on its input as its controlling terminal, first starting
 /// a session of its own when it leads none, then replaces itself with the program, so the
-/// terminal's signals and size changes reach it. It works both outside and inside a sandbox,
-/// after a launcher that already started a session.
+/// terminal's signals and size changes reach it. One that leads a process group, which cannot
+/// start a session, joins its parent's group first; any other never does, as a parent's group
+/// reads as 0, the caller itself, in a process namespace that group is outside of. It works both
+/// outside and inside a sandbox, after a launcher that already started a session.
 pub const TERMINAL_SHIM: [&str; 5] = [
     "/usr/bin/perl",
     "-mPOSIX",
@@ -35,7 +37,7 @@ pub const TERMINAL_SHIM: [&str; 5] = [
     concat!(
         "my $tries = 0; until (ioctl(STDIN, ",
         take_request!(),
-        r#", 0)) { ++$tries < 200 or die "crazyagent: no terminal: $!\n"; setpgrp(0, getpgrp(getppid())); POSIX::setsid(); select(undef, undef, undef, 0.005) } exec {$ARGV[0]} @ARGV or die "crazyagent: cannot start $ARGV[0]: $!\n""#
+        r#", 0)) { ++$tries < 200 or die "crazyagent: no terminal: $!\n"; POSIX::setsid() > 0 or (setpgrp(0, getpgrp(getppid())), POSIX::setsid()); select(undef, undef, undef, 0.005) } exec {$ARGV[0]} @ARGV or die "crazyagent: cannot start $ARGV[0]: $!\n""#
     ),
     "--",
 ];
