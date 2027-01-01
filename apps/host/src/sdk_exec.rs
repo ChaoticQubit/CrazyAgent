@@ -513,10 +513,13 @@ impl exec::Provide for ExecCaps {
         let owner = held.owner(caller);
         let id = RunId(run.kernel_id());
         let stopped = self.runs.stop(owner, id);
-        if let Some(live) = held.take(owner, id) {
-            ended(live);
+        let released = held.take(owner, id).is_none_or(ended);
+        stopped.map_err(refusal)?;
+        if released {
+            Ok(())
+        } else {
+            Err(refusal(CLEANUP_UNCONFIRMED))
         }
-        stopped.map_err(refusal)
     }
 }
 
@@ -829,12 +832,14 @@ fn resolved(binding: &RunBinding) -> Result<RunBinding, &'static str> {
     })
 }
 
-/// Removes a live run's files, then lets its installed sandbox go. Input: the run.
-/// Output: none.
-fn ended(live: Live) {
+/// Removes a live run's files, then lets its installed sandbox go. Input: the run. Output: whether the
+/// run has no access to anything any more.
+fn ended(live: Live) -> bool {
     let Live { leaves, installed } = live;
-    torn_down(&leaves.folder, &leaves.profile);
+    let released = release::release(&leaves.profile, release::AT_ITS_END);
+    removed_after(released, &leaves.folder, &leaves.profile);
     drop(installed);
+    released == release::Release::Done
 }
 
 /// Releases a run, then removes its files in order: the agent's short temp folder while its run folder

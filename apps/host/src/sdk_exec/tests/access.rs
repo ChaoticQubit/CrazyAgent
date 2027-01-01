@@ -1,6 +1,6 @@
 use super::*;
 use crate::sdk_exec::release::release;
-use crate::sdk_exec::{Leaves, Live, RunId, held_once, run_key};
+use crate::sdk_exec::{CLEANUP_UNCONFIRMED, Leaves, Live, RunId, held_once, run_key};
 use crazyagent_win_sandbox::{container_sid, dacl, private};
 use kernel_sandbox::net::SandboxNetwork;
 use kernel_sandbox::profile::ProjectSandbox;
@@ -223,6 +223,29 @@ fn a_release_that_failed_is_done_before_the_next_run() {
         let next = reserved(&case);
         assert!(torn_down(&next.folder, &next.profile));
         !has(&case, &live)
+    });
+    assert!(released, "a later run releases it");
+    assert_eq!((records(&case), case.leaves()), (0, (0, 0)));
+}
+
+/// A stop whose release cannot get its turn says so, as the run still has its access, and the next run
+/// of any agent takes it.
+#[test]
+fn a_stop_says_when_the_access_is_not_gone() {
+    let case = Case::new();
+    let (id, live) = started(&case, STAYS, &[]);
+    granted(&case, &live);
+    let container = container(&live);
+    held_once(&mut case.caps.held().runs, id.0, live);
+    let stopped = private::between_changes(WAIT, || Ok(case.stop(A, Run::from_kernel(id.0))));
+    let code = CLEANUP_UNCONFIRMED.to_owned();
+    assert_eq!(stopped.expect("the turn"), Err(Refusal::Failed { code }));
+    assert!(is_listed(&case.worktree, &container));
+
+    let released = poll_until(Instant::now() + WAIT, || {
+        let next = reserved(&case);
+        assert!(torn_down(&next.folder, &next.profile));
+        !is_listed(&case.worktree, &container)
     });
     assert!(released, "a later run releases it");
     assert_eq!((records(&case), case.leaves()), (0, (0, 0)));
