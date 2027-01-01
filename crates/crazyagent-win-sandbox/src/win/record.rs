@@ -7,6 +7,7 @@ use crate::profile::check_container;
 use crate::say::say;
 use crate::snapshot::{self, Snapshot};
 use crate::wait::Wait;
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -18,7 +19,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 const AT_ONCE: Duration = Duration::ZERO;
-const RUN_ENDS: Duration = Duration::from_millis(200);
+const STARTING: &str = "another launch of this agent is still setting its access";
+pub(super) const RUN_ENDS: Duration = Duration::from_millis(200);
 const SHARED_LOCK: &str = "protected.lock";
 const SHARED_RECORD: &str = "protected.dacls";
 const FOLDER_ITEMS_MAX: usize = 4096;
@@ -58,7 +60,7 @@ impl Record {
         }
         let lock = lock(
             &folder.join(format!("container-{container}.lock")),
-            "another launch of this agent is still setting its access",
+            STARTING,
             wait,
         )?;
         let path = folder.join(format!("container-{container}.grants"));
@@ -196,10 +198,20 @@ impl Record {
         Ok(())
     }
 
-    /// Takes back every recorded entry, a guarded path through its snapshot, then removes the
-    /// record. Inputs: the container SID and the queue. Output: Ok, or the refusal or failed step,
-    /// with the record kept for a retry.
-    pub(super) fn release(self, container: &Words, queue: &Queue) -> Result<(), BoundaryError> {
+    /// Takes back every recorded entry, a guarded path through its snapshot, then deletes the
+    /// container and, last, the record and the files beside it, all before another start of the agent
+    /// gets its lock. Inputs: the container SID, how long to give a helper that ends right now and the
+    /// queue. Output: Ok, or `Running` with nothing changed while a helper runs the agent, or the
+    /// refusal or failed step, with the record kept for a retry.
+    pub(super) fn release(
+        self,
+        container: &Words,
+        ends: Duration,
+        queue: &Queue,
+    ) -> Result<(), BoundaryError> {
+        if self.runs(ends) {
+            return Err(BoundaryError::Running);
+        }
         let mut shared = Shared::open(&self.folder, queue)?;
         let others = Others::read(&self.folder, &self.path);
         for path in grants::withdrawn(&self.entries, &[]) {
@@ -210,14 +222,24 @@ impl Record {
             walk.close(path)?;
         }
         drop(shared);
+        container::delete(&self.container)?;
         let _ = fs::remove_file(self.marks());
-        match fs::remove_file(&self.path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            Err(_) => Err(BoundaryError::Refused(
+        if let Err(error) = fs::remove_file(&self.path)
+            && error.kind() != ErrorKind::NotFound
+        {
+            return Err(BoundaryError::Refused(
                 "the record of granted paths cannot be removed",
-            )),
+            ));
         }
+        let lock = self.lock_file();
+        drop(self);
+        let _ = fs::remove_file(lock);
+        Ok(())
+    }
+
+    fn lock_file(&self) -> PathBuf {
+        self.folder
+            .join(format!("container-{}.lock", self.container))
     }
 
     /// Replaces the record with `entries` in one step; the ones it holds already are not written
@@ -274,11 +296,7 @@ pub(super) fn sweep(folder: &str, own: &str, queue: &Queue) {
     };
     for item in listing.take(FOLDER_ITEMS_MAX).flatten() {
         let name = item.file_name();
-        let name = name.to_str().and_then(|name| {
-            let name = name.strip_prefix("container-")?;
-            name.strip_suffix(".grants")
-        });
-        let Some(name) = name.filter(|name| *name != own && check_container(name).is_ok()) else {
+        let Some(name) = recorded(&name).filter(|name| *name != own) else {
             continue;
         };
         let text = File::open(item.path()).and_then(|file| text(file, RECORD_BYTES_MAX));
@@ -289,6 +307,41 @@ pub(super) fn sweep(folder: &str, own: &str, queue: &Queue) {
         let _ = Record::locked(folder.to_owned(), name, &Wait::lasting(AT_ONCE))
             .and_then(|mut record| record.close_ways(&container::sid(name)?, AT_ONCE, queue));
     }
+}
+
+/// The container a record's file name carries, none for another file.
+fn recorded(name: &OsStr) -> Option<&str> {
+    let name = name.to_str()?.strip_prefix("container-")?;
+    let name = name.strip_suffix(".grants")?;
+    check_container(name).is_ok().then_some(name)
+}
+
+/// Releases every recorded container that no helper runs or starts an agent in right now. Inputs: the
+/// grants folder and the queue. Output: how many failed, each named in the log with its record kept,
+/// or the refusal of the folder.
+pub(super) fn release_left(folder: &Path, queue: &Queue) -> Result<usize, BoundaryError> {
+    let listing = fs::read_dir(folder)
+        .map_err(|_| BoundaryError::Refused("the grants folder cannot be read"))?;
+    let mut failed = 0;
+    for item in listing.take(FOLDER_ITEMS_MAX).flatten() {
+        let name = item.file_name();
+        let Some(name) = recorded(&name) else {
+            continue;
+        };
+        let released = Record::locked(folder.to_owned(), name, &Wait::lasting(AT_ONCE))
+            .and_then(|record| record.release(&container::sid(name)?, AT_ONCE, queue));
+        match released {
+            Ok(()) | Err(BoundaryError::Running | BoundaryError::Refused(STARTING)) => {}
+            Err(error) => {
+                failed += 1;
+                say(format_args!(
+                    "crazyagent-win-boundary: {name} keeps the access of an agent that ended; it is \
+                     taken back later ({error:?})"
+                ));
+            }
+        }
+    }
+    Ok(failed)
 }
 
 /// Closes ways, going on past one that fails. Inputs: the walk and the folders. Output: the ways

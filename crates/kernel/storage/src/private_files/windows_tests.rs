@@ -5,7 +5,9 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
 use crazyagent_win_sandbox::profile::BoundaryProfile;
-use crazyagent_win_sandbox::{container_sid, dacl, private, release};
+use crazyagent_win_sandbox::{
+    BoundaryError, container_sid, dacl, private, release, release_left, release_run,
+};
 
 use super::*;
 use crate::folder::Below;
@@ -564,6 +566,7 @@ struct Boxed {
     home: PathBuf,
     profile: PathBuf,
     container: String,
+    grants: PathBuf,
 }
 
 impl Boxed {
@@ -594,7 +597,18 @@ impl Boxed {
             home,
             profile,
             container,
+            grants,
         }
+    }
+
+    /// The files the helper keeps about its agents, by name.
+    fn records(&self) -> Vec<String> {
+        let kept = fs::read_dir(&self.grants).expect("listed");
+        let names = kept.map(|item| item.expect("read").file_name().into_string());
+        let mut names: Vec<String> = names.map(|name| name.expect("a name")).collect();
+        names.retain(|name| name.starts_with("container-"));
+        names.sort();
+        names
     }
 
     /// The helper's command that has the box run a line of the Windows command shell.
@@ -711,6 +725,88 @@ fn only_the_agents_own_box_reads_a_file_of_its_home_and_only_during_the_run() {
     assert_eq!(list_of(&mine.home), owners(true));
     shut_out();
     release(&other.profile, &other.container).expect("released");
+}
+
+/// How long a row gives a release for the turns of the rows beside it.
+const LONG: Duration = Duration::from_secs(60);
+
+/// A release while the agent runs is refused and takes nothing off; after the end it takes all of it
+/// and leaves no file of the agent; a start right after one grants the home again.
+#[test]
+fn a_release_waits_for_the_end_of_the_run_and_a_start_after_it_grants_again() {
+    let user = std::env::var_os("USERPROFILE").expect("a user");
+    let top = tempfile::tempdir_in(user).expect("a folder");
+    let agent = Boxed::new(top.path(), "ends");
+    let sign_in = agent.home.join("sign-in");
+    fresh_in_home(&agent.home, &sign_in, b"words\r\n").expect("written");
+    for _ in 0..2 {
+        let mut reader = Reader::new(&agent, &sign_in);
+        let refused = release_run(&agent.profile, LONG);
+        assert!(
+            matches!(refused, Err(BoundaryError::Running)),
+            "{refused:?}"
+        );
+        assert_eq!(release_left(&agent.grants, LONG).expect("looked"), 0);
+        assert!(names(&agent.home, &agent.container), "the agent runs on");
+        assert_eq!(reader.reads(), "words");
+        assert_eq!(reader.reads(), "words");
+        assert!(reader.helper.wait().expect("ended").success());
+        assert!(names(&agent.home, &agent.container));
+
+        release_run(&agent.profile, LONG).expect("released");
+        assert_eq!(list_of(&agent.home), owners(true));
+        assert_eq!(list_of(&sign_in), owners(false));
+        assert!(!names(&agent.project, &agent.container));
+        assert_eq!(agent.records(), Vec::<String>::new());
+    }
+    release_run(&agent.profile, LONG).expect("nothing is left to take off");
+}
+
+/// A release that meets a start of the same agent leaves the agent its rights or is refused, and one
+/// after the end still takes them off.
+#[test]
+fn a_release_beside_a_start_never_leaves_a_running_agent_without_its_home() {
+    let user = std::env::var_os("USERPROFILE").expect("a user");
+    let top = tempfile::tempdir_in(user).expect("a folder");
+    let agent = Boxed::new(top.path(), "beside");
+    let sign_in = agent.home.join("sign-in");
+    fresh_in_home(&agent.home, &sign_in, b"words\r\n").expect("written");
+    assert_eq!(agent.reads(&sign_in).as_deref(), Some("words"));
+    for _ in 0..4 {
+        std::thread::scope(|scope| {
+            let started = scope.spawn(|| agent.reads(&sign_in));
+            while !started.is_finished() {
+                let released = release_run(&agent.profile, LONG);
+                let refused = matches!(released, Err(BoundaryError::Running));
+                assert!(released.is_ok() || refused, "{released:?}");
+            }
+            assert_eq!(started.join().expect("no panic").as_deref(), Some("words"));
+        });
+    }
+    release_run(&agent.profile, LONG).expect("released");
+    assert_eq!(list_of(&agent.home), owners(true));
+}
+
+/// What a run left that nobody released is found by the record alone, also when its profile is gone,
+/// and a release that cannot be done keeps the record for the next one.
+#[test]
+fn a_run_nobody_released_is_released_from_its_record() {
+    let user = std::env::var_os("USERPROFILE").expect("a user");
+    let top = tempfile::tempdir_in(user).expect("a folder");
+    let agent = Boxed::new(top.path(), "left");
+    let sign_in = agent.home.join("sign-in");
+    fresh_in_home(&agent.home, &sign_in, b"words\r\n").expect("written");
+    assert_eq!(agent.reads(&sign_in).as_deref(), Some("words"));
+    fs::remove_file(&agent.profile).expect("removed");
+
+    let late = private::between_changes(LONG, || Ok(release_left(&agent.grants, Duration::ZERO)));
+    assert_eq!(late.expect("the turn").expect("looked"), 1);
+    assert!(names(&agent.home, &agent.container));
+    assert!(!agent.records().is_empty());
+
+    assert_eq!(release_left(&agent.grants, LONG).expect("looked"), 0);
+    assert_eq!(list_of(&agent.home), owners(true));
+    assert_eq!(agent.records(), Vec::<String>::new());
 }
 
 #[test]

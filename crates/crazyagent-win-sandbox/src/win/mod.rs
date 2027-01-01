@@ -49,6 +49,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 use windows_sys::Win32::Foundation::GetLastError;
 
 /// Why the boundary did not start the agent: a refused profile, a refused launch with a plain
@@ -56,8 +57,9 @@ use windows_sys::Win32::Foundation::GetLastError;
 /// that could not be read or changed, with the path it belongs to (V244-WIN-NPM), or a read
 /// root the grant around it does not reach, with its path (V244-WIN-NESTED-READ-ROOT), or a
 /// folder above the agent's own that could not be opened for it to pass, with its path, or the
-/// folder of the lock all helpers of this user share, when it cannot be used. `Ended` alone means
-/// the agent ran: the boundary ended it for a plain reason.
+/// folder of the lock all helpers of this user share, when it cannot be used. `Running` refuses a
+/// release while a helper runs the agent. `Ended` alone means the agent ran: the boundary ended it
+/// for a plain reason.
 #[derive(Debug)]
 pub enum BoundaryError {
     Profile(ProfileError),
@@ -80,6 +82,7 @@ pub enum BoundaryError {
         path: String,
         why: io::Error,
     },
+    Running,
     Ended(Cow<'static, str>),
 }
 
@@ -123,6 +126,7 @@ impl fmt::Display for BoundaryError {
                     ),
                 }
             }
+            Self::Running => write!(f, "agent not released: it still runs"),
             Self::Ended(reason) => write!(f, "agent ended: {reason}"),
         }
     }
@@ -164,10 +168,10 @@ pub fn run(request: &Request) -> Result<u32, BoundaryError> {
     let profile = BoundaryProfile::load(&request.profile).map_err(BoundaryError::Profile)?;
     let aces = plan(&profile, acl::present).map_err(BoundaryError::Refused)?;
     let ways = ways_to(&profile, &ways::left_alone()?);
-    let container = container::open(&profile.container)?;
     let queue = turn::Queue::join()?;
     record::sweep(&profile.grants, &profile.container, &queue);
     let record = record::Record::open(&profile.grants, &profile.container, &queue)?;
+    let container = container::open(&profile.container)?;
     let run = record.begin()?;
     if let Err(refusal) = record.reconcile(&container, &aces, &ways, &run, &queue) {
         run.end(&container, &queue);
@@ -224,8 +228,7 @@ fn reach(profile: &BoundaryProfile, container: &Words) -> Result<(), BoundaryErr
 /// Takes back every access entry the boundary recorded for the profile's container, removes
 /// the record, then deletes the container's AppContainer profile and its folder; a later launch
 /// grants afresh. A profile naming another container than the caller derived is refused first.
-/// Inputs: the profile file and that container. Output: Ok, or why it stopped, with the record
-/// and container kept.
+/// Inputs: the profile file and that container. Output: as [`release_run`], within five minutes.
 pub fn release(profile: &Path, container: &str) -> Result<(), BoundaryError> {
     let profile = BoundaryProfile::load(profile).map_err(BoundaryError::Profile)?;
     if profile.container != container {
@@ -233,11 +236,32 @@ pub fn release(profile: &Path, container: &str) -> Result<(), BoundaryError> {
             "the profile names another container than the engine derives for it",
         ));
     }
-    plan(&profile, |_| true).map_err(BoundaryError::Refused)?;
+    given_back(&profile, &turn::Queue::join()?)
+}
+
+/// Releases as [`release`] does the container that a profile names, for a profile no agent can write.
+/// The agent's own lock orders it with a start of the same agent: one that began has this
+/// refused as [`BoundaryError::Running`] and keeps its access, one that comes after is granted afresh. Inputs: the
+/// profile file and the longest wait for other helpers in all. Output: Ok, also when nothing was
+/// granted, or why it stopped, with the record kept for [`release_left`].
+pub fn release_run(profile: &Path, longest: Duration) -> Result<(), BoundaryError> {
+    let profile = BoundaryProfile::load(profile).map_err(BoundaryError::Profile)?;
+    given_back(&profile, &turn::Queue::within(longest)?)
+}
+
+fn given_back(profile: &BoundaryProfile, queue: &turn::Queue) -> Result<(), BoundaryError> {
+    plan(profile, |_| true).map_err(BoundaryError::Refused)?;
     let sid = container::sid(&profile.container)?;
-    let queue = turn::Queue::join()?;
-    record::Record::open(&profile.grants, &profile.container, &queue)?.release(&sid, &queue)?;
-    container::delete(&profile.container)
+    let record = record::Record::open(&profile.grants, &profile.container, queue)?;
+    record.release(&sid, record::RUN_ENDS, queue)
+}
+
+/// Releases every container a grants folder has a record of, but for those an agent runs or starts
+/// in right now. Inputs: the grants folder and the longest wait for other helpers in all. Output: how
+/// many could not be released, each with its record kept and its reason in the log, or why the folder
+/// cannot be listed.
+pub fn release_left(grants: &Path, longest: Duration) -> Result<usize, BoundaryError> {
+    record::release_left(grants, &turn::Queue::within(longest)?)
 }
 
 /// The SID of the agent container named `name` as bytes in the form `dacl::entries` reads,
