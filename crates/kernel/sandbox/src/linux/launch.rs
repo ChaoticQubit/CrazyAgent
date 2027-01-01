@@ -1434,6 +1434,8 @@ fn private_tree(hidden: &[PathBuf]) -> Option<&[PathBuf]> {
 }
 
 #[cfg(test)]
+mod bus_rows;
+#[cfg(test)]
 mod change_rows;
 #[cfg(test)]
 mod deep_rows;
