@@ -481,14 +481,16 @@ fn a_file_written_while_its_agent_starts_is_the_agents_too() {
     }
     let mut helper = agent.says("echo in").spawn().expect("the helper runs");
     let mut written = Vec::new();
-    while helper.try_wait().expect("asked").is_none() {
+    loop {
         let name = format!("new-{}", written.len());
         let file = agent.home.join(&name);
         fresh_in_running_home(&agent.home, &agent.container, &file, b"words").expect(&name);
         written.push(name);
+        if helper.try_wait().expect("asked").is_some() {
+            break;
+        }
     }
     assert!(helper.wait().expect("ended").success());
-    assert!(!written.is_empty());
     for name in &written {
         checked(&agent.home, name, &agent.container).expect(name);
         assert!(names(&agent.home.join(name), &agent.container), "{name}");

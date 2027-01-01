@@ -1,8 +1,9 @@
-use kernel_processes::install::system_curl;
+use kernel_processes::install::{missing_program, system_curl};
 use kernel_security::error::StoreError;
 use kernel_security::net::{Egress, RawReply, Sealed};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, ToSocketAddrs};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -38,9 +39,11 @@ pub struct Reply {
     pub scopes: Option<Vec<String>>,
 }
 
-/// Why an exchange gave no reply: curl could not finish it, or its output was not a reply.
+/// Why an exchange gave no reply: this system has no curl, curl could not finish it, or its
+/// output was not a reply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExchangeError {
+    NoCurl,
     Unreachable,
     ReplyInvalid,
 }
@@ -49,12 +52,16 @@ pub enum ExchangeError {
 /// reads the reply within [`CURL_TIME`] plus 5 s for curl to end. Inputs: the command and its config. Output:
 /// the reply, or [`ExchangeError::Unreachable`].
 pub fn exchange(mut command: Command, mut config: Vec<u8>) -> Result<Reply, ExchangeError> {
+    let program = PathBuf::from(command.get_program());
     let spawned = kernel_processes::spawn_gate::spawn(&mut command);
     let mut child = match spawned {
         Ok(child) => child,
         Err(_) => {
             kernel_security::secret::wipe(&mut config);
-            return Err(ExchangeError::Unreachable);
+            return Err(match missing_program(&program) {
+                Some(_) => ExchangeError::NoCurl,
+                None => ExchangeError::Unreachable,
+            });
         }
     };
     let mut stdin = child.stdin.take().expect("curl stdin is piped");
@@ -300,9 +307,10 @@ pub fn system_lookup(host: &str, port: u16) -> io::Result<Vec<IpAddr>> {
 }
 
 /// The `net.request` code of an exchange that gave no reply. Input: the reason. Output:
-/// `net_unreachable` or `net_reply_invalid`.
+/// `curl_missing`, `net_unreachable` or `net_reply_invalid`.
 fn net_code(error: ExchangeError) -> &'static str {
     match error {
+        ExchangeError::NoCurl => "curl_missing",
         ExchangeError::ReplyInvalid => "net_reply_invalid",
         ExchangeError::Unreachable => "net_unreachable",
     }

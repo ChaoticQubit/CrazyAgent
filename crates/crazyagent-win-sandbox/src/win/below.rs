@@ -548,7 +548,7 @@ fn only_file(file: &File, id: (u64, [u8; 16])) -> io::Result<u32> {
 
 /// The descriptor of an open object with its owner, group and access list. Input: the handle,
 /// opened to read its list. Output: the descriptor, or the error.
-fn descriptor(object: &File) -> io::Result<Local> {
+pub(super) fn descriptor(object: &File) -> io::Result<Local> {
     let mut found: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
     // SAFETY: the handle stays open for the call, which writes one descriptor it allocates.
     let status = unsafe {
@@ -609,7 +609,7 @@ unsafe fn list_in(descriptor: PSECURITY_DESCRIPTOR) -> io::Result<Option<Vec<u8>
 /// The list Windows gives a new file or folder in a folder, worked out from the folder's own by the
 /// system and not by a path. Inputs: the folder's descriptor and whether the new entry is a folder.
 /// Output: the list, or the error.
-fn passed_on(parent: &Local, to_folder: bool) -> io::Result<Vec<u8>> {
+pub(super) fn passed_on(parent: &Local, to_folder: bool) -> io::Result<Vec<u8>> {
     let mut token: HANDLE = std::ptr::null_mut();
     // SAFETY: `token` outlives the call, which writes one handle to it.
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {

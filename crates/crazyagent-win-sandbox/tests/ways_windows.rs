@@ -809,13 +809,14 @@ fn a_start_goes_on_when_the_helper_before_it_is_killed() {
     assert!(done.status.success(), "{done:?}");
 }
 
-/// The lock file and its folder, each with every right that could hold, change or move it.
+/// The two lock files and their folder, each with every right that could hold, change or move it.
 fn asked_of_the_lock() -> Vec<(u32, PathBuf)> {
     let file = access_lock().unwrap();
     let folder = file.parent().unwrap().to_owned();
     let both = [WAY_RIGHTS, GENERIC_READ, GENERIC_WRITE, WRITE_DAC, DELETE];
     let of = |path: &PathBuf| both.map(|rights| (rights, path.clone()));
     let mut all = of(&file).to_vec();
+    all.extend(of(&file.with_file_name("one-file-each.lock")));
     all.extend(of(&folder));
     all.extend([(LIST_FOLDER, folder.clone()), (ADD_FILE, folder)]);
     all

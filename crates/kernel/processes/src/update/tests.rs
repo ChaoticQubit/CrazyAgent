@@ -1042,3 +1042,13 @@ fn a_changed_system_root_names_neither_program_of_an_update() -> TestResult {
     assert!(said.contains("1 passed"), "{said}");
     Ok(())
 }
+
+#[test]
+fn an_update_without_curl_or_tar_names_the_program() {
+    let none = tempfile::tempdir().unwrap();
+    for (name, code) in [("curl", "curl_missing"), ("tar", "tar_missing")] {
+        let refused = shipped(none.path().join(name), "update_download_failed").unwrap_err();
+        assert_eq!(refused.code, code);
+        assert!(refused.message.contains(name));
+    }
+}

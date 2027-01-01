@@ -393,7 +393,8 @@ mod steps;
 pub use steps::check_names;
 pub use steps::{
     ARCHIVE_BYTES_MAX, DOWNLOAD_SECS, InstallPaths, LARGE_DOWNLOAD_SECS, MEMBER_BYTES_MAX, NPM,
-    SOURCE_BYTES_MAX, Step, curl_path, run, steps, system_curl, system_env, system_tar, tar_path,
+    SOURCE_BYTES_MAX, Step, curl_path, missing_program, run, steps, system_curl, system_env,
+    system_tar, tar_path,
 };
 
 #[cfg(test)]

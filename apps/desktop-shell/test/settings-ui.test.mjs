@@ -163,6 +163,7 @@ test("an installed update offers Restart, which calls update.restart", async () 
 
 test("each failure says why, and Try again installs that version again", async () => {
   const reasons = {
+    curl_missing: "so install curl and try again.", tar_missing: "so install tar and try again.",
     update_download_failed: "The download didn't finish.", update_too_large: "larger than any CrazyAgent release",
     update_signature_invalid: "release signature", update_signed_version_mismatch: "signed for a different version",
     update_signature_unversioned: "names no version", update_install_failed: "couldn't be installed",

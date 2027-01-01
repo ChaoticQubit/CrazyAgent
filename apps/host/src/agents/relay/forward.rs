@@ -1,8 +1,8 @@
 use super::address::Upstream;
 use super::connections::stop;
 use super::request::{Incoming, KeyHeader};
-use super::{Model, Refused, Shared};
-use kernel_processes::install::system_curl;
+use super::{CURL_ABSENT, Model, Refused, Shared};
+use kernel_processes::install::{missing_program, system_curl};
 use kernel_security::secret::Piece::{self, Escaped, Plain};
 use kernel_security::secret::{SecretString, sized, wipe};
 use std::io::{PipeReader, PipeWriter, Write};
@@ -131,12 +131,12 @@ pub(super) struct Curl {
 }
 
 impl Curl {
-    /// Starts curl for one checked request. Output: it, or 500, 400 or 502.
+    /// Starts curl for one checked request. Output: it, or what [`Curl::configured`] refuses.
     pub(super) fn start(
         model: &Model,
         incoming: &Incoming,
         scheme: KeyHeader,
-    ) -> Result<Self, u16> {
+    ) -> Result<Self, Refused> {
         Self::configured(
             &mut upstream_command(&model.upstream),
             &incoming.body,
@@ -145,19 +145,24 @@ impl Curl {
     }
 
     /// Starts a curl. Inputs: its command, the request's body and what writes its config,
-    /// given the path the body is read from. Output: it, or 500, 400 or 502.
+    /// given the path the body is read from. Output: it, or 500, 400 or 502, the last with words
+    /// when this system has no curl.
     pub(super) fn configured(
         command: &mut Command,
         body: &[u8],
         config: impl FnOnce(Option<&Path>) -> Option<Vec<u8>>,
-    ) -> Result<Self, u16> {
+    ) -> Result<Self, Refused> {
         let (reader, body) = body_pipe(body)?.unzip();
         let path = reader.as_ref().map(handed_path);
-        let mut config = config(path.as_deref()).ok_or(400_u16)?;
+        let mut config = config(path.as_deref()).ok_or(Refused::Status(400))?;
+        let program = PathBuf::from(command.get_program());
         let started = spawn(command, reader);
         let child = started.map_err(|_| {
             wipe(&mut config);
-            502_u16
+            match missing_program(&program) {
+                Some(_) => Refused::Said(502, CURL_ABSENT),
+                None => Refused::Status(502),
+            }
         })?;
         Ok(Self {
             child,

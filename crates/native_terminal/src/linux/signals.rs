@@ -802,9 +802,10 @@ impl Signals {
         self.inner.seat.borrow().keyboard()
     }
 
-    /// Drops what waits for a paste, that paste and what is composed, as the program they are for
-    /// has ended.
+    /// Drops what waits for a paste, that paste, what is composed and the keys a method still has,
+    /// as the program they are for has ended.
     pub fn forget(&self) {
+        HANDED.with_borrow_mut(|handed| handed.forget(self.inner.turn.get()));
         self.inner.change(true, |seat| {
             seat.forget();
             None

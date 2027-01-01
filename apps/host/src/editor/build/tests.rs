@@ -263,3 +263,15 @@ fn only_an_official_address_of_the_named_platform_is_a_pin() {
         Err("editor_build_unsupported_platform")
     );
 }
+
+#[test]
+fn a_build_tool_that_is_not_there_is_named() {
+    let place = Place::new();
+    let builds = place.builds();
+    fs::create_dir_all(&builds.folder).unwrap();
+    for (name, code) in [("curl", "curl_missing"), ("tar", "tar_missing")] {
+        let tool = Command::new(place.folder.join(name));
+        let ran = builds.run(tool, None, DOWNLOAD_LIMIT, None);
+        assert_eq!(ran, Err(code));
+    }
+}

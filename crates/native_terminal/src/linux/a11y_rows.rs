@@ -38,16 +38,19 @@ struct Outside {
 impl Outside {
     /// Starts the reader. It listens once it answered the first question.
     fn start() -> Outside {
-        let folder = tempfile::tempdir().expect("a folder");
+        let folder =
+            tempfile::tempdir().unwrap_or_else(|error| panic!("no folder for reader.py: {error}"));
         let script = folder.path().join("reader.py");
-        std::fs::write(&script, READER).expect("the reader");
+        std::fs::write(&script, READER)
+            .unwrap_or_else(|error| panic!("cannot write {}: {error}", script.display()));
         let started = Command::new("python3")
             .arg(&script)
             .arg(std::process::id().to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn();
-        let mut child = started.expect("python3");
+        let mut child = started
+            .unwrap_or_else(|error| panic!("python3 cannot run {}: {error}", script.display()));
         let asks = child.stdin.take().expect("its input");
         let said = BufReader::new(child.stdout.take().expect("its output"));
         let (tells, answers) = mpsc::channel();

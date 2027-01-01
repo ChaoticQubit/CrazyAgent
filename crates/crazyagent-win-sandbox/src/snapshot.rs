@@ -1,4 +1,5 @@
-use crate::dacl::{entries, explicit, package, without};
+use crate::back::Reach;
+use crate::dacl::{entries, explicit, package, spans, without};
 use crate::plan::same;
 use crate::profile::check_path;
 use crate::ways::{joined, split};
@@ -35,11 +36,67 @@ pub struct Release {
     pub owner_changed: bool,
 }
 
+/// Containers whose entries are taken back, each with whether its agent could write at the path, and
+/// the list the path gets where its own one held nothing else.
+#[derive(Debug, Clone, Copy)]
+pub struct Gone<'a> {
+    pub reaches: &'a [Reach<'a>],
+    pub private: &'a [u8],
+}
+
+impl Gone<'_> {
+    /// A list without what the containers leave on it. Output: the new list, none when it holds
+    /// nothing of theirs, or why it is malformed.
+    fn taken(&self, list: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
+        let mut left = None;
+        for reach in self.reaches {
+            assert!(!reach.own, "a guarded path is nobody's own folder");
+            let held = left.as_deref().unwrap_or(list);
+            if let Some(fewer) = reach.without(held, 1)? {
+                left = Some(fewer);
+            }
+        }
+        Ok(left)
+    }
+
+    /// Whether two lists are the same but for what the containers leave on them, as [`written`] has them.
+    fn same_apart(&self, one: &[u8], other: &[u8]) -> Result<bool, &'static str> {
+        let left = |list: &[u8]| written(self.taken(list)?.as_deref().unwrap_or(list));
+        Ok(left(one)? == left(other)?)
+    }
+
+    /// The list a path gets back at its last release, without what the containers leave on it. One
+    /// that inherits nothing and held only that is the private one, so the path never ends with a list
+    /// that lets nobody in.
+    fn original(&self, saved: &Snapshot) -> Result<Vec<u8>, &'static str> {
+        let Some(left) = self.taken(&saved.original)? else {
+            return Ok(saved.original.clone());
+        };
+        if saved.protected && spans(&left)?.is_empty() {
+            return Ok(self.private.to_vec());
+        }
+        Ok(left)
+    }
+}
+
+/// The entries of a list as Windows keeps them once it is set by a path: of several that are the same
+/// only the first. Input: the list. Output: them in their order, or why it is malformed.
+fn written(list: &[u8]) -> Result<Vec<Vec<u8>>, &'static str> {
+    let mut kept: Vec<Vec<u8>> = Vec::new();
+    for span in spans(list)? {
+        let entry = list[span.range].to_vec();
+        if !kept.contains(&entry) {
+            kept.push(entry);
+        }
+    }
+    Ok(kept)
+}
+
 /// The snapshot to save before a container cuts and sets a guarded path, called while the
 /// shared lock is held. A path seen for the first time keeps its protection and explicit
-/// entries as they are now, less the container's own, such as an older boundary's deny. A path
-/// already guarded is marked changed when its list is neither what the boundary last wrote
-/// nor its uncut original, as when the owner edited it. A container's way through the path is no
+/// entries as they are now, less the container's own, such as an older boundary's deny, unless a list
+/// that inherits nothing holds only those, which [`release`] replaces. A path already guarded is marked
+/// changed when its list is neither what the boundary last wrote nor its uncut original, as when the owner edited it. A container's way through the path is no
 /// such edit and is never kept ([`split`]). Inputs: the saved snapshot if any, the
 /// path, the container SID, whether its list is protected now, its list now and the list
 /// about to be written. Output: the snapshot, or the refusal when a list is malformed or
@@ -61,7 +118,10 @@ pub fn guard(
     let (current, _) = split(current)?;
     let (target, _) = split(target)?;
     let found = explicit(&current)?;
-    let found = without(&found, sid)?.unwrap_or(found);
+    let found = match without(&found, sid)? {
+        Some(left) if !protected || !spans(&left)?.is_empty() => left,
+        _ => found,
+    };
     let Some(saved) = saved else {
         return Ok(Snapshot {
             path: path.to_owned(),
@@ -73,7 +133,7 @@ pub fn guard(
     };
     assert!(same(&saved.path, path));
     let uncut = protected == saved.protected && found == saved.original;
-    let changed = saved.changed || (current != saved.set && !uncut);
+    let changed = saved.changed || (written(&current)? != written(&saved.set)? && !uncut);
     Ok(Snapshot {
         set: target,
         changed,
@@ -84,29 +144,33 @@ pub fn guard(
 /// What releasing one container's guard on a path does, called while the shared lock is held.
 /// While another container still guards the path, only this container's entries go and the
 /// path stays cut. When this was the last guard, the original list and protection come back
-/// only if the path still holds exactly what the boundary last wrote and the owner never
-/// changed it; otherwise the owner's list stays with only this container's entries taken out.
-/// The ways other containers have through the path stay open and count as no change.
-/// Inputs: the snapshot, the path's list now, the container SID and whether another
-/// container's record still guards the path. Output: the release, or the refusal for a
-/// malformed list.
+/// only if the path still holds what the boundary last wrote, whatever is there or not there any more of
+/// the containers that are gone, and the owner never changed it; otherwise the owner's list stays with only this container's entries taken out.
+/// The ways other containers have through the path stay open and count as no change. What is kept
+/// for the path names no container that is gone. Inputs: the snapshot, the path's list now, the
+/// container SID, the containers that are gone, this one among them, and whether another container's
+/// record still guards the path. Output: the release, or the refusal for a malformed list.
 pub fn release(
     saved: &Snapshot,
     current: &[u8],
     sid: &[u8],
+    gone: &Gone<'_>,
     guarded_by_others: bool,
 ) -> Result<Release, &'static str> {
     assert!(package(sid));
+    assert!(gone.reaches.iter().any(|reach| reach.container == sid));
     assert_eq!(check_path(&saved.path), Ok(()));
     let withdrawn = without(current, sid)?;
     let (bare, _) = split(current)?;
-    let changed = saved.changed || bare != saved.set;
+    let changed = saved.changed || !gone.same_apart(&bare, &saved.set)?;
     let (set, ways) = split(withdrawn.as_deref().unwrap_or(current))?;
+    let original = gone.original(saved)?;
     if guarded_by_others {
         return Ok(Release {
             list: withdrawn,
             protected: None,
             snapshot: Some(Snapshot {
+                original,
                 set,
                 changed,
                 ..saved.clone()
@@ -123,11 +187,35 @@ pub fn release(
         });
     }
     Ok(Release {
-        list: Some(joined(&saved.original, &ways)?),
+        list: Some(joined(&original, &ways)?),
         protected: Some(saved.protected),
         snapshot: None,
         owner_changed: false,
     })
+}
+
+/// The snapshot of a path that only other containers guard, once the entries of one that is gone are
+/// off it: the list written before as the path has it now, unless the owner changed it, so that the
+/// later release of a container that guards the path does not take the difference for the owner's
+/// change, and in any case an original without them. Inputs: the saved snapshot, the path's list
+/// now, none when it cannot be told, and the containers that are gone. Output: the snapshot to save,
+/// none when it stays as it is, or why a list is malformed.
+pub fn without_container(
+    saved: &Snapshot,
+    current: Option<&[u8]>,
+    gone: &Gone<'_>,
+) -> Result<Option<Snapshot>, &'static str> {
+    let bare = current.map(split).transpose()?.map(|(bare, _)| bare);
+    let set = match bare {
+        Some(bare) if gone.same_apart(&bare, &saved.set)? => bare,
+        _ => saved.set.clone(),
+    };
+    let kept = Snapshot {
+        original: gone.original(saved)?,
+        set,
+        ..saved.clone()
+    };
+    Ok((kept != *saved).then_some(kept))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -227,14 +315,34 @@ pub fn decode(text: &str) -> Result<Vec<Snapshot>, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dacl::{converge, with_allow};
-    use crate::plan::Access;
+    use crate::dacl::{converge, with_allow, without_any};
+    use crate::places::CAPABILITY;
+    use crate::plan::{Access, MODIFY};
     use crate::ways::WAY_RIGHTS;
 
     const HOOKS: &str = r"C:\Users\mira\Projects\shop\.git\hooks";
     const CONTAINER: [u8; 20] = [1, 3, 0, 0, 0, 0, 0, 15, 2, 0, 0, 0, 7, 0, 0, 0, 9, 0, 0, 0];
     const TEAMMATE: [u8; 20] = [1, 3, 0, 0, 0, 0, 0, 15, 2, 0, 0, 0, 8, 0, 0, 0, 4, 0, 0, 0];
     const OWNER: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];
+    const FULL: u32 = 0x001f_01ff;
+    const PRIVATE: [u8; 8] = [2, 0, 8, 0, 0, 0, 0, 0];
+    const GONE_CONTAINER: Gone<'_> = gone(&[reach(&CONTAINER)]);
+    const GONE_TEAMMATE: Gone<'_> = gone(&[reach(&TEAMMATE)]);
+
+    const fn reach(container: &[u8]) -> Reach<'_> {
+        Reach {
+            container,
+            wrote: true,
+            own: false,
+        }
+    }
+
+    const fn gone<'a>(reaches: &'a [Reach<'a>]) -> Gone<'a> {
+        Gone {
+            reaches,
+            private: &PRIVATE,
+        }
+    }
 
     fn ace(kind: u8, flags: u8, mask: u32, sid: &[u8]) -> Vec<u8> {
         let length = (8 + sid.len()) as u16;
@@ -319,7 +427,7 @@ mod tests {
             kept.changed,
             "the mark stays after the boundary writes again"
         );
-        let released = release(&kept, &cut(), &CONTAINER, false).unwrap();
+        let released = release(&kept, &cut(), &CONTAINER, &GONE_CONTAINER, false).unwrap();
         assert_eq!(
             released,
             Release {
@@ -336,7 +444,7 @@ mod tests {
     fn the_last_release_restores_an_untouched_path() {
         let snapshot = guard(None, HOOKS, &CONTAINER, false, &uncut(), &cut()).unwrap();
         assert_eq!(
-            release(&snapshot, &cut(), &CONTAINER, false).unwrap(),
+            release(&snapshot, &cut(), &CONTAINER, &GONE_CONTAINER, false).unwrap(),
             Release {
                 list: Some(acl(&[ace(0, 0, 0x2, &OWNER)])),
                 protected: Some(false),
@@ -345,7 +453,7 @@ mod tests {
             }
         );
         let edited = acl(&[ace(0, 0x3, 0x001f_01ff, &OWNER)]);
-        let after_edit = release(&snapshot, &edited, &CONTAINER, false).unwrap();
+        let after_edit = release(&snapshot, &edited, &CONTAINER, &GONE_CONTAINER, false).unwrap();
         assert!(after_edit.owner_changed);
         assert_eq!(
             after_edit.list, None,
@@ -361,7 +469,7 @@ mod tests {
         let first = guard(None, HOOKS, &CONTAINER, false, &uncut(), &cut()).unwrap();
         let shared = guard(Some(&first), HOOKS, &TEAMMATE, true, &cut(), &both).unwrap();
         assert!(!shared.changed);
-        let released = release(&shared, &both, &CONTAINER, true).unwrap();
+        let released = release(&shared, &both, &CONTAINER, &GONE_CONTAINER, true).unwrap();
         let left = without(&both, &CONTAINER).unwrap().unwrap();
         assert_eq!(released.list, Some(left.clone()));
         assert_eq!(released.protected, None, "the path stays cut");
@@ -370,7 +478,9 @@ mod tests {
         assert_eq!(kept.set, left);
         assert_eq!(kept.original, first.original);
         assert_eq!(
-            release(&kept, &left, &TEAMMATE, false).unwrap().protected,
+            release(&kept, &left, &TEAMMATE, &GONE_TEAMMATE, false)
+                .unwrap()
+                .protected,
             Some(false),
             "the teammate's last release restores the path"
         );
@@ -384,14 +494,14 @@ mod tests {
         let again = guard(Some(&first), HOOKS, &CONTAINER, true, &opened, &opened).unwrap();
         assert_eq!(again, first, "nobody edited the list");
         let original = acl(&[ace(0, 0, 0x2, &OWNER)]);
-        let released = release(&first, &opened, &CONTAINER, false).unwrap();
+        let released = release(&first, &opened, &CONTAINER, &GONE_CONTAINER, false).unwrap();
         assert!(!released.owner_changed);
         assert_eq!(released.list, Some(way(&original)), "the way stays open");
         let held = way(&uncut());
         let target = way(&cut());
         let late = guard(None, HOOKS, &CONTAINER, false, &held, &target).unwrap();
         assert_eq!(late, first, "a way is never kept to come back");
-        let closed = release(&late, &cut(), &CONTAINER, false).unwrap();
+        let closed = release(&late, &cut(), &CONTAINER, &GONE_CONTAINER, false).unwrap();
         assert_eq!(closed.list, Some(original));
     }
 
@@ -479,5 +589,260 @@ mod tests {
         assert!(list.len() > LIST_BYTES_MAX);
         assert!(guard(None, HOOKS, &CONTAINER, false, &list, &cut()).is_err());
         assert!(guard(None, HOOKS, &CONTAINER, false, &uncut(), &list).is_err());
+    }
+
+    /// A teammate guards a path this container only has an entry on. Once that entry is off, the
+    /// teammate's release gives the path its own list back; an owner's change is still seen.
+    #[test]
+    fn a_container_that_goes_first_leaves_the_others_guard_whole() {
+        let before = acl(&[ace(0, 0x13, 0x001f_01ff, &OWNER)]);
+        let reads = ace(0, 3, 0x0012_00a9, &CONTAINER);
+        let guards = ace(0, 3, 0x0012_00a9, &TEAMMATE);
+        let own = ace(0, 3, 0x001f_01ff, &OWNER);
+        let set = acl(&[own.clone(), reads, guards.clone()]);
+        let saved = guard(None, HOOKS, &TEAMMATE, false, &before, &set).unwrap();
+        let now = without(&set, &CONTAINER).unwrap().unwrap();
+        let stale = release(&saved, &now, &TEAMMATE, &GONE_TEAMMATE, false).unwrap();
+        assert!(stale.owner_changed, "what an old snapshot leads to");
+
+        let kept = without_container(&saved, Some(&now), &GONE_CONTAINER)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            without_container(&kept, Some(&now), &GONE_CONTAINER),
+            Ok(None)
+        );
+        let freed = release(&kept, &now, &TEAMMATE, &GONE_TEAMMATE, false).unwrap();
+        assert_eq!((freed.protected, freed.owner_changed), (Some(false), false));
+        assert_eq!(freed.list, Some(saved.original.clone()));
+
+        let changed = acl(&[own, guards, ace(0, 0, 0x2, &OWNER)]);
+        assert_eq!(
+            without_container(&saved, Some(&changed), &GONE_CONTAINER),
+            Ok(None)
+        );
+    }
+
+    /// One agent made a folder with an entry on it, a second one guards it, the first is released and
+    /// then the second. Inputs: the entry, the second one's role, whether the first one's entries were
+    /// off the list when its release looked first and whether the first one guards the folder, too.
+    /// Output: the second release.
+    fn one_after_the_other(entry: &[u8], role: Access, whole: bool, both: bool) -> Release {
+        let own = ace(0, 3, FULL, &OWNER);
+        let found = acl(&[own, entry.to_vec(), ace(0, 0x13, MODIFY, &CONTAINER)]);
+        let mut now = converge(&found, &TEAMMATE, role, true).unwrap().unwrap();
+        let mut saved = guard(None, HOOKS, &TEAMMATE, false, &found, &now).unwrap();
+        if both {
+            let set = converge(&now, &CONTAINER, role, true).unwrap();
+            let set = set.unwrap_or(now.clone());
+            saved = guard(Some(&saved), HOOKS, &CONTAINER, true, &now, &set).unwrap();
+            let first = release(&saved, &set, &CONTAINER, &GONE_CONTAINER, true).unwrap();
+            now = first.list.unwrap_or(set);
+            saved = first.snapshot.unwrap();
+        }
+        let reach = reach(&CONTAINER);
+        for walked in [whole, true] {
+            let off = if walked {
+                reach.without(&now, 1)
+            } else {
+                without_any(&now, &CONTAINER)
+            };
+            now = off.unwrap().unwrap_or(now);
+            let kept = without_container(&saved, Some(&now), &GONE_CONTAINER).unwrap();
+            saved = kept.unwrap_or(saved);
+        }
+        release(&saved, &now, &TEAMMATE, &GONE_TEAMMATE, false).unwrap()
+    }
+
+    #[test]
+    fn a_released_containers_entry_never_comes_back_with_the_list_it_was_found_in() {
+        let wrote_itself = [
+            &[9, 0, 32, 0][..],
+            &MODIFY.to_le_bytes(),
+            &CONTAINER,
+            b"artx",
+        ];
+        let left = [
+            ace(0, 3, FULL, &CONTAINER),
+            ace(0, 3, FULL, &CAPABILITY),
+            ace(0, 0, 0x2, &CONTAINER),
+        ];
+        let before = Release {
+            list: Some(acl(&[ace(0, 3, FULL, &OWNER)])),
+            protected: Some(false),
+            snapshot: None,
+            owner_changed: false,
+        };
+        for entry in &left {
+            for role in [
+                Access::ReadOnly,
+                Access::Hidden,
+                Access::Anchor,
+                Access::KeepEntries,
+            ] {
+                for (whole, both) in [(true, false), (false, false), (true, true), (false, true)] {
+                    let last = one_after_the_other(entry, role, whole, both);
+                    assert_eq!(last, before, "{entry:x?} {role:?} {whole} {both}");
+                }
+            }
+        }
+        let odd = acl(&[wrote_itself.concat(), ace(0, 3, FULL, &OWNER)]);
+        let saved = Snapshot {
+            original: odd,
+            ..guard(None, HOOKS, &TEAMMATE, false, &uncut(), &cut()).unwrap()
+        };
+        let last = release(&saved, &saved.set, &CONTAINER, &GONE_CONTAINER, false).unwrap();
+        assert_eq!(last.list, before.list, "also one a program wrote itself");
+    }
+
+    /// Everybody else's entries stay byte for byte and in order, also the one all agents carry where the
+    /// agent that is gone could not write, and the list of a path that cannot be read is no reason to
+    /// keep the entry.
+    #[test]
+    fn what_is_kept_for_a_path_loses_nothing_but_the_entries_of_the_one_that_is_gone() {
+        let others = [
+            ace(1, 0, 0x2, &OWNER),
+            ace(0, 3, FULL, &OWNER),
+            ace(0, 3, MODIFY, &TEAMMATE),
+            ace(0, 0, 0x1, &CAPABILITY),
+            vec![0x2a, 0, 4, 0],
+        ];
+        let mut all = others.to_vec();
+        all.insert(2, ace(0, 3, FULL, &CONTAINER));
+        let saved = Snapshot {
+            original: acl(&all),
+            ..guard(None, HOOKS, &TEAMMATE, false, &uncut(), &cut()).unwrap()
+        };
+        let read_only = [Reach {
+            wrote: false,
+            ..reach(&CONTAINER)
+        }];
+        let edited = acl(&[ace(0, 3, FULL, &OWNER)]);
+        for current in [None, Some(&edited[..])] {
+            let kept = without_container(&saved, current, &gone(&read_only)).unwrap();
+            let kept = kept.unwrap();
+            assert_eq!(kept.original, acl(&others));
+            assert_eq!((kept.set, kept.changed), (saved.set.clone(), false));
+        }
+        let wrote = without_container(&saved, None, &GONE_CONTAINER).unwrap();
+        let without_capability = [&others[..3], &others[4..]].concat();
+        assert_eq!(wrote.unwrap().original, acl(&without_capability));
+        let none = Snapshot {
+            original: acl(&others[..3]),
+            ..saved
+        };
+        assert_eq!(without_container(&none, None, &GONE_CONTAINER), Ok(None));
+    }
+
+    /// A list that inherits nothing and let only the agent in that is gone becomes the private one. One
+    /// that inherits, or that was empty before, stays what it is.
+    #[test]
+    fn a_list_that_held_only_what_is_gone_never_becomes_one_that_lets_nobody_in() {
+        let only = acl(&[ace(0, 3, FULL, &CONTAINER)]);
+        let private = crate::private::list(&OWNER, true);
+        let gone = Gone {
+            reaches: &[reach(&CONTAINER)],
+            private: &private,
+        };
+        let first = guard(None, HOOKS, &TEAMMATE, true, &only, &cut()).unwrap();
+        for (protected, original, wanted) in [
+            (true, &only, &private),
+            (false, &only, &acl(&[])),
+            (true, &acl(&[]), &acl(&[])),
+        ] {
+            let saved = Snapshot {
+                protected,
+                original: original.clone(),
+                ..first.clone()
+            };
+            let kept = without_container(&saved, None, &gone).unwrap();
+            assert_eq!(&kept.unwrap_or(saved.clone()).original, wanted);
+            let last = release(&saved, &saved.set, &CONTAINER, &gone, false).unwrap();
+            assert_eq!(last.list.as_ref(), Some(wanted));
+        }
+        let own = guard(None, HOOKS, &CONTAINER, true, &only, &cut()).unwrap();
+        let last = release(&own, &cut(), &CONTAINER, &gone, false).unwrap();
+        assert_eq!((last.list, last.protected), (Some(private), Some(true)));
+    }
+
+    /// Another agent whose access is being taken back at that moment comes back with no list, and one
+    /// that is there does.
+    #[test]
+    fn a_last_release_puts_nobody_back_who_is_being_released_beside_it() {
+        let own = ace(0, 3, FULL, &OWNER);
+        let other = ace(0, 3, FULL, &TEAMMATE);
+        let found = acl(&[own.clone(), other.clone()]);
+        let set = converge(&found, &CONTAINER, Access::Hidden, true);
+        let set = set.unwrap().unwrap();
+        let saved = guard(None, HOOKS, &CONTAINER, false, &found, &set).unwrap();
+        let both = [reach(&CONTAINER), reach(&TEAMMATE)];
+        for (gone, left) in [
+            (gone(&both), vec![own.clone()]),
+            (GONE_CONTAINER, vec![own, other]),
+        ] {
+            let last = release(&saved, &set, &CONTAINER, &gone, false).unwrap();
+            assert_eq!(last.list, Some(acl(&left)));
+        }
+    }
+
+    /// A folder as another agent's entry of its own, one it inherited and everybody else's leave it, and
+    /// the one guard on it. Output: the saved list and the folder's, the guard of TEAMMATE in place.
+    fn guarded_beside_two_entries() -> (Snapshot, Vec<u8>) {
+        let found = acl(&[
+            ace(0, 3, FULL, &CONTAINER),
+            ace(0, 0x13, MODIFY, &CONTAINER),
+            ace(0, 0x13, FULL, &OWNER),
+        ]);
+        let now = converge(&found, &TEAMMATE, Access::ReadOnly, true);
+        let now = now.unwrap().unwrap();
+        let saved = guard(None, HOOKS, &TEAMMATE, false, &found, &now).unwrap();
+        (saved, now)
+    }
+
+    /// Windows keeps one of two entries that are the same once both are narrowed.
+    #[test]
+    fn a_list_windows_wrote_shorter_is_still_the_one_that_was_set() {
+        let (saved, set) = guarded_beside_two_entries();
+        let mut entries: Vec<Vec<u8>> = Vec::new();
+        for span in spans(&set).unwrap() {
+            let bytes = set[span.range].to_vec();
+            if !entries.contains(&bytes) {
+                entries.push(bytes);
+            }
+        }
+        assert!(
+            entries.len() < spans(&set).unwrap().len(),
+            "two are the same"
+        );
+        let held = acl(&entries);
+        let last = release(&saved, &held, &TEAMMATE, &GONE_TEAMMATE, false).unwrap();
+        assert!(!last.owner_changed);
+        assert_eq!(last.protected, Some(false));
+        let beside = guard(Some(&saved), HOOKS, &CONTAINER, true, &held, &held).unwrap();
+        assert!(!beside.changed, "nor for an agent that guards it, too");
+        entries.reverse();
+        let moved = acl(&entries);
+        let last = release(&saved, &moved, &TEAMMATE, &GONE_TEAMMATE, false).unwrap();
+        assert!(last.owner_changed, "another order is a change");
+    }
+
+    /// The release of the other agent is still going on: it took its entry off the folder, and has not
+    /// seen to the saved list yet.
+    #[test]
+    fn what_a_release_takes_off_beside_the_last_guard_is_not_the_owners_change() {
+        let (saved, set) = guarded_beside_two_entries();
+        let held = reach(&CONTAINER).without(&set, 1).unwrap().unwrap();
+        let both = [reach(&TEAMMATE), reach(&CONTAINER)];
+        let gone = Gone {
+            reaches: &both,
+            ..GONE_TEAMMATE
+        };
+        let last = release(&saved, &held, &TEAMMATE, &gone, false).unwrap();
+        assert!(!last.owner_changed);
+        assert_eq!(last.protected, Some(false));
+        let list = last.list.unwrap();
+        assert_eq!(without_any(&list, &CONTAINER).unwrap(), None);
+        let alone = release(&saved, &held, &TEAMMATE, &GONE_TEAMMATE, false).unwrap();
+        assert!(alone.owner_changed, "nobody is known to have taken it off");
     }
 }

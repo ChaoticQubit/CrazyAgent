@@ -7,8 +7,17 @@
     "shortDescription": "Run and watch a team of coding agents on your own projects.",
     "linux": {
       "deb": {
-        "depends": ["xdg-utils", "bubblewrap"],
-        "recommends": ["slirp4netns", "iptables"],
+        "depends": ["bubblewrap", "curl", "git", "procps", "tar", "xdg-utils"],
+        "recommends": [
+          "gh",
+          "iptables",
+          "libglib2.0-bin",
+          "libnotify-bin",
+          "openssh-client",
+          "pkexec | policykit-1",
+          "slirp4netns",
+          "systemd"
+        ],
         "section": "devel",
         "files": {
           "/usr/share/crazyagent/apparmor/crazyagent-landlock": "linux/apparmor/crazyagent-landlock"

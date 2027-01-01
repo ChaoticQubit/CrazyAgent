@@ -14,6 +14,7 @@ const ENDED: Readonly<Record<string, string>> = {
   nothing_to_reset: "The provider found nothing to reset.",
   no_credit: "The provider said this account holds no free reset.",
   already_redeemed: "The provider said this request had already used a reset.",
+  curl_missing: "This computer has no curl, so no reset was used; install curl and try again.",
   usage_spend_refused: "The provider refused, so no reset was used.",
   usage_sign_in_lapsed: "Signed out, so no reset was used. Sign in again.",
   usage_rate_limited: "Too many requests, so no reset was used. Try again later.",
