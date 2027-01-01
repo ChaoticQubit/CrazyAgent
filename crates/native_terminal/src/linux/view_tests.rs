@@ -792,17 +792,26 @@ fn keys_come_through_a_flood_of_output_drawn_at_most_once_a_frame() {
     if let Some(hands) = &hands {
         hands.focus(&stage.window);
     }
-    let _plugged = Plugged::into(&stage);
+    let bare = std::env::var_os("NATIVE_TERMINAL_BARE").is_some();
+    let _plugged = (!bare).then(|| Plugged::into(&stage));
     desk.with(|state| state.view.as_ref().expect("a view").focus());
     let wait = hands.as_ref().map_or(TOOL_WAIT, |_| Duration::ZERO);
     let key = || {
         desk.with(|state| state.typed = (Vec::new(), None));
         let asked = Instant::now();
+        super::super::signals::trace("PRESS");
         match &hands {
             Some(hands) => hands.tap(&[], hands.code("a")),
             None => press(stage.system, &[], "a"),
         }
-        pump_until("key", || desk.ask(|state| state.typed.0 == b"a"));
+        let late = Instant::now() + Duration::from_secs(8);
+        pump_until("key or the end of the wait", || {
+            desk.ask(|state| state.typed.0 == b"a") || Instant::now() >= late
+        });
+        let typed = desk.ask(|state| state.typed.0.clone());
+        let slow = desk.ask(|state| state.frames.iter().map(|frame| frame.1).max());
+        super::super::signals::trace(&format!("TYPED {typed:?} slowest draw {slow:?}"));
+        assert_eq!(typed, b"a", "no key");
         let came = desk.ask(|state| state.typed.1).expect("a key that came");
         run_for(Duration::from_millis(100));
         (came - asked).saturating_sub(wait)

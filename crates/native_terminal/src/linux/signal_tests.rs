@@ -743,6 +743,33 @@ fn a_key_right_behind_the_keyboard_is_typed_whatever_its_time() {
 }
 
 #[test]
+fn probe_keys_of_a_held_up_gtk() {
+    let row = "probe_keys_of_a_held_up_gtk";
+    let Some(stage) = Stage::set(row, &[System::Sway]) else {
+        return;
+    };
+    let clip = Rc::new(Clip::new());
+    let (signals, seen) = open(&stage, &clip, BOX);
+    for bare in [true, false] {
+        let _plugged = (!bare).then(|| Plugged::into(&stage));
+        sit(&stage, &signals);
+        for held in [0, 100, 200, 250, 290, 310, 350, 400, 600, 900, 1_200] {
+            super::trace(&format!("PRESS bare {bare} held {held}"));
+            let tool = strokes(stage.system, &[(&[], "a")], Duration::from_millis(700));
+            std::thread::sleep(Duration::from_millis(held));
+            super::trace("GOES ON");
+            run_for(Duration::from_millis(1_500));
+            tool.into_iter()
+                .for_each(|tool| assert!(end(tool).success()));
+            run_for(Duration::from_millis(100));
+            let sent = seen.sent.take();
+            super::trace(&format!("TYPED {sent:?}"));
+            eprintln!("PROBE bare {bare} held {held} ms: {}", sent.escape_ascii());
+        }
+    }
+}
+
+#[test]
 fn keys_typed_while_gtk_is_held_up_come_once_it_goes_on() {
     let row = "keys_typed_while_gtk_is_held_up_come_once_it_goes_on";
     let Some(stage) = Stage::set(row, &KEYED) else {
