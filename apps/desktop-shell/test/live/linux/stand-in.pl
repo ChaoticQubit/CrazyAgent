@@ -7,8 +7,8 @@ use warnings;
 It draws that program's input box, keeps what is typed or pasted in it, and answers each line on a
 carriage return with the line backwards in capitals, which is a word nobody typed. Above the box is
 a band that turns from red to blue and back with every key. The line "flood N" prints N numbered
-lines as fast as the terminal takes them and then turns the band green. With "--version" it says a
-version and ends.
+lines as fast as the terminal takes them and then turns the band green, and "/exit" ends it. With
+"--version" it says a version and ends.
 
 =cut
 
@@ -46,6 +46,7 @@ sub flood {
 sub answer {
     my ($line) = @_;
     $band = undef;
+    if ($line eq "/exit") { print "\x1b[2J\x1b[H\x1b[?25h\x1b[?2004l"; exit 0 }
     flood($1) if $line =~ /^flood (\d{1,8})$/;
     $said = uc reverse $line;
 }
