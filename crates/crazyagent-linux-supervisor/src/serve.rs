@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use crate::acts;
+use crate::climb;
 use crate::filter::{self, Call, Calls, Guards};
 use crate::rules::{self, Dest, GitOwn, Held, HeldNodes, Node, Reach, Stamps, Target};
 use crate::sys::{self, Notice};
@@ -275,17 +276,16 @@ fn node_at_path(path: &Path) -> io::Result<Option<Node>> {
 /// Input: the folder. Output: the chain, or `ELOOP` past [`FOLDER_DEPTH_MAX`] folders.
 fn chain_of(folder: BorrowedFd<'_>) -> Result<Vec<Node>, Errno> {
     let up = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
-    let mut chain = vec![node_of(&rustix::fs::fstat(folder)?)];
-    let mut at = rustix::fs::openat(folder, "..", up, Mode::empty())?;
-    while chain.len() <= FOLDER_DEPTH_MAX {
-        let node = node_of(&rustix::fs::fstat(&at)?);
-        if chain.last() == Some(&node) {
-            return Ok(chain);
-        }
-        chain.push(node);
-        at = rustix::fs::openat(&at, "..", up, Mode::empty())?;
-    }
-    Err(Errno::LOOP)
+    let own = node_of(&rustix::fs::fstat(folder)?);
+    let mut at: Option<OwnedFd> = None;
+    let chain = climb::chain(own, FOLDER_DEPTH_MAX, || {
+        let from = at.as_ref().map_or(folder, AsFd::as_fd);
+        let next = rustix::fs::openat(from, "..", up, Mode::empty())?;
+        let node = node_of(&rustix::fs::fstat(&next)?);
+        at = Some(next);
+        Ok(node)
+    })?;
+    chain.ok_or(Errno::LOOP)
 }
 
 /// The chain [`HeldNodes::holds`], [`HeldNodes::late`] and [`HeldNodes::stored`] need for a
