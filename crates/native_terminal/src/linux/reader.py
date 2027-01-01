@@ -3,8 +3,8 @@
 Input: the app's process id, then one question a line on standard input. Output: one line of JSON for
 each. "find" gives the terminals in the app's tree, "heard" the events since the last time, "line N"
 the line at an offset of the last terminal found, "old" the text of that terminal by the handle
-already held, "grab" whether it was given the keyboard, and "change" whether it let itself be
-changed.
+already held, "grab" whether it was given the keyboard, "change" whether it let itself be changed,
+and "ranges" how many parts of its text it gives for the area it covers.
 """
 
 import json
@@ -112,6 +112,13 @@ def change():
     )
 
 
+def ranges():
+    """Asks for the parts of the text in the terminal's own area. Output: how many came."""
+    window, whole = Atspi.CoordType.WINDOW, Atspi.TextClipType.NONE
+    area = box(Atspi.Component.get_extents(held[0], window))
+    return len(Atspi.Text.get_bounded_ranges(held[0], *area, window, whole, whole))
+
+
 def answer(question, pid):
     """Answers one question. Inputs: it and the app's process id. Output: what JSON can hold."""
     word, _, rest = question.partition(" ")
@@ -130,6 +137,8 @@ def answer(question, pid):
         return Atspi.Component.grab_focus(held[0])
     if word == "change":
         return change()
+    if word == "ranges":
+        return ranges()
     raise ValueError(question)
 
 

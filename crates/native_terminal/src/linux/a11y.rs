@@ -370,7 +370,9 @@ unsafe extern "C" fn grab_focus(component: *mut sys::AtkComponent) -> glib::ffi:
 }
 
 // SAFETY: the functions put in keep to what ATK asks of them. Those that would move the cursor,
-// select or scroll stay empty, which ATK answers as a refusal.
+// select or scroll stay empty, which ATK answers as a refusal. The one that gives the text in an area
+// is taken out, which ATK answers with an empty list: its own would ask for the box of each character
+// there, and the display server for the view's place each time.
 unsafe impl IsImplementable<Voice> for atk::Text {
     fn interface_init(iface: &mut glib::Interface<Self>) {
         let iface = iface.as_mut();
@@ -388,6 +390,7 @@ unsafe impl IsImplementable<Voice> for atk::Text {
         iface.get_character_extents = Some(get_character_extents);
         iface.get_range_extents = Some(get_range_extents);
         iface.get_offset_at_point = Some(get_offset_at_point);
+        iface.get_bounded_ranges = None;
     }
 }
 

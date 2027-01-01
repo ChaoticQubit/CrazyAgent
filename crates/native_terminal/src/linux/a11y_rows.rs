@@ -224,6 +224,7 @@ fn a_screen_reader_outside_reads_the_terminal_below_its_window() {
     assert!(width(1) > 1.5 * width(0) && width(2) > 1.5 * width(0));
     assert_eq!(outside.asks("line 3"), Ok("a界😀e\n".into()));
     assert_eq!(outside.asks("change"), Ok(false.into()), "it is only read");
+    assert_eq!(outside.asks("ranges"), Ok(0.into()), "no part of an area");
 
     outside.heard();
     terminal.prints(b"more\r\n$ ");
