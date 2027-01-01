@@ -386,6 +386,46 @@ fn what_lies_below_a_guard_follows_it_and_has_its_list_back() {
     assert_eq!(lists(&paths), first);
 }
 
+/// A folder loses its guard while another one stays, so that the project's own list does not change, and the
+/// start that takes the guard away is stopped before the folder follows the project. The next start leaves
+/// the agent what the project gives it in that folder, as Windows would.
+#[test]
+fn a_folder_whose_guard_ended_in_a_stopped_start_is_the_agents_again() {
+    const CONTAINER: &str = "crazyagent.test.guarded.ended";
+    let case = case(CONTAINER);
+    let (context, readme) = (
+        case.project.join("context"),
+        case.project.join("readme.txt"),
+    );
+    let paths = [context.join("brief.md"), context.clone()];
+    let first = lists(&paths);
+    let both = [
+        (context.as_path(), Guard::ReadOnly),
+        (readme.as_path(), Guard::ReadOnly),
+    ];
+    guards(&case, &both[1..]);
+    succeeds(starting(&case.profile, &case.project, None));
+    let free = lists(&paths);
+    guards(&case, &both);
+    succeeds(starting(&case.profile, &case.project, None));
+    assert_ne!(lists(&paths), free);
+
+    guards(&case, &both[1..]);
+    let stopped = output(
+        starting(&case.profile, &case.project, Some("stopped")),
+        &ENDS,
+    );
+    assert!(!stopped.status.success(), "{}", ran(&stopped));
+    for _ in 0..2 {
+        succeeds(starting(&case.profile, &case.project, None));
+        assert_eq!(lists(&paths), free);
+    }
+    assert!(free.iter().all(|list| list.contains(&sid_of(CONTAINER))));
+    as_windows(&case.project, &paths);
+    release(&case.profile, CONTAINER).unwrap();
+    assert_eq!(lists(&paths), first);
+}
+
 /// The same below a folder whose lists never said what they inherited: each comes back byte for byte.
 #[test]
 fn lists_that_never_said_what_they_inherited_come_back_from_a_guard() {

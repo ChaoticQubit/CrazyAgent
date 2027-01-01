@@ -659,15 +659,11 @@ impl Shared {
             }
         }
         back.away = away;
-        let had = |path: &str, wanted: fn(Access) -> bool| {
-            let mut roles = recorded.iter().filter(|entry| same(&entry.path, path));
-            roles.any(|entry| wanted(entry.access))
-        };
-        let wrote = |path: &str| had(path, |access| access.writes_below());
         let writes = recorded.iter().filter(|entry| entry.access.writes_below());
         let writes: Vec<&str> = writes.map(|entry| entry.path.as_str()).collect();
+        let wrote = |path: &str| writes.iter().any(|root| same(root, path));
         let wrote_in = |path: &str| writes.iter().any(|root| within(path, root));
-        let read = |path: &str| had(path, |access| access == Access::ReadExecute);
+        let read = |path: &str| grants::read_back(recorded, planned, path);
         let guards = self.guards(recorded, planned);
         let granted = granting(recorded);
         let roots: Vec<&str> = here
@@ -809,11 +805,8 @@ impl Shared {
         guarded_by_others: bool,
     ) -> Result<(), BoundaryError> {
         self.withdraw(container, (path, spot), reaches, guarded_by_others)?;
-        let passed_on = planned.iter().any(|ace| {
-            let above = within(path, &ace.path) && !same(path, &ace.path);
-            above && ace.access != Access::Pass
-        });
         let Some(spot) = spot else { return Ok(()) };
+        let passed_on = grants::granted_around(planned, path);
         if acl::names(container, (path, spot), !passed_on)? {
             return Err(BoundaryError::Refused(STAYS));
         }

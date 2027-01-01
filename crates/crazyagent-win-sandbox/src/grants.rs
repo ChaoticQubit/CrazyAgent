@@ -241,6 +241,23 @@ fn reads(recorded: &[Ace], path: &str) -> usize {
     named.count()
 }
 
+/// Whether the plan has a role on a folder around a path, whose entries the path inherits. Inputs: the plan
+/// and the path.
+pub fn granted_around(planned: &[Ace], path: &str) -> bool {
+    let around = |plan: &Ace| within(path, &plan.path) && !same(path, &plan.path);
+    planned
+        .iter()
+        .any(|plan| plan.access != Access::Pass && around(plan))
+}
+
+/// Whether the container comes off a recorded path and all below it because it read there. A path whose
+/// guard ended ([`ended`]) is named as one that is read, too: where the plan grants a folder around it, the
+/// container keeps what the path inherits, and the path only follows that folder. Inputs: the record, the
+/// plan and the path.
+pub fn read_back(recorded: &[Ace], planned: &[Ace], path: &str) -> bool {
+    reads(recorded, path) > 0 && !(has_ended(recorded, path) && granted_around(planned, path))
+}
+
 /// The record once a start took back what its plan does not keep: the plan, and every recorded entry
 /// but the roles on paths that are done, so that a guarded path that is done guards nothing for the
 /// other records. Inputs: the record, the plan and the paths not done. Output: the entries.
@@ -572,6 +589,37 @@ mod tests {
         assert!(shut(&marked, &[ace(CONTEXT, Access::ReadOnly)]).len() == 1);
         assert!(!has_ended(&begun(&recorded, &[TOOLS]), TOOLS));
         assert!(!has_ended(&union(&planned, &undone(&marked, &[])), CONTEXT));
+    }
+
+    /// A start that took a guard away was stopped before all below the path followed: the next one takes
+    /// nothing off it that the folder around it gives the container, and a start or release that grants
+    /// nothing there does.
+    #[test]
+    fn a_path_whose_guard_ended_keeps_what_the_folder_around_it_gives() {
+        let recorded = [
+            ace(CONTEXT, Access::ReadOnly),
+            ace(PROJECT, Access::RootAnchor),
+        ];
+        let planned = [ace(PROJECT, Access::Modify)];
+        let stopped = ended(&taken_back(&recorded, &planned, &[]), &[CONTEXT]);
+        assert_eq!(withdrawn(&stopped, &planned), [CONTEXT]);
+        assert!(!read_back(&stopped, &planned, CONTEXT));
+        assert!(!read_back(
+            &stopped,
+            &[ace(PROJECT, Access::ReadExecute)],
+            CONTEXT
+        ));
+        for elsewhere in [&[][..], &[ace(TOOLS, Access::ReadExecute)]] {
+            assert!(read_back(&stopped, elsewhere, CONTEXT));
+        }
+        let way = [ace(PROJECT, Access::Pass)];
+        assert!(
+            read_back(&stopped, &way, CONTEXT),
+            "a way gives nothing below it"
+        );
+        let reads = [ace(CONTEXT, Access::ReadExecute)];
+        assert!(read_back(&reads, &planned, CONTEXT), "a root it read");
+        assert!(!read_back(&recorded, &planned, CONTEXT), "a guard");
     }
 
     /// Two roles of one path are no mark: a record lists both while one takes the other's place.
