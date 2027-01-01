@@ -469,7 +469,8 @@ fn popups() -> Vec<(i32, i32)> {
     found
 }
 
-/// An open window of IBus takes its new place with the next key that changes what it shows.
+/// An open window of IBus takes its new place with the next key that changes what it shows. It opens
+/// under the end of the marked text, which is at most as long as the letters typed.
 #[test]
 fn an_engines_window_opens_under_the_marked_text_and_moves_with_it() {
     let row = "an_engines_window_opens_under_the_marked_text_and_moves_with_it";
@@ -488,7 +489,7 @@ fn an_engines_window_opens_under_the_marked_text_and_moves_with_it() {
     let under = |css: [f64; 4], line: f64| {
         let y = (css[1] + (line + 1.0) * high) * scale;
         let first = (css[0] + 3.0 * wide) * scale;
-        let last = first + 2.0 * wide * scale;
+        let last = first + 4.0 * wide * scale;
         move |(x, top): &(i32, i32)| {
             let (x, top) = (f64::from(*x), f64::from(*top));
             (first - 3.0..=last + 3.0).contains(&x) && (top - y).abs() <= 3.0
