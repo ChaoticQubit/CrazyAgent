@@ -140,6 +140,14 @@ fn stand_in_host() {
             }
             std::process::exit(0);
         }
+        "says" => {
+            writeln!(err, "{}", serving_line()).unwrap();
+            writeln!(err, "a line of the log").unwrap();
+            writeln!(err, "host_says The first words.").unwrap();
+            writeln!(err, "said host_says elsewhere").unwrap();
+            writeln!(err, "host_says The second words.").unwrap();
+            std::process::exit(0);
+        }
         "relative" => {
             writeln!(err, "{}", record_of(Path::new("relative.sock"))).unwrap();
             until_let_go();
@@ -171,6 +179,18 @@ fn the_sidecar_keeps_draining_the_hosts_stderr_for_its_life() {
         Some(0),
         "the host's later stderr lines are read"
     );
+}
+
+/// What a serving host says to its owner is kept for the client, and no other line is.
+#[test]
+fn a_serving_hosts_words_for_its_owner_are_kept_once() {
+    let sidecar = Sidecar::launch(stand_in("says")).unwrap();
+    let mut heard = Vec::new();
+    while let Ok(words) = sidecar.words.recv_timeout(Duration::from_secs(60)) {
+        heard.push(words);
+    }
+    assert_eq!(heard, ["The first words.", "The second words."]);
+    assert!(sidecar.words().is_empty());
 }
 
 #[test]

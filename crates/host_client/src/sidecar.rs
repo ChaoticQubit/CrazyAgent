@@ -19,8 +19,11 @@ const ANSWER_STEP: Duration = Duration::from_millis(50);
 #[cfg(any(test, not(unix)))]
 const STOP_WITH_STDIN: &str = "--stop-with-stdin";
 
-/// What a host that will not start puts before the words its owner is to read.
+/// What a host puts before the words its owner is to read, such as why it will not start.
 const SAYS: &str = "host_says ";
+
+/// The most lines of a serving host that wait to be shown; more are dropped.
+const WORDS_MAX: usize = 16;
 
 /// Why a sidecar did not come up.
 #[derive(Debug)]
@@ -218,6 +221,7 @@ pub struct Sidecar {
     child: Option<Child>,
     endpoint: PathBuf,
     outlives: bool,
+    words: mpsc::Receiver<String>,
 }
 
 impl Sidecar {
@@ -296,10 +300,11 @@ impl Sidecar {
         let mut pending = Pending(Some(command.spawn().map_err(LinkError::Spawn)?));
         let stderr = pending.child().stderr.take().expect("stderr was piped");
         let (lines, heard) = mpsc::channel();
+        let (words, said) = mpsc::sync_channel(WORDS_MAX);
         std::thread::Builder::new()
             .name("host-stderr".to_owned())
             .spawn(move || {
-                let mut forwarding = true;
+                let mut starting = true;
                 let mut reader = BufReader::new(stderr);
                 let mut raw = Vec::new();
                 loop {
@@ -308,12 +313,16 @@ impl Sidecar {
                         Ok(0) | Err(_) => break,
                         Ok(_) => {}
                     }
-                    if forwarding {
-                        let text = String::from_utf8_lossy(&raw);
-                        let line = text.strip_suffix('\n').unwrap_or(&text);
-                        let line = line.strip_suffix('\r').unwrap_or(line);
-                        forwarding = lines.send(line.to_owned()).is_ok();
+                    if !starting && !raw.starts_with(SAYS.as_bytes()) {
+                        continue;
                     }
+                    let text = String::from_utf8_lossy(&raw);
+                    let line = text.strip_suffix('\n').unwrap_or(&text);
+                    let line = line.strip_suffix('\r').unwrap_or(line);
+                    if let Some(said) = line.strip_prefix(SAYS) {
+                        let _ = words.try_send(said.to_owned());
+                    }
+                    starting = starting && lines.send(line.to_owned()).is_ok();
                 }
             })
             .map_err(LinkError::Spawn)?;
@@ -326,7 +335,14 @@ impl Sidecar {
             child,
             endpoint,
             outlives: false,
+            words: said,
         })
+    }
+
+    /// What the host this client started has said to its owner since the last call, never waiting
+    /// for more. Output: the words of each line, none from a host that already ran.
+    pub fn words(&self) -> Vec<String> {
+        self.words.try_iter().collect()
     }
 
     /// Whether the started host has since ended.
