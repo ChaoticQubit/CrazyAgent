@@ -1,6 +1,6 @@
 set -euo pipefail
 [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || { echo "::error::linux-packages.sh changes apt and DNS settings and runs only on a GitHub-hosted runner"; exit 1; }
-packages=(build-essential pkg-config curl zstd libsqlite3-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev bubblewrap libevent-dev libncurses-dev dbus gnome-keyring)
+packages=(build-essential pkg-config curl zstd libsqlite3-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev bubblewrap slirp4netns libevent-dev libncurses-dev dbus at-spi2-core gnome-keyring)
 apt_options=(-o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15)
 hosts=(azure.archive.ubuntu.com archive.ubuntu.com security.ubuntu.com)
 unresolved() {

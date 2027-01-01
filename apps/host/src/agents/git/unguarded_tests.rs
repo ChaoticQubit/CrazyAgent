@@ -46,7 +46,7 @@ fn with_the_supervisor_off_nothing_is_made_in_a_project_and_the_reason_is_told()
     };
     let seen = || case.caps.repository(PLUGIN, "p1".into()).expect("seen");
     let started = case.start().expect_err("no agent starts");
-    assert_eq!(told(started), "agents_git_supervisor_off");
+    assert_eq!(told(started), "agents_supervisor_off");
     assert!(!case.project.join(".crazyagent/worktrees").exists());
     assert_eq!(seen().state, "ready");
     std::fs::remove_dir_all(case.project.join(".git")).expect("no repository");

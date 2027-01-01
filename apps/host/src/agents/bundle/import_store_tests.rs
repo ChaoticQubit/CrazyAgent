@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_storage::fs_home::home;
@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 use super::mcp_tests::Owner;
 use super::skills_tests::owner;
 use crate::daemon::dispatch::{Dispatch, Phase, Picking};
-use crate::poll_support::poll_until;
 use crate::projects_served_tests::owner_confirmed;
 use crate::sdk_folders::{STORE, claims};
 use crate::sdk_storage::StorageCaps;
@@ -135,36 +134,31 @@ fn grow(home: &Path, name: &str) {
     }
 }
 
-/// Imports skills and, while their copy is on its way to the disk and cannot end, runs
-/// `meanwhile`. Output: the reply of the import and what the other work gave.
+/// Imports skills and, while their copy has begun and cannot end, runs `meanwhile`. Output: the
+/// reply of the import and what the other work gave.
 fn while_copying<T: Send>(
     owner: &Owner,
     project: Option<&str>,
     skills: &[Value],
     meanwhile: impl FnOnce(&Dispatch) -> T + Send,
 ) -> (Value, T) {
-    let store = owner.case.state_root().join(STORE);
-    let writing = || {
-        let names = fs::read_dir(&store).into_iter().flatten().flatten();
-        names
-            .into_iter()
-            .any(|entry| entry.file_name().to_string_lossy().starts_with(".partial-"))
-    };
+    let root = owner.case.state_root().canonicalize().expect("real");
+    let (begun, goes_on) = claims::stop_next(&root.join(STORE));
     let input = json!({ "project": project, "skills": skills });
     let dispatch = &owner.dispatch;
     std::thread::scope(|scope| {
         let import = scope.spawn(|| call(dispatch, "packs.import_skills", &input, true));
-        let mut halted = None;
-        let began = poll_until(Instant::now() + SOON, || {
-            let held = writing().then(claims::halted);
-            halted = held.filter(|_| writing());
-            halted.is_some()
-        });
-        assert!(began && !import.is_finished(), "the copy is on its way");
+        let began = begun.recv_timeout(SOON);
+        assert!(
+            began.is_ok() && !import.is_finished(),
+            "the copy is on its way"
+        );
+        let halted = claims::halted();
         let (told, answer) = mpsc::channel();
         scope.spawn(move || told.send(meanwhile(dispatch)));
         let answer = answer.recv_timeout(SOON);
         drop(halted);
+        drop(goes_on);
         let done = import.join().expect("ended");
         (done, answer.expect("the other work waits for no copy"))
     })
@@ -177,8 +171,7 @@ fn problems(done: &Value) -> Vec<&Value> {
 
 #[test]
 fn another_write_gets_through_while_a_skill_is_copied() {
-    let (owner, home) = having(&["review", "deploy"]);
-    grow(home.path(), "deploy");
+    let (owner, _home) = having(&["review", "deploy"]);
     import(&owner, None, &picked(&owner, &["review"]));
     let skills = picked(&owner, &["deploy"]);
     let (done, switched) = while_copying(&owner, None, &skills, |dispatch| {
@@ -207,8 +200,7 @@ fn project(owner: &Owner) -> (String, tempfile::TempDir) {
 
 #[test]
 fn a_project_removed_while_its_skills_are_copied_gets_none_of_them() {
-    let (owner, home) = having(&["deploy"]);
-    grow(home.path(), "deploy");
+    let (owner, _home) = having(&["deploy"]);
     let skills = picked(&owner, &["deploy"]);
     let gone = json!({ "kind": "failed", "code": "packs_project_gone" });
     let never = import(&owner, Some("p9"), &skills);
@@ -259,8 +251,7 @@ fn switch_page(dispatch: &Dispatch, on: bool) {
 
 #[test]
 fn a_page_turned_off_while_its_skills_are_copied_adds_none() {
-    let (owner, home) = having(&["deploy"]);
-    grow(home.path(), "deploy");
+    let (owner, _home) = having(&["deploy"]);
     let skills = picked(&owner, &["deploy"]);
     let (done, ()) = while_copying(&owner, None, &skills, |dispatch| {
         switch_page(dispatch, false);

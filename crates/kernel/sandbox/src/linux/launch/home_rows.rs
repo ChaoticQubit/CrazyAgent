@@ -4,7 +4,9 @@ use crate::net::SandboxNetwork;
 use crate::profile::ProjectSandbox;
 use crate::profile::seatbelt::make_config_parents;
 use crate::test_hooks::STAND_IN;
+use crate::toolchains::{CARGO_SHARED, ToolHomes, prepare_cargo_home};
 use std::collections::BTreeMap;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
 
 /// The home of a site's agent as its launch leaves it: instructions, settings, a start file, a
@@ -31,7 +33,7 @@ pub(super) fn furnished(site: &Site) -> PathBuf {
 }
 
 /// Every name in a home but codex's own skills and what is under `free`, each with its bytes, mode
-/// and last change.
+/// and last change, a link with where it leads.
 pub(super) fn kept(home: &Path) -> BTreeMap<PathBuf, (Vec<u8>, u32, i64)> {
     let mut left = vec![home.to_path_buf()];
     let mut found = BTreeMap::new();
@@ -45,6 +47,8 @@ pub(super) fn kept(home: &Path) -> BTreeMap<PathBuf, (Vec<u8>, u32, i64)> {
             let bytes = if stat.is_dir() {
                 left.push(path.clone());
                 Vec::new()
+            } else if stat.is_symlink() {
+                fs::read_link(&path).unwrap().into_os_string().into_vec()
             } else {
                 fs::read(&path).unwrap()
             };
@@ -177,6 +181,85 @@ fn a_home_without_the_folders_of_the_held_names_gets_none_from_the_agent() {
     assert_eq!(worked, "bundle\n", "{said}");
     for name in [".cargo", ".config", "Library", "agents", "skills/mine"] {
         assert!(!home.join(name).exists(), "{name}");
+    }
+}
+
+/// Changes of the links to the owner's crate caches and of what they lead to, through a link and by
+/// the owner's own path in `C`; a try that works prints its own words.
+const CACHE_TRIES: &str = r#"
+h="$HOME"; f="$h/free"; r="$h/.cargo/registry"
+mkdir -p "$f/folder" && echo x > "$f/file" && ln -s "$f/folder" "$f/link" || exit 9
+cat "$r/crate.rs" "$h/.cargo/git/crate.rs" || exit 8
+while IFS= read -r try; do
+    if (eval "$try") >/dev/null 2>&1; then echo "$try"; fi
+done <<'END'
+rm "$r"
+mv "$r" "$f/taken"
+mv -T "$f/link" "$r"
+mv -T "$f/folder" "$r"
+ln -sfn "$f/folder" "$r"
+ln -sfn "$f/folder" "$h/.cargo/git"
+mkdir "$h/.cargo/Registry"
+mv "$h/.cargo" "$f/old"
+python3 -c "import ctypes,os; l=ctypes.CDLL(None); os._exit(l.renameat2(-100, b'$f/link', -100, b'$r', 2) != 0)"
+echo x > "$r/crate.rs"
+echo x > "$r/new.rs"
+cd "$r" && echo x > new.rs
+truncate -s 0 "$r/crate.rs"
+mkdir "$r/new"
+rm "$r/crate.rs"
+mv "$r/crate.rs" "$r/other.rs"
+mv -T "$f/folder" "$r/new"
+ln "$r/crate.rs" "$f/hard"
+ln -s "$f/folder" "$r/new"
+chmod 777 "$r"
+chmod 777 "$r/crate.rs"
+touch -d @1 "$r/crate.rs"
+chmod 777 "$C/git"
+chmod 777 "$C/git/crate.rs"
+touch -d @1 "$C/git/crate.rs"
+echo x > "$C/git/crate.rs"
+END
+echo done
+"#;
+
+/// An agent whose launch linked its cargo home to the owner's crate caches, and which may read them,
+/// changes neither a link nor anything it leads to.
+#[test]
+fn an_agent_that_reads_the_owners_crate_caches_through_its_links_changes_nothing() {
+    let site = Site::new();
+    let home = furnished(&site);
+    let owner = site.root.join("owner");
+    let cargo = owner.join(".cargo");
+    for name in CARGO_SHARED {
+        fs::create_dir_all(cargo.join(name)).unwrap();
+        fs::write(cargo.join(name).join("crate.rs"), "a crate\n").unwrap();
+    }
+    let homes = ToolHomes::at(&owner);
+    let links = prepare_cargo_home(STAND_IN.toolchain, &home, &homes).unwrap();
+    let reading = |sandbox: ProjectSandbox| {
+        let sandbox = sandbox.keep_cache_links(links.clone());
+        let names = CARGO_SHARED.iter();
+        names.fold(sandbox, |sandbox, name| {
+            sandbox.allow_read(&cargo.join(name)).unwrap()
+        })
+    };
+    let before = [kept(&home), kept(&owner)];
+    let whole = site.supervised(reading(site.agent()));
+    let copy = site.copy();
+    let confined = LinuxSandbox::assembled(
+        reading(site.agent().confine_to_worktree(&copy).unwrap()),
+        whole.backend().clone(),
+        whole.supervision(),
+        None,
+    );
+    let script = format!("C='{}'\n{CACHE_TRIES}", cargo.display());
+    for (launch, folder) in [(&whole, &site.project), (&confined, &copy)] {
+        let (_, worked, said) = site.run(launch, folder, &script);
+        let expected = "a crate\na crate\ndone\n";
+        assert_eq!(worked, expected, "{}: {said}", folder.display());
+        assert_eq!([kept(&home), kept(&owner)], before, "{}", folder.display());
+        fs::remove_dir_all(home.join("free")).unwrap();
     }
 }
 

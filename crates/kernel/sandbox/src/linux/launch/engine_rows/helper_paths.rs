@@ -53,7 +53,7 @@ fn no_agent_starts_without_the_helper_and_the_refusal_says_so() {
         let missing = Path::new("/nonexistent/crazyagent-landlock");
         assert_eq!(
             refusal(LinuxSandbox::detect(sandbox, missing)),
-            HELPER_MISSING,
+            LINUX_HELPER_MISSING,
             "{network:?}"
         );
     }

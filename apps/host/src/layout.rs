@@ -30,10 +30,14 @@ use kernel_sandbox::settings::{LinuxSockets, LinuxStrict, LinuxSupervisor, Sandb
 use kernel_sandbox::toolchains::ToolchainHooks;
 use kernel_storage::StorageError;
 
+#[cfg(any(unix, windows_agents))]
+mod held;
 #[cfg_attr(all(windows, not(windows_agents), not(test)), expect(dead_code))]
 mod hooks;
 #[cfg(unix)]
 mod removal;
+#[cfg(any(unix, windows_agents))]
+pub(crate) use held::agents_held;
 #[cfg(any(unix, windows_agents, test))]
 pub(crate) use hooks::NoHookFolder;
 pub(crate) use hooks::remove_hooks;
@@ -771,11 +775,12 @@ pub(crate) fn agent_sandbox_running(
         #[cfg(unix)]
         Checkout::Own => sandbox.confine_to_clone(worktree)?,
     };
-    kernel_sandbox::toolchains::prepare_cargo_home(
+    let links = kernel_sandbox::toolchains::prepare_cargo_home(
         HOST_HOOKS.toolchain,
         agent_home,
         &kernel_sandbox::toolchains::ToolHomes::owner()?,
     )?;
+    let sandbox = sandbox.keep_cache_links(links);
     #[cfg(unix)]
     let sandbox = sandbox.allow_scratch(&kernel_sandbox::toolchains::make_tmp(
         HOST_HOOKS.toolchain,

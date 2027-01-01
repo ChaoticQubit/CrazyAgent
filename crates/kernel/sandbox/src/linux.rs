@@ -7,6 +7,9 @@ pub mod helper;
 /// The Linux sandbox as the engine launches it: the backend, the launch command, the
 /// helper lookup and the host read.
 pub mod launch;
+/// What confirms the end of a run nested in bubblewrap: the first process of its process namespace,
+/// handed to the engine before the harness starts, and the wait for its exit.
+pub(crate) mod nest_life;
 /// How the engine and the helper open a granted folder part by part without following a
 /// link, and which fixed system places keep following theirs.
 pub mod places;

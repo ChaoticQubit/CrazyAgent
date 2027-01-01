@@ -1,12 +1,15 @@
 use super::*;
-use crate::linux::places::{fixed_place, granted_place, held_roots};
+use crate::grant_words;
+use crate::linux::places::{Places, fixed_place, granted_place, held_roots};
+use crate::tool_tree::{self, ENTRIES_MAX, Found, READING};
 use ::landlock::{
     ABI, Access, AccessFs, AccessNet, BitFlags, NetPort, PathBeneath, RestrictionStatus, Ruleset,
-    RulesetAttr, RulesetCreatedAttr, RulesetError, Scope, make_bitflags,
+    RulesetAttr, RulesetCreated, RulesetCreatedAttr, RulesetError, Scope, make_bitflags,
 };
-use crazyagent_linux_supervisor::filter::{self, Calls, Insn};
-use crazyagent_linux_supervisor::rules::{GitOwn, Held, Reach};
+use crazyagent_linux_supervisor::filter::{self, Calls, Insn, Rule};
+use crazyagent_linux_supervisor::rules::{GitOwn, Held, Node, Reach};
 use crazyagent_linux_supervisor::serve::Supervised;
+use crazyagent_linux_supervisor::writes::Writes;
 use rustix::fs::{FileType, Mode, OFlags};
 use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
@@ -14,7 +17,7 @@ use seccompiler::{
 };
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -50,6 +53,11 @@ pub struct LandlockPolicy {
     pub read: Vec<PathBuf>,
     pub write: Vec<PathBuf>,
     pub git_write: Vec<PathBuf>,
+    /// The folders whose files it reads and starts one by one, but those credentials are kept in
+    /// ([`crate::tool_tree::each`]).
+    pub files: Vec<PathBuf>,
+    /// The folders `files` passes over, as they have grants of their own.
+    pub files_not: Vec<PathBuf>,
     pub connect: Vec<u16>,
     pub limit_network: bool,
     pub open_sockets: bool,
@@ -118,7 +126,8 @@ impl Guard {
     }
 
     /// What the supervisor holds for this guard. Input: the policy's connect ports.
-    /// Output: the guarded ports reached on this machine only and the others anywhere.
+    /// Output: the guarded ports reached on this machine only and the others anywhere, with no
+    /// writable places, which only the applied rules name ([`enforce`]).
     pub(crate) fn supervised(&self, connect: &[u16]) -> Supervised {
         assert!(self.loopback.iter().all(|port| connect.contains(port)));
         let any = connect
@@ -135,6 +144,7 @@ impl Guard {
             git: self.git.clone(),
             signals: self.signals,
             held: self.held.clone(),
+            writes: None,
         }
     }
 }
@@ -147,12 +157,17 @@ impl LandlockPolicy {
             args.push(READ.into());
             args.push(path.into());
         }
-        for path in &self.write {
-            args.push(WRITE.into());
-            args.push(path.into());
-        }
+        args.extend(grant_words::words(&self.write, WRITE, WRITE_IN));
         for path in &self.git_write {
             args.push(GIT_WRITE.into());
+            args.push(path.into());
+        }
+        for path in &self.files {
+            args.push(READ_FILES.into());
+            args.push(path.into());
+        }
+        for path in &self.files_not {
+            args.push(READ_FILES_NOT.into());
             args.push(path.into());
         }
         if self.limit_network {
@@ -287,36 +302,43 @@ pub(super) fn write_rights() -> BitFlags<AccessFs> {
     AccessFs::from_all(FS_ABI) & !BitFlags::from(AccessFs::MakeSock)
 }
 
-/// The rules for one list of policy paths: a fixed place opens as the crate opens it, a
+/// Adds the rules for one list of policy paths, each from its open place, which is closed again once
+/// the kernel holds it, so they may be more than this process may hold open: a fixed place opens as the crate opens it, a
 /// granted place through [`granted_place`]; a place that does not open gets no rule, and
-/// one that is not a folder gets only the file rights of `access`. Inputs: the paths and
-/// the rights. Output: the rules, or the refusal of a granted place that became a link.
-fn place_rules(
+/// one that is not a folder gets only the file rights of `access`. Inputs: the ruleset, the paths
+/// and the rights. Output: the node of each place with a rule, read from the very descriptor its
+/// rule is made from, or the refusal of a granted place that became a link.
+pub(super) fn add_places(
+    created: &mut RulesetCreated,
     paths: &[PathBuf],
     access: BitFlags<AccessFs>,
-) -> Result<Vec<PathBeneath<OwnedFd>>, String> {
+) -> Result<Vec<Node>, String> {
     let flags = OFlags::PATH | OFlags::CLOEXEC;
-    let mut rules = Vec::with_capacity(paths.len());
+    let mut places = Places::default();
+    let mut nodes = Vec::with_capacity(paths.len());
     for path in paths {
         let opened = if fixed_place(path) {
             rustix::fs::open(path.as_path(), flags, Mode::empty()).ok()
         } else {
-            granted_place(path)?
+            places.open(path)?
         };
         let Some(place) = opened else {
             continue;
         };
-        let folder = rustix::fs::fstat(&place)
-            .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Directory);
+        let stat = rustix::fs::fstat(&place).map_err(|error| error.to_string())?;
+        let folder = FileType::from_raw_mode(stat.st_mode) == FileType::Directory;
         let rights = if folder {
             access
         } else {
             access & AccessFs::from_file(FS_ABI)
         };
-        rules.push(PathBeneath::new(place, rights));
+        (&mut *created)
+            .add_rule(PathBeneath::new(place, rights))
+            .map_err(|error| error.to_string())?;
+        nodes.push((stat.st_dev, stat.st_ino));
     }
-    assert!(rules.len() <= paths.len());
-    Ok(rules)
+    assert!(nodes.len() <= paths.len());
+    Ok(nodes)
 }
 
 /// Applies the policy's Landlock rules to this process. A limited network handles every
@@ -324,33 +346,82 @@ fn place_rules(
 /// handles TCP bind alone and, with `rules`, allows every [`bindable`] port; without `rules`,
 /// as in a probe, it only proves this kernel handles the right. A granted folder that became
 /// a link is refused ([`granted_place`]). Inputs: the policy, and whether to add the bind
-/// rules. Output: what the kernel enforced, or the refusal or ruleset error as text.
-pub(super) fn enforce(policy: &LandlockPolicy, rules: bool) -> Result<RestrictionStatus, String> {
-    let read = place_rules(&policy.read, AccessFs::from_read(FS_ABI))?;
-    let write = place_rules(&policy.write, write_rights())?;
-    let git_write = place_rules(&policy.git_write, git_folder_rights())?;
-    held_ruleset(policy, rules, [read, write, git_write]).map_err(|error| error.to_string())
-}
-
-/// Builds and applies the ruleset [`enforce`] describes from the path rules already opened.
-/// Inputs: the policy, whether to add the bind rules and the read, write and git write
-/// rules. Output: what the kernel enforced, or the ruleset error.
-fn held_ruleset(
+/// rules. Output: what the kernel enforced and the places its rules let this process write, whose
+/// numbers no other file takes while the rules hold them; or the refusal or ruleset error as text.
+pub(super) fn enforce(
     policy: &LandlockPolicy,
     rules: bool,
-    places: [Vec<PathBeneath<OwnedFd>>; 3],
-) -> Result<RestrictionStatus, RulesetError> {
-    let keeps = !policy.limit_network && !policy.keep_free.is_empty();
+) -> Result<(RestrictionStatus, Writes), String> {
+    let text = |error: RulesetError| error.to_string();
+    let mut created = created(policy).map_err(text)?;
+    add_places(&mut created, &policy.read, AccessFs::from_read(FS_ABI))?;
+    let whole = add_places(&mut created, &policy.write, write_rights())?;
+    let git = add_places(&mut created, &policy.git_write, git_folder_rights())?;
+    for path in &policy.files {
+        add_files(&mut created, path, &policy.files_not)?;
+    }
+    let writes = Writes::new(whole.into_iter().chain(git));
+    let status = restricted(policy, rules, created).map_err(text)?;
+    Ok((status, writes))
+}
+
+/// Adds the rules for the files of a folder that is read file by file, and for the folders in it that
+/// may be listed. Inputs: the ruleset, the folder and the folders with grants of their own. Output:
+/// done, also for a folder that is gone, or the reason.
+fn add_files(created: &mut RulesetCreated, path: &Path, others: &[PathBuf]) -> Result<(), String> {
+    let Some(place) = granted_place(path)? else {
+        return Ok(());
+    };
+    let Ok(folder) = rustix::fs::openat(&place, ".", READING, Mode::empty()) else {
+        return Ok(());
+    };
+    let reads = AccessFs::ReadFile | AccessFs::Execute;
+    let mut add = |place: BorrowedFd<'_>, rights: BitFlags<AccessFs>| {
+        (&mut *created)
+            .add_rule(PathBeneath::new(place, rights))
+            .map(drop)
+            .map_err(|error| error.to_string())
+    };
+    let most = 2 * ENTRIES_MAX;
+    let gone_through = tool_tree::each(folder, path, others, most, &mut |found| match found {
+        Found::Listed(folder) => add(folder, AccessFs::ReadDir.into()),
+        Found::File(folder, name) => {
+            let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let Ok(file) = rustix::fs::openat(folder, name, flags, Mode::empty()) else {
+                return Ok(());
+            };
+            let plain = rustix::fs::fstat(&file)
+                .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile);
+            if plain {
+                add(file.as_fd(), reads)
+            } else {
+                Ok(())
+            }
+        }
+    });
+    gone_through.map(drop).map_err(|reason| reason.to_string())
+}
+
+/// Makes the empty ruleset of a policy. Input: the policy. Output: the ruleset, which refuses every
+/// file right and the network rights the policy holds, or the error.
+pub(super) fn created(policy: &LandlockPolicy) -> Result<RulesetCreated, RulesetError> {
     let mut ruleset = Ruleset::default().handle_access(AccessFs::from_all(FS_ABI))?;
     if policy.limit_network {
         ruleset = ruleset.handle_access(AccessNet::from_all(NET_ABI))?;
-    } else if keeps {
+    } else if !policy.keep_free.is_empty() {
         ruleset = ruleset.handle_access(AccessNet::BindTcp)?;
     }
-    let mut created = ruleset.create()?;
-    for list in places {
-        created = created.add_rules(list.into_iter().map(Ok::<_, RulesetError>))?;
-    }
+    ruleset.create()
+}
+
+/// Adds the port rules of a policy and applies its ruleset to this process. Inputs: the policy,
+/// whether to add the bind rules and the ruleset. Output: what the kernel enforced, or the error.
+fn restricted(
+    policy: &LandlockPolicy,
+    rules: bool,
+    mut created: RulesetCreated,
+) -> Result<RestrictionStatus, RulesetError> {
+    let keeps = !policy.limit_network && !policy.keep_free.is_empty();
     for port in &policy.connect {
         created = created.add_rule(NetPort::new(*port, AccessNet::ConnectTcp))?;
     }
@@ -409,10 +480,17 @@ pub(super) fn refuse_sockets(tcp_only: bool, plain_tcp: bool) -> Result<(), Stri
 
 /// Installs the seccomp filter every launch under the helper's Landlock rules keeps
 /// ([`filter::standing`]): no mount and no mount namespace, and no `clone3`, so programs start
-/// processes and threads by `clone`, which cannot name another control group for the child. Input:
-/// whether the launch runs without the call supervisor. Output: the installed filter, or the reason
-/// this kernel or architecture cannot hold it.
-pub(super) fn refuse_standing(alone: bool) -> Result<(), String> {
+/// processes and threads by `clone`, which cannot name another control group for the child. Inputs:
+/// whether the launch runs without the call supervisor, and whether it shares this computer's IPC
+/// namespace. Output: the installed filter, or the reason this kernel or architecture cannot hold
+/// it.
+pub(super) fn refuse_standing(alone: bool, shared: bool) -> Result<(), String> {
+    refuse(&filter::standing(alone, shared))
+}
+
+/// Installs the seccomp filter of some rules, which this process and its children keep. Input: the
+/// rules. Output: the installed filter, or the reason this kernel or architecture cannot hold it.
+fn refuse(rules: &[Rule]) -> Result<(), String> {
     let calls = Calls::host().ok_or("seccomp: no call numbers for this architecture")?;
     let kernel = |insn: Insn| sock_filter {
         code: insn.code,
@@ -420,7 +498,7 @@ pub(super) fn refuse_standing(alone: bool) -> Result<(), String> {
         jf: insn.jf,
         k: insn.k,
     };
-    let program = filter::assembled(&calls, &filter::standing(alone));
+    let program = filter::assembled(&calls, rules);
     let program: BpfProgram = program.into_iter().map(kernel).collect();
     seccompiler::apply_filter(&program).map_err(|error| format!("seccomp: {error}"))
 }
@@ -491,9 +569,10 @@ pub(super) fn refused_sockets(tcp_only: bool, plain_tcp: bool) -> Result<Vec<Sec
 /// Starts a harness bubblewrap launched, after a private mount tree if it hides folders ([`cut`]),
 /// behind the socket filter a Landlock agent with a network limit gets ([`refuse_sockets`] with
 /// `tcp_only`): no Unix-domain socket, no io_uring ring, no family but TCP and routing netlink, so
-/// no AF_VSOCK leaves the closed network. Each bound grant root is checked first to be the place
+/// no AF_VSOCK leaves the closed network; and behind the rules of every launch
+/// ([`filter::everywhere`]). Each bound grant root is checked first to be the place
 /// the engine opened at wrap ([`held_roots`]). Inputs: the harness, the covers and the bound
-/// roots. Output: 3 when the cut, the check or the filter fails, 126 when the harness cannot
+/// roots. Output: 3 when the cut, the check or a filter fails, 126 when the harness cannot
 /// start.
 pub(super) fn filtered(
     program: &Path,
@@ -511,7 +590,7 @@ pub(super) fn filtered(
         eprintln!("crazyagent-landlock: {reason}");
         return ExitCode::from(3);
     }
-    if let Err(reason) = refuse_sockets(true, false) {
+    if let Err(reason) = refuse_sockets(true, false).and_then(|()| refuse(&filter::everywhere())) {
         eprintln!("crazyagent-landlock: {reason}");
         return ExitCode::from(3);
     }

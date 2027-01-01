@@ -1,15 +1,14 @@
 use std::collections::{BTreeSet, VecDeque};
-use std::time::Duration;
 
 use landing::Verb;
 use landing::diff::{self, RawChange};
 use sdk::Refusal;
 
-use super::super::aside::late::Since;
+use super::super::aside::late::{self, Since};
 use super::super::git::{FAILED, Git};
 use super::super::reads::READING;
 use super::super::records::Record;
-use super::super::{AgentCaps, Held, failed, now_ms};
+use super::super::{AgentCaps, Held, failed};
 use super::ignored::{Ignored, Moves, noted};
 use super::left_lock::LOCKED;
 use super::lost::{Loss, Lost};
@@ -261,15 +260,6 @@ impl Drop for Unwound<'_> {
     }
 }
 
-/// A moment, in milliseconds since the epoch, that no file written from now on has as its time: the
-/// disk's clock goes on in steps and may be one behind.
-fn a_moment() -> u64 {
-    const STEP_MAX: Duration = Duration::from_millis(11);
-    let moment = now_ms();
-    std::thread::sleep(STEP_MAX);
-    moment
-}
-
 impl AgentCaps {
     /// Stops an agent, keeps its changes under a ref of its own, sets the files git ignores aside
     /// and deletes its copy, refused unless its changes are the tree `shown`, the one the caller's
@@ -292,7 +282,7 @@ impl AgentCaps {
         let record = Self::record(&held, id)?;
         let ignored = Ignored::open(&record).map_err(failed)?;
         let mut unwound = Unwound(Some((self, &ignored, &record)));
-        let looked = now_ms();
+        let looked = late::passed();
         let git = self.git(&record.root);
         let rest = held.apart(|| {
             at("copy apart");
@@ -388,7 +378,7 @@ impl AgentCaps {
         moves: &Moves,
         lost: &Lost,
     ) -> Result<Option<u64>, &'static str> {
-        let asked = a_moment();
+        let asked = late::passed();
         let same = !moves.changed_since(git, record, lost);
         Ok((same && Self::shared_head(git, record)? == rest.head).then_some(asked))
     }

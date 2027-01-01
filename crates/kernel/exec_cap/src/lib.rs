@@ -623,7 +623,10 @@ fn wrapped(
     folder: &Path,
 ) -> Result<ConfinedLaunch, &'static str> {
     let held = kernel_cwd_hold::hold(folder).map_err(|_| OUTSIDE_GRANT)?;
-    let command = installed.wrap(harness).map_err(|_| WRAP_REFUSED)?;
+    let command = installed.wrap(harness).map_err(|error| {
+        eprintln!("{WRAP_REFUSED} {error}");
+        WRAP_REFUSED
+    })?;
     #[cfg(unix)]
     let command = kernel_cwd_hold::apply(command, held);
     #[cfg(windows)]

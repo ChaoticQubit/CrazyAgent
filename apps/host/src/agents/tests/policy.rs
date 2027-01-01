@@ -72,6 +72,12 @@ pub(in crate::agents) fn under(policy: AgentPolicy) -> (Case, Arc<Mutex<AgentPol
     (case, saved)
 }
 
+/// Whether an agent of a new project has a git folder of its own on this system, and so does not
+/// share the project's.
+pub(in crate::agents) fn new_has_own_git() -> bool {
+    new_project_policy().access == AgentAccess::OwnBranch
+}
+
 /// The projects of [`under`] for another provider of the same case.
 #[cfg(target_os = "macos")]
 pub(super) fn saved_for(case: &Case, saved: &Arc<Mutex<AgentPolicy>>) -> Box<dyn Projects> {

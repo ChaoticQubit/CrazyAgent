@@ -1,8 +1,12 @@
-use crate::host::GitGap;
+use crate::error::SandboxError;
+use crate::host::{AgentGap, GitGap};
+use crate::lines::refusal_code;
 use crate::linux::launch::*;
 use crate::net::SandboxNetwork;
+use crate::profile::consts::AGENTS_SUPERVISOR_OFF;
+use crate::profile::installed::InstalledSandbox;
 use crate::profile::{ProjectSandbox, command::Sandbox};
-use crate::settings::{LinuxSockets, LinuxSupervisor};
+use crate::settings::{LinuxSockets, LinuxStrict, LinuxSupervisor};
 use crate::test_hooks::STAND_IN;
 use crazyagent_linux_supervisor::rules::Held;
 use std::collections::BTreeMap;
@@ -83,8 +87,12 @@ impl Site {
     }
 
     pub(in crate::linux) fn agent(&self) -> ProjectSandbox {
+        self.agent_on(SandboxNetwork::Only(Vec::new()))
+    }
+
+    /// The policy of [`Site::agent`] on another network.
+    pub(in crate::linux) fn agent_on(&self, network: SandboxNetwork) -> ProjectSandbox {
         let [home, tmp] = ["home", "tmp"].map(|name| self.root.join(name));
-        let network = SandboxNetwork::Only(Vec::new());
         ProjectSandbox::new(&STAND_IN, &self.project, &home, &tmp, network).unwrap()
     }
 
@@ -104,22 +112,23 @@ impl Site {
         launch
     }
 
-    /// Runs a script in a launch. Inputs: the launch, the folder it starts in and the script,
-    /// which finds the project in `P` and the folder beside it in `O`. Output: whether it ended
-    /// well, what it printed and what it said.
+    /// Runs a script in a launch, in no control group of its own. Inputs: the launch, the folder it
+    /// starts in and the script, which finds the project in `P` and the folder beside it in `O`.
+    /// Output: whether it ended well, what it printed and what it said.
     pub(in crate::linux) fn run(
         &self,
-        launch: &LinuxSandbox,
+        launch: &impl Sandbox,
         folder: &Path,
         script: &str,
     ) -> (bool, String, String) {
-        collected(&mut self.wrapped(launch, folder, script))
+        let mut command = self.wrapped(launch, folder, script);
+        collected(command.env_remove(RUN_GROUP))
     }
 
     /// The command [`Site::run`] starts for a script.
     pub(in crate::linux) fn wrapped(
         &self,
-        launch: &LinuxSandbox,
+        launch: &impl Sandbox,
         folder: &Path,
         script: &str,
     ) -> Command {
@@ -134,12 +143,42 @@ impl Site {
         launch.wrap(&harness).unwrap()
     }
 
-    /// The launch of an agent in a linked worktree of its own under the backend and supervision of
-    /// another launch. Input: that launch. Output: the launch and its worktree.
-    pub(in crate::linux) fn confined(&self, as_in: &LinuxSandbox) -> (LinuxSandbox, PathBuf) {
+    /// A linked worktree for an agent of its own. Output: its folder.
+    pub(super) fn copy(&self) -> PathBuf {
         let copy = (STAND_IN.access.state_folder)(&self.project).join("worktrees/own");
         let path = copy.to_str().unwrap();
         git(&self.project, &["worktree", "add", "-q", "-b", "own", path]);
+        copy
+    }
+
+    /// Installs a policy as the host installs every agent's. Inputs: the policy and the owner's
+    /// supervisor setting. Output: the boundary, or the refusal.
+    fn installed(
+        &self,
+        sandbox: ProjectSandbox,
+        calls: LinuxSupervisor,
+    ) -> Result<InstalledSandbox, SandboxError> {
+        InstalledSandbox::install(
+            sandbox,
+            &self.root.join("agent.sb"),
+            calls,
+            LinuxStrict::Off,
+        )
+    }
+
+    /// The installed boundary of an agent in a linked worktree of its own, on a machine that lacks
+    /// nothing it needs. Output: the boundary and the worktree.
+    pub(in crate::linux) fn agent_installed(&self) -> (InstalledSandbox, PathBuf) {
+        let copy = self.copy();
+        let sandbox = self.agent().confine_to_worktree(&copy).unwrap();
+        let installed = self.installed(sandbox, LinuxSupervisor::On);
+        (installed.expect("this machine holds an agent"), copy)
+    }
+
+    /// The launch of an agent in a linked worktree of its own under the backend and supervision of
+    /// another launch. Input: that launch. Output: the launch and its worktree.
+    pub(in crate::linux) fn confined(&self, as_in: &LinuxSandbox) -> (LinuxSandbox, PathBuf) {
+        let copy = self.copy();
         let launch = LinuxSandbox::assembled(
             self.agent().confine_to_worktree(&copy).unwrap(),
             as_in.backend().clone(),
@@ -357,6 +396,70 @@ fn an_agent_is_refused_every_held_name_and_the_rights_of_the_apps_git() {
         assert_eq!(worked, "open\n", "{}: {said}", folder.display());
         assert_eq!(site.held(), before, "{}", folder.display());
     }
+}
+
+/// An agent installed as the host installs it writes its own worktree and is refused every held
+/// name of the git folder and every other path of the project and beside it.
+#[test]
+fn an_installed_agent_changes_its_own_worktree_and_nothing_outside_it() {
+    let site = Site::new();
+    let (installed, copy) = site.agent_installed();
+    let before = site.held();
+    let tries = with_tries(&[
+        "mkdir \"$g/worktrees/new\"",
+        "mkdir \"$g/worktrees/own/rebase-merge\"",
+        "echo x > \"$g/worktrees/own/HEAD\"",
+        "echo x > \"$g/worktrees/own/commondir\"",
+        "echo x > \"$g/worktrees/own/config.worktree\"",
+        "echo x > \"$g/refs/heads/open\"",
+        "echo x > \"$g/packed-refs.lock\"",
+        "echo x > \"$g/HEAD.lock\"",
+        "mkdir \"$g/objects/zz\"",
+        "echo x > .git",
+        "rm .git",
+        "echo x > \"$P/kept.txt\"",
+        "echo x > \"$P/made\"",
+        "mkdir \"$P/folder\"",
+        "echo x > \"$P/.crazyagent/worktrees/one/made\"",
+        "echo x > \"$P/.crazyagent/worktrees/one/kept.txt\"",
+        "mv kept.txt \"$P/made\"",
+        "ln \"$P/kept.txt\" hard",
+    ]);
+    let script = format!("{tries}\necho x > kept.txt && git status --porcelain");
+    let (_, worked, said) = site.run(&installed, &copy, &script);
+    assert_eq!(worked, " M kept.txt\n", "{said}");
+    assert_eq!(site.held(), before);
+    assert_eq!(
+        fs::read_to_string(site.project.join("kept.txt")).unwrap(),
+        "kept\n"
+    );
+}
+
+/// With the call supervisor off, and for a clone of the project, no boundary is installed. The
+/// same gap is told for a boundary over the project, before there is a worktree.
+#[test]
+fn an_agent_is_installed_only_where_nothing_it_needs_is_missing() {
+    let site = Site::new();
+    let installed = site.installed(site.agent(), LinuxSupervisor::On).unwrap();
+    assert_eq!(installed.agent_gap(), None);
+    let off = site.installed(site.agent(), LinuxSupervisor::Off).unwrap();
+    assert_eq!(off.agent_gap(), Some(AgentGap::SupervisorOff));
+    let copy = site.copy();
+    let confined = || site.agent().confine_to_worktree(&copy).unwrap();
+    assert!(site.installed(confined(), LinuxSupervisor::On).is_ok());
+    let refused = site
+        .installed(confined(), LinuxSupervisor::Off)
+        .unwrap_err();
+    assert_eq!(refusal_code(&refused), Some(AGENTS_SUPERVISOR_OFF));
+    let clone = copy.with_file_name("clone");
+    fs::create_dir(&clone).unwrap();
+    git(&clone, &["init", "-q"]);
+    let clone = site.agent().confine_to_clone(&clone).unwrap();
+    let refused = site.installed(clone, LinuxSupervisor::On).unwrap_err();
+    assert!(
+        matches!(&refused, SandboxError::Unavailable(reason) if reason == CLONE_UNAVAILABLE),
+        "{refused:?}"
+    );
 }
 
 /// The app's git makes no UDP socket under every sockets setting but the one that opens them.

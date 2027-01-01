@@ -475,6 +475,62 @@ fn the_host_reads_and_refusal_codes_live_in_the_kernel() {
     }
 }
 
+/// What a Linux lacks for an agent is asked in one order, a control group only when nothing else
+/// ends what the agent starts, and each answer and each older reason of the same lack is refused
+/// with its own code.
+#[test]
+fn every_lack_of_a_linux_for_an_agent_is_refused_with_its_own_code() {
+    use crate::error::SandboxError;
+    use crate::host::{AgentGap, GitGap};
+    use crate::lines::refusal_code;
+    use crate::profile::consts::*;
+    let unasked = || panic!("no control group is asked for");
+    for (gap, told, code) in [
+        (
+            GitGap::SupervisorOff,
+            AgentGap::SupervisorOff,
+            AGENTS_SUPERVISOR_OFF,
+        ),
+        (GitGap::Root, AgentGap::Root, AGENTS_AS_ROOT),
+        (
+            GitGap::NoLandlock,
+            AgentGap::NoLandlock,
+            AGENTS_NEED_LANDLOCK,
+        ),
+        (
+            GitGap::SupervisorFails,
+            AgentGap::SupervisorFails,
+            AGENTS_SUPERVISOR_UNAVAILABLE,
+        ),
+    ] {
+        for ends in [true, false] {
+            assert_eq!(AgentGap::of(Some(gap), ends, unasked), Some(told));
+        }
+        let refused = SandboxError::Unavailable(told.reason().to_owned());
+        assert_eq!(refusal_code(&refused), Some(code));
+    }
+    assert_eq!(AgentGap::of(None, true, unasked), None);
+    assert_eq!(AgentGap::of(None, false, || true), None);
+    let none = AgentGap::of(None, false, || false);
+    assert_eq!(none, Some(AgentGap::NoRunGroup));
+    for (reason, code) in [
+        (AgentGap::NoRunGroup.reason(), AGENTS_RUN_GROUP_UNAVAILABLE),
+        (LINUX_HELPER_MISSING, AGENTS_HELPER_MISSING),
+        (LINUX_NO_BOUNDARY, AGENTS_NEED_LANDLOCK),
+        (
+            LINUX_OPEN_NETWORK_NEEDS_LANDLOCK,
+            AGENTS_NEED_LANDLOCK_PORTS,
+        ),
+        (LINUX_PORTS_NEED_LANDLOCK, AGENTS_NEED_LANDLOCK_PORTS),
+    ] {
+        let refused = SandboxError::Unavailable(reason.to_owned());
+        assert_eq!(refusal_code(&refused), Some(code));
+        assert!(AGENT_GAP_CODES.contains(&code));
+    }
+    let codes: std::collections::BTreeSet<&str> = AGENT_GAP_CODES.into();
+    assert_eq!(codes.len(), AGENT_GAP_CODES.len());
+}
+
 /// A Sandboxed IDE terminal names its own folder under the engine data root after the
 /// project, so the kernel refuses, before it writes anything, every project that is not a
 /// project id: empty, `.`, `..`, a nested path, an absolute path, a trailing dot, a space,

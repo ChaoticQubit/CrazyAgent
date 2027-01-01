@@ -1,6 +1,7 @@
 use crate::error::{SandboxError, invalid};
+use crate::grant_words;
 use crate::hidden_paths::HIDDEN_MAX;
-use crate::host::GitGap;
+use crate::host::{AgentGap, GitGap};
 use crate::kept_answer::{FileMark, KeptAnswer};
 use crate::linux::places::{Bound, bound_args, bound_roots};
 use crate::net::{SandboxNetwork, SandboxRemote};
@@ -10,13 +11,15 @@ use crate::ports::BRIDGE_PORT_MIN;
 use crate::ports::{OWNER_PORTS, PROXY_PORTS, RELAY_PORTS, REMOTES_MAX};
 use crate::profile::consts::{
     ADMIN_LINKS, ADMIN_STATE, ADMIN_WRITES, GIT_FALLBACK, GIT_STATE_FILES, GIT_STATE_TREES,
-    LINUX_HARNESS_UNCHECKED, LINUX_LIMITED_NETWORK_OFF, LINUX_OPEN_NETWORK_NEEDS_LANDLOCK,
-    LINUX_RESOLVER_NEEDS_UDP, MULTI_PACK_INDEX, STORE_ALTERNATES,
+    LINUX_HARNESS_UNCHECKED, LINUX_HELPER_MISSING, LINUX_LIMITED_NETWORK_OFF, LINUX_NO_BOUNDARY,
+    LINUX_OPEN_NETWORK_NEEDS_LANDLOCK, LINUX_PORTS_NEED_LANDLOCK, LINUX_RESOLVER_NEEDS_UDP,
+    MULTI_PACK_INDEX, STORE_ALTERNATES,
 };
 use crate::profile::env::{Handed, Routed, agent_process_env, agent_process_env_handing};
 use crate::profile::home_names::SKILLS;
 use crate::profile::{ProjectSandbox, command::Sandbox, linux_holds_fully};
 use crate::settings::{LinuxSockets, LinuxSupervisor};
+use crate::toolchains::with_agent_git;
 use ::landlock::RulesetStatus;
 use crazyagent_linux_supervisor::rules::{GitOwn, Held, is_git};
 use std::ffi::{OsStr, OsString};
@@ -29,7 +32,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::linux::cgroup::RUN_GROUP;
+use crate::linux::cgroup::{RUN_GROUP, makes_groups};
 use crate::linux::helper::egress::SLIRP_PATHS;
 use crate::linux::helper::landlock::*;
 use crate::linux::helper::*;
@@ -90,8 +93,9 @@ const PROBE_FOLDER_TRIES_MAX: usize = 4;
 /// How often [`passes_within`] looks whether its probe has ended.
 const PROBE_POLL: Duration = Duration::from_millis(20);
 const RESOLVER_ROOT: &str = "/run/systemd/resolve";
-pub(crate) const HELPER_MISSING: &str = "CrazyAgent's sandbox helper is missing, and no Linux agent \
-     starts without it; reinstall CrazyAgent.";
+/// Where each user has a folder for what runs while they are signed in: on a desktop the sockets of
+/// the session bus and the accessibility bus, through which a program reads and steers every other.
+pub(crate) const RUNTIME_ROOT: &str = "/run/user";
 /// How a refusal starts when the probe failed for any reason but the kernel's answer.
 const PROBE_FAILED: &str = "the sandbox check failed";
 /// The most bytes of the probe's own reason a refusal carries.
@@ -106,7 +110,7 @@ const LINUX_NEST_NOT_STARTED: &str = "bubblewrap did not start this agent's sand
      computer again";
 const DNS_PORT: u16 = 53;
 const DNS_OVER_TCP: &str = "use-vc";
-const LIMITED_NETWORK_OFF: &str = "the Linux limited-network sockets setting is 'Do not start \
+pub(crate) const LIMITED_NETWORK_OFF: &str = "the Linux limited-network sockets setting is 'Do not start \
      limited-network agents'; choose 'TCP only' or 'TCP ports only' in Settings";
 const RESOLVER_NEEDS_UDP: &str = "this harness cannot look up names over TCP, which the Linux \
      limited-network sockets setting 'TCP only' needs; choose 'TCP ports only' in Settings, which \
@@ -144,13 +148,9 @@ const GIT_FOLLOWED: &[&str] = &[
     "worktrees",
 ];
 
-pub(crate) const CONFINED_UNAVAILABLE: &str = "an agent confined to its own worktree cannot run on Linux yet: \
-     neither Landlock nor bubblewrap can keep the worktree's git links and the existing git \
-     objects read-only inside the git folders it must write";
-
-pub(crate) const CONFINED_NEEDS_LANDLOCK: &str = "an agent confined to its own worktree or clone needs \
-     Landlock file rules on Linux (Linux 6.2 or newer), and this Linux runs agents under \
-     bubblewrap alone, which cannot give the git folders their own rights";
+/// Why no agent with a clone of the project of its own starts on Linux.
+pub(crate) const CLONE_UNAVAILABLE: &str = "an agent with a git folder of its own cannot run on \
+     Linux yet; choose Sandboxed for this project";
 
 /// Why an agent whose project hides a folder does not start under Landlock alone: a right to list a
 /// folder covers every folder below it, so the hidden folder's names would stay in view. It names
@@ -240,9 +240,9 @@ pub enum LinuxBackend {
 /// backends: the project folder is read-only, its existing entries are writable except the
 /// protected paths, symbolic links, the git metadata git follows (`GIT_FOLLOWED`) and the
 /// git state the Seatbelt profile denies ([`GIT_STATE_TREES`], [`GIT_STATE_FILES`]), and
-/// the agent's home, temp dir and worktrees are writable. A policy confined to one worktree
-/// is refused, since neither backend can hold its git denies. Landlock limits outbound TCP to the model endpoint ports
-/// and, under the owner's [`LinuxSockets`] setting, the socket filter refuses every other kind
+/// the agent's home, temp dir and worktrees are writable. A policy confined to one linked worktree
+/// starts only where nothing it needs is missing ([`LinuxSandbox::agent_gap`]), and one confined to
+/// a clone is refused. Landlock limits outbound TCP to the model endpoint ports and, under the owner's [`LinuxSockets`] setting, the socket filter refuses every other kind
 /// of network socket or no limited-network agent starts; bubblewrap cannot limit ports, so a
 /// tools-off agent needs Landlock. An open network needs Landlock as well: its bind rules keep
 /// the agent's listeners off the owner's fixed ports, the kept local model ports and the
@@ -301,7 +301,7 @@ impl LinuxSandbox {
 
     /// Binds the policy to one backend. Input: the policy and the backend's absolute files. Output:
     /// the sandbox, `Invalid` for a bad executable, or `Unavailable` on bubblewrap for any network
-    /// but a closed one with no host port, for a one-worktree policy, a limited network the sockets
+    /// but a closed one with no host port, for a policy confined to a clone, a limited network the sockets
     /// setting refuses, off bubblewrap a kept port Linux could hand out ([`kept_outside_picked`]),
     /// on Landlock a hidden folder, or hidden folders with no private mount tree ([`cuts`]).
     pub fn new(sandbox: ProjectSandbox, backend: LinuxBackend) -> Result<Self, SandboxError> {
@@ -336,11 +336,7 @@ impl LinuxSandbox {
                     ));
                 }
                 SandboxNetwork::Only(remotes) if !remotes.is_empty() => {
-                    return Err(SandboxError::Unavailable(
-                        "limiting an agent's network to a few ports needs Landlock network \
-                         rules (Linux 6.7 or newer); bubblewrap cannot limit ports"
-                            .into(),
-                    ));
+                    return Err(SandboxError::Unavailable(LINUX_PORTS_NEED_LANDLOCK.into()));
                 }
                 SandboxNetwork::Only(_) => {}
             }
@@ -436,7 +432,7 @@ impl LinuxSandbox {
         admitted(&sandbox)?;
         if !clean_absolute(helper) || !helper.is_file() {
             eprintln!("linux_helper_missing: expected at {}", helper.display());
-            return Err(SandboxError::Unavailable(HELPER_MISSING.into()));
+            return Err(SandboxError::Unavailable(LINUX_HELPER_MISSING.into()));
         }
         let mut probe = Command::new(helper);
         probe.arg(PROBE);
@@ -492,8 +488,9 @@ impl LinuxSandbox {
         }
         let limited =
             matches!(sandbox.network(), SandboxNetwork::Only(remotes) if !remotes.is_empty());
-        if let Some(reason) = named.as_ref().filter(|_| limited) {
-            return Err(SandboxError::Unavailable(reason.clone()));
+        if limited {
+            let reason = named.unwrap_or_else(|| LINUX_PORTS_NEED_LANDLOCK.into());
+            return Err(SandboxError::Unavailable(reason));
         }
         match bwraps.iter().find(|path| path.is_file()) {
             Some(bwrap) => Self::new(
@@ -503,11 +500,9 @@ impl LinuxSandbox {
                     helper: helper.to_path_buf(),
                 },
             ),
-            None => Err(SandboxError::Unavailable(named.unwrap_or_else(|| {
-                "this Linux cannot fully enforce Landlock file rules (Linux 6.2 or newer) and \
-                 has no bubblewrap; install bubblewrap"
-                    .into()
-            }))),
+            None => Err(SandboxError::Unavailable(
+                named.unwrap_or_else(|| LINUX_NO_BOUNDARY.into()),
+            )),
         }
     }
 
@@ -529,6 +524,13 @@ impl LinuxSandbox {
         })
     }
 
+    /// What this launch lacks to hold an agent confined to a worktree of its own: the call
+    /// supervisor ([`LinuxSandbox::git_gap`]), or under plain Landlock a control group for its run
+    /// ([`makes_groups`]). Input: the owner's supervisor setting. Output: what is missing, or none.
+    pub fn agent_gap(&self, calls: LinuxSupervisor) -> Option<AgentGap> {
+        AgentGap::of(self.git_gap(calls), self.ends_every_session(), makes_groups)
+    }
+
     /// The backend this sandbox launches through.
     pub fn backend(&self) -> &LinuxBackend {
         &self.backend
@@ -536,7 +538,7 @@ impl LinuxSandbox {
 
     /// Whether stopping a run in this sandbox ends every process it started, those in a session of
     /// their own included: bubblewrap's process namespace ends with its outer process
-    /// ([`NEST_ARGS`]), while under the plain Landlock helper only the control group a contained
+    /// ([`NEST_ARGS`]) or with its first ([`crate::linux::nest_life`]), while under the plain Landlock helper only the control group a contained
     /// start gives the run ([`crate::linux::cgroup::contained`]) does. Output: the answer.
     pub(crate) fn ends_every_session(&self) -> bool {
         !matches!(self.backend, LinuxBackend::Landlock { .. })
@@ -622,14 +624,17 @@ impl LinuxSandbox {
         }
         let confined = self.sandbox.checkout().is_some() || self.sandbox.clone_root().is_some();
         if confined && matches!(self.backend, LinuxBackend::Bubblewrap { .. }) {
-            return Err(SandboxError::Unavailable(CONFINED_NEEDS_LANDLOCK.into()));
+            return Err(SandboxError::Unavailable(
+                AgentGap::NoLandlock.reason().into(),
+            ));
         }
+        let unsupervised = || SandboxError::Unavailable(AgentGap::SupervisorFails.reason().into());
         if confined && self.supervision.is_none() {
-            return Err(SandboxError::Unavailable(CONFINED_UNAVAILABLE.into()));
+            return Err(unsupervised());
         }
         let grants = Grants::for_launch(&self.sandbox, self.supervision.is_some())?;
         if !grants.guarded.is_empty() && self.supervision.is_none() {
-            return Err(SandboxError::Unavailable(CONFINED_UNAVAILABLE.into()));
+            return Err(unsupervised());
         }
         let mut command = match &self.backend {
             LinuxBackend::Landlock { helper } => {
@@ -654,26 +659,34 @@ impl LinuxSandbox {
                     Some(routed) => (routed.bridged.clone(), routed.any.clone()),
                     None => (self.sandbox.bridged_ports().unwrap_or_default(), Vec::new()),
                 };
-                nest_command(
-                    bwrap,
-                    helper,
-                    &policy,
-                    &grants.hidden,
-                    cwd,
-                    &bridged,
-                    &routes,
-                )
+                let mut covers = grants.hidden.clone();
+                let files = policy.files.iter().map(PathBuf::as_path);
+                let named = grants.named().chain(files);
+                covers.extend(runtime_cover(
+                    Path::new(RUNTIME_ROOT),
+                    named.chain([cwd, program, helper.as_path()]),
+                ));
+                nest_command(bwrap, helper, &policy, &covers, cwd, &bridged, &routes)
             }
             LinuxBackend::Bubblewrap { bwrap, helper } => {
+                for folder in self.sandbox.read_by_file() {
+                    let folder = folder.display();
+                    eprintln!("linux_read_folder_left_out: {folder}: this needs Landlock");
+                }
+                if grants.read.len() + grants.write.len() > GRANTS_MAX {
+                    return Err(too_many_entries());
+                }
                 let bound = bound_roots(grants.read.iter().chain(&grants.write))
                     .map_err(SandboxError::Unavailable)?;
                 bwrap_command(bwrap, helper, &grants, &bound, cwd, self.sandbox.network())
             }
         };
+        let toolchain = self.sandbox.hooks.toolchain;
+        let path = with_agent_git(toolchain, self.sandbox.agent_home(), AGENT_PATH.into());
         let mut base = vec![
             ("HOME", self.sandbox.agent_home().as_os_str()),
             ("TMPDIR", self.sandbox.agent_tmp().as_os_str()),
-            ("PATH", OsStr::new(AGENT_PATH)),
+            ("PATH", OsStr::new(&path)),
             ("LANG", OsStr::new("C")),
             ("LC_ALL", OsStr::new("C")),
         ];
@@ -733,6 +746,12 @@ pub fn written_roots(sandbox: &ProjectSandbox) -> Result<[Vec<PathBuf>; 2], Sand
 }
 
 impl Grants {
+    /// Every folder and file these grants name. Output: their paths.
+    pub(crate) fn named(&self) -> impl Iterator<Item = &Path> {
+        let lists = [&self.read, &self.write, &self.git_write, &self.hidden];
+        lists.into_iter().flatten().map(PathBuf::as_path)
+    }
+
     /// The grants of a launch no call supervisor holds, for rows. Input: the policy. Output: the
     /// grants, or the refusal.
     #[cfg(any(test, feature = "test-support"))]
@@ -851,8 +870,11 @@ impl Grants {
                 .filter(|root| *root != project)
                 .cloned(),
         );
-        if read.len() + write.len() + git_write.len() > GRANTS_MAX {
-            return Err(invalid("project folder has too many entries to grant"));
+        if read.len() + git_write.len() > GRANTS_MAX
+            || write.len() > WRITES_MAX
+            || grant_words::bytes(&write) > WRITES_BYTES_MAX
+        {
+            return Err(too_many_entries());
         }
         let covers =
             |path: &PathBuf, item: &PathBuf| path.starts_with(item) || item.starts_with(path);
@@ -1045,6 +1067,10 @@ fn set_aside(git: &Path) -> Result<Vec<PathBuf>, SandboxError> {
     Ok(paths)
 }
 
+fn too_many_entries() -> SandboxError {
+    invalid("project folder has too many entries to grant")
+}
+
 fn writable_children(
     dir: &Path,
     skip: &[&PathBuf],
@@ -1061,8 +1087,8 @@ fn writable_children(
         if kind.is_dir() || kind.is_file() {
             write.push(path);
         }
-        if write.len() > GRANTS_MAX {
-            return Err(invalid("project folder has too many entries to grant"));
+        if write.len() > WRITES_MAX {
+            return Err(too_many_entries());
         }
     }
     Ok(())
@@ -1200,17 +1226,31 @@ pub(crate) fn landlock_policy(grants: &Grants, sandbox: &ProjectSandbox) -> Land
     let keep_free = kept_free(sandbox);
     let git_write = grants.git_write.clone();
     assert!(
-        read.len() + write.len() + git_write.len() <= HELPER_PATHS_MAX,
+        read.len() + git_write.len() <= HELPER_PATHS_MAX && write.len() <= WRITES_MAX + 64,
         "the helper accepts every policy the engine writes"
     );
     assert!(
         !keep_free.is_empty(),
         "every agent is held to the ports Linux picks"
     );
+    let files = sandbox.read_by_file();
+    let secrets = sandbox.secret_paths();
+    assert!(files.iter().all(|folder| {
+        secrets
+            .iter()
+            .all(|secret| !folder.starts_with(secret) && !secret.starts_with(folder))
+    }));
+    let files_not = if files.is_empty() {
+        Vec::new()
+    } else {
+        sandbox.own_folders()
+    };
     LandlockPolicy {
         read,
         write,
         git_write,
+        files,
+        files_not,
         connect,
         limit_network,
         open_sockets,
@@ -1253,17 +1293,31 @@ pub(crate) fn ports(remotes: &[SandboxRemote]) -> Vec<u16> {
     ports
 }
 
+/// The folder a nested launch covers beside its hidden ones, so that its agent sees no socket of the
+/// desktop. Inputs: [`RUNTIME_ROOT`] and the places the launch names. Output: that folder, or none
+/// where it is not a folder of its own on this computer or a place the launch names lies in it, as
+/// a project on a network share of the file manager does.
+pub(crate) fn runtime_cover<'a>(
+    root: &Path,
+    named: impl IntoIterator<Item = &'a Path>,
+) -> Option<PathBuf> {
+    assert!(root.is_absolute());
+    let there = fs::symlink_metadata(root).is_ok_and(|held| held.is_dir());
+    let used = named.into_iter().any(|place| place.starts_with(root));
+    (there && !used).then(|| root.to_path_buf())
+}
+
 /// The command for a nested agent up to its harness: the helper asked to start bubblewrap
 /// ([`NEST`]) with [`NEST_ARGS`] in the working folder, and inside it the helper again with
 /// the policy. With route or bridged ports the route flags lead, then the bridge flags, and
 /// bubblewrap gives the agent a network of its own; an empty read-only folder covers each
-/// existing hidden folder. Inputs: bubblewrap, the helper, the nested policy, the hidden
-/// folders, the working folder, the bridged and route ports. Output: the command up to `--`.
+/// folder to cover. Inputs: bubblewrap, the helper, the nested policy, the existing folders to
+/// cover, the working folder, the bridged and route ports. Output: the command up to `--`.
 pub(crate) fn nest_command(
     bwrap: &Path,
     helper: &Path,
     policy: &LandlockPolicy,
-    hidden: &[PathBuf],
+    covers: &[PathBuf],
     cwd: &Path,
     bridged: &[u16],
     routes: &[u16],
@@ -1271,7 +1325,7 @@ pub(crate) fn nest_command(
     assert!(policy.nested);
     assert!(policy.die_with.is_none());
     assert!(routes.len() <= REMOTES_MAX);
-    assert!(hidden.len() <= HIDDEN_MAX);
+    assert!(covers.len() <= COVERS_MAX);
     let mut command = Command::new(helper);
     for port in routes {
         command.arg(egress::ROUTE).arg(port.to_string());
@@ -1283,7 +1337,7 @@ pub(crate) fn nest_command(
     if !bridged.is_empty() || !routes.is_empty() {
         command.arg(bridge::UNSHARE_NET);
     }
-    for folder in hidden {
+    for folder in covers {
         command
             .arg("--tmpfs")
             .arg(folder)
@@ -1380,11 +1434,23 @@ fn private_tree(hidden: &[PathBuf]) -> Option<&[PathBuf]> {
 }
 
 #[cfg(test)]
+mod bus_rows;
+#[cfg(test)]
+mod change_rows;
+#[cfg(test)]
+mod deep_rows;
+#[cfg(test)]
 mod engine_rows;
+#[cfg(test)]
+mod file_rows;
 #[cfg(test)]
 mod guard_rows;
 #[cfg(test)]
 mod home_rows;
+#[cfg(test)]
+mod ipc_rows;
+#[cfg(test)]
+mod many_rows;
 #[cfg(test)]
 pub(in crate::linux) mod own_git_rows;
 #[cfg(test)]

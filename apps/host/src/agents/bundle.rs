@@ -606,9 +606,9 @@ impl Servers {
 
 /// Whether a run reads a folder: any folder without a sandbox, else one that resolves to a
 /// place under a system folder, a folder the sandbox was given or the project. Judged on
-/// macOS only; elsewhere every folder counts as read.
+/// macOS and Linux; elsewhere every folder counts as read.
 pub(super) fn opens(installed: &InstalledSandbox, project: [&Path; 2], folder: &Path) -> bool {
-    if installed.is_unconfined() || !cfg!(target_os = "macos") {
+    if installed.is_unconfined() || !cfg!(any(target_os = "macos", target_os = "linux")) {
         return true;
     }
     crate::project_policy::caches::opens(installed.sandbox(), project, folder)

@@ -4,6 +4,8 @@ pub const REFUSED_VARIABLES: &[&str] = &[
     "GIT_ASKPASS",
     "SSH_ASKPASS",
     "SSH_AUTH_SOCK",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "AT_SPI_BUS_ADDRESS",
     "GIT_CONFIG_PARAMETERS",
     "GIT_CONFIG_COUNT",
     "GIT_CONFIG_GLOBAL",
@@ -36,7 +38,8 @@ pub const REFUSED_SUFFIXES: &[&str] = &[
 ];
 
 /// Tells whether an environment variable name may never reach an agent process: GitHub and
-/// git credential settings, the owner's SSH agent, cloud and provider keys, tokens,
+/// git credential settings, the owner's SSH agent, the desktop's session bus and accessibility bus,
+/// cloud and provider keys, tokens,
 /// secrets, passwords, the perl variables that would make a pane's keeper, a perl outside
 /// the sandbox, load other code, and the engine's own `CRAZYAGENT_` settings, including the model key
 /// name `ANTHROPIC_API_KEY`, which passes only with the local placeholder (see

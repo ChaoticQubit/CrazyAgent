@@ -1779,7 +1779,17 @@ function folderHistory(
 )                                  {
   return call(host, FOLDER_HISTORY, { project, folder }, (value) => value                  );
 }
-return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, PLACED_OUTSIDE, placedOutside, MOVE_STATE, moveState, README, readme, FILES, files, FOLDER_HISTORY, folderHistory };
+
+const READ_FOLDERS             = {
+  name: "project_policy.read_folders",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function readFolders(host      , project        )                                         {
+  return call(host, READ_FOLDERS, { project }, (value) => value                         );
+}
+return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, PLACED_OUTSIDE, placedOutside, MOVE_STATE, moveState, README, readme, FILES, files, FOLDER_HISTORY, folderHistory, READ_FOLDERS, readFolders };
 })();
 
 const __m5 = (() => {
@@ -3919,7 +3929,7 @@ return { accessSection, accessAct };
 })();
 
 const __m22 = (() => {
-const { folderHistory, get, save } = __m4;
+const { folderHistory, get, readFolders, save } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf, declined, HIDDEN_SAVE_REFUSALS, titled, unread } = __m8;
 const LISTS
@@ -3962,6 +3972,40 @@ const FAILURES                                      = {
   hidden_paths_too_many: "A project can hide at most 8 folders. Remove one and save again.",
 };
 
+const LEFT_OUT = "Left out, agents can't read this folder:";
+
+const READS                                                   = {
+  whole: null,
+  listed: null,
+  unlisted: "Agents can open its files by name but can't list it, because it holds a place for keys or sign-ins.",
+  too_many: `${LEFT_OUT} it holds more than 32,768 files and folders. Add a smaller folder inside it.`,
+  too_deep: `${LEFT_OUT} it holds folders more than 64 levels down. Add a folder inside it.`,
+  unreadable: `${LEFT_OUT} CrazyAgent couldn't open it.`,
+  needs_landlock: `${LEFT_OUT} this needs Linux 6.7 or newer with Landlock turned on.`,
+  missing: `${LEFT_OUT} it isn't there any more.`,
+  not_folder: `${LEFT_OUT} it is no longer a folder.`,
+  credentials: `${LEFT_OUT} it now holds or sits in a place for keys or sign-ins, such as .ssh or .aws.`,
+  refused: `${LEFT_OUT} the sandbox no longer allows it.`,
+};
+
+const BY_FILE = "Agents read these folders as they were when the agent started: a file added later can be read after its next start. A folder that holds a place for keys or sign-ins can be read but not listed.";
+
+async function readsOf(host      , project        , saved                   )                 {
+  if (saved.length === 0) return { of: new Map(), unchecked: null };
+  const told = await readFolders(host, project);
+  return told.ok
+    ? { of: new Map(told.value.map(({ path, read }) => [path, read])), unchecked: null }
+    : { of: new Map(), unchecked: codeOf(told.refusal) };
+}
+
+function readNotes({ of, unchecked }       )         {
+  if (unchecked !== null) {
+    return [text(`CrazyAgent couldn't check whether agents can read these folders (${clean(unchecked)}).`, "muted")];
+  }
+  const byFile = [...of.values()].some((read) => read === "listed" || read === "unlisted");
+  return byFile ? [text(BY_FILE, "muted")] : [];
+}
+
 let shown                      = null;
 let drafts                             = {};
 let tracked                                      = new Map();
@@ -3986,7 +4030,7 @@ function inHistory(path        )                {
     : `CrazyAgent couldn't tell whether Git ever tracked files in ${clean(path)}. If it did, agents can still read them in the project's Git data. Replace any key that was in them.`;
 }
 
-function folders(held              , each                        , means        )       {
+function folders(held              , each                        , means        , reads        )       {
   const draft = drafts[each.kind];
   const list = draft?.list ?? stored(held, each.kind);
   const field = `${each.kind}-path.turn${typed}`;
@@ -3999,8 +4043,15 @@ function folders(held              , each                        , means        
     text(means, "muted"),
     el(
       { kind: "card" },
-      ...(list.length === 0 ? [text(each.none, "muted")] : list.map((path, at) =>
-        row(text(clean(path)), button("Remove", `${each.kind}-remove:${at}`)))),
+      ...(list.length === 0 ? [text(each.none, "muted")] : list.flatMap((path, at) => {
+        const read = reads?.of.get(path);
+        const said = read === undefined ? null : READS[read];
+        return [
+          row(text(clean(path)), button("Remove", `${each.kind}-remove:${at}`)),
+          ...(said === null ? [] : [text(said, read === "unlisted" ? "muted" : "warning")]),
+        ];
+      })),
+      ...(reads === undefined ? [] : readNotes(reads)),
       el({ kind: "field", id: field, label: "Folder path", value: "", multiline: false }),
       row(button(each.add, `${each.kind}-add`, [field])),
     ),
@@ -4030,7 +4081,7 @@ async function foldersSection(host      , project        , mac         )        
   }
   return stack(
     titled("Sandbox", saved),
-    folders(read.value, LISTS[0] , LISTS[0] .means),
+    folders(read.value, LISTS[0] , LISTS[0] .means, await readsOf(host, project, read.value.read_paths)),
     folders(read.value, LISTS[1] , mac ? LISTS[1] .means : "Hidden folders work only on macOS for now."),
   );
 }
@@ -4179,6 +4230,18 @@ const WORDS                                      = {
   exec_program_second_name:
     "The program that was found has a second name on this disk, and a change made under that name would change it too, so CrazyAgent didn't start it. If you installed it with pnpm, install it again with npm or its own installer. If it is Git, uninstall it, then right-click Git's installer and choose \"Run as administrator\". Then try again.",
   agents_sandbox_refused: "The agent sandbox couldn't start, so the agent didn't.",
+  agents_supervisor_off: "Agents didn't start: the Linux call supervisor, which protects your Git history, is turned off in Settings, Sandbox.",
+  agents_as_root: "Agents didn't start: CrazyAgent runs as root, where it can't protect your Git history, so start it as your own user.",
+  agents_need_landlock: "Agents didn't start: they need Linux 6.2 or newer with Landlock turned on.",
+  agents_need_landlock_ports: "Agents didn't start: they need Linux 6.7 or newer with Landlock turned on.",
+  agents_supervisor_unavailable: "Agents didn't start: this Linux can't run the part of the sandbox that protects your Git history.",
+  agents_run_group_unavailable: "Agents didn't start: this Linux gives CrazyAgent no way to stop everything they start, so install bubblewrap or open CrazyAgent from your desktop session.",
+  agents_sandbox_helper_missing: "Agents didn't start: a part of CrazyAgent's sandbox is missing, so install CrazyAgent again.",
+  linux_sandbox_not_full: "Agents didn't start: this Linux can't hold the full sandbox, and Settings, Sandbox says to start none without it.",
+  linux_limited_network_off: "Agents didn't start: Settings, Sandbox says to start none with a limited network on Linux.",
+  linux_hidden_needs_namespaces: "Agents didn't start: hiding folders on Linux needs bubblewrap, which isn't installed or isn't allowed to run here.",
+  linux_hidden_mounted_again: "Agents didn't start: a hidden folder of this project is also mounted somewhere else on this computer, where they could read it.",
+  linux_hidden_mounts_not_private: "Agents didn't start: this Linux can't keep this project's hidden folders out of their sight.",
   agents_git_supervisor_off: "The Linux call supervisor is off, so CrazyAgent can't keep this project's Git hooks and settings safe while it works there. Nothing was changed. Turn it on in Settings, Sandbox, then try again.",
   agents_git_as_root: "CrazyAgent runs as root, where its Linux call supervisor doesn't start, so it can't change this project's Git safely. Nothing was changed. Start CrazyAgent as your own user, then try again.",
   agents_git_needs_landlock: "This Linux has no Landlock that CrazyAgent can use, so it can't change this project's Git safely. Nothing was changed. Update to Linux 6.7 or newer with Landlock on, then try again.",

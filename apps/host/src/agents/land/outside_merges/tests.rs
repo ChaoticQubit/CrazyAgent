@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use sdk::generated::agents::{Agent, Landing, LandingMode, Provide};
 
-use crate::agents::land::putback_tests::{accept, finished, on_disk, put};
+use crate::agents::land::putback_tests::{accept, code, finished, on_disk, put};
 use crate::agents::tests::{Case, PLUGIN, git, policy};
 use crate::project_policy::new_project_policy;
 
@@ -280,24 +280,60 @@ fn a_graph_the_agent_shaped_hides_no_merge() {
     }
 }
 
+/// Takes a file of the repository away and checks that an accept of work that was shown before is
+/// refused and changes nothing, then puts the file back.
+fn refused_without(case: &Case, agent: &Agent, file: &Path, wanted: &str, what: &str) {
+    let shown = case.caps.diff(PLUGIN, agent.id.clone(), 0);
+    let tree = shown.expect("a diff").tree;
+    let before = state(case);
+    let aside = file.with_extension("aside");
+    fs::rename(file, &aside).expect("taken out");
+    let id = agent.id.clone();
+    let accepted = case.caps.accept(PLUGIN, id, tree, "agent: work".into());
+    fs::rename(&aside, file).expect("put back");
+    let refused = accepted.map(|done| done.commit).map_err(code);
+    assert_eq!(refused, Err(wanted.to_owned()), "{what}");
+    assert_eq!(state(case), before, "{what}");
+}
+
 #[test]
 fn commits_that_cannot_be_read_are_refused() {
-    let case = policy::under(new_project_policy()).0;
-    let other = side(&case, "side");
-    let (agent, copy) = worked(&case);
-    merges(&copy, &[&other]);
-    let merge = run(&copy, &["rev-parse", "HEAD"]);
-    own_step(&copy, "after.txt");
-    let own = copy.join(".git");
-    let object = own.join("objects").join(&merge[..2]).join(&merge[2..]);
-    let aside = own.join("aside");
-    fs::rename(&object, &aside).expect("taken out");
-    refused(&case, &agent, UNREADABLE, "a commit");
-    fs::rename(&aside, &object).expect("put back");
-    fs::rename(own.join("HEAD"), &aside).expect("taken out");
-    refused(&case, &agent, UNREADABLE, "the head");
-    fs::rename(&aside, own.join("HEAD")).expect("put back");
-    refused(&case, &agent, OUTSIDE, "all there");
+    for new in [false, true] {
+        let case = match new {
+            true => policy::under(new_project_policy()).0,
+            false => Case::new(),
+        };
+        let other = side(&case, "side");
+        let (agent, copy) = worked(&case);
+        merges(&copy, &[&other]);
+        let merge = run(&copy, &["rev-parse", "HEAD"]);
+        own_step(&copy, "after.txt");
+        let (own, project) = (copy.join(".git"), case.project.join(".git"));
+        let (objects, head, headless) = match own.is_dir() {
+            true => (own.join("objects"), own.join("HEAD"), UNREADABLE),
+            false => (
+                project.join("objects"),
+                project.join("worktrees").join(&agent.id).join("HEAD"),
+                "agents_copy_unread",
+            ),
+        };
+        let object = objects.join(&merge[..2]).join(&merge[2..]);
+        refused_without(
+            &case,
+            &agent,
+            &object,
+            UNREADABLE,
+            &format!("new {new}, a commit"),
+        );
+        refused_without(
+            &case,
+            &agent,
+            &head,
+            headless,
+            &format!("new {new}, the head"),
+        );
+        refused(&case, &agent, OUTSIDE, &format!("new {new}, all there"));
+    }
 }
 
 #[test]

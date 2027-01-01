@@ -32,6 +32,7 @@ rustix = { version = "=1.1.5", features = ["event", "fs", "process", "thread"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 crazyagent-linux-supervisor = { path = "../../crazyagent-linux-supervisor" }
 landlock = "=0.4.2"
+rustix = { version = "=1.1.5", features = ["net"] }
 seccompiler = { version = "=0.5.0", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
@@ -40,6 +41,9 @@ crazyagent-win-sandbox = { path = "../../crazyagent-win-sandbox" }
 [dev-dependencies]
 tempfile = "=3.27.0"
 toml = { version = "=1.1.6", default-features = false, features = ["parse"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "=1.1.5", features = ["pty"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 crazyagent-win-sandbox = { path = "../../crazyagent-win-sandbox", features = ["test-principals"] }

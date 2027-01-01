@@ -367,8 +367,9 @@ fn a_server_that_never_answers_holds_up_no_other_and_a_caller_that_leaves_gives_
     until("the server told its caller left", || {
         *gone.lock().expect("gone") == 1
     });
-    let _again = ask(&relay, "POST /slow", &stuck, "", "{}");
+    let mut again = Vec::new();
     until("the place given back", || {
+        again.push(ask(&relay, "POST /slow", &stuck, "", "{}"));
         slow.count() == SERVER_REQUESTS_MAX + 1
     });
 }

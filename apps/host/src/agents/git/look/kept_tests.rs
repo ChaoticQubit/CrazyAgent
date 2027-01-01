@@ -16,7 +16,7 @@ use super::{BYTES_MAX, COPIES_MAX, Kept, Looks};
 use crate::agents::AgentCaps;
 use crate::agents::land::steps::listing_runs;
 use crate::agents::records::Record;
-use crate::agents::tests::{Case, PLUGIN, finished, git, shown};
+use crate::agents::tests::{Case, PLUGIN, finished, git, repository_of_someone, shown};
 
 /// How many new files a copy has.
 const FILES: usize = 40;
@@ -204,6 +204,7 @@ fn files_written_as_a_look_began_are_read_again_only_until_a_later_look_did() {
 #[test]
 fn an_accept_of_a_running_agent_reads_no_file_again_and_commits_what_was_shown() {
     let (case, agent, copy, at) = many();
+    aged(&copy);
     let tree = shown(&case, &agent);
     swapped(&copy, at);
     let id = agent.id.clone();
@@ -292,7 +293,7 @@ const CHANGES: [Change; 13] = [
     }),
     ("makes a repository of a folder", |copy, _| {
         let many = copy.join("many");
-        git(&many, &["init", "-q"]);
+        repository_of_someone(&many);
         git(&many, &["add", "1.txt"]);
         git(&many, &["commit", "-qm", "test: its own"]);
     }),
@@ -798,6 +799,7 @@ fn a_look_begins_anew_once_git_has_dropped_what_the_last_one_staged() {
 #[test]
 fn a_look_that_is_cut_off_is_not_kept_and_leaves_the_last_one() {
     let (case, agent, copy, _) = many();
+    aged(&copy);
     let record = record(&case, &agent);
     let looks = &case.caps.reads.looks;
     let cut = || {
@@ -840,7 +842,8 @@ fn two_looks_at_one_copy_each_go_on_with_their_own_index() {
 
 #[test]
 fn a_kept_look_goes_with_its_copy() {
-    let (case, agent, ..) = many();
+    let (case, agent, copy, _) = many();
+    aged(&copy);
     case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
     let tree = shown(&case, &agent);
     assert_eq!(case.caps.reads.looks.held().1, 1);

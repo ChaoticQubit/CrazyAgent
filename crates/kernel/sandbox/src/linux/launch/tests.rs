@@ -752,6 +752,41 @@ fn a_launch_with_hidden_folders_asks_the_helper_for_a_private_tree_on_both_backe
     assert_eq!(tail(&grants(Vec::new())), [OsString::from(FILTER_SOCKETS)]);
 }
 
+/// The folder of the desktop's sockets is covered where it is there, unless it is a link or a place
+/// the launch names lies in it; a place above it keeps the cover.
+#[test]
+fn a_nest_covers_the_folder_of_the_desktops_sockets_unless_the_launch_works_in_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let root = base.join("user");
+    let covered = |named: &[&Path]| runtime_cover(&root, named.iter().copied());
+    assert_eq!(covered(&[]), None, "no such folder");
+    fs::create_dir(&root).unwrap();
+    let beside = base.join("username");
+    assert_eq!(covered(&[&base, &beside]), Some(root.clone()));
+    let share = root.join("1000/gvfs/share");
+    assert_eq!(covered(&[&beside, &share]), None);
+    assert_eq!(covered(&[&root]), None);
+    let link = base.join("link");
+    std::os::unix::fs::symlink(&root, &link).unwrap();
+    assert_eq!(runtime_cover(&link, std::iter::empty()), None);
+    let hidden: Vec<PathBuf> = (0..HIDDEN_MAX)
+        .map(|at| format!("/w/h{at}").into())
+        .collect();
+    let covers = [hidden, vec![root]].concat();
+    let policy = LandlockPolicy {
+        nested: true,
+        ..LandlockPolicy::default()
+    };
+    let cwd = Path::new("/w");
+    let bwrap = Path::new(BWRAP_PATHS[0]);
+    let mut command = nest_command(bwrap, &helper(), &policy, &covers, cwd, &[], &[]);
+    command.args(["--", "/bin/true"]);
+    let words = command.get_args().map(OsStr::to_os_string).collect();
+    let read = HelperRequest::parse(words);
+    assert!(matches!(read, Ok(HelperRequest::Nest { .. })), "{read:?}");
+}
+
 #[test]
 fn a_bubblewrap_launch_names_each_bound_grant_root_to_the_helper_in_bind_order() {
     let grants = Grants {

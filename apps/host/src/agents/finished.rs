@@ -9,7 +9,7 @@ use sdk::generated::agents::{CleanupMode, CleanupSettings};
 use serde_json::{Value, json};
 
 use super::activity::{self, Told};
-use super::aside::late::Since;
+use super::aside::late::{self, Since};
 use super::land::ignored::ignored_since;
 use super::land::links;
 use super::land::steps::at;
@@ -124,7 +124,7 @@ impl AgentCaps {
     /// Inputs: the turn, the agent's record and the tree of its files as accepted.
     pub(super) fn clean_up(&self, held: &mut Turn<'_>, record: Record, accepted: &str) {
         let git = self.git(&record.root);
-        let since = Since::moment(now_ms());
+        let since = Since::moment(late::passed());
         let same = held.apart(|| {
             at("copy looked");
             git.within(self.check_within, || {

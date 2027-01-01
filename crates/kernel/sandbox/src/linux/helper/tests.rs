@@ -50,6 +50,32 @@ fn a_write_grant_gives_every_right_but_to_make_a_socket_file() {
     );
 }
 
+/// Each rule's place is known by the file its rule was made from; one that is not there has neither
+/// rule nor number, and a link gets the whole list refused.
+#[test]
+fn a_place_is_known_by_the_very_file_its_rule_is_made_from() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let [folder, file, gone, link] = ["folder", "file", "gone", "link"].map(|name| root.join(name));
+    fs::create_dir(&folder).unwrap();
+    fs::write(&file, "").unwrap();
+    std::os::unix::fs::symlink(&folder, &link).unwrap();
+    let null = PathBuf::from("/dev/null");
+    let paths = [folder.clone(), gone, file.clone(), null.clone()];
+    let mut ruleset = created(&LandlockPolicy::default()).unwrap();
+    let nodes = add_places(&mut ruleset, &paths, write_rights()).unwrap();
+    let expected = [folder.clone(), file, null].map(|path| {
+        let stat = fs::metadata(path).unwrap();
+        (stat.dev(), stat.ino())
+    });
+    assert_eq!(nodes, expected.to_vec());
+    let below = link.join("entry");
+    for through in [link, below] {
+        let paths = [folder.clone(), through];
+        assert!(add_places(&mut ruleset, &paths, write_rights()).is_err());
+    }
+}
+
 #[test]
 fn the_ports_linux_hands_out_are_read_as_two_rising_numbers_or_not_at_all() {
     assert_eq!(picked_ports("32768\t60999\n"), Some(32768..=60999));
@@ -317,7 +343,7 @@ fn a_nest_takes_only_its_network_and_working_folder_before_the_command() {
 
 /// A nest also takes the empty read-only folders a hidden folder gets, each as the exact
 /// pair `--tmpfs P --remount-ro P` on one clean absolute path below the root, after the
-/// network and before the working folder, at most [`HIDDEN_MAX`] of
+/// network and before the working folder, at most [`COVERS_MAX`] of
 /// them; any other shape, a lone half, two paths or one more pair is refused.
 #[test]
 fn a_nest_takes_exact_read_only_empty_folder_pairs_before_its_working_folder() {
@@ -396,7 +422,7 @@ fn a_nest_takes_exact_read_only_empty_folder_pairs_before_its_working_folder() {
     ] {
         assert!(nest(refused).is_err(), "{refused:?}");
     }
-    let paths: Vec<String> = (0..=HIDDEN_MAX)
+    let paths: Vec<String> = (0..=COVERS_MAX)
         .map(|number| format!("/work/hidden-{number}"))
         .collect();
     let pairs = |count: usize| {
@@ -407,8 +433,8 @@ fn a_nest_takes_exact_read_only_empty_folder_pairs_before_its_working_folder() {
         words.extend(["--", helper]);
         nest(&words)
     };
-    assert!(pairs(HIDDEN_MAX).is_ok());
-    assert!(pairs(HIDDEN_MAX + 1).is_err());
+    assert!(pairs(COVERS_MAX).is_ok());
+    assert!(pairs(COVERS_MAX + 1).is_err());
 }
 
 /// The cut's proofs read the helper's own status and mount list plainly: one thread, no `shared:`
@@ -590,6 +616,8 @@ fn a_private_tree_comes_with_a_nested_run_a_probe_or_the_filter_and_absolute_cov
 fn a_nested_policy_reads_back_from_its_own_arguments() {
     let policy = LandlockPolicy {
         read: vec![PathBuf::from("/usr")],
+        files: vec![PathBuf::from("/w/server")],
+        files_not: vec![PathBuf::from("/w/server/project")],
         nested: true,
         ..LandlockPolicy::default()
     };
@@ -607,6 +635,10 @@ fn a_nested_policy_reads_back_from_its_own_arguments() {
     let parse = |words: &[&str]| HelperRequest::parse(words.iter().map(OsString::from).collect());
     assert!(parse(&[NESTED, DIE_WITH, "4242", "--", "/bin/true"]).is_err());
     assert!(parse(&[PROBE, NESTED]).is_err());
+    assert!(parse(&[PROBE, READ_FILES, "/w/server"]).is_err());
+    assert!(parse(&[READ_FILES, "server", "--", "/bin/true"]).is_err());
+    let many = [READ_FILES, "/w/server"].repeat(TOOL_ROOTS_MAX + 1);
+    assert!(parse(&[&many[..], &["--", "/bin/true"]].concat()).is_err());
     assert!(parse(&[FILTER_SOCKETS, NESTED, "--", "/bin/true"]).is_err());
 }
 

@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 use sdk::generated::agents::{Agent, CleanupMode, CleanupSettings, Landing, LandingMode, Provide};
 
 use super::policy::under;
-use super::{Case, PLUGIN, git, read, shown};
+use super::{Case, PLUGIN, git, read, shown, told};
 use crate::agents::land::putback_tests::accept;
 use crate::agents::land::settle_tests::stopped_at;
 use crate::project_policy::new_project_policy;
@@ -173,7 +173,12 @@ fn a_restored_copy_is_one_a_confined_agent_wrote_last() {
         access: AgentAccess::Full,
         ..new_project_policy()
     });
-    let agent = case.start().expect("started");
+    let started = case.start();
+    if cfg!(target_os = "linux") {
+        assert_eq!(told(started), "agents_sandbox_refused");
+        return;
+    }
+    let agent = started.expect("started");
     case.printed(&agent, "ready");
     case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
     let copy = case.worktree(&agent);

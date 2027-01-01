@@ -59,6 +59,7 @@ mod git;
 pub(crate) mod graph;
 mod harness_file;
 mod hold;
+mod holding;
 mod home_caches;
 pub(crate) mod host;
 mod input_gate;
@@ -284,6 +285,9 @@ pub struct AgentCaps {
     /// What a test does at a [`pending::Moment`] of a start.
     #[cfg(test)]
     moments: OnceLock<Box<pending::Watched>>,
+    /// The code every start is refused with, as on a computer that cannot hold an agent.
+    #[cfg(test)]
+    unheld: Option<&'static str>,
     graphs: graph::Graphs,
     /// How long a started harness has to show its input box before its task stays untyped.
     ready_within: Duration,
@@ -327,6 +331,8 @@ impl AgentCaps {
             me: OnceLock::new(),
             #[cfg(test)]
             moments: OnceLock::new(),
+            #[cfg(test)]
+            unheld: None,
             answer_within: reads::ANSWER_WITHIN,
             check_within: land::CHECK_WITHIN,
             git_limits: git::Limits::default(),

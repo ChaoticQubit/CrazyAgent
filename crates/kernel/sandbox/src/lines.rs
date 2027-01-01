@@ -1,11 +1,18 @@
 use crate::error::SandboxError;
+use crate::host::AgentGap;
 #[cfg(target_os = "linux")]
 use crate::linux::launch as linux;
 use crate::ports::BRIDGE_PORT_MIN;
-use crate::profile::consts::LINUX_NOT_FULL;
+use crate::profile::consts::{
+    AGENTS_AS_ROOT, AGENTS_HELPER_MISSING, AGENTS_NEED_LANDLOCK, AGENTS_NEED_LANDLOCK_PORTS,
+    AGENTS_RUN_GROUP_UNAVAILABLE, AGENTS_SUPERVISOR_OFF, AGENTS_SUPERVISOR_UNAVAILABLE,
+    LINUX_HELPER_MISSING, LINUX_NO_BOUNDARY, LINUX_NOT_FULL, LINUX_OPEN_NETWORK_NEEDS_LANDLOCK,
+    LINUX_PORTS_NEED_LANDLOCK,
+};
 #[cfg(target_os = "linux")]
 use crate::profile::consts::{
     LINUX_HIDDEN_MOUNTED_AGAIN, LINUX_HIDDEN_MOUNTS_NOT_PRIVATE, LINUX_HIDDEN_NEEDS_NAMESPACES,
+    LINUX_LIMITED_NETWORK_OFF,
 };
 
 /// The Linux helper's exit code when its call supervisor could not take back an entry a
@@ -187,8 +194,10 @@ pub fn linux_unbridged_line(port: u16) -> String {
 
 /// The code a launch refusal has of its own, so a caller shows its plain line: the strict
 /// setting's ([`LINUX_NOT_FULL`]), the Windows loopback's
-/// ([`MODEL_LOOPBACK_UNAVAILABLE_WINDOWS`]) and, on Linux, the hidden folders' three
-/// ([`LINUX_HIDDEN_NEEDS_NAMESPACES`], [`LINUX_HIDDEN_MOUNTED_AGAIN`],
+/// ([`MODEL_LOOPBACK_UNAVAILABLE_WINDOWS`]), what a Linux lacks for an agent
+/// ([`AGENT_GAP_CODES`](crate::profile::consts::AGENT_GAP_CODES)) and, on Linux, the sockets
+/// setting's ([`LINUX_LIMITED_NETWORK_OFF`]) and the hidden
+/// folders' three ([`LINUX_HIDDEN_NEEDS_NAMESPACES`], [`LINUX_HIDDEN_MOUNTED_AGAIN`],
 /// [`LINUX_HIDDEN_MOUNTS_NOT_PRIVATE`]). Input: the refusal. Output: the code, or none.
 pub fn refusal_code(error: &SandboxError) -> Option<&'static str> {
     let SandboxError::Unavailable(reason) = error else {
@@ -197,8 +206,22 @@ pub fn refusal_code(error: &SandboxError) -> Option<&'static str> {
     match reason.as_str() {
         LINUX_NOT_FULL_LINE => Some(LINUX_NOT_FULL),
         MODEL_LOOPBACK_WINDOWS_LINE => Some(MODEL_LOOPBACK_UNAVAILABLE_WINDOWS),
+        LINUX_HELPER_MISSING => Some(AGENTS_HELPER_MISSING),
+        LINUX_NO_BOUNDARY => Some(AGENTS_NEED_LANDLOCK),
+        LINUX_OPEN_NETWORK_NEEDS_LANDLOCK | LINUX_PORTS_NEED_LANDLOCK => {
+            Some(AGENTS_NEED_LANDLOCK_PORTS)
+        }
+        reason if reason == AgentGap::SupervisorOff.reason() => Some(AGENTS_SUPERVISOR_OFF),
+        reason if reason == AgentGap::Root.reason() => Some(AGENTS_AS_ROOT),
+        reason if reason == AgentGap::NoLandlock.reason() => Some(AGENTS_NEED_LANDLOCK),
+        reason if reason == AgentGap::SupervisorFails.reason() => {
+            Some(AGENTS_SUPERVISOR_UNAVAILABLE)
+        }
+        reason if reason == AgentGap::NoRunGroup.reason() => Some(AGENTS_RUN_GROUP_UNAVAILABLE),
         #[cfg(target_os = "linux")]
         linux::HIDDEN_NEEDS_NAMESPACES => Some(LINUX_HIDDEN_NEEDS_NAMESPACES),
+        #[cfg(target_os = "linux")]
+        linux::LIMITED_NETWORK_OFF => Some(LINUX_LIMITED_NETWORK_OFF),
         #[cfg(target_os = "linux")]
         linux::HIDDEN_MOUNTED_AGAIN => Some(LINUX_HIDDEN_MOUNTED_AGAIN),
         #[cfg(target_os = "linux")]

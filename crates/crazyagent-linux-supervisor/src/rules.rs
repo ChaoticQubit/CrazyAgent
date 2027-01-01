@@ -10,6 +10,7 @@ pub const AF_UNIX: u16 = 1;
 pub const AF_INET: u16 = 2;
 pub const AF_INET6: u16 = 10;
 pub const ADDRESS_BYTES_MAX: usize = 128;
+/// The most parents [`in_tree`] goes through from a process up to the supervisor.
 pub const TREE_DEPTH_MAX: usize = 256;
 
 /// Where a connect goes, as read from the bytes the agent handed the kernel: an IPv4 or
@@ -49,20 +50,19 @@ pub fn address(bytes: &[u8]) -> Address {
 }
 
 /// A connect's address in the form the supervisor connects with for the agent: an IP
-/// address with its flow and scope, a Unix socket's path or abstract name, the address
-/// that ends a connection, or a family the supervisor does not carry.
+/// address with its flow and scope, the address that ends a connection, a Unix-domain
+/// address, by path or abstract name, which the supervisor connects to for no agent, or a
+/// family it does not carry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Dest {
     Ip(SocketAddr),
-    UnixPath(Vec<u8>),
-    UnixName(Vec<u8>),
     Unspec,
+    Unix,
     Other,
 }
 
 /// Reads a socket address whole, for the connect made on the agent's behalf. Input: the
-/// copied bytes, at most [`ADDRESS_BYTES_MAX`]. Output: the destination; a Unix path
-/// ends at its first zero byte, an abstract name keeps every byte after the leading zero.
+/// copied bytes, at most [`ADDRESS_BYTES_MAX`]. Output: the destination.
 pub fn dest(bytes: &[u8]) -> Dest {
     let Some(family) = bytes.first_chunk::<2>() else {
         return Dest::Other;
@@ -76,13 +76,7 @@ pub fn dest(bytes: &[u8]) -> Dest {
             Dest::Ip(SocketAddrV6::new(ip.into(), port, flow, scope).into())
         }
         (AF_UNSPEC, _) => Dest::Unspec,
-        (AF_UNIX, _) => match &bytes[2..] {
-            [0, name @ ..] => Dest::UnixName(name.to_vec()),
-            path => {
-                let end = path.iter().position(|byte| *byte == 0);
-                Dest::UnixPath(path[..end.unwrap_or(path.len())].to_vec())
-            }
-        },
+        (AF_UNIX, _) => Dest::Unix,
         _ => Dest::Other,
     }
 }
@@ -1436,22 +1430,15 @@ mod tests {
         };
         assert_eq!(short.scope_id(), 0, "no scope in a short address");
         let unix = |path: &[u8]| [&AF_UNIX.to_ne_bytes()[..], path].concat();
-        let path = |path: &[u8]| Dest::UnixPath(path.to_vec());
-        assert_eq!(
-            dest(&unix(b"/run/user/1000/bus\0")),
-            path(b"/run/user/1000/bus")
-        );
-        assert_eq!(dest(&unix(b"sock\0junk")), path(b"sock"));
-        assert_eq!(
-            dest(&unix(b"sock")),
-            path(b"sock"),
-            "no zero byte at the end"
-        );
-        assert_eq!(dest(&unix(b"")), path(b""));
-        assert_eq!(
-            dest(&unix(b"\0name\0x")),
-            Dest::UnixName(b"name\0x".to_vec())
-        );
+        for name in [
+            &b"/run/user/1000/bus\0"[..],
+            b"sock\0junk",
+            b"sock",
+            b"",
+            b"\0name\0x",
+        ] {
+            assert_eq!(dest(&unix(name)), Dest::Unix, "{name:?}");
+        }
         assert_eq!(dest(&[0u8; 16]), Dest::Unspec);
         assert_eq!(dest(&AF_UNSPEC.to_ne_bytes()), Dest::Unspec);
         let netlink = [&16u16.to_ne_bytes()[..], &[0u8; 10][..]].concat();

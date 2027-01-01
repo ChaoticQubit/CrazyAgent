@@ -571,7 +571,8 @@ impl AgentCaps {
         up_to_date(self.landed(&mut held, &git, &to, record)?)
     }
 
-    /// Looks whether an accepted commit can be taken off its branch. Inputs: the git, the agent's
+    /// Looks whether an accepted commit can be taken off its branch, which starts no git while the
+    /// agent's copy cannot be looked at. Inputs: the git, the agent's
     /// record, which is changed to what it is once that is done, the branch and the commit.
     fn before_undo(
         git: &Git<'_>,
@@ -579,15 +580,16 @@ impl AgentCaps {
         target: &str,
         new: &str,
     ) -> Result<(), Refusal> {
+        let copy = Self::worktree(record);
+        let there = copy.try_exists();
+        let there = there.map_err(|_| failed("agents_copy_unreadable"))?;
         let (now, _) = Self::tip(git, target, record.landed_on.is_some()).map_err(failed)?;
         if now != new {
             return Err(failed("agents_branch_moved"));
         }
         record.accepted = None;
         record.landed_on = None;
-        let copy = Self::worktree(record);
-        let there = copy.try_exists();
-        if there.map_err(|_| failed("agents_copy_unreadable"))? && record.removal == Removal::None {
+        if there && record.removal == Removal::None {
             if record.own_branch {
                 discarded_git::keep_whole(record, &copy).map_err(failed)?;
             }

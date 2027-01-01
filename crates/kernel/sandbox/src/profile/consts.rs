@@ -297,6 +297,50 @@ pub const LINUX_LIMITED_NETWORK_OFF: &str = "linux_limited_network_off";
 pub const LINUX_OPEN_NETWORK_NEEDS_LANDLOCK: &str = "keeping the owner's ports free of an \
      open-network agent needs Landlock network rules (Linux 6.7 or newer)";
 
+/// Why a sandbox limited to a few ports does not start on a Linux without Landlock network rules.
+pub const LINUX_PORTS_NEED_LANDLOCK: &str = "limiting an agent's network to a few ports needs \
+     Landlock network rules (Linux 6.7 or newer); bubblewrap cannot limit ports";
+
+/// Why no sandbox starts on a Linux with neither whole Landlock file rules nor bubblewrap.
+pub const LINUX_NO_BOUNDARY: &str = "this Linux cannot fully enforce Landlock file rules (Linux \
+     6.2 or newer) and has no bubblewrap; install bubblewrap";
+
+/// Why no Linux sandbox starts without the helper that ships beside the app.
+pub const LINUX_HELPER_MISSING: &str = "CrazyAgent's sandbox helper is missing, and no Linux agent \
+     starts without it; reinstall CrazyAgent.";
+
+/// The refusal code of a Linux agent while the owner's call supervisor setting is Off.
+pub const AGENTS_SUPERVISOR_OFF: &str = "agents_supervisor_off";
+
+/// The refusal code of a Linux agent where CrazyAgent runs as root.
+pub const AGENTS_AS_ROOT: &str = "agents_as_root";
+
+/// The refusal code of a Linux agent where the kernel does not hold Landlock file rules whole.
+pub const AGENTS_NEED_LANDLOCK: &str = "agents_need_landlock";
+
+/// The refusal code of a Linux agent whose network choice needs Landlock network rules.
+pub const AGENTS_NEED_LANDLOCK_PORTS: &str = "agents_need_landlock_ports";
+
+/// The refusal code of a Linux agent where the call supervisor does not hold.
+pub const AGENTS_SUPERVISOR_UNAVAILABLE: &str = "agents_supervisor_unavailable";
+
+/// The refusal code of a Linux agent whose run gets no control group and no process namespace.
+pub const AGENTS_RUN_GROUP_UNAVAILABLE: &str = "agents_run_group_unavailable";
+
+/// The refusal code of a Linux agent where the sandbox helper is missing.
+pub const AGENTS_HELPER_MISSING: &str = "agents_sandbox_helper_missing";
+
+/// Every refusal code of a Linux that lacks what an agent in a worktree of its own needs.
+pub const AGENT_GAP_CODES: [&str; 7] = [
+    AGENTS_SUPERVISOR_OFF,
+    AGENTS_AS_ROOT,
+    AGENTS_NEED_LANDLOCK,
+    AGENTS_NEED_LANDLOCK_PORTS,
+    AGENTS_SUPERVISOR_UNAVAILABLE,
+    AGENTS_RUN_GROUP_UNAVAILABLE,
+    AGENTS_HELPER_MISSING,
+];
+
 /// The launch refusal when, under `TcpOnly`, a harness that looks host names up is not a
 /// glibc program: only glibc's resolver asks over TCP, so it could not reach its model.
 pub const LINUX_RESOLVER_NEEDS_UDP: &str = "linux_resolver_needs_udp";

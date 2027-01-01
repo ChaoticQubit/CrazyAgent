@@ -1,4 +1,5 @@
 use crate::linux::launch::HELPER_NAME;
+use crate::linux::nest_life;
 use crate::profile::warden::FIRE_TIME;
 use crate::run_group::{
     MEMBERS, MOUNT, Start, is_run_group, name, own, populated, reopened, start_of,
@@ -18,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// The variable that names to the helper the control group folder of the run it starts. A launch
-/// sets it empty where its stop counts as confirmed only with such a group.
+/// sets it empty where it may start only with such a group, and the helper refuses it empty.
 pub(crate) const RUN_GROUP: &str = "CRAZYAGENT_RUN_GROUP";
 
 /// The word a watcher writes once it holds its run's group and has left the engine's session.
@@ -36,7 +37,7 @@ pub(crate) const AGAIN_TIME: Duration = Duration::from_millis(200);
 /// The most times one end kills a group that a process joined while it was removed.
 const ROUNDS_MAX: usize = 16;
 
-/// Why a stop is not confirmed: the run had no control group of its own.
+/// Why an agent's launch does not start: no control group can be made for its run.
 const ABSENT: &str = "run_group_absent";
 
 /// Why a stop is not confirmed: the group still held a process when the time was over.
@@ -236,26 +237,23 @@ impl Containment for RunGroup {
     }
 }
 
-/// Stands for the control group a run needed and this process may not make: nothing tells whether
-/// a process that left the run's own group and session ended.
-struct NoGroup;
-
-impl Containment for NoGroup {
-    fn end(self: Box<Self>) -> Result<(), &'static str> {
-        Err(ABSENT)
-    }
-}
-
 /// The control group this process runs in, below which it makes the groups of its runs. Output:
 /// its folder, or none where the unified tree does not place this process.
 pub(crate) fn here() -> Option<PathBuf> {
     own(&std::fs::read_to_string("/proc/self/cgroup").ok()?)
 }
 
+/// Whether this process may make, end and remove a control group for a run, found by doing so with
+/// an empty one. Output: the answer.
+pub(crate) fn makes_groups() -> bool {
+    here()
+        .is_some_and(|within| Group::made(&within).is_ok_and(|group| group.end(FIRE_TIME).is_ok()))
+}
+
 /// Starts a command, one through the helper alone in a control group of its own that ends with the
-/// run, and with this process if it goes first. Where this process may make no group the command
-/// starts without one: an agent's launch ([`RUN_GROUP`]) then never counts as confirmed ended, and
-/// any other launch says nothing. Input: the command. Output: the child and what ends its run.
+/// run, and with this process if it goes first. Where this process may make no group an agent's
+/// launch ([`RUN_GROUP`]) does not start, and any other starts without one. One the helper nests in
+/// a process namespace ends through that ([`nest_life::contained`]). Input: the command. Output: the child and what ends its run, or the error, on which nothing was started.
 pub(crate) fn contained(
     command: &mut Command,
 ) -> io::Result<(Child, Option<Box<dyn Containment>>)> {
@@ -267,16 +265,16 @@ pub(super) fn contained_below(
     command: &mut Command,
     within: Option<&Path>,
 ) -> io::Result<(Child, Option<Box<dyn Containment>>)> {
-    let Start::Alone(helper) = start_of(command, HELPER_NAME) else {
-        return spawn_gate::spawn(command).map(|child| (child, None));
+    let helper = match start_of(command, HELPER_NAME) {
+        Start::Alone(helper) => helper,
+        Start::Nested => return nest_life::contained(command),
+        Start::Bare => return spawn_gate::spawn(command).map(|child| (child, None)),
     };
     let Some(group) = within.and_then(|within| Group::made(within).ok()) else {
-        let needed = command.get_envs().any(|(name, _)| name == RUN_GROUP);
-        let child = spawn_gate::spawn(command)?;
-        return Ok((
-            child,
-            needed.then(|| Box::new(NoGroup) as Box<dyn Containment>),
-        ));
+        if command.get_envs().any(|(name, _)| name == RUN_GROUP) {
+            return Err(io::Error::other(ABSENT));
+        }
+        return spawn_gate::spawn(command).map(|child| (child, None));
     };
     command.env(RUN_GROUP, &group.path);
     let held = Box::new(RunGroup::watched(group, &helper)?);
@@ -290,4 +288,4 @@ pub(super) fn contained_below(
 }
 
 #[cfg(test)]
-mod rows;
+pub(super) mod rows;

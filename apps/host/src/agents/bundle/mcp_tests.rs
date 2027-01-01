@@ -356,7 +356,7 @@ fn a_saved_rule_that_changes_nothing_keeps_an_agent_with_an_outside_server_runni
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn a_server_whose_program_agents_cannot_read_is_left_out_and_the_owner_is_told_why() {
     let owner = Owner::new();

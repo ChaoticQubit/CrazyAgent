@@ -29,6 +29,9 @@ pub mod error;
 /// The checks on a project's extra read-only folders: an absolute existing folder clear of
 /// the owner's home, credentials, the engine's data and every harness home.
 pub mod extra_paths;
+/// The helper words for granted paths, many entries of one folder named together.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod grant_words;
 /// The plain refusal sentences, the log row and the owner's private temp folder a grant
 /// of extra access reads.
 pub mod grants;
@@ -96,6 +99,9 @@ pub mod shared_folders;
 /// markers and the priming that finds them.
 #[cfg(target_os = "macos")]
 pub mod tool_cache;
+/// The files of a folder the sandbox reads that hold no credentials, found one by one.
+#[cfg(unix)]
+mod tool_tree;
 /// The owner's toolchains an agent reads: the tool homes, the toolchain families and the
 /// read-only grants a project's choice gives.
 pub mod toolchains;

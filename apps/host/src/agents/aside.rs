@@ -64,7 +64,7 @@ pub(super) fn is_aside(name: &OsStr) -> bool {
 
 /// Whether a folder is there, as a real folder at exactly its path. One an agent let nobody look
 /// at is opened up first. Output: the answer, or why it must not be touched.
-fn is_real(folder: &Path) -> Result<bool, &'static str> {
+pub(super) fn is_real(folder: &Path) -> Result<bool, &'static str> {
     let look = || fs::symlink_metadata(folder);
     let found = look().or_else(|error| match error.kind() {
         ErrorKind::PermissionDenied => open_up(folder).and_then(|()| look()),

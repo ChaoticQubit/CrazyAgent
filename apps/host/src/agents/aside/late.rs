@@ -1,6 +1,7 @@
 use std::hash::{BuildHasher as _, Hasher as _, RandomState};
 use std::io::{ErrorKind, Read as _};
 use std::path::Path;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use kernel_storage::folder::{About, Below, Kind};
@@ -30,6 +31,15 @@ impl Since {
             folders: at,
         }
     }
+}
+
+/// A moment, in milliseconds since the epoch, that no file written from now on has as its time: the
+/// disk's clock goes on in steps and may be one behind.
+pub(in super::super) fn passed() -> u64 {
+    const STEP_MAX: Duration = Duration::from_millis(11);
+    let moment = now_ms();
+    thread::sleep(STEP_MAX);
+    moment
 }
 
 /// One entry of a folder that is looked through.

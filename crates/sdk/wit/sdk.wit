@@ -2770,6 +2770,20 @@ interface programs {
 }
 
 interface project-policy-types {
+  enum folder-read {
+    whole,
+    listed,
+    unlisted,
+    too-many,
+    too-deep,
+    unreadable,
+    needs-landlock,
+    missing,
+    not-folder,
+    credentials,
+    refused,
+  }
+
   record stored-policy {
     policy: option<string>,
     read-paths: list<string>,
@@ -2818,6 +2832,11 @@ interface project-policy-types {
     more: bool,
     left-out: u32,
   }
+
+  record read-folder {
+    path: string,
+    read: folder-read,
+  }
 }
 
 interface project-policy {
@@ -2826,6 +2845,7 @@ interface project-policy {
     file-list,
     instruction-file as project-policy-instruction-file,
     policy-choices,
+    read-folder,
     readme as project-policy-readme,
     stored-policy,
   };
@@ -2867,6 +2887,8 @@ interface project-policy {
   files: func(project: string, query: string) -> result<file-list, refusal>;
 
   folder-history: func(project: string, folder: string) -> result<option<bool>, refusal>;
+
+  read-folders: func(project: string) -> result<list<read-folder>, refusal>;
 }
 
 interface project-rows-types {

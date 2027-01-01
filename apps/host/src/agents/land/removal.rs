@@ -5,7 +5,7 @@ use std::path::Path;
 use landing::Verb;
 
 use super::super::activity::{self, Told};
-use super::super::aside::late::Since;
+use super::super::aside::late::{self, Since};
 use super::super::records::{Record, Removal, State};
 use super::super::turn::Turn;
 use super::super::{AgentCaps, Held, aside, git, now_ms};
@@ -23,13 +23,14 @@ impl AgentCaps {
         }
     }
 
-    /// Notes that the deletion of a copy begins, unless one goes on already. Inputs: what is held,
-    /// the agent and up to when what is in the copy was read, 0 for one that goes as it is.
+    /// Notes that the deletion of a copy begins, unless one goes on already, at a moment
+    /// that whatever is written into the copy from then on comes after. Inputs: what is held, the
+    /// agent and up to when what is in the copy was read, 0 for one that goes as it is.
     pub(in super::super) fn noted_begun(held: &mut Held, id: &str, read_ms: u64) {
         let noted = held.records.get(id);
         if let Some(mut record) = noted.filter(|of| of.removal != Removal::Going).cloned() {
             record.removal = Removal::Going;
-            record.removal_ms = now_ms();
+            record.removal_ms = late::passed();
             record.read_ms = read_ms;
             Self::kept_noted(held, record);
         }
@@ -115,12 +116,14 @@ impl AgentCaps {
     }
 
     /// Removes an agent's worktree, its admin folder, its branch and its own tool caches. The
-    /// worktree goes out of its place whole or stays there whole, and is deleted meanwhile. Each
+    /// worktree goes out of its place whole or stays there whole, and is deleted meanwhile. One that
+    /// cannot be looked at stays, and no git starts for it. Each
     /// folder must be the real folder at its own path, so a link removes nothing outside the
     /// project. Nothing is removed where git may not change the project
     /// ([`super::super::git::Git::may_change`]). Inputs: the record and since when what is written
     /// into the worktree keeps it, beside the others and told of, none for one that goes as it is.
     fn copy_out(&self, record: &Record, since: Option<Since>) -> Result<(), &'static str> {
+        aside::is_real(&Self::worktree(record))?;
         let git = self.git(&record.root);
         git.may_change()?;
         self.set_copy_aside(record, since)?;

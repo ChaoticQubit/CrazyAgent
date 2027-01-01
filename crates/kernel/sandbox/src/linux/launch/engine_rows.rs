@@ -1,5 +1,5 @@
 use crate::error::SandboxError;
-use crate::host::LinuxHost;
+use crate::host::{AgentGap, LinuxHost};
 use crate::lines::{
     LINUX_PORTS_ANY_HOST_LINE, LINUX_UNROUTED_ANY_HOST_LINE, LINUX_UNROUTED_LINE,
     linux_unbridged_line,
@@ -173,7 +173,7 @@ fn a_confined_launch_on_the_bubblewrap_backend_is_refused_with_its_own_line() {
     let refused = launch.wrap(&harness).err();
     assert!(
         matches!(&refused, Some(SandboxError::Unavailable(reason))
-            if reason == CONFINED_NEEDS_LANDLOCK),
+            if reason == AgentGap::NoLandlock.reason()),
         "{refused:?}"
     );
 }
@@ -192,7 +192,7 @@ fn a_launch_whose_git_grant_covers_a_protected_path_nothing_holds_is_refused() {
     let refused = launch.wrap(&harness).err();
     assert!(
         matches!(&refused, Some(SandboxError::Unavailable(reason))
-            if reason == CONFINED_UNAVAILABLE),
+            if reason == AgentGap::SupervisorFails.reason()),
         "{refused:?}"
     );
 }
@@ -211,7 +211,7 @@ fn a_confined_launch_with_no_call_supervisor_is_refused_before_its_grants_are_re
     let refused = launch.wrap(&harness).err();
     assert!(
         matches!(&refused, Some(SandboxError::Unavailable(reason))
-            if reason == CONFINED_UNAVAILABLE),
+            if reason == AgentGap::SupervisorFails.reason()),
         "{refused:?}"
     );
 }
@@ -347,7 +347,7 @@ fn a_supervised_clone_launches_with_its_store_held() {
     let refused = unsupervised.wrap(&harness).err();
     assert!(
         matches!(&refused, Some(SandboxError::Unavailable(reason))
-            if reason == CONFINED_UNAVAILABLE),
+            if reason == AgentGap::SupervisorFails.reason()),
         "an unsupervised clone holds nothing: {refused:?}"
     );
 }
@@ -413,7 +413,7 @@ fn a_clone_on_the_bubblewrap_backend_is_refused_with_the_landlock_line() {
     let refused = launch.wrap(&harness).err();
     assert!(
         matches!(&refused, Some(SandboxError::Unavailable(reason))
-            if reason == CONFINED_NEEDS_LANDLOCK),
+            if reason == AgentGap::NoLandlock.reason()),
         "{refused:?}"
     );
 }
@@ -600,10 +600,12 @@ fn a_failed_probe_names_its_own_reason_and_only_an_enforcement_answer_names_the_
             Ok(LinuxBackend::Bubblewrap { .. })
         )
     };
-    let no_bubblewrap = |helper: &Path| {
-        let (_folders, sandbox) = project(SandboxNetwork::Only(Vec::new()));
+    let without_bubblewrap = |helper: &Path, network: SandboxNetwork| {
+        let (_folders, sandbox) = project(network);
         refusal(LinuxSandbox::detect_among(sandbox, helper, &[]))
     };
+    let no_bubblewrap =
+        |helper: &Path| without_bubblewrap(helper, SandboxNetwork::Only(Vec::new()));
     for status in ["PartiallyEnforced", "NotEnforced"] {
         let said =
             format!("crazyagent-landlock: this kernel cannot hold the boundary ({status})\\n");
@@ -617,6 +619,7 @@ fn a_failed_probe_names_its_own_reason_and_only_an_enforcement_answer_names_the_
             limited.starts_with("limiting an agent's network to a few ports needs Landlock"),
             "{limited}"
         );
+        assert_eq!(without_bubblewrap(&helper, ports()), limited);
         assert!(falls_back(&helper), "{status}");
         let pinned = no_bubblewrap(&helper);
         assert!(
@@ -649,6 +652,21 @@ fn a_failed_probe_names_its_own_reason_and_only_an_enforcement_answer_names_the_
     assert!(reason.chars().all(|letter| letter == 'é'));
 }
 
+/// The words that cover the folder of the desktop's sockets in a nest on this computer.
+fn runtime_covered() -> Vec<OsString> {
+    let cover = runtime_cover(Path::new(RUNTIME_ROOT), std::iter::empty());
+    let pair = |folder: PathBuf| {
+        let folder = folder.into_os_string();
+        [
+            "--tmpfs".into(),
+            folder.clone(),
+            "--remount-ro".into(),
+            folder,
+        ]
+    };
+    cover.into_iter().flat_map(pair).collect()
+}
+
 #[test]
 fn a_nested_agent_starts_through_the_helper_then_bubblewrap_then_the_helper_again() {
     let (_temp, sandbox) = project(SandboxNetwork::Open);
@@ -669,6 +687,8 @@ fn a_nested_agent_starts_through_the_helper_then_bubblewrap_then_the_helper_agai
     let args: Vec<&OsStr> = command.get_args().collect();
     let mut head = vec![OsStr::new(NEST), OsStr::new("--"), helper.as_os_str()];
     head.extend(NEST_ARGS.map(OsStr::new));
+    let cover = runtime_covered();
+    head.extend(cover.iter().map(OsString::as_os_str));
     head.extend([
         OsStr::new("--chdir"),
         cwd.as_os_str(),
@@ -1108,7 +1128,9 @@ fn a_loopback_only_nested_agent_starts_with_a_network_of_its_own_and_its_ports_b
         .to_vec();
     head.push(helper.clone().into());
     head.extend(NEST_ARGS.map(OsString::from));
-    head.extend([UNSHARE_NET, "--chdir"].map(OsString::from));
+    head.push(UNSHARE_NET.into());
+    head.extend(runtime_covered());
+    head.push("--chdir".into());
     head.push(cwd.into());
     head.push("--".into());
     head.push(helper.into());
