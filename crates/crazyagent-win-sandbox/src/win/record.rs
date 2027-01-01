@@ -379,21 +379,17 @@ fn kept(path: &str, error: BoundaryError) -> BoundaryError {
 /// what fails and naming it in the helper's log. Inputs: the container SID and the folders. Output:
 /// the first failure, if any.
 fn cleared(container: &Words, folders: &[&str]) -> Option<BoundaryError> {
-    let mut walk = Walk::new(container);
     let mut failed = None;
     for folder in folders {
-        let error = match left::clear(&mut walk, folder, container) {
-            Ok(left) => left.first.map(|(path, why)| {
-                say(format_args!(
-                    "crazyagent-win-boundary: {} files and folders in {folder} still let this agent \
-                     in, the first is {path} ({why})",
-                    left.count
-                ));
-                BoundaryError::Refused(STAYS)
-            }),
-            Err(error) => Some(kept(folder, error)),
-        };
-        failed = failed.or(error);
+        let left = left::clear(folder, container);
+        if let Some((path, why)) = left.first {
+            say(format_args!(
+                "crazyagent-win-boundary: {} files and folders in {folder} still let this agent in, \
+                 the first is {path} ({why})",
+                left.count
+            ));
+            failed = Some(BoundaryError::Refused(STAYS));
+        }
     }
     failed
 }

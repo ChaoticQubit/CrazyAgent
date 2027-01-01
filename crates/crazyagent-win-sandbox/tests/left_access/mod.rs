@@ -68,6 +68,33 @@ fn a_grant_stopped_below_its_root_leaves_no_entry_after_the_release() {
     );
 }
 
+/// The folder a project is in was moved elsewhere by its owner, who left a junction in its place. The
+/// release finds the files the agent made with a list of their own all the same.
+#[test]
+fn a_project_whose_folder_moved_behind_a_junction_keeps_no_entry() {
+    const CONTAINER: &str = "crazyagent.test.left.moved";
+    let (case, below) = run_in_worktree(CONTAINER);
+    let sid = sid_of(CONTAINER);
+    let done = run(&case, &["/C", "exit", "0"]);
+    assert!(done.status.success(), "{}", ran(&done));
+    let file = &below[2];
+    let list = format!("D:P(A;;FA;;;{sid})(A;;FA;;;WD)");
+    write_raw(file, &list);
+
+    let (top, moved) = (case.project.as_path(), case.outside.join("moved"));
+    let state = top.join("state");
+    fs::rename(&state, &moved).unwrap();
+    fs::create_dir(&state).unwrap();
+    super::home_rows::to_junction(&state, &plain(&moved)).unwrap();
+    assert_eq!(
+        naming(&[file], &sid),
+        [file],
+        "reached through the junction"
+    );
+    release(&case.profile, CONTAINER).unwrap();
+    assert_eq!(naming(&[file], &sid), Vec::<&Path>::new());
+}
+
 fn is_record(item: &std::io::Result<fs::DirEntry>) -> bool {
     let name = item.as_ref().unwrap().file_name();
     name.to_string_lossy().starts_with("container-")

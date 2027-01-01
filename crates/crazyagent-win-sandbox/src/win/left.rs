@@ -1,22 +1,22 @@
+use super::Words;
 use super::below::{Listed, listed};
 use super::list::{self, Fault};
 use super::private::{Call, info, nt_create, segment, user_sid};
-use super::ways::Walk;
-use super::{BoundaryError, Words};
 use crate::dacl::without_any;
 use crate::private;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io;
+use std::os::windows::fs::OpenOptionsExt;
 use windows_sys::Wdk::Storage::FileSystem::{
     FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_NO_RECALL, FILE_SYNCHRONOUS_IO_NONALERT,
 };
-use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
+use windows_sys::Win32::Foundation::{ERROR_DIRECTORY, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
-    FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FileAttributeTagInfo, READ_CONTROL, SYNCHRONIZE, WRITE_DAC,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo, READ_CONTROL, SYNCHRONIZE, WRITE_DAC,
 };
 
 const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
@@ -66,20 +66,27 @@ struct Inside {
 }
 
 /// Takes every access entry that names the container off a path and off all that lies below it,
-/// whoever wrote the entry and however it came there. Each list is changed through a handle of its
-/// own, opened by one name in the folder it is in, so neither a link nor the length of a path
-/// leads elsewhere: a link or junction loses its own entries and is not entered. A folder its owner
-/// may not list is opened up for the listing; it stays so when the container was on it, and has its
-/// list back when not. What fails is counted and the rest goes on. Inputs: the walk that reaches the
-/// path, the path and the container SID. Output: what is left, or why the path was not reached.
-pub(super) fn clear(walk: &mut Walk, path: &str, container: &Words) -> Result<Left, BoundaryError> {
+/// whoever wrote the entry and however it came there. The folder the path is in is opened by its
+/// path; from there on each list is changed through a handle of its own, opened by one name in the
+/// folder it is in, so neither a link the agent made nor the length of a path leads elsewhere: a link
+/// or junction loses its own entries and is not entered. A folder its owner may not list is opened up
+/// for the listing; it stays so when the container was on it, and has its list back when not. What
+/// fails is counted and the rest goes on. Inputs: the path and the container SID. Output: what is
+/// left, nothing for a path that is gone.
+pub(super) fn clear(path: &str, container: &Words) -> Left {
     let sid = container.bytes();
     let mut left = Left::default();
-    let Some((above, name)) = walk.beside(path)? else {
-        return Ok(left);
+    let (above, name) = path.rsplit_once('\\').expect("a path has a folder");
+    let above = match top(above) {
+        Ok(above) => above,
+        Err(error) => {
+            let stopped = (!gone(&error)).then_some(Stopped::Windows(error));
+            left.add(path, &[], None, stopped);
+            return left;
+        }
     };
     let mut way: Vec<Inside> = Vec::new();
-    let (entered, stopped) = taken_off(above, OsStr::new(name), true, &sid);
+    let (entered, stopped) = taken_off(&above, OsStr::new(name), true, &sid);
     left.add(path, &way, None, stopped);
     way.extend(entered);
     while let Some(folder) = way.last_mut() {
@@ -92,7 +99,23 @@ pub(super) fn clear(walk: &mut Walk, path: &str, container: &Words) -> Result<Le
         left.add(path, &way, Some(&entry.name), stopped);
         way.extend(entered);
     }
-    Ok(left)
+    left
+}
+
+/// Opens the folder a path is in, which the agent cannot change, by its path. Input: that folder,
+/// the top of a drive without its backslash. Output: the folder, or the Windows error.
+fn top(folder: &str) -> io::Result<File> {
+    OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(format!("{folder}\\"))
+}
+
+/// Whether an open failed because nothing is there, or no folder is on the way to it.
+fn gone(error: &io::Error) -> bool {
+    const GONE: [u32; 3] = [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_DIRECTORY];
+    let code = error.raw_os_error().map(i32::cast_unsigned);
+    code.is_some_and(|code| GONE.contains(&code))
 }
 
 impl Left {
@@ -122,13 +145,11 @@ fn taken_off(
     may_hold: bool,
     sid: &[u8],
 ) -> (Option<Inside>, Option<Stopped>) {
-    const GONE: [u32; 2] = [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND];
     let held = match opened(above, name) {
         Ok(held) => held,
         Err(error) => {
-            let code = error.raw_os_error().map(i32::cast_unsigned);
-            let gone = code.is_some_and(|code| GONE.contains(&code));
-            return (None, (!gone).then_some(Stopped::Windows(error)));
+            let stopped = (!gone(&error)).then_some(Stopped::Windows(error));
+            return (None, stopped);
         }
     };
     let changed = list::change(&held, |list| without_any(list, sid));

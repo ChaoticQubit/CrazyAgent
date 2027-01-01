@@ -122,7 +122,7 @@ pub(super) fn wait() -> String {
 }
 
 /// Makes an empty folder a junction. Inputs: the folder and the drive path it leads to.
-pub(super) fn to_junction(folder: &Path, target: &str) -> io::Result<()> {
+pub(in super::super) fn to_junction(folder: &Path, target: &str) -> io::Result<()> {
     const MOUNT_POINT: u32 = 0xa000_0003;
     const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00a4;
     let real: Vec<u8> = utf16(&format!(r"\??\{target}"));
