@@ -15,6 +15,7 @@ use kernel_processes::finding::Places;
 use kernel_sandbox::model_proxy::ModelProxy;
 use kernel_sandbox::policy::AgentAccess;
 use kernel_sandbox::profile::installed::InstalledSandbox;
+use kernel_sandbox::windows::container_for;
 use kernel_security::secret::SecretString;
 use landing::Verb;
 use sdk::Refusal;
@@ -225,7 +226,7 @@ struct Live {
     /// The harness's way to ask the owner, none once its run ends.
     channel: Option<Channel>,
     leaves: Leaves,
-    _installed: InstalledSandbox,
+    installed: InstalledSandbox,
     /// Whose conversation the home holds, until it is kept; none without a terminal.
     memory: Option<kept::Kind>,
     /// The access level the run started with.
@@ -476,21 +477,22 @@ impl AgentCaps {
         let record = Self::record(held, id)?;
         held.owners += 1;
         let owner = Owner(held.owners);
-        let Some(credential) = held
-            .live
-            .get_mut(id)
-            .and_then(|live| live.credential.as_mut())
-            .filter(|credential| credential.lapsing())
-        else {
+        let Some(live) = held.live.get_mut(id) else {
+            return Ok(());
+        };
+        let sandbox = live.installed.sandbox();
+        let container = container_for(sandbox.project_root(), sandbox.agent_home());
+        let lapsing = live.credential.as_mut();
+        let Some(credential) = lapsing.filter(|credential| credential.lapsing()) else {
             return Ok(());
         };
         let source = sign_in_home(self.layout.state_root(), &record.harness, record.account);
         let codex = record.harness == "codex";
-        let replaced = match credential.replace(&source, codex) {
+        let replaced = match credential.replace(&source, codex, &container) {
             Err(account_home::EXPIRED) => {
                 let (_, cli) = self.cli(&record.harness, record.account)?;
                 sign_in::renew(&self.runs, owner, &cli)
-                    .and_then(|()| credential.replace(&source, codex))
+                    .and_then(|()| credential.replace(&source, codex, &container))
             }
             replaced => replaced,
         };
