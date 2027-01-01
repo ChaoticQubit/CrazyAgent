@@ -1,4 +1,4 @@
-use super::{Below, ENTRIES_MAX, list};
+use super::{Below, ENTRIES_MAX, Patience, list};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::symlink;
@@ -94,7 +94,9 @@ fn an_overlong_line_is_passed_over_and_a_small_budget_reaches_the_end() {
 fn listed(home: &Path) -> (Vec<String>, usize) {
     let folder = Below::open(home).expect("opened");
     let (mut path, mut examined, mut found) = (Vec::new(), 0, Vec::new());
-    list(&folder, &mut path, &mut examined, &mut found);
+    let mut patience = Patience::new();
+    list(&folder, &mut path, &mut examined, &mut found, &mut patience);
+    assert_eq!(patience.unread, 0);
     assert!(path.is_empty());
     let mut names: Vec<String> = found
         .iter()

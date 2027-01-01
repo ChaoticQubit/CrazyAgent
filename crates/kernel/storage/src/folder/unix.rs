@@ -299,6 +299,15 @@ impl Below {
         judged(file).map(Some)
     }
 
+    /// [`Self::plain`], which waits for no other program on this system either.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::plain`].
+    pub fn plain_now(&self, name: &[u8]) -> io::Result<Option<File>> {
+        self.plain(name)
+    }
+
     /// Makes a new folder by a name in this one, which others may look into where this one lets
     /// them. Output: it.
     ///
@@ -359,6 +368,11 @@ impl Below {
     /// The disk's own.
     pub fn flush_through(&self) -> io::Result<()> {
         File::from(self.0.try_clone()?).sync_all()
+    }
+
+    /// Whether [`Self::exchange`] can be done on this system at all. A disk may refuse it all the same.
+    pub fn exchanges(&self) -> bool {
+        true
     }
 
     /// Exchanges what stands by a name in this folder with what stands by a name in another one,

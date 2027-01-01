@@ -117,11 +117,11 @@ impl Look<'_> {
     /// Looks at what one folder holds. Inputs: the folder, open, and its path below the top.
     /// Output: the folders in it, or none where an entry is not taken or cannot be told.
     fn through(&mut self, folder: &Below, path: &[u8]) -> Option<Vec<Vec<u8>>> {
-        let names = match folder.names_up_to(b"", self.left.saturating_add(1)) {
+        let names = match folder.entries_until(self.left, self.over) {
             Err(error) if denied(&error) => {
                 return self.passes(folder, b"").then(Vec::new);
             }
-            Ok(names) if names.len() <= self.left => names,
+            Ok((names, true)) => names,
             _ => return None,
         };
         self.left -= names.len();

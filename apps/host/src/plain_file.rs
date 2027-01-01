@@ -44,6 +44,24 @@ pub(crate) fn linked(file: &Path) -> io::Result<File> {
 /// When a part is a link or cannot be opened, the path leaves the folder, or the file is not
 /// a plain one or has another name.
 pub(crate) fn below(folder: &Path, file: &Path) -> io::Result<File> {
+    below_by(folder, file, Below::plain)
+}
+
+/// [`below`] that waits for no other program to let go of the file.
+///
+/// # Errors
+///
+/// As [`below`], with one that [`folder::is_held`] knows while another program keeps the file to itself.
+pub(crate) fn below_now(folder: &Path, file: &Path) -> io::Result<File> {
+    below_by(folder, file, Below::plain_now)
+}
+
+/// Opens the last part of a path below a folder by `open`, and the folders it is in as [`below`] does.
+fn below_by(
+    folder: &Path,
+    file: &Path,
+    open: fn(&Below, &[u8]) -> io::Result<Option<File>>,
+) -> io::Result<File> {
     let refused = || io::Error::from(io::ErrorKind::InvalidData);
     let absent = || io::Error::from(io::ErrorKind::NotFound);
     let mut held = Below::open(folder)?;
@@ -57,7 +75,7 @@ pub(crate) fn below(folder: &Path, file: &Path) -> io::Result<File> {
             held = held.inside(name)?.ok_or_else(absent)?;
             continue;
         }
-        let file = held.plain(name)?.ok_or_else(absent)?;
+        let file = open(&held, name)?.ok_or_else(absent)?;
         return match folder::about(&file)?.names {
             1 => Ok(file),
             _ => Err(refused()),
