@@ -4,7 +4,7 @@ use std::io::{self, ErrorKind};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsHandle, BorrowedHandle};
-use std::path::Path;
+use std::path::{Component, Path};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -94,6 +94,7 @@ pub fn about(file: &File) -> io::Result<About> {
 ///
 /// # Errors
 ///
+/// [`ErrorKind::InvalidInput`] as [`plain`] gives it, but not for the root of a drive,
 /// [`ErrorKind::Unsupported`] on a disk that tells files by longer numbers than NTFS, or the disk's
 /// own.
 pub fn look(path: &Path) -> io::Result<Option<About>> {
@@ -120,11 +121,11 @@ pub fn flush(file: &File) -> io::Result<()> {
 /// # Errors
 ///
 /// [`ErrorKind::InvalidData`] for a link or anything else that is no plain file,
-/// [`ErrorKind::InvalidInput`] for a last name Windows would respell or take for a device or a
-/// stream, [`ErrorKind::PermissionDenied`] for a file still in the cloud, or the disk's own.
+/// [`ErrorKind::InvalidInput`] for a path with no last name, with one Windows would respell or take
+/// for a device or a stream, or with a drive but not its root, as in `a:name`,
+/// [`ErrorKind::PermissionDenied`] for a file still in the cloud, or the disk's own.
 pub fn plain(path: &Path) -> io::Result<File> {
-    let name = path.file_name().ok_or(ErrorKind::InvalidInput)?;
-    one_part(name.as_encoded_bytes())?;
+    path.file_name().ok_or(ErrorKind::InvalidInput)?;
     let file = itself(path, LIST_OR_READ | READ_ATTRIBUTES | READ_CONTROL)?;
     let found = private::stat(&file)?;
     if !is_plain(&found) {
@@ -142,15 +143,9 @@ pub fn plain(path: &Path) -> io::Result<File> {
 /// [`ErrorKind::InvalidData`] for anything but a plain file, [`ErrorKind::InvalidInput`] as
 /// [`plain`] gives it, or the disk's own.
 pub fn linked(path: &Path) -> io::Result<File> {
-    let name = path.file_name().ok_or(ErrorKind::InvalidInput)?;
-    one_part(name.as_encoded_bytes())?;
-    let file = private::bounded(|| {
-        OpenOptions::new()
-            .access_mode(LIST_OR_READ | READ_ATTRIBUTES | READ_CONTROL)
-            .share_mode(SHARE_ALL)
-            .custom_flags(OPEN_FOLDER_TOO)
-            .open(path)
-    })?;
+    path.file_name().ok_or(ErrorKind::InvalidInput)?;
+    let access = LIST_OR_READ | READ_ATTRIBUTES | READ_CONTROL;
+    let file = at(path, access, OPEN_FOLDER_TOO)?;
     match is_plain(&private::stat(&file)?) {
         true => Ok(file),
         false => Err(ErrorKind::InvalidData.into()),
@@ -168,13 +163,38 @@ fn on_this_computer(found: &Stat) -> io::Result<()> {
 
 /// Opens what stands at a path as itself, without waiting for another program's lock on it.
 fn itself(path: &Path, access: u32) -> io::Result<File> {
+    at(path, access, OPEN_FOLDER_AS_ITSELF)
+}
+
+/// Opens what a path leads to, without waiting for another program's lock on it. Every open by a
+/// path goes through here. Inputs: the path, the access and the flags. Output: the handle,
+/// [`ErrorKind::InvalidInput`] with nothing opened for a path [`names_one_entry`] refuses, or the
+/// disk's own error.
+fn at(path: &Path, access: u32, flags: u32) -> io::Result<File> {
+    names_one_entry(path)?;
     private::bounded(|| {
         OpenOptions::new()
             .access_mode(access)
             .share_mode(SHARE_ALL)
-            .custom_flags(OPEN_FOLDER_AS_ITSELF)
+            .custom_flags(flags)
             .open(path)
     })
+}
+
+/// Refuses a path whose last name Windows would respell or take for a device or a stream, and one
+/// with a drive but not its root. Windows reads that one from wherever the process is on the drive,
+/// and a folder joined with a name like `a:b` becomes one. The root of a drive has no last name and
+/// passes. Input: the path.
+fn names_one_entry(path: &Path) -> io::Result<()> {
+    let on_a_drive = matches!(path.components().next(), Some(Component::Prefix(_)));
+    if on_a_drive && !path.has_root() {
+        let why = format!("the path {path:?} has a drive but does not start at its root");
+        return Err(io::Error::new(ErrorKind::InvalidInput, why));
+    }
+    match path.file_name() {
+        Some(name) => one_part(name.as_encoded_bytes()).map(drop),
+        None => Ok(()),
+    }
 }
 
 fn said(found: &Stat, own: Option<bool>) -> io::Result<About> {
@@ -325,8 +345,8 @@ impl Below {
     ///
     /// # Errors
     ///
-    /// [`ErrorKind::NotADirectory`] for a link or anything else that is no folder, or the disk's
-    /// own.
+    /// [`ErrorKind::NotADirectory`] for a link or anything else that is no folder,
+    /// [`ErrorKind::InvalidInput`] as [`look`] gives it, or the disk's own.
     pub fn open(folder: &Path) -> io::Result<Self> {
         let opened = itself(folder, FOLDER)?;
         if !is_real_folder(&opened)? {
