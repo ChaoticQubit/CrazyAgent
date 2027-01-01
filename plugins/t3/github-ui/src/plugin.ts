@@ -23,6 +23,7 @@ const SENTENCES: { readonly [code: string]: string } = {
   github_device_flow_refused: "GitHub has code sign-in turned off for this app. Paste a token instead.",
   github_client_id_refused: "GitHub refused this app's sign-in. Paste a token instead.",
   github_reply_invalid: "GitHub's answer could not be read. Try again in a few minutes.",
+  curl_missing: "CrazyAgent needs curl and this computer doesn't have it, so install curl and try again.",
   github_unreachable: "GitHub could not be reached. Check your connection and try again.",
   github_token_refused: "GitHub refused that token. Make a new one on GitHub and paste it.",
   github_token_unsaved: "The sign-in could not be saved. Unlock your keychain and sign in again.",

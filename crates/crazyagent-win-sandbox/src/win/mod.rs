@@ -5,6 +5,7 @@ pub(crate) mod bounded;
 mod container;
 mod exit_wait;
 mod file_id;
+mod given;
 mod images;
 mod job;
 mod launch;
@@ -20,9 +21,12 @@ mod places;
 pub(crate) mod private;
 mod pty;
 mod record;
+mod records;
 mod system;
 mod tree;
 pub(crate) mod turn;
+mod undo;
+mod walk;
 mod watch;
 mod ways;
 
@@ -60,8 +64,9 @@ use windows_sys::Win32::Foundation::GetLastError;
 /// folder above the agent's own that could not be opened for it to pass, with its path, or the
 /// folder of the lock all helpers of this user share, when it cannot be used. `Running` refuses a
 /// release while a helper runs the agent. `Stays` says how many files and folders still let in an
-/// agent that ended, the first of them, and whether all of them are on drives that are not there. `Ended` alone means the agent ran: the boundary ended it
-/// for a plain reason.
+/// agent that ended, the first of them, and whether all of them are on drives that are not there; `Kept`
+/// says the same of a start, where an earlier run of the agent had more access than this one may have.
+/// `Ended` alone means the agent ran: the boundary ended it for a plain reason.
 #[derive(Debug)]
 pub enum BoundaryError {
     Profile(ProfileError),
@@ -89,6 +94,10 @@ pub enum BoundaryError {
         count: usize,
         first: String,
         away: bool,
+    },
+    Kept {
+        count: usize,
+        first: String,
     },
     Ended(Cow<'static, str>),
 }
@@ -137,6 +146,12 @@ impl fmt::Display for BoundaryError {
             Self::Stays { count, first, .. } => write!(
                 f,
                 "{count} files or folders still let in an agent that ended, the first is {first}"
+            ),
+            Self::Kept { count, first } => write!(
+                f,
+                "agent not started: {count} files or folders still have access from an earlier run of \
+                 this agent that it must not have now, the first is {first}; close the programs that \
+                 use them and start this agent again"
             ),
             Self::Ended(reason) => write!(f, "agent ended: {reason}"),
         }
@@ -254,7 +269,8 @@ pub fn release(profile: &Path, container: &str) -> Result<(), BoundaryError> {
 /// The agent's own lock orders it with a start of the same agent: one that began has this
 /// refused as [`BoundaryError::Running`] and keeps its access, one that comes after is granted afresh. Inputs: the
 /// profile file and the longest wait for other helpers in all, to which a helper of this agent that
-/// was killed right now adds two seconds at most. Going through the agent's folders adds the time
+/// was killed right now adds two seconds at most. It waits as long once more when it went through the
+/// agent's folders. Going through the agent's folders adds the time
 /// that takes, during which no other agent waits. Output: Ok, also when nothing was granted, or why
 /// it stopped, with what is left kept in the record for [`release_left`].
 pub fn release_run(profile: &Path, longest: Duration) -> Result<(), BoundaryError> {

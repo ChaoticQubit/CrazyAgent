@@ -44,10 +44,6 @@ const DRAIN_TIME: Duration = Duration::from_secs(2);
 /// How long a run that is followed waits for its reader before it goes on without it.
 const FOLLOW_WAIT: Duration = Duration::from_secs(5);
 
-/// How long a run whose job is not empty is left before it is looked at again.
-#[cfg(any(windows, test))]
-const LOOK_AGAIN: Duration = Duration::from_millis(100);
-
 /// How far ahead one wait for the exit looks before it waits again.
 const EXIT_WAIT: Duration = Duration::from_secs(3600);
 
@@ -242,9 +238,13 @@ mod memory;
 mod pty;
 mod ring;
 mod start_by;
+#[cfg(any(windows, test))]
+mod until_empty;
 #[cfg(unix)]
 pub use pty::TERMINAL_SHIM;
 use ring::Ring;
+#[cfg(windows)]
+use until_empty::{TELL_AFTER, tell, until_empty};
 
 /// The most rows or columns of a terminal.
 pub const SIZE_MAX: u16 = 1000;
@@ -998,21 +998,6 @@ fn job_ended(life: &mut Life, within: Duration, again: bool) -> bool {
     true
 }
 
-/// Asks whether a run's job is empty until it is, or until its table ends the run. Inputs: the run and
-/// the question, which also ends what is left.
-#[cfg(any(windows, test))]
-fn until_empty(run: &Run, mut empty: impl FnMut() -> bool) {
-    while !empty() {
-        let (output, _) = run
-            .drained
-            .wait_timeout_while(locked(&run.output), LOOK_AGAIN, |output| !output.closed)
-            .unwrap_or_else(PoisonError::into_inner);
-        if output.closed {
-            return;
-        }
-    }
-}
-
 /// A run's child, not yet reaped, and what contains its processes, if anything does.
 type Contained = (Child, Option<Box<dyn Containment>>);
 
@@ -1457,7 +1442,7 @@ fn waited(run: &Run, mut child: Child, mut watch: ExitWatch) {
         eprintln!("exec_run_ended {ending} pid={pid} after_ms={age}{reason}");
     }
     #[cfg(windows)]
-    until_empty(run, || {
+    until_empty(run, (TELL_AFTER, || tell(child.id())), || {
         job_ended(&mut locked(&run.life), Duration::ZERO, true)
     });
     #[cfg(any(windows, test))]

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use kernel_processes::install::{curl_path, tar_path};
+use kernel_processes::install::{curl_path, missing_program, tar_path};
 use kernel_processes::run::file_sha256;
 use rustix::process::{Pid, Signal, kill_process_group};
 use serde::{Deserialize, Serialize};
@@ -368,7 +368,7 @@ impl Builds {
             .arg("-o")
             .arg(archive)
             .arg(&pin.url);
-        match self.run(curl, None, DOWNLOAD_LIMIT, Some(archive)) {
+        match self.run(curl, None, DOWNLOAD_LIMIT, Some(archive))? {
             Some(0) => {}
             Some(63) => return Err(TOO_LARGE),
             _ => return Err(DOWNLOAD_FAILED),
@@ -384,7 +384,7 @@ impl Builds {
         let mut list = Command::new(tar_path());
         list.arg("-tzPf").arg(archive);
         let out = fs::File::create(listing).map_err(|_| STORE)?;
-        if self.run(list, Some(out), UNPACK_LIMIT, None) != Some(0) {
+        if self.run(list, Some(out), UNPACK_LIMIT, None)? != Some(0) {
             return Err(ARCHIVE_INVALID);
         }
         check_names(listing)?;
@@ -395,7 +395,7 @@ impl Builds {
             .arg(archive)
             .arg("-C")
             .arg(staging);
-        if self.run(unpack, None, UNPACK_LIMIT, None) != Some(0) {
+        if self.run(unpack, None, UNPACK_LIMIT, None)? != Some(0) {
             return Err(ARCHIVE_INVALID);
         }
         check_tree(staging)?;
@@ -408,24 +408,32 @@ impl Builds {
     /// Runs one tool with a fixed environment to its end, and ends it with everything it
     /// started when its time is over, when the builds stop or when the file it writes has not
     /// grown for too long. Inputs: the tool, the file its output goes to, its time and the
-    /// file it writes. Output: its exit code, or none when it did not end by itself.
+    /// file it writes. Output: its exit code, none when it did not end by itself, or
+    /// `curl_missing` or `tar_missing` when the tool is not there.
     fn run(
         &self,
         mut tool: Command,
         output: Option<fs::File>,
         time: Duration,
         writes: Option<&Path>,
-    ) -> Option<i32> {
+    ) -> Result<Option<i32>, &'static str> {
         tool.env_clear().env("PATH", "/usr/bin:/bin");
         tool.current_dir(&self.folder).process_group(0);
         tool.stdin(Stdio::null()).stderr(Stdio::null());
         tool.stdout(output.map_or_else(Stdio::null, Stdio::from));
-        let mut tool = Tool(kernel_processes::spawn_gate::spawn(&mut tool).ok()?);
+        let program = PathBuf::from(tool.get_program());
+        let mut tool = match kernel_processes::spawn_gate::spawn(&mut tool) {
+            Ok(child) => Tool(child),
+            Err(_) => return missing_program(&program).map_or(Ok(None), Err),
+        };
         let started = Instant::now();
         let mut grown = (0, started);
         while started.elapsed() < time && !self.cancel.load(Ordering::SeqCst) {
-            if let Some(status) = tool.0.try_wait().ok()? {
-                return status.code();
+            let Ok(waited) = tool.0.try_wait() else {
+                return Ok(None);
+            };
+            if let Some(status) = waited {
+                return Ok(status.code());
             }
             if let Some(file) = writes {
                 let size = fs::metadata(file).map_or(0, |found| found.len());
@@ -437,7 +445,7 @@ impl Builds {
             }
             std::thread::sleep(POLL);
         }
-        None
+        Ok(None)
     }
 }
 

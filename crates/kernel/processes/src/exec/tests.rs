@@ -1,3 +1,4 @@
+use super::until_empty::until_empty;
 use super::*;
 use crate::poll_support::poll_until;
 use std::io::{Read, Write};
@@ -1100,21 +1101,24 @@ fn confirming(
 }
 
 /// A run whose job does not empty is asked about until it does, and no longer once its table ends it.
+/// That it takes long is told once, and only then.
 #[test]
 fn a_job_is_looked_at_until_it_is_empty_or_the_run_is_stopped() {
     let runs = Runs::default();
     let owner = Owner(1);
     let id = started(&runs, owner, "echo");
     let run = runs.found(owner, id).expect("a run");
-    let mut asked = 0;
-    until_empty(&run, || {
-        asked += 1;
-        asked == 3
-    });
-    assert_eq!(asked, 3);
+    for (after, told) in [(Duration::ZERO, 1), (Duration::from_secs(3600), 0)] {
+        let (mut asked, mut heard) = (0, 0);
+        until_empty(&run, (after, || heard += 1), || {
+            asked += 1;
+            asked == 3
+        });
+        assert_eq!((asked, heard), (3, told));
+    }
     let (began, begun) = std::sync::mpsc::channel();
     let waits = std::thread::spawn(move || {
-        until_empty(&run, || {
+        until_empty(&run, (Duration::from_secs(3600), || ()), || {
             let _ = began.send(());
             false
         });

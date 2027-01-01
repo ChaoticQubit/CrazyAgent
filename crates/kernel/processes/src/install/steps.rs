@@ -36,6 +36,20 @@ pub fn tar_path() -> PathBuf {
     PathBuf::from("/usr/bin/tar")
 }
 
+/// The refusal code of a start that failed because this system's curl or tar is not there.
+/// Input: the program. Output: `curl_missing` or `tar_missing` when a program of that name has
+/// no file at its path, else none.
+pub fn missing_program(program: &Path) -> Option<&'static str> {
+    if program.is_file() {
+        return None;
+    }
+    match program.file_stem()?.to_str()? {
+        "curl" => Some("curl_missing"),
+        "tar" => Some("tar_missing"),
+        _ => None,
+    }
+}
+
 /// The whole environment a program of this system is started with: the system folders as
 /// `PATH`. Output: the pairs.
 #[cfg(not(windows))]

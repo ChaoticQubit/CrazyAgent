@@ -1,6 +1,8 @@
 use super::{BoundaryError, owner, private, windows};
+use crate::held::{DOOR, GATE, Held, Holds, Taken, place_of};
 use crate::private::Store;
 use crate::wait::Wait;
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -13,6 +15,10 @@ use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_R
 
 const FOLDER: &str = r"AppData\Local\CrazyAgent Agent Access";
 const FILE: &str = "access-lists.lock";
+/// The file beside it with a place for each file whose list is changed while nobody has the turn.
+const PLACES: &str = "one-file-each.lock";
+/// The shortest time one file is waited for, which a turn that is just being used outlasts seldom.
+const FILE_WAIT: Duration = Duration::from_secs(5);
 const LONGEST: Duration = Duration::from_secs(300);
 const BUSY: &str = "other agents that are starting or ending have been setting access to their \
                     folders for five minutes; start this agent again when they are done";
@@ -33,6 +39,8 @@ fn home() -> Result<PathBuf, BoundaryError> {
 pub(super) struct Queue {
     home: PathBuf,
     pub(super) wait: Wait,
+    longest: Duration,
+    held: Held,
 }
 
 impl Queue {
@@ -50,8 +58,12 @@ impl Queue {
 
     /// The queue in one account's own folder. Inputs: that folder and the longest wait.
     pub(super) fn below(home: PathBuf, longest: Duration) -> Self {
-        let wait = Wait::lasting(longest);
-        Self { home, wait }
+        Self {
+            home,
+            wait: Wait::lasting(longest),
+            longest,
+            held: Held::default(),
+        }
     }
 
     /// The same queue with its five minutes from now, for the end of an agent that ran.
@@ -59,25 +71,64 @@ impl Queue {
         Self::below(self.home, LONGEST)
     }
 
-    /// Waits for the turn. A helper that is killed ends its turn. Output: the turn, or the
-    /// refusal, which names the folder of the lock when that cannot be used.
+    /// The same queue with its whole time from now, for what comes after the time the files took.
+    pub(super) fn afterwards(&self) -> Self {
+        Self {
+            home: self.home.clone(),
+            wait: Wait::lasting(self.longest),
+            longest: self.longest,
+            held: self.held.clone(),
+        }
+    }
+
+    /// Waits for the turn, and then until no helper changes one file ([`Files::alone`]), which is at
+    /// most one file more of each, since none begins another while this one waits at the door. A
+    /// helper that is killed ends its turn. Output: the turn, or the refusal, which names the folder
+    /// of the lock when that cannot be used.
+    ///
+    /// # Panics
+    ///
+    /// When this helper has the turn or a file already.
     pub(super) fn take(&self) -> Result<Turn, BoundaryError> {
-        let unusable = |why| BoundaryError::Turn {
+        let taken = self.held.takes(Holds::Turn);
+        let [folder, file, places] = self.opened()?;
+        self.soon(|| private::lock(&file))?;
+        for place in [DOOR, GATE] {
+            self.soon(|| private::lock_at(&places, place, true))?;
+        }
+        Ok(Turn {
+            file,
+            places,
+            _folder: folder,
+            _taken: taken,
+        })
+    }
+
+    /// The places of single files, for a helper that changes lists while others do, too. Output: them,
+    /// or the refusal of [`Self::take`].
+    pub(super) fn files(&self) -> Result<Files, BoundaryError> {
+        let [folder, _, places] = self.opened()?;
+        Ok(Files {
+            places,
+            _folder: folder,
+            longest: self.longest.max(FILE_WAIT),
+            held: self.held.clone(),
+            over: Cell::new(false),
+        })
+    }
+
+    fn opened(&self) -> Result<[File; 3], BoundaryError> {
+        self.soon(|| opened(&self.home))
+    }
+
+    /// Asks until the time of this queue is over.
+    fn soon<T>(&self, mut ask: impl FnMut() -> io::Result<T>) -> Result<T, BoundaryError> {
+        let answer = self.wait.answer(|| unless_busy(ask()));
+        let answer = answer.map_err(|why| BoundaryError::Turn {
             path: self.home.join(FOLDER).display().to_string(),
             why,
-        };
-        let opened = self.wait.answer(|| unless_busy(opened(&self.home)));
-        let Some((folder, file)) = opened.map_err(unusable)? else {
-            return Err(BoundaryError::Refused(BUSY));
-        };
-        let locked = self.wait.answer(|| unless_busy(private::lock(&file)));
-        match locked.map_err(unusable)? {
-            Some(()) => Ok(Turn {
-                file,
-                _folder: folder,
-            }),
-            None => Err(BoundaryError::Refused(BUSY)),
-        }
+        })?;
+        answer.ok_or(BoundaryError::Refused(BUSY))
     }
 }
 
@@ -85,13 +136,76 @@ impl Queue {
 /// is made on a list another helper of this user is changing. It cannot be taken twice at once.
 pub(super) struct Turn {
     file: File,
+    places: File,
     _folder: File,
+    _taken: Taken,
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        let ended = private::unlock(&self.file);
-        assert!(ended.is_ok(), "the turn ends with the lock it took");
+        let gate = private::unlock_at(&self.places, GATE);
+        let door = private::unlock_at(&self.places, DOOR);
+        let ended = gate.and(door).and(private::unlock(&self.file));
+        assert!(ended.is_ok(), "the turn ends with the locks it took");
+    }
+}
+
+/// The places of single files. Helpers go through their agents' folders side by side with it: each
+/// changes one file at a time, no two the same one at once, and none while another has the turn.
+pub(super) struct Files {
+    places: File,
+    _folder: File,
+    longest: Duration,
+    held: Held,
+    over: Cell<bool>,
+}
+
+impl Files {
+    /// Does a step on the list of one open file or folder while no other helper changes that list or
+    /// has the turn, so nothing another one writes there is lost. The step changes no other list and
+    /// waits for no other helper. Inputs: the file and the step. Output: what the step gives, or
+    /// `TimedOut`, from then on for every file at once, when the others take too long.
+    ///
+    /// # Panics
+    ///
+    /// When this helper has the turn or another file.
+    pub(super) fn alone<T>(&self, file: &File, step: impl FnOnce() -> T) -> io::Result<T> {
+        let _taken = self.held.takes(Holds::File);
+        if self.over.get() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let (volume, id) = private::id(file)?;
+        let wait = Wait::lasting(self.longest);
+        let door = self.place(&wait, DOOR, false)?;
+        let _gate = self.place(&wait, GATE, false)?;
+        drop(door);
+        let _own = self.place(&wait, place_of(volume, id), true)?;
+        Ok(step())
+    }
+
+    fn place(&self, wait: &Wait, at: u64, alone: bool) -> io::Result<Place<'_>> {
+        let locked = wait.answer(|| unless_busy(private::lock_at(&self.places, at, alone)))?;
+        if locked.is_none() {
+            self.over.set(true);
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        Ok(Place {
+            places: &self.places,
+            at,
+        })
+    }
+}
+
+/// One place held, until it is dropped.
+struct Place<'a> {
+    places: &'a File,
+    at: u64,
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        let ended = private::unlock_at(self.places, self.at);
+        assert!(ended.is_ok(), "a place ends with the lock it took");
     }
 }
 
@@ -128,12 +242,13 @@ fn unless_busy<T>(done: io::Result<T>) -> io::Result<Option<T>> {
     }
 }
 
-/// Opens the lock file, making its folder and it when they are missing, private from their first
-/// moment. Programs of a lower level can open neither; a folder from an earlier version is closed to
+/// Opens the two lock files, making their folder and them when they are missing, private from their
+/// first moment. Programs of a lower level can open neither; a folder from an earlier version is closed to
 /// them here. Neither may be a link or junction or lie behind one below the account's own folder, and
 /// neither can be moved or deleted while it is open.
-/// Input: the account's own folder. Output: the folder and the file, or why they cannot be used.
-fn opened(home: &Path) -> io::Result<(File, File)> {
+/// Input: the account's own folder. Output: the folder, the file of the turn and the one of the places,
+/// or why they cannot be used.
+fn opened(home: &Path) -> io::Result<[File; 3]> {
     let look = |path: &Path| {
         OpenOptions::new()
             .access_mode(FILE_READ_ATTRIBUTES)
@@ -145,19 +260,20 @@ fn opened(home: &Path) -> io::Result<(File, File)> {
     lies_at(&look(above)?, above)?;
     let folder = private::store_dir(&path, Store::Secret)?;
     lies_at(&folder, &path)?;
-    let name = path.join(FILE);
-    let file = match private::file(&name, false) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            match private::secret_file(&name) {
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    private::file(&name, false)?
-                }
-                made => made?,
+    let [turn, places] = [FILE, PLACES].map(|name| lock_file(&path.join(name)));
+    Ok([folder, turn?, places?])
+}
+
+fn lock_file(name: &Path) -> io::Result<File> {
+    match private::file(name, false) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => match private::secret_file(name) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                private::file(name, false)
             }
-        }
-        found => found?,
-    };
-    Ok((folder, file))
+            made => made,
+        },
+        found => found,
+    }
 }
 
 /// Refuses an open folder that a link or junction led to. Inputs: the folder and the path it was
@@ -249,6 +365,38 @@ mod tests {
         assert!(fs::rename(&folder, home.path().join("moved")).is_err());
         drop(turn);
         fs::remove_dir_all(&folder).unwrap();
+        take(home.path()).unwrap();
+    }
+
+    /// Two helpers change two files at once and the same one one after the other. Nobody has the turn
+    /// while a file is changed, and no file is changed while somebody has it. A wait that was too long
+    /// is not waited again.
+    #[test]
+    fn files_change_side_by_side_and_never_during_a_turn() {
+        let home = account();
+        let queue = || Queue::below(home.path().to_owned(), SHORT);
+        let file = |name: &str| File::create(home.path().join(name)).unwrap();
+        let [one, other] = ["one", "other"].map(file);
+        let mut first = queue().files().unwrap();
+        let mut second = queue().files().unwrap();
+        for files in [&mut first, &mut second] {
+            files.longest = SHORT;
+        }
+        let busy = |done: io::Result<()>| done.unwrap_err().kind() == io::ErrorKind::TimedOut;
+        first
+            .alone(&one, || {
+                second.alone(&other, || ()).unwrap();
+                assert!(take(home.path()).is_err());
+                assert!(busy(second.alone(&one, || panic!("both change it"))));
+            })
+            .unwrap();
+        assert!(busy(second.alone(&one, || panic!("its time is over"))));
+
+        let turn = take(home.path()).unwrap();
+        assert!(busy(first.alone(&one, || panic!("somebody has the turn"))));
+        drop(turn);
+        let again = queue().files().unwrap();
+        again.alone(&one, || ()).unwrap();
         take(home.path()).unwrap();
     }
 

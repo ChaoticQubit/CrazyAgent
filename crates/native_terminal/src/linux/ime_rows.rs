@@ -305,12 +305,18 @@ fn a_press_ends_the_syllable_an_engine_composes_and_the_next_is_typed_once() {
 }
 
 /// The desktop's IBus, stopped in the middle of its work until it is dropped.
-struct Hung(String);
+struct Hung(i32);
 
 impl Hung {
     fn new() -> Hung {
-        let hung = Hung(std::env::var("IBUS_DAEMON").expect("the daemon's number"));
-        run(Command::new("kill").args(["-STOP", &hung.0]));
+        let number = std::env::var("IBUS_DAEMON").ok();
+        let number = number.and_then(|number| number.parse().ok());
+        let hung = Hung(
+            number
+                .filter(|number| *number > 0)
+                .expect("the daemon's number"),
+        );
+        run(Command::new("kill").args(["-STOP", &hung.0.to_string()]));
         hung
     }
 }
@@ -318,7 +324,9 @@ impl Hung {
 impl Drop for Hung {
     /// Lets the daemon go on.
     fn drop(&mut self) {
-        let _ = Command::new("kill").args(["-CONT", &self.0]).status();
+        let _ = Command::new("kill")
+            .args(["-CONT", &self.0.to_string()])
+            .status();
     }
 }
 

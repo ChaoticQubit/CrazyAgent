@@ -1424,3 +1424,11 @@ fn held_workers(shared: &Shared) {
         worker.join().unwrap();
     }
 }
+
+#[test]
+fn a_request_with_no_curl_is_told_to_install_it() {
+    let none = tempfile::tempdir().unwrap();
+    let mut command = std::process::Command::new(none.path().join("curl"));
+    let refused = Curl::configured(&mut command, &[], |_| Some(Vec::new()));
+    assert_eq!(refused.err(), Some(Refused::Said(502, CURL_ABSENT)));
+}

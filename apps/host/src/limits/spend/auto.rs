@@ -20,7 +20,7 @@ const SAME_WINDOW_MS: i64 = 10 * 60 * 1000;
 
 /// The answers that say a sent request used no reset.
 const NONE_USED: &str = "('nothing_to_reset','no_credit','usage_spend_refused',
-    'usage_sign_in_lapsed','usage_rate_limited')";
+    'usage_sign_in_lapsed','usage_rate_limited','curl_missing')";
 
 /// What a look at the pools goes by: the wall clock and the accounts this host run read
 /// lately by a clock that is never set back.

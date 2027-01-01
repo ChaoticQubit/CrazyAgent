@@ -1749,6 +1749,8 @@ const SENTENCES                                   = {
   update_key_missing: "This build has no release signing key, so it can't update itself. Install it from the release page.",
   update_not_newer: "That version is no longer newer than the one you have. Check again.",
   update_version_changed: "A different version was published since the check. Check again.",
+  curl_missing: "CrazyAgent needs curl and this computer doesn't have it, so install curl and try again.",
+  tar_missing: "CrazyAgent needs tar and this computer doesn't have it, so install tar and try again.",
   update_download_failed: "The download didn't finish. Nothing changed. Try again.",
   update_too_large: "The download was larger than any CrazyAgent release, so it was stopped. Nothing changed.",
   update_signature_invalid: "The download didn't match CrazyAgent's release signature, so nothing was installed.",

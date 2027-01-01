@@ -3719,6 +3719,7 @@ const PUSH_AGAIN = "Press Try again to send it.";
 
 const SENTENCES                                      = {
   github_not_signed_in: "You're not signed in to GitHub. Sign in on the GitHub settings page.",
+  curl_missing: "CrazyAgent needs curl and this computer doesn't have it, so install curl and try again.",
   github_unreachable: "Couldn't reach GitHub. Check your connection and try again.",
   github_rate_limited: "GitHub is limiting requests from your account. Wait a few minutes and try again.",
   github_token_refused: "GitHub no longer accepts your sign-in. Sign out and sign in again on the GitHub settings page.",

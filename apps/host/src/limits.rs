@@ -65,6 +65,7 @@ const WEEK_SECONDS: u64 = 7 * 24 * 60 * 60;
 const LAPSED: &str = "usage_sign_in_lapsed";
 const RATE_LIMITED: &str = "usage_rate_limited";
 const FAILED: &str = "usage_poll_failed";
+const NO_CURL: &str = "curl_missing";
 const UNREACHABLE: &str = "usage_unreachable";
 const INVALID: &str = "usage_reply_invalid";
 
@@ -316,6 +317,7 @@ fn get(
     }
     let config = sized(&pieces).ok_or(FAILED)?;
     exchange(command(endpoints.loopback), config).map_err(|error| match error {
+        ExchangeError::NoCurl => NO_CURL,
         ExchangeError::Unreachable => UNREACHABLE,
         ExchangeError::ReplyInvalid => INVALID,
     })

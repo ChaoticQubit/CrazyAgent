@@ -1,4 +1,4 @@
-use crate::install::{curl_path, system_tar, tar_path};
+use crate::install::{curl_path, missing_program, system_tar, tar_path};
 use crate::version::{VERSION, channel_of};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -393,7 +393,7 @@ fn shipped(program: PathBuf, code: &'static str) -> Result<PathBuf, UpdateError>
         Ok(program)
     } else {
         Err(fail(
-            code,
+            missing_program(&program).unwrap_or(code),
             format!(
                 "This system has no {}, so nothing was installed.",
                 program.display()
@@ -404,14 +404,14 @@ fn shipped(program: PathBuf, code: &'static str) -> Result<PathBuf, UpdateError>
 
 /// The curl an update downloads with: the system's own, in the caller's environment, so a
 /// proxy or certificate setting there applies. Output: the command with no argument, or
-/// `update_download_failed` when the system has no curl.
+/// `curl_missing` when the system has no curl.
 fn curl() -> Result<Command, UpdateError> {
     shipped(curl_path(), "update_download_failed").map(Command::new)
 }
 
 /// The tar an update unpacks with: the system's own, in an emptied environment, so no
 /// variable names a program for it to run. Output: the command with no argument, or
-/// `update_archive_invalid` when the system has no tar.
+/// `tar_missing` when the system has no tar.
 fn tar() -> Result<Command, UpdateError> {
     shipped(tar_path(), "update_archive_invalid")?;
     Ok(system_tar())

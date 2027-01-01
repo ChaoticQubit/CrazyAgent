@@ -446,9 +446,11 @@ impl Drop for Owner {
     }
 }
 
-/// What stands in for an input method that answers late. As IBus and Fcitx do, it takes each key
-/// before any widget has it, and puts a marked copy back, here once the row says so. It ends with
-/// the row.
+#[path = "late_rows.rs"]
+mod late_rows;
+
+/// What stands in for an input method that answers late: it takes each key before any widget has
+/// it, and puts a marked copy back once the row says so. It ends with the row.
 struct Late {
     look: c_uint,
     kept: Rc<RefCell<Vec<gdk::Event>>>,

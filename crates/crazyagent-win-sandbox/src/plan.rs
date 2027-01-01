@@ -81,6 +81,11 @@ impl Access {
         matches!(self, Self::Modify | Self::RootAnchor | Self::RootKeep)
     }
 
+    /// Whether the role guards a path in which the container makes nothing.
+    pub fn shuts(self) -> bool {
+        matches!(self, Self::ReadOnly | Self::Hidden)
+    }
+
     /// Whether every other container's entries on the path are narrowed to this role's rights
     /// as well, so a teammate on the same project gets no more on a guarded or anchored path
     /// than this container does. A plain grant leaves other containers alone.

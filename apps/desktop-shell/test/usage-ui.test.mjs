@@ -455,6 +455,7 @@ test("a failed read says why in plain words and never shows its code", async () 
   const why = {
     usage_sign_in_lapsed: "this account is signed out. Sign in again",
     usage_rate_limited: "the provider got too many requests",
+    curl_missing: "this computer has no curl, so install curl and try again",
     usage_unreachable: "no network, or the provider did not answer",
     usage_reply_invalid: "the provider's answer could not be read",
     usage_poll_failed: "the provider could not give the limits",

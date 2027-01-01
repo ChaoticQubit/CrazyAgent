@@ -358,7 +358,7 @@ pub(super) fn deep(folder: &str, units: usize) -> io::Result<Vec<PathBuf>> {
 /// Whether the list of each path names a container. Each is opened as itself and for nothing but its
 /// list, which its owner may read whatever the list says. Inputs: the paths and the container's SID
 /// bytes. Output: the ones that do.
-pub(super) fn naming(paths: &[PathBuf], sid: &[u8]) -> Vec<PathBuf> {
+pub(in super::super) fn naming(paths: &[PathBuf], sid: &[u8]) -> Vec<PathBuf> {
     let names = |path: &&PathBuf| {
         let held = held(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         let list = private::facts(&held).unwrap().list.expect("a list");
