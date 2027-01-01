@@ -129,11 +129,16 @@ impl Seat {
         let left = keyboard && !self.keyboard;
         let lost = left || (active && !self.active()) || (open && !self.open());
         if lost {
-            self.line.forget();
-            self.open = Rc::new(());
+            self.forget();
         }
         assert!(self.open() || !self.active(), "no keys to a hidden view");
         (active != self.active()).then_some(self.active())
+    }
+
+    /// Drops what waits in the line, and every question whose answer would go there.
+    pub fn forget(&mut self) {
+        self.line.forget();
+        self.open = Rc::new(());
     }
 
     /// Gives the view the keyboard, which a hidden one does not take, or takes it. Input: which.
@@ -454,6 +459,21 @@ mod tests {
         seat.answer(ticket, Some("text".to_owned()));
         let text = "text".to_owned();
         seat.ready() == Some(ViewEvent::Key(Input::Paste { text }))
+    }
+
+    #[test]
+    fn what_waits_for_a_paste_is_dropped_when_its_program_ends() {
+        let mut seat = seat();
+        assert_eq!(seat.give(true), Some(true));
+        let ticket = seat.ticket().expect("a place in the line");
+        seat.wait(ViewEvent::Key(Input::Text(b"rm\r".to_vec())));
+        seat.forget();
+        assert!(!lands(&mut seat, ticket), "the text comes too late");
+        assert!(seat.ready().is_none(), "nothing is left to type");
+        assert!(!seat.failed(), "an end is no failed paste");
+        assert!(seat.active(), "the view keeps its keys");
+        let next = seat.ticket().expect("a place for the next paste");
+        assert!(lands(&mut seat, next));
     }
 
     #[test]

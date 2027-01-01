@@ -1,5 +1,7 @@
 mod clip;
 mod frame;
+#[cfg(all(test, target_os = "linux"))]
+mod host_rows;
 mod keys;
 mod line;
 mod place;
@@ -21,9 +23,16 @@ mod wayland;
 #[cfg(target_os = "linux")]
 mod x11;
 
+#[cfg(target_os = "linux")]
+pub use clip::Clip;
+#[cfg(target_os = "linux")]
+pub use surface::on_screen;
+#[cfg(target_os = "linux")]
+pub use view::View;
+
 /// Runs what a GTK handler does and keeps a panic out of GTK's own frames, where it would end
 /// the app. Inputs: what the handler answers then and what it does. Output: its answer.
-fn caught<T>(otherwise: T, call: impl FnOnce() -> T) -> T {
+pub fn caught<T>(otherwise: T, call: impl FnOnce() -> T) -> T {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).unwrap_or(otherwise)
 }
 

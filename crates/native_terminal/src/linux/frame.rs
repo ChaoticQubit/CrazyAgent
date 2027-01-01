@@ -150,15 +150,20 @@ impl Wish {
 
     /// Ends a view's own wait and leaves another's. Input: the view.
     pub fn withdraw(&self, view: usize) {
-        if self.0.get() == Some(view) {
+        if self.held_by(view) {
             self.0.set(None);
         }
+    }
+
+    /// Whether a view waits for the keyboard. Input: the view. Output: the answer.
+    pub fn held_by(&self, view: usize) -> bool {
+        self.0.get() == Some(view)
     }
 
     /// Whether a view that shows now takes the keyboard it waited for, which ends its wait.
     /// Input: the view. Output: the answer.
     pub fn take(&self, view: usize) -> bool {
-        let waited = self.0.get() == Some(view);
+        let waited = self.held_by(view);
         self.withdraw(view);
         waited
     }

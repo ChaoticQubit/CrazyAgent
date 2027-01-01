@@ -24,6 +24,7 @@ pub struct Limits {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Notch {
     Lines(u32),
+    #[cfg_attr(all(target_os = "linux", not(test)), expect(dead_code))]
     Page,
 }
 

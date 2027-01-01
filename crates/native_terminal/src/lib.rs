@@ -6,27 +6,21 @@ mod a11y;
 #[cfg(target_os = "macos")]
 mod clip;
 mod codec;
-#[cfg_attr(all(target_os = "linux", not(test)), expect(dead_code))]
 mod event;
 pub mod host;
 #[cfg(any(test, target_os = "macos", windows))]
 mod ime;
 #[cfg(any(test, target_os = "linux", target_os = "macos", windows))]
-#[cfg_attr(all(target_os = "linux", not(test)), expect(dead_code))]
 mod keymap;
 #[cfg(any(test, target_os = "linux"))]
-#[cfg_attr(not(test), expect(dead_code))]
 mod linux;
 #[cfg(any(test, target_os = "linux", windows))]
-#[cfg_attr(all(target_os = "linux", not(test)), expect(dead_code))]
 mod mouse;
-#[cfg_attr(all(target_os = "linux", not(test)), expect(dead_code))]
 mod pane;
 #[cfg(all(target_os = "macos", feature = "native-webdriver"))]
 pub mod probe;
 #[cfg(target_os = "macos")]
 pub mod quit;
-#[cfg_attr(all(target_os = "linux", not(test)), expect(dead_code))]
 mod render;
 mod screen;
 pub mod style;
@@ -133,5 +127,25 @@ mod tests {
             read += 1;
         }
         assert!(read >= 2, "read {read} files");
+    }
+
+    #[test]
+    fn only_the_page_paste_command_reads_a_linux_board_with_no_user_event() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let read = |file: &str| std::fs::read_to_string(root.join(file)).expect("source file");
+        for (file, call) in [
+            ("linux/signals.rs", ".read_command("),
+            ("linux/view.rs", ".paste_command("),
+            ("host/linux.rs", ".paste("),
+            ("host.rs", "platform::paste("),
+        ] {
+            assert_eq!(read(file).matches(call).count(), 1, "{call} in {file}");
+        }
+        let host = read("host.rs");
+        let (_, arm) = host
+            .split_once("Command::PasteClipboard => {")
+            .expect("the page's Paste arm on Linux");
+        let arm = arm.split_once('}').expect("the arm's end").0;
+        assert!(arm.contains("platform::paste("), "the page's Paste command");
     }
 }

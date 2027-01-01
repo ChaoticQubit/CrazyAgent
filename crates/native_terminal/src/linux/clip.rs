@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use super::super::codec::COPY_BYTES_MAX;
 
 /// A board of the desktop: the clipboard, which Copy fills and Paste reads, or the primary
@@ -33,10 +35,11 @@ pub trait Boards {
     fn put(&self, board: Board, text: &str) -> bool;
 }
 
-/// The boards the views copy to and paste from. Text goes either way only at 1 to
+/// The boards the views copy to and paste from, which its clones share. Text goes either way only at 1 to
 /// `COPY_BYTES_MAX` bytes.
+#[derive(Clone)]
 pub struct Clip {
-    boards: Box<dyn Boards>,
+    boards: Rc<dyn Boards>,
 }
 
 /// Text as a copy or a paste takes it. Input: the text. Output: whether it is 1 to
@@ -49,7 +52,7 @@ impl Clip {
     /// The views' boards over what holds them. Input: it. Output: the boards.
     pub fn over(boards: impl Boards + 'static) -> Clip {
         Clip {
-            boards: Box::new(boards),
+            boards: Rc::new(boards),
         }
     }
 

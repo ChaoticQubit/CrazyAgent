@@ -2,6 +2,7 @@
 use super::a11y;
 use super::codec;
 use super::event::{MouseKind, ViewEvent};
+#[cfg(any(test, not(target_os = "linux")))]
 use super::pane::Pane;
 use super::pane::{Action, GRID_MAX, Input};
 use super::render::{GPU_FAULT, Shared};
@@ -19,10 +20,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
-use tauri::AppHandle;
-#[cfg(any(target_os = "macos", windows))]
-use tauri::Manager;
 use tauri::ipc::Channel;
+use tauri::{AppHandle, Manager};
 use tokio::sync::{Semaphore, mpsc};
 
 /// The macOS halves of the host: the AppKit view, its place, focus and drawing hand-off.
@@ -38,13 +37,16 @@ pub(super) mod windows;
 use self::windows as platform;
 #[cfg(windows)]
 pub use self::windows::{main, mark_main};
-/// The stand-in on a system whose host has not landed yet: no native view opens there.
-#[cfg(not(any(target_os = "macos", windows)))]
-mod none;
-#[cfg(not(any(target_os = "macos", windows)))]
-use none as platform;
+/// The Linux halves of the host: the view over the GTK page, its place, focus and drawing, and the
+/// host's turns on GTK's loop.
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as platform;
 
 use platform::View;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use platform::main;
 #[cfg(all(target_os = "macos", feature = "native-webdriver"))]
 pub use platform::{Look, look, trial_scale};
 
@@ -75,7 +77,7 @@ pub(crate) const BLINK: Duration = Duration::from_millis(600);
 
 /// The code a host's `paint` gives for a frame it did not draw and that leaves the view
 /// dirty for the next pass: no surface yet, or a draw the GPU skipped without a fault.
-const SKIPPED: &str = "native_terminal_frame_skipped";
+pub(crate) const SKIPPED: &str = "native_terminal_frame_skipped";
 
 /// Host work parked until the call holding the state settles.
 type Parked = Box<dyn FnOnce(&mut Native)>;
@@ -90,6 +92,7 @@ thread_local! {
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static INBOX: OnceLock<mpsc::Sender<Arrived>> = OnceLock::new();
 static SCHEDULED: AtomicBool = AtomicBool::new(false);
+#[cfg(not(target_os = "linux"))]
 static BLINKING: AtomicBool = AtomicBool::new(false);
 static WAKING: AtomicBool = AtomicBool::new(false);
 
@@ -255,12 +258,20 @@ fn scale_key(scale: f64) -> u32 {
 }
 
 /// Asks the main loop for one drain, coalesced: a burst of events costs one wake. Runs on
-/// any thread and never touches the native state itself; on the main thread it goes through
-/// the async runtime, as tauri runs a main-thread task inline there.
+/// any thread and never touches the native state itself.
 fn schedule() {
-    if SCHEDULED.swap(true, Ordering::AcqRel) {
-        return;
+    if !SCHEDULED.swap(true, Ordering::AcqRel) {
+        #[cfg(target_os = "linux")]
+        platform::on_loop(drain);
+        #[cfg(not(target_os = "linux"))]
+        wake();
     }
+}
+
+/// Queues a drain on the app's main loop; on the main thread it goes through the async runtime,
+/// as tauri runs a main-thread task inline there.
+#[cfg(not(target_os = "linux"))]
+fn wake() {
     let Some(app) = APP.get().cloned() else {
         SCHEDULED.store(false, Ordering::Release);
         return;
@@ -306,32 +317,37 @@ fn with_native<T, W: FnOnce(&mut Native) -> T>(work: W) -> Result<T, (Held, W)> 
     })
 }
 
-/// Runs work on the native state from the main loop after the tasks queued before it. It
-/// goes through the async runtime, as tauri runs a main-thread task inline on the main
+/// Runs work on the native state from the main loop after the tasks queued before it. Off Linux
+/// it goes through the async runtime, as tauri runs a main-thread task inline on the main
 /// thread. Work that finds the state held is parked for the holder's settle, or with the park
 /// full queued again, at most `tries` more times. Inputs: the app, the tries left, the work.
 fn later(app: &AppHandle, tries: u8, work: impl FnOnce(&mut Native) + Send + 'static) {
     assert!(tries <= LATER_TRIES);
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let again = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            let Err((Held::Busy, work)) = with_native(work) else {
-                return;
-            };
-            let room = PARKED.with(|parked| parked.borrow().len() < PARKED_MAX);
-            if room {
-                PARKED.with(|parked| parked.borrow_mut().push_back(Box::new(work)));
-            } else if tries > 0 {
-                later(&again, tries - 1, work);
-            }
+    let again = app.clone();
+    let turn = move || {
+        let Err((Held::Busy, work)) = with_native(work) else {
+            return;
+        };
+        let room = PARKED.with(|parked| parked.borrow().len() < PARKED_MAX);
+        if room {
+            PARKED.with(|parked| parked.borrow_mut().push_back(Box::new(work)));
+        } else if tries > 0 {
+            later(&again, tries - 1, work);
+        }
+    };
+    #[cfg(target_os = "linux")]
+    platform::on_loop(turn);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = app.run_on_main_thread(turn);
         });
-    });
+    }
 }
 
-/// The sink every TermView sends its events to: kept in order, applied by the outermost
-/// host call, so an event AppKit sends from inside a host call never re-enters the state.
-#[cfg(any(target_os = "macos", windows))]
+/// The sink every view sends its events to: kept in order, applied by the outermost
+/// host call, so an event the system sends from inside a host call never re-enters the state.
 fn sink(page: u64, event: ViewEvent) {
     assert!(page > 0);
     OUTBOX.with(|outbox| outbox.borrow_mut().push(page, event));
@@ -357,12 +373,16 @@ pub async fn on_main<T: Send + 'static>(
 ) -> Result<T, &'static str> {
     let _ = APP.set(app.clone());
     let (sender, receiver) = tokio::sync::oneshot::channel();
-    app.run_on_main_thread(move || {
+    let turn = move || {
         if let Some(mtm) = platform::main() {
             let _ = sender.send(work(mtm));
         }
-    })
-    .map_err(|_| "native_terminal_main_busy")?;
+    };
+    #[cfg(target_os = "linux")]
+    platform::on_loop(turn);
+    #[cfg(not(target_os = "linux"))]
+    app.run_on_main_thread(turn)
+        .map_err(|_| "native_terminal_main_busy")?;
     receiver.await.map_err(|_| "native_terminal_main_busy")
 }
 
@@ -379,6 +399,16 @@ pub fn open(
     open: Open,
 ) -> Result<Opened, &'static str> {
     let _ = APP.set(app.clone());
+    open_on(mtm, pointer, open)
+}
+
+/// Opens one view as `open` does, in a process that may have no app. Inputs: the marker, the
+/// webview pointer and the checked open. Output: the view and its grid, or a plain code.
+pub(crate) fn open_on(
+    mtm: platform::Main,
+    pointer: platform::Webview,
+    open: Open,
+) -> Result<Opened, &'static str> {
     NATIVE.with(|cell| {
         if let Ok(mut held) = cell.try_borrow_mut()
             && held.is_none()
@@ -397,24 +427,32 @@ pub fn open(
 ///
 /// # Errors
 ///
-/// A plain code; `native_terminal_unsupported` on a system with no native view.
+/// A plain code; `native_terminal_surface_unavailable` on a Linux computer that can draw none.
 pub async fn open_over(window: &tauri::Webview, opening: Open) -> Result<Opened, &'static str> {
-    #[cfg(any(target_os = "macos", windows))]
-    {
-        let (sender, receiver) = tokio::sync::oneshot::channel();
-        let app = window.app_handle().clone();
-        window
-            .with_webview(move |webview| {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let app = window.app_handle().clone();
+    window
+        .with_webview(move |webview| {
+            let answer = move || {
                 let _ = sender.send(open_here(&app, &webview, opening));
-            })
-            .map_err(|_| "native_terminal_webview_missing")?;
-        receiver.await.map_err(|_| "native_terminal_main_busy")?
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    {
-        let _ = (window, opening);
-        Err("native_terminal_unsupported")
-    }
+            };
+            #[cfg(target_os = "linux")]
+            platform::on_loop_here(answer);
+            #[cfg(not(target_os = "linux"))]
+            answer();
+        })
+        .map_err(|_| "native_terminal_webview_missing")?;
+    receiver.await.map_err(|_| "native_terminal_main_busy")?
+}
+
+#[cfg(target_os = "linux")]
+fn open_here(
+    app: &AppHandle,
+    webview: &tauri::webview::PlatformWebview,
+    opening: Open,
+) -> Result<Opened, &'static str> {
+    let mtm = platform::main().ok_or("native_terminal_main_busy")?;
+    open(app, mtm, webview.inner().into(), opening)
 }
 
 #[cfg(target_os = "macos")]
@@ -468,6 +506,47 @@ pub fn window_gone(app: &AppHandle, window: &str) {
     });
 }
 
+/// Test builds only: loses every device the views draw with, as a GPU reset would.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn trial_lose() {
+    let lost = with_native(|native| {
+        let held = native.shared.values();
+        let held = held.filter(|shared| shared.adapter().is_some());
+        held.map(Shared::trial_lose).count()
+    });
+    assert!(matches!(lost, Ok(1..)), "a device to lose");
+}
+
+/// Test builds only: what the views draw with. Output: the adapters, one for each device.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn trial_adapter() -> String {
+    let named = with_native(|native| {
+        let held = native.shared.values();
+        held.filter_map(Shared::adapter).collect::<Vec<_>>()
+    });
+    named.unwrap_or_default().join(", ")
+}
+
+/// Test builds only: closes every view as its page would and then leaves the state as the app's
+/// exit does, so the end of a row's thread drops no device. A close that panics has the state left
+/// all the same, and panics on unless the row panics already. It runs on GTK's thread.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn trial_end() {
+    let closed = std::panic::catch_unwind(|| {
+        let _ = with_native(|native| {
+            for page in native.table.pages() {
+                let _ = native.dismiss(page);
+            }
+        });
+    });
+    leave();
+    if let Err(panic) = closed
+        && !std::thread::panicking()
+    {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 /// Leaves every native view as it is for the ending process to reclaim: dropped later, while
 /// the thread's locals are torn down, a view's release aborts the app. Runs on the main thread
 /// as the app exits. Inputs and output: none.
@@ -500,6 +579,7 @@ fn wake_later(wait: Duration) {
     });
 }
 
+#[cfg(not(target_os = "linux"))]
 fn blink() {
     let more = with_native(|native| {
         native.shown = !native.shown;
@@ -514,6 +594,7 @@ fn blink() {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn start_blink() {
     if BLINKING.swap(true, Ordering::AcqRel) {
         return;
@@ -602,6 +683,8 @@ impl Native {
                 Asked::Reply(bytes) => self.send(view, Wire::Reply(bytes)),
                 Asked::Ended(code) => {
                     if let Some(entry) = self.table.get(view) {
+                        #[cfg(target_os = "linux")]
+                        platform::ended(&entry.platform);
                         let ended = NativeEvent::Ended {
                             code,
                             closed: false,
@@ -648,6 +731,10 @@ impl Native {
             &open.label,
             style,
             open.events,
+            #[cfg(target_os = "linux")]
+            &self.clip,
+            #[cfg(target_os = "linux")]
+            |key| shared_at(&mut self.shared, key, style),
         )?;
         let mut pane = super::pane::Pane::new(true);
         pane.set_typing(open.typing);
@@ -669,6 +756,7 @@ impl Native {
             platform,
         };
         self.table.insert(page, entry);
+        #[cfg(not(target_os = "linux"))]
         if self.style.as_ref().is_some_and(|style| style.blink) {
             start_blink();
         }
@@ -714,8 +802,13 @@ impl Native {
         for page in self.table.pages() {
             self.layout(page);
         }
+        #[cfg(not(target_os = "linux"))]
         if blink && !self.table.is_empty() {
             start_blink();
+        }
+        #[cfg(target_os = "linux")]
+        for (_, entry) in self.table.entries_mut() {
+            platform::blink(&entry.platform, blink);
         }
         assert!(self.style.as_ref().is_some_and(|s| s.blink == blink));
         Ok(())
@@ -769,7 +862,13 @@ impl Native {
                 return Ok(());
             }
             Command::Paste(text) => entry.pane.seed(&text)?,
-            Command::PasteClipboard if !heard(entry.covered, &ViewEvent::Paste) => Action::Nothing,
+            Command::PasteClipboard if entry.covered => Action::Nothing,
+            #[cfg(target_os = "linux")]
+            Command::PasteClipboard => {
+                platform::paste(&entry.platform);
+                Action::Nothing
+            }
+            #[cfg(not(target_os = "linux"))]
             Command::PasteClipboard => owner_paste(&mut entry.pane, self.clip.read()),
             Command::Send(_) | Command::Ready if entry.covered => {
                 return Err("native_terminal_view_covered");
@@ -808,6 +907,7 @@ impl Native {
     fn dismiss(&mut self, page: u64) -> Option<Channel<NativeEvent>> {
         let entry = self.table.remove(page)?;
         let events = platform::dismiss_view(entry.platform);
+        #[cfg(not(target_os = "linux"))]
         if self.table.is_empty() {
             BLINKING.store(false, Ordering::Release);
         }
@@ -824,6 +924,36 @@ impl Native {
             });
         }
         assert!(self.table.get(page).is_none());
+    }
+
+    /// Ends a view its GPU was lost to; on Linux the first loss has it made again in its place,
+    /// with its program and its screen as they are. Inputs: the page id and the code.
+    fn lost(&mut self, page: u64, code: &str) {
+        #[cfg(target_os = "linux")]
+        if self.renewed(page) {
+            self.layout(page);
+            self.tell(page);
+            return schedule();
+        }
+        self.end(page, code);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn renewed(&mut self, page: u64) -> bool {
+        let Native {
+            table,
+            shared,
+            style,
+            clip,
+            ..
+        } = self;
+        let (Some(entry), Some(style)) = (table.get_mut(page), style.as_ref()) else {
+            return false;
+        };
+        platform::renew(&mut entry.platform, page, clip, style, |key| {
+            shared_at(shared, key, style)
+        })
+        .is_ok()
     }
 
     fn forget_window(&mut self, window: &str) {
@@ -893,6 +1023,7 @@ impl Native {
                 self.end(page, GPU_FAULT);
                 return;
             }
+            #[cfg(not(target_os = "linux"))]
             ViewEvent::Paste => owner_paste(&mut entry.pane, clip.read()),
             #[cfg(target_os = "macos")]
             ViewEvent::SelectAll => {
@@ -951,6 +1082,8 @@ impl Native {
         if let Some(behind) = behind {
             let _ = events.send(NativeEvent::Behind { behind });
         }
+        #[cfg(target_os = "linux")]
+        platform::heed(&entry.platform, &entry.pane);
         entry.told = now;
         assert_eq!(entry.told, now);
     }
@@ -968,6 +1101,7 @@ fn heard(covered: bool, event: &ViewEvent) -> bool {
 
 /// The owner's own paste, the same for the view's keys and the page's menu and button. Inputs:
 /// the pane and the board's text, if it holds any. Output: what the pane asks for.
+#[cfg(any(test, not(target_os = "linux")))]
 fn owner_paste(pane: &mut Pane, text: Option<String>) -> Action {
     match text {
         Some(text) => pane.apply(Input::Paste { text }),
@@ -1085,6 +1219,8 @@ fn draw_view(
     let rect = entry.rect;
     let view = &mut entry.platform;
     let marked = platform::marked(view);
+    #[cfg(target_os = "linux")]
+    let shown = shown && platform::lit(view);
     let Some(term) = entry.pane.term() else {
         return Ok(false);
     };
@@ -1161,7 +1297,7 @@ impl Native {
         }
         entry.pane.dirty = true;
         if !made {
-            self.end(page, GPU_FAULT);
+            self.lost(page, GPU_FAULT);
         }
         assert!(
             self.table
@@ -1222,8 +1358,7 @@ impl Native {
         }
         assert!(drawn + refused.len() <= self.table.pages().len());
         for (page, code) in refused {
-            self.end(page, code);
-            assert!(self.table.get(page).is_none());
+            self.lost(page, code);
         }
     }
 }
@@ -1235,8 +1370,9 @@ mod heard_tests {
     #[test]
     fn a_covered_view_takes_no_typing_and_no_paste() {
         let key = ViewEvent::Key(Input::Text(b"a".to_vec()));
-        assert!(heard(false, &key) && heard(false, &ViewEvent::Paste));
-        assert!(!heard(true, &key) && !heard(true, &ViewEvent::Paste));
+        assert!(heard(false, &key) && !heard(true, &key));
+        #[cfg(not(target_os = "linux"))]
+        assert!(heard(false, &ViewEvent::Paste) && !heard(true, &ViewEvent::Paste));
         assert!(heard(true, &ViewEvent::Marked));
     }
 }
@@ -1275,132 +1411,5 @@ mod paste_tests {
 }
 
 #[cfg(all(windows, test))]
-mod tests {
-    use super::super::pane::{Action, Input, Pane};
-    use super::{copy_key, platform};
-
-    fn selected(output: &[u8], last: usize) -> Pane {
-        dragged(output, (0, 0), Some((last, 0)))
-    }
-
-    fn dragged(output: &[u8], from: (usize, usize), to: Option<(usize, usize)>) -> Pane {
-        let mut pane = Pane::new(true);
-        assert!(pane.on_attached(20, 4));
-        assert!(pane.on_output(output));
-        pane.drew();
-        let press = Input::Press {
-            cell: from,
-            option: false,
-            clicks: 1,
-        };
-        assert_eq!(pane.apply(press), Action::Local);
-        if let Some(cell) = to {
-            let drag = Input::Drag {
-                cell,
-                option: false,
-            };
-            assert_eq!(pane.apply(drag), Action::Local);
-        }
-        let release = Input::Release {
-            cell: to.unwrap_or(from),
-            option: false,
-        };
-        assert_eq!(pane.apply(release), Action::Local);
-        pane
-    }
-
-    fn interrupt() -> Action {
-        Action::Input {
-            bytes: vec![0x03],
-            wheel: false,
-        }
-    }
-
-    #[test]
-    fn the_copy_chord_with_a_selection_copies_and_sends_no_interrupt() {
-        let mut pane = selected(b"hello world", 4);
-        let clip = platform::Clip::new();
-        let chord = Input::Text(vec![0x03]);
-        assert_eq!(copy_key(&mut pane, &clip, chord), Action::Local);
-        assert_eq!(clip.read().as_deref(), Some("hello"), "the board holds it");
-    }
-
-    #[test]
-    fn the_copy_chord_with_no_selection_sends_the_interrupt() {
-        let mut pane = Pane::new(true);
-        assert!(pane.on_attached(20, 4));
-        assert!(pane.on_output(b"hello world"));
-        let clip = platform::Clip::new();
-        let sent = copy_key(&mut pane, &clip, Input::Text(vec![0x03]));
-        let interrupt = Action::Input {
-            bytes: vec![0x03],
-            wheel: false,
-        };
-        assert_eq!(sent, interrupt);
-    }
-
-    #[test]
-    fn the_copy_chord_over_blank_cells_uses_the_selection_up_and_sends_no_interrupt() {
-        let mut pane = dragged(b"hello world", (0, 1), Some((5, 1)));
-        let clip = platform::Clip::new();
-        let chord = Input::Text(vec![0x03]);
-        let sent = copy_key(&mut pane, &clip, chord);
-        assert_eq!(sent, Action::Local, "a blank selection is a selection");
-        assert_eq!(clip.read(), None, "blank text does not go to the board");
-        let again = copy_key(&mut pane, &clip, Input::Text(vec![0x03]));
-        assert_eq!(again, interrupt(), "the chord used the blank selection up");
-    }
-
-    #[test]
-    fn the_copy_chord_after_a_plain_click_sends_the_interrupt() {
-        let mut pane = dragged(b"hello world", (2, 0), None);
-        let clip = platform::Clip::new();
-        let sent = copy_key(&mut pane, &clip, Input::Text(vec![0x03]));
-        assert_eq!(sent, interrupt(), "a click selects nothing");
-        assert_eq!(clip.read(), None);
-    }
-
-    #[test]
-    fn the_copy_chord_over_a_selection_no_frame_showed_does_nothing_until_one_does() {
-        let mut pane = dragged(b"hello world", (2, 0), None);
-        assert!(pane.on_output(b"\x1b[Hother"));
-        for input in [
-            Input::Press {
-                cell: (0, 0),
-                option: false,
-                clicks: 1,
-            },
-            Input::Drag {
-                cell: (4, 0),
-                option: false,
-            },
-        ] {
-            assert_eq!(pane.apply(input), Action::Local);
-        }
-        let clip = platform::Clip::new();
-        let chord = || Input::Text(vec![0x03]);
-        assert_eq!(copy_key(&mut pane, &clip, chord()), Action::Local);
-        assert_eq!(clip.read(), None);
-        pane.drew();
-        assert_eq!(copy_key(&mut pane, &clip, chord()), Action::Local);
-        assert_eq!(clip.read().as_deref(), Some("other"));
-    }
-
-    #[test]
-    fn a_second_copy_chord_after_a_copy_sends_the_interrupt() {
-        let mut pane = selected(b"hello world", 4);
-        let clip = platform::Clip::new();
-        let _ = copy_key(&mut pane, &clip, Input::Text(vec![0x03]));
-        assert_eq!(
-            clip.read().as_deref(),
-            Some("hello"),
-            "the first chord copies"
-        );
-        let sent = copy_key(&mut pane, &clip, Input::Text(vec![0x03]));
-        let interrupt = Action::Input {
-            bytes: vec![0x03],
-            wheel: false,
-        };
-        assert_eq!(sent, interrupt, "the copy used the selection up");
-    }
-}
+#[path = "host/chord_tests.rs"]
+mod tests;

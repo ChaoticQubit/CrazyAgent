@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readdir, readFile } from "node:fs/promises";
 import { test } from "node:test";
 
 import { actions, loadPlugin, texts } from "./fake-host.mjs";
@@ -126,6 +127,41 @@ test("a refused opening says why and lists nothing", async () => {
   assert.equal(terminals.state().message, sentence("agents_already_running"));
   assert.deepEqual(terminals.state().items, []);
   assert.equal(sent("terminal_open").length, 1);
+});
+
+test("a computer that can draw no terminal is told so and may try again", async () => {
+  const { terminals, sent } = rig({ refuse: "native_terminal_surface_unavailable" });
+  terminals.open("term:shell:p1");
+  await settle();
+  const { message, fix, items } = terminals.state();
+  assert.match(message, /graphics driver/u);
+  assert.match(message, /nothing was started/u);
+  assert.ok(!message.includes("native_terminal"), "no code is shown");
+  assert.deepEqual([fix, items], [{ label: "Try again" }, []]);
+  await terminals.moved();
+  assert.equal(sent("terminal_open").length, 1, "it is not asked again by itself");
+});
+
+test("a view its graphics driver ended says so, and Try again shows its terminal", async () => {
+  const { terminals, channels, sent } = rig();
+  terminals.open("term:shell:p1");
+  await settle();
+  channels[0].onmessage({ type: "ended", code: "native_terminal_gpu", closed: true });
+  const { message, fix } = terminals.state();
+  assert.match(message, /graphics driver stopped/u);
+  assert.match(message, /Nothing that runs in a terminal was ended/u);
+  assert.deepEqual(fix, { label: "Try again" });
+  terminals.mend();
+  await settle();
+  assert.deepEqual(sent("terminal_open")[1].target, { kind: "open", terminal: "shell-1" });
+  assert.equal(sent("terminal_close").length, 0);
+});
+
+test("only the app's own page may open a terminal", async () => {
+  const granted = JSON.parse(await readFile(new URL("../capabilities/main.json", import.meta.url), "utf8"));
+  assert.ok(granted.permissions.includes("allow-terminal-open"));
+  assert.deepEqual([granted.local, granted.webviews, granted.remote, granted.windows], [true, ["main"], undefined, undefined]);
+  assert.deepEqual(await readdir(new URL("../capabilities/", import.meta.url)), ["main.json"]);
 });
 
 test("a refusal leaves with its screen, so a fixed cause is not said again", async () => {
