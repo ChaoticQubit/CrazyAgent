@@ -20,7 +20,7 @@ const SUPERVISOR: Options<LinuxSupervisor> = [
   ["on", "On (recommended)",
     "CrazyAgent checks some calls agents make and makes them for them, so ports on this computer, git repositories and signals stay within what you allow. Run as root, it starts none."],
   ["off", "Off",
-    "Agents start as before: a port they may reach on this computer is open to them on every host, and they can make a git repository or, on older Linux, signal your programs."],
+    "No agent starts on Linux, and CrazyAgent changes no project's Git there, because nothing else protects that Git from what runs in the project."],
 ];
 const STRICT: Options<LinuxStrict> = [
   ["off", "Off",

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use kernel_processes::exec::{Apart, Owner, RunId, Runs, Size};
+use kernel_sandbox::lines::refusal_code;
 use kernel_sandbox::net::SandboxRemote;
 use kernel_sandbox::profile::env::agent_variable_allowed;
 use kernel_sandbox::profile::installed::InstalledSandbox;
@@ -616,7 +617,8 @@ fn inside(
 /// folder again by path, so the handle refuses only a swap before launch and Landlock bounds the
 /// run; plain bubblewrap refuses confined runs. On Windows the handle keeps the folder and those
 /// above it in place until the run ended. Inputs: the boundary, command and folder. Output:
-/// the launch, `OUTSIDE_GRANT` when the folder no longer opens as itself, or `WRAP_REFUSED`.
+/// the launch, `OUTSIDE_GRANT` when the folder no longer opens as itself, the boundary's own code
+/// for a program it cannot hold, or `WRAP_REFUSED`.
 fn wrapped(
     installed: &InstalledSandbox,
     harness: &Command,
@@ -625,7 +627,7 @@ fn wrapped(
     let held = kernel_cwd_hold::hold(folder).map_err(|_| OUTSIDE_GRANT)?;
     let command = installed.wrap(harness).map_err(|error| {
         eprintln!("{WRAP_REFUSED} {error}");
-        WRAP_REFUSED
+        refusal_code(&error).unwrap_or(WRAP_REFUSED)
     })?;
     #[cfg(unix)]
     let command = kernel_cwd_hold::apply(command, held);

@@ -59,7 +59,7 @@ const READS: { readonly [read in FolderRead]: string | null } = {
   too_many: `${LEFT_OUT} it holds more than 32,768 files and folders. Add a smaller folder inside it.`,
   too_deep: `${LEFT_OUT} it holds folders more than 64 levels down. Add a folder inside it.`,
   unreadable: `${LEFT_OUT} CrazyAgent couldn't open it.`,
-  needs_landlock: `${LEFT_OUT} this needs Linux 6.7 or newer with Landlock turned on.`,
+  needs_landlock: `${LEFT_OUT} this Linux is too old to open one folder safely. Install your system's updates; it needs Linux 6.7 or newer with Landlock turned on.`,
   missing: `${LEFT_OUT} it isn't there any more.`,
   not_folder: `${LEFT_OUT} it is no longer a folder.`,
   credentials: `${LEFT_OUT} it now holds or sits in a place for keys or sign-ins, such as .ssh or .aws.`,

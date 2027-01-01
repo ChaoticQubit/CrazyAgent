@@ -1,0 +1,35 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+
+import { REFUSED } from "../frontend/terminal-words.js";
+import { loadPlugin, ok, texts } from "./fake-host.mjs";
+
+const read = (path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
+const CONSTS = read("crates/kernel/sandbox/src/profile/consts.rs");
+const CODES = Array.from(CONSTS.matchAll(/^pub const [A-Z_]+: &str =\s*"((?:agents|linux)_[a-z_]+)";/gmu), (found) => found[1]);
+const PAGE = new Map(Array.from(
+  read("plugins/t3/agents-ui/src/words.ts").matchAll(/^ {2}([a-z_]+):\s*"((?:[^"\\]|\\.)*)"/gmu),
+  (found) => [found[1], JSON.parse(`"${found[2]}"`)],
+));
+const DOES = /\b(?:install|open|close|set|turn on|turn off|take|restart|disconnect)\b/iu;
+const INSIDER = /\b(?:namespaces?|seccomp|cgroup|control group|syscall|kernel|musl|glibc|UDP)\b/iu;
+
+test("every reason an agent is not started on Linux says what to do next, the same in both places", () => {
+  assert.ok(CODES.length >= 14, CODES.join(" "));
+  for (const code of [...CODES, "agents_sandbox_refused", "exec_wrap_refused"]) {
+    const said = REFUSED[code];
+    assert.equal(PAGE.get(code), said, code);
+    assert.match(said ?? "", /didn't start/u, code);
+    assert.match(said.slice(said.search(/[:.]/u)), DOES, `${code}: ${said}`);
+    assert.doesNotMatch(said, INSIDER, code);
+  }
+});
+
+test("the sandbox settings say that agents do not start with the Linux check off", async () => {
+  const plugin = await loadPlugin("settings-ui", {
+    "sandbox.settings": ok({ settings: { linux_sockets: "tcp_only", linux_supervisor: "on", linux_strict: "off" }, version: "1" }),
+  });
+  const { desktop } = await plugin.renderBoth({ page: "sandbox" });
+  assert.ok(texts(desktop.page).some((words) => /no agent starts on Linux/iu.test(words)));
+});

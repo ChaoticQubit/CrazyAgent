@@ -975,7 +975,9 @@ fn each_exec_code_has_one_class() {
         kernel_sandbox::profile::consts::LINUX_HIDDEN_MOUNTED_AGAIN,
         kernel_sandbox::profile::consts::LINUX_HIDDEN_MOUNTS_NOT_PRIVATE,
         kernel_sandbox::profile::consts::LINUX_HIDDEN_NEEDS_NAMESPACES,
+        kernel_sandbox::profile::consts::LINUX_HARNESS_UNCHECKED,
         kernel_sandbox::profile::consts::LINUX_LIMITED_NETWORK_OFF,
+        kernel_sandbox::profile::consts::LINUX_RESOLVER_NEEDS_UDP,
         kernel_sandbox::profile::consts::LINUX_NOT_FULL,
     ];
     let lacking = kernel_sandbox::profile::consts::AGENT_GAP_CODES;

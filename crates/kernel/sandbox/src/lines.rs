@@ -11,8 +11,8 @@ use crate::profile::consts::{
 };
 #[cfg(target_os = "linux")]
 use crate::profile::consts::{
-    LINUX_HIDDEN_MOUNTED_AGAIN, LINUX_HIDDEN_MOUNTS_NOT_PRIVATE, LINUX_HIDDEN_NEEDS_NAMESPACES,
-    LINUX_LIMITED_NETWORK_OFF,
+    LINUX_HARNESS_UNCHECKED, LINUX_HIDDEN_MOUNTED_AGAIN, LINUX_HIDDEN_MOUNTS_NOT_PRIVATE,
+    LINUX_HIDDEN_NEEDS_NAMESPACES, LINUX_LIMITED_NETWORK_OFF, LINUX_RESOLVER_NEEDS_UDP,
 };
 
 /// The Linux helper's exit code when its call supervisor could not take back an entry a
@@ -196,7 +196,8 @@ pub fn linux_unbridged_line(port: u16) -> String {
 /// setting's ([`LINUX_NOT_FULL`]), the Windows loopback's
 /// ([`MODEL_LOOPBACK_UNAVAILABLE_WINDOWS`]), what a Linux lacks for an agent
 /// ([`AGENT_GAP_CODES`](crate::profile::consts::AGENT_GAP_CODES)) and, on Linux, the sockets
-/// setting's ([`LINUX_LIMITED_NETWORK_OFF`]) and the hidden
+/// setting's ([`LINUX_LIMITED_NETWORK_OFF`], [`LINUX_RESOLVER_NEEDS_UDP`],
+/// [`LINUX_HARNESS_UNCHECKED`]) and the hidden
 /// folders' three ([`LINUX_HIDDEN_NEEDS_NAMESPACES`], [`LINUX_HIDDEN_MOUNTED_AGAIN`],
 /// [`LINUX_HIDDEN_MOUNTS_NOT_PRIVATE`]). Input: the refusal. Output: the code, or none.
 pub fn refusal_code(error: &SandboxError) -> Option<&'static str> {
@@ -222,6 +223,10 @@ pub fn refusal_code(error: &SandboxError) -> Option<&'static str> {
         linux::HIDDEN_NEEDS_NAMESPACES => Some(LINUX_HIDDEN_NEEDS_NAMESPACES),
         #[cfg(target_os = "linux")]
         linux::LIMITED_NETWORK_OFF => Some(LINUX_LIMITED_NETWORK_OFF),
+        #[cfg(target_os = "linux")]
+        linux::RESOLVER_NEEDS_UDP => Some(LINUX_RESOLVER_NEEDS_UDP),
+        #[cfg(target_os = "linux")]
+        linux::HARNESS_UNCHECKED => Some(LINUX_HARNESS_UNCHECKED),
         #[cfg(target_os = "linux")]
         linux::HIDDEN_MOUNTED_AGAIN => Some(LINUX_HIDDEN_MOUNTED_AGAIN),
         #[cfg(target_os = "linux")]
