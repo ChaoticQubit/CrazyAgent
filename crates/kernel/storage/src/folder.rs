@@ -3,6 +3,7 @@ use std::io::{self, ErrorKind};
 
 use serde::{Deserialize, Serialize};
 
+mod paths;
 #[cfg(test)]
 mod tests;
 #[cfg(unix)]
@@ -16,6 +17,8 @@ pub(crate) mod windows_tests;
 pub use unix::{Below, told};
 #[cfg(windows)]
 pub use windows::{Below, told};
+
+pub use paths::{holds, moved};
 
 /// What tells a file or link as it stood from any other of its disk and from itself after a
 /// write. The number of its device is no part of it, since that is another one once the disk is
