@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { on } from "node:events";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { controls, settled, until } from "../steps.mjs";
 import { waitUntil } from "../wait.mjs";
-import { click, closeWindow, corner, key, picture, type, windows } from "./desk.mjs";
+import { click, closeWindow, corner, key, picture, still, type, windows } from "./desk.mjs";
 import { parted } from "./record.mjs";
 
 /** The app as its `.deb` lays it out, at the desk `desk.sh` made and on that desk's empty home.
@@ -26,6 +26,7 @@ export const kept = process.env.CA_KEPT;
 export const state = join(home, ".local/share/crazyagent/host");
 export const logged = () => (existsSync(join(state, "host.log")) ? readFileSync(join(state, "host.log"), "utf8") : "");
 const DIALOG_MS = 20_000;
+const ANSWER_MS = 30_000;
 
 const library = join(home, "drive.so");
 const flags = (...args) => execFileSync("pkg-config", [...args, "webkit2gtk-4.1", "gtk+-3.0"], { encoding: "utf8" }).trim().split(/\s+/u);
@@ -66,14 +67,16 @@ export function processes() {
  * gives one answer of `reader.py`, and `close`. */
 function reader(pid) {
   const child = spawn("python3", [READER, String(pid)], { stdio: ["pipe", "pipe", "inherit"] });
-  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const answers = [];
+  let answered = 0;
+  createInterface({ input: child.stdout }).on("line", (line) => answers.push(line));
   return {
     async ask(question) {
       child.stdin.write(`${question}\n`);
-      const gone = pause(30_000).then(() => ({ done: true }));
-      const { done, value } = await Promise.race([lines.next(), gone]);
-      assert.ok(!done, `the screen reader gave no answer to ${question}`);
-      return JSON.parse(value);
+      const from = answered;
+      await waitUntil(`the screen reader's answer to ${question}`, () => answers.length > from, Boolean, ANSWER_MS);
+      answered += 1;
+      return JSON.parse(answers[from]);
     },
     close: () => child.kill(),
   };
@@ -92,16 +95,22 @@ export async function start({ messages = false, env = {} } = {}) {
   });
   closeSync(log);
   const ended = () => shell.exitCode !== null || shell.signalCode !== null;
+  const over = new AbortController();
+  shell.once("exit", () => over.abort());
   let calls = 0;
   const ask = async (kind, text) => {
     const stem = join(drive, String((calls += 1)));
-    writeFileSync(`${stem}.tmp`, text);
-    renameSync(`${stem}.tmp`, `${stem}.${kind}`);
-    const from = Date.now();
-    while (!existsSync(`${stem}.out`)) {
-      assert.ok(!ended(), `the app ended on ${shell.signalCode ?? shell.exitCode}`);
-      assert.ok(Date.now() - from < 30_000, `no answer to a ${kind}`);
-      await pause(10);
+    const signal = AbortSignal.any([AbortSignal.timeout(ANSWER_MS), over.signal]);
+    const folder = watch(drive);
+    try {
+      const changes = on(folder, "change", { signal });
+      writeFileSync(`${stem}.tmp`, text);
+      renameSync(`${stem}.tmp`, `${stem}.${kind}`);
+      while (!existsSync(`${stem}.out`)) await changes.next();
+    } catch (error) {
+      throw new Error(ended() ? `the app ended on ${shell.signalCode ?? shell.exitCode}` : `no answer to a ${kind}`, { cause: error });
+    } finally {
+      folder.close();
     }
     const reply = JSON.parse(readFileSync(`${stem}.out`, "utf8"));
     assert.equal(reply.error, undefined);
@@ -115,9 +124,9 @@ export async function start({ messages = false, env = {} } = {}) {
   };
   const does = {
     async mouse(text) {
-      const [x, y, held = 0, endX, endY] = text.split(" ").map(Number);
-      const from = await onScreen([x, y]);
-      await click(from, 1, held, endX === undefined ? from : await onScreen([endX, endY]));
+      const [x, y, held = 0, ...end] = text.split(" ").map(Number);
+      assert.ok(held === 0 && end.length === 0, "no step of this run holds the button or drags");
+      click(await onScreen([x, y]));
     },
     key: (text) => type(text),
     stroke: (text) => {
@@ -142,10 +151,10 @@ export async function start({ messages = false, env = {} } = {}) {
     },
     async pickFolder(path) {
       const dialog = await waitUntil("the folder window", () => app.windows().find((each) => each.name.startsWith("Choose")), Boolean, DIALOG_MS);
-      await pause(700);
-      await app.picture(`folder-window-${path.split("/").at(-1)}`);
+      await still();
+      app.picture(`folder-window-${path.split("/").at(-1)}`);
       type(path);
-      await pause(500);
+      await still();
       key("Return");
       await waitUntil("the folder window closed", () => !app.windows().some((each) => each.id === dialog.id), Boolean, DIALOG_MS);
     },

@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { setTimeout as pause } from "node:timers/promises";
 import { addClaudeAccount, hands } from "../stand-in.mjs";
 import { agree, passProfile, settled, until } from "../steps.mjs";
 import { click, coloured, key, screen, type } from "./desk.mjs";
@@ -114,9 +113,10 @@ export async function bandAt(app) {
 }
 export const band = async (app) => (await bandAt(app)).name;
 
-/** Presses in the terminal, as a person does before typing there. */
+/** Presses in the terminal, as a person does before typing there, and waits until it says that it
+ * has the keyboard. */
 export async function intoTerminal(app) {
   const [left, top, width, height] = await box(app);
-  await click([left + width / 2, top + height - 30]);
-  await pause(300);
+  click([left + width / 2, top + height - 30]);
+  await until("the keyboard in the terminal", async () => (await app.terminal())?.focused);
 }

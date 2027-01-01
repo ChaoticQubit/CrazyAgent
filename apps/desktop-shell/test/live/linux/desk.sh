@@ -1,5 +1,5 @@
 # Runs a program at a desk of its own on a GitHub-hosted Ubuntu: a screen, a session bus, an
-# unlocked key store, a home that holds nothing and a control group the user may divide, as a
+# unlocked key store, a home that holds only the wish for a still screen and a control group the user may divide, as a
 # login gives one. Inputs: the system, "x11" for Xvfb with openbox or "sway", the folder for what
 # is kept, and the program with its arguments. Output: the program's exit code.
 set -euo pipefail
@@ -19,6 +19,8 @@ runtime=/run/user/$(id -u)
 home=$(mktemp -d "$HOME/ca-XXXXXX")
 export HOME="$home" XDG_RUNTIME_DIR="$runtime" LANG=C.UTF-8 GSETTINGS_BACKEND=memory
 export CA_DESK="$system" CA_KEPT="$kept" CA_GROUP="$group/app"
+mkdir -p "$home/.config/gtk-3.0"
+printf '%s\n' '[Settings]' gtk-cursor-blink=false gtk-enable-animations=false >"$home/.config/gtk-3.0/settings.ini"
 unset DISPLAY WAYLAND_DISPLAY SWAYSOCK XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME NO_AT_BRIDGE
 unset CARGO_HOME RUSTUP_HOME GITHUB_TOKEN ACTIONS_RUNTIME_TOKEN
 

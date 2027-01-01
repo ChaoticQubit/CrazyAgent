@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { setTimeout as pause } from "node:timers/promises";
 import { standIn } from "../stand-in.mjs";
 import { settled, until } from "../steps.mjs";
-import { button, click, copy, differs, key, move, picture, plug, screen, sway, type, unplug } from "./desk.mjs";
+import { click, copy, differs, key, move, picture, plug, screen, still, sway, type, unplug } from "./desk.mjs";
 import { close, installStandIn, kept, logged, processes, start } from "./harness.mjs";
 import { holding } from "./record.mjs";
 import { LEAST, addAccount, addProject, agreeIfAsked, band, box, connected, firstQuestions, folders, intoTerminal, openAgent, pressOn, startAgent } from "./way.mjs";
@@ -59,26 +58,29 @@ async function step(name, work) {
 
 const buttons = async () => JSON.parse(await app.page(`return JSON.stringify([...document.querySelectorAll(".frame-main :is(button, a)")].map((each) => each.innerText.trim()).filter(Boolean))`));
 
-/** Right-presses a point of the screen. Output: the box that changed, which is the menu, or null. */
-async function rightPress(at) {
+/** Right-presses a point of the screen. Inputs: the point, the box of the screen looked at and
+ * whether a menu must come. Output: the part that changed once the box stands still, which is the
+ * menu, or null. */
+async function rightPress(at, area, comes) {
   move(at);
-  await pause(400);
-  const before = screen();
-  button(3, true);
-  await pause(60);
-  button(3, false);
-  await pause(900);
-  const changed = differs(before, screen());
-  return changed === null || changed.count < LEAST ? null : changed;
+  const before = await still(area);
+  const changed = () => {
+    const found = differs(before, screen(), area);
+    return found === null || found.count < LEAST ? null : found;
+  };
+  click(at, 3);
+  if (comes) await until("a menu", changed);
+  await still(area, comes ? 2 : 8);
+  return changed();
 }
 
 /** Opens the terminal's menu at a point of its box and holds that its corner is there. Input: the
  * picture's name. Output: the menu's box. */
 async function menu(name) {
   await intoTerminal(app);
-  const [left, top] = await box(app);
-  const at = [left + 60, top + 40];
-  const opened = await rightPress(at);
+  const area = await box(app);
+  const at = [area[0] + 60, area[1] + 40];
+  const opened = await rightPress(at, area, true);
   picture(join(kept, `${name}.png`));
   assert.ok(opened, "a right press on the terminal opens a menu");
   const off = [opened.left - at[0], opened.top - at[1]].map(Math.round);
@@ -141,13 +143,11 @@ await step("an agent started from the page, its terminal open by itself", async 
   await app.shows("Running");
 });
 await step("the terminal's menu opens at the pointer and its Paste works", async () => {
-  copy(PASTED);
-  await pause(500);
+  await copy(PASTED);
   await menu("menu-over-terminal");
   key("Escape");
-  await pause(400);
   const again = await menu("menu-over-terminal-again");
-  await click([again.left + again.width / 2, again.top + ((PASTE + 0.5) * again.height) / MENU_ENTRIES]);
+  click([again.left + again.width / 2, again.top + ((PASTE + 0.5) * again.height) / MENU_ENTRIES]);
   await app.terminalSays(PASTED);
   await intoTerminal(app);
   const before = await band(app);
@@ -159,7 +159,7 @@ await step("the terminal's menu opens at the pointer and its Paste works", async
 await step("no menu of the web view over the page", async () => {
   await app.go(`#/project/${project}/overview`);
   const at = await app.onScreen((await app.page(`const { left, top, width } = document.querySelector(".frame-main").getBoundingClientRect(); return [left + width / 2, top + 120].join(" ")`)).split(" ").map(Number));
-  const opened = await rightPress(at);
+  const opened = await rightPress(at, [at[0] - 20, at[1] - 20, 360, 320], false);
   key("Escape");
   assert.equal(opened, null, `a right press on the page changed ${JSON.stringify(opened)}`);
 });

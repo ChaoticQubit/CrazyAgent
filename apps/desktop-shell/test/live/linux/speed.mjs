@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { setTimeout as pause } from "node:timers/promises";
+import { once } from "node:events";
 import { standIn } from "../stand-in.mjs";
 import { settled, until } from "../steps.mjs";
 import { sway, type } from "./desk.mjs";
@@ -26,7 +26,7 @@ const GREEN = [20, 200, 60];
 const RED = [220, 40, 40];
 const LONGEST_MS = 60_000;
 const ECHO_MS = 5_000;
-const KEY_EVERY_MS = 45;
+const LOAD_TICKS = 50;
 const NS_IN_MS = 1e6;
 assert.equal(sway, false, "the speed run sits at an X11 desk");
 
@@ -58,15 +58,19 @@ function keep(what, load, readings, unit, more = false) {
   console.log(JSON.stringify({ ...row, readings: readings.map((each) => Number(each.toFixed(2))) }));
 }
 
+/** How long a process has worked, in the kernel's hundredths of a second. Input: its id. */
+const worked = (pid) => Number(readFileSync(`/proc/${pid}/stat`, "utf8").split(") ").at(-1).split(" ")[11]);
+
 /** Keeps every processor busy while the work runs. Input: the work. */
 async function busy(work) {
   const loads = Array.from({ length: availableParallelism() }, () => spawn("/bin/sh", ["-c", "while :; do :; done"], { stdio: "ignore" }));
   try {
-    await pause(1_000);
+    await until("every load at work", () => loads.every(({ pid }) => worked(pid) >= LOAD_TICKS));
     return await work();
   } finally {
+    const over = loads.map((each) => once(each, "exit"));
     for (const each of loads) each.kill("SIGKILL");
-    await pause(500);
+    await Promise.all(over);
   }
 }
 
@@ -96,7 +100,6 @@ async function fromNothing() {
   const app = await start();
   while (!await app.page(`return document.body.innerHTML.includes("Background service running")`)) {
     assert.ok(process.hrtime.bigint() - app.began < 60_000_000_000n, "the page connected");
-    await pause(5);
   }
   return { app, ms: Number(process.hrtime.bigint() - app.began) / NS_IN_MS };
 }
@@ -139,7 +142,6 @@ await both("key", async (load) => {
   const readings = [];
   for (let each = 0; each < KEYS; each += 1) {
     readings.push(await saw(`key ${"abcdefgh"[each % 8]} ${x} ${y} ${ECHO_MS}`));
-    await pause(KEY_EVERY_MS);
   }
   keep("a key to its echo on the screen", load, readings, "ms");
   await submit("", "said: ");

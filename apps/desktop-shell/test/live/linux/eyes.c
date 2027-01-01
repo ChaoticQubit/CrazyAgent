@@ -10,7 +10,8 @@
 /** Presses real keys and buttons on an X11 screen and tells when a point of it changed, both by
  * one clock, the system's monotonic one. A question a line on standard input, one line of two
  * times in nanoseconds for each, the press and the sight of it, the second 0 when nothing came:
- * "key NAME X Y MS" presses a key and waits for another colour at the point, "click AX AY X Y R G
+ * "key NAME X Y MS" presses a key, after a time of up to 40 ms that differs each time so that the
+ * presses fall anywhere in a picture's turn, and waits for another colour at the point, "click AX AY X Y R G
  * B MS" presses the left button at A and waits for that colour, "enter X Y R G B MS" does so with
  * the Return key, and "see X Y R G B MS" only waits. */
 
@@ -83,6 +84,7 @@ int main(void) {
     long long from, to;
     if (sscanf(line, "key %63s %d %d %ld", name, &x, &y, &ms) == 4) {
       unsigned long before = colour(display, x, y);
+      nanosleep(&(struct timespec){0, rand() % 40000000L}, NULL);
       from = press(display, XStringToKeysym(name));
       to = seen(display, x, y, before, 0, ms);
     } else if (sscanf(line, "click %d %d %d %d %d %d %d %ld", &ax, &ay, &x, &y, &r, &g, &b, &ms) == 8) {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { setTimeout as pause } from "node:timers/promises";
+import { waitUntil } from "../wait.mjs";
 
 /** The screen, the keys and the pointer of the desk a run sits at, as a person has them: real key
  * and button events of the display server, and pictures of its whole screen. Nothing here reaches
@@ -9,6 +9,7 @@ export const sway = process.env.CA_DESK === "sway";
 const SHOT_BYTES_MAX = 64 * 1024 * 1024;
 const BUTTONS = ["button1", "button2", "button3"];
 const NEAR = 24;
+const DESK_MS = 15_000;
 
 const run = (program, args, more = {}) => execFileSync(program, args, { maxBuffer: SHOT_BYTES_MAX, timeout: 60_000, ...more });
 const words = (program, args) => run(program, args, { encoding: "utf8" });
@@ -19,7 +20,7 @@ let keyboard = null;
 export async function plug() {
   if (!sway) return;
   keyboard = spawn("wtype", ["-s", "300", "-k", "Shift_L", "-s", "86400000"], { stdio: "ignore" });
-  await pause(600);
+  await waitUntil("a keyboard at the desk", () => words("swaymsg", ["-t", "get_inputs", "-r"]).includes('"type": "keyboard"'), Boolean, DESK_MS);
 }
 export const unplug = () => keyboard?.kill();
 
@@ -62,14 +63,11 @@ export function button(number, down) {
   else run("xdotool", [down ? "mousedown" : "mouseup", String(number)]);
 }
 
-/** Presses a button at a point and lets go of it there or at another. Inputs: the point, the
- * button, the time it is held in ms and where it ends. */
-export async function click(at, number = 1, held = 0, end = at) {
+/** Presses a button at a point of the screen and lets go of it there. Inputs: the point and the
+ * button. */
+export function click(at, number = 1) {
   move(at);
-  await pause(60);
   button(number, true);
-  await pause(Math.max(held, 40));
-  if (end !== at) move(end);
   button(number, false);
 }
 
@@ -130,19 +128,40 @@ export function around({ width, height, pixels }, [x, y, w, h], takes) {
 export const coloured = (shot, box, rgb) =>
   around(shot, box, (at, pixels) => rgb.every((side, band) => Math.abs(pixels[at + band] - side) <= NEAR));
 
-/** What differs between two pictures. Inputs: the two. Output: as `around`. */
-export function differs(before, after) {
+/** What differs between two pictures. Inputs: the two and the box of the screen looked at, all of
+ * it when left out. Output: as `around`. */
+export function differs(before, after, box = [0, 0, after.width, after.height]) {
   assert.equal(before.pixels.length, after.pixels.length, "two pictures of one screen");
-  return around(after, [0, 0, after.width, after.height],
-    (at, pixels) => [0, 1, 2].some((band) => Math.abs(pixels[at + band] - before.pixels[at + band]) > NEAR));
+  return around(after, box, (at, pixels) => [0, 1, 2].some((band) => Math.abs(pixels[at + band] - before.pixels[at + band]) > NEAR));
 }
 
-/** Keeps text on the desk's clipboard, as another program does. Input: the text. */
-export function copy(text) {
-  const [program, args] = sway ? ["wl-copy", []] : ["xclip", ["-selection", "clipboard"]];
+/** Waits until a box of the screen stands still. Inputs: the box, all of the screen when left out,
+ * and how many more pictures in a row are the same as the one before. Output: the last one. */
+export function still(box, times = 2) {
+  let last = null;
+  let same = 0;
+  return waitUntil("a screen that stands still", () => {
+    const now = screen();
+    same = last !== null && differs(last, now, box) === null ? same + 1 : 0;
+    last = now;
+    return same >= times ? now : null;
+  }, Boolean, DESK_MS);
+}
+
+/** Keeps text on the desk's clipboard, as another program does, and reads it back. Input: the
+ * text. */
+export async function copy(text) {
+  const [program, args, reads, more] = sway ? ["wl-copy", [], "wl-paste", ["-n"]] : ["xclip", ["-selection", "clipboard"], "xclip", ["-selection", "clipboard", "-o"]];
   const held = spawn(program, args, { stdio: ["pipe", "ignore", "ignore"], detached: true });
   held.stdin.end(text);
   held.unref();
+  await waitUntil("the text on the clipboard", () => {
+    try {
+      return words(reads, more);
+    } catch {
+      return "";
+    }
+  }, (found) => found === text, DESK_MS);
 }
 
 /** Asks the desk to close the app's window: the key for it on X11, its own command on sway. */
