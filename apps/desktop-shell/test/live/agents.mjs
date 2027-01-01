@@ -292,7 +292,7 @@ try {
     given.push(name);
   }
   const stops = `[...document.querySelectorAll(".ui-split-rest .ui-row > .btn")].filter((each) => each.innerText === "Stop")`;
-  assert.ok(await app.page(`return ${stops}.length`) >= 8, "Stop is on every running row");
+  await until("Stop on every running row", async () => (await app.page(`return ${stops}.length`)) >= 8);
   await waitUntil("every started task at the model", () => given.every((name) => sent.some(({ body }) => body.includes(name))), Boolean, 120_000);
   assert.deepEqual(unsent(), untyped, "each task went in");
   await inSight("every place taken");
