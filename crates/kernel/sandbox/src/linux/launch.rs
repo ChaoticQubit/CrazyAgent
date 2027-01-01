@@ -1380,6 +1380,8 @@ fn private_tree(hidden: &[PathBuf]) -> Option<&[PathBuf]> {
 }
 
 #[cfg(test)]
+mod change_rows;
+#[cfg(test)]
 mod engine_rows;
 #[cfg(test)]
 mod guard_rows;

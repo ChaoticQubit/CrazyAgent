@@ -5,8 +5,9 @@ use ::landlock::{
     RulesetAttr, RulesetCreatedAttr, RulesetError, Scope, make_bitflags,
 };
 use crazyagent_linux_supervisor::filter::{self, Calls, Insn};
-use crazyagent_linux_supervisor::rules::{GitOwn, Held, Reach};
+use crazyagent_linux_supervisor::rules::{GitOwn, Held, Node, Reach};
 use crazyagent_linux_supervisor::serve::Supervised;
+use crazyagent_linux_supervisor::writes::Writes;
 use rustix::fs::{FileType, Mode, OFlags};
 use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
@@ -118,7 +119,8 @@ impl Guard {
     }
 
     /// What the supervisor holds for this guard. Input: the policy's connect ports.
-    /// Output: the guarded ports reached on this machine only and the others anywhere.
+    /// Output: the guarded ports reached on this machine only and the others anywhere, with no
+    /// writable places, which only the applied rules name ([`enforce`]).
     pub(crate) fn supervised(&self, connect: &[u16]) -> Supervised {
         assert!(self.loopback.iter().all(|port| connect.contains(port)));
         let any = connect
@@ -288,16 +290,21 @@ pub(super) fn write_rights() -> BitFlags<AccessFs> {
     AccessFs::from_all(FS_ABI) & !BitFlags::from(AccessFs::MakeSock)
 }
 
+/// Landlock rules for some places, and the node of each of those places in the same order.
+type PlaceRules = (Vec<PathBeneath<OwnedFd>>, Vec<Node>);
+
 /// The rules for one list of policy paths: a fixed place opens as the crate opens it, a
 /// granted place through [`granted_place`]; a place that does not open gets no rule, and
 /// one that is not a folder gets only the file rights of `access`. Inputs: the paths and
-/// the rights. Output: the rules, or the refusal of a granted place that became a link.
-fn place_rules(
+/// the rights. Output: the rules with the node of each place, read from the very descriptor its
+/// rule is made from, or the refusal of a granted place that became a link.
+pub(super) fn place_rules(
     paths: &[PathBuf],
     access: BitFlags<AccessFs>,
-) -> Result<Vec<PathBeneath<OwnedFd>>, String> {
+) -> Result<PlaceRules, String> {
     let flags = OFlags::PATH | OFlags::CLOEXEC;
     let mut rules = Vec::with_capacity(paths.len());
+    let mut nodes = Vec::with_capacity(paths.len());
     for path in paths {
         let opened = if fixed_place(path) {
             rustix::fs::open(path.as_path(), flags, Mode::empty()).ok()
@@ -307,17 +314,19 @@ fn place_rules(
         let Some(place) = opened else {
             continue;
         };
-        let folder = rustix::fs::fstat(&place)
-            .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Directory);
+        let stat = rustix::fs::fstat(&place).map_err(|error| error.to_string())?;
+        let folder = FileType::from_raw_mode(stat.st_mode) == FileType::Directory;
         let rights = if folder {
             access
         } else {
             access & AccessFs::from_file(FS_ABI)
         };
         rules.push(PathBeneath::new(place, rights));
+        nodes.push((stat.st_dev, stat.st_ino));
     }
     assert!(rules.len() <= paths.len());
-    Ok(rules)
+    assert_eq!(rules.len(), nodes.len());
+    Ok((rules, nodes))
 }
 
 /// Applies the policy's Landlock rules to this process. A limited network handles every
@@ -325,12 +334,19 @@ fn place_rules(
 /// handles TCP bind alone and, with `rules`, allows every [`bindable`] port; without `rules`,
 /// as in a probe, it only proves this kernel handles the right. A granted folder that became
 /// a link is refused ([`granted_place`]). Inputs: the policy, and whether to add the bind
-/// rules. Output: what the kernel enforced, or the refusal or ruleset error as text.
-pub(super) fn enforce(policy: &LandlockPolicy, rules: bool) -> Result<RestrictionStatus, String> {
-    let read = place_rules(&policy.read, AccessFs::from_read(FS_ABI))?;
-    let write = place_rules(&policy.write, write_rights())?;
-    let git_write = place_rules(&policy.git_write, git_folder_rights())?;
-    held_ruleset(policy, rules, [read, write, git_write]).map_err(|error| error.to_string())
+/// rules. Output: what the kernel enforced and the places its rules let this process write, whose
+/// numbers no other file takes while the rules hold them; or the refusal or ruleset error as text.
+pub(super) fn enforce(
+    policy: &LandlockPolicy,
+    rules: bool,
+) -> Result<(RestrictionStatus, Writes), String> {
+    let (read, _) = place_rules(&policy.read, AccessFs::from_read(FS_ABI))?;
+    let (write, whole) = place_rules(&policy.write, write_rights())?;
+    let (git_write, git) = place_rules(&policy.git_write, git_folder_rights())?;
+    let writes = Writes::new(whole.into_iter().chain(git));
+    let held = held_ruleset(policy, rules, [read, write, git_write]);
+    held.map(|status| (status, writes))
+        .map_err(|error| error.to_string())
 }
 
 /// Builds and applies the ruleset [`enforce`] describes from the path rules already opened.

@@ -366,7 +366,7 @@ fn ready(parent: u32, ports: &[u16]) -> Result<Vec<Listener>, String> {
         connect: ports.to_vec(),
         ..LandlockPolicy::default()
     };
-    let held = enforce(&policy, false).map_err(|error| error.to_string())?;
+    let (held, _) = enforce(&policy, false)?;
     if !accepted(&held.ruleset, held.no_new_privs) {
         return Err("this kernel cannot hold the broker's boundary".into());
     }

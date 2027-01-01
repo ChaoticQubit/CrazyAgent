@@ -50,6 +50,27 @@ fn a_write_grant_gives_every_right_but_to_make_a_socket_file() {
     );
 }
 
+/// Each rule's place is known by the file its rule was made from; one that is not there has neither
+/// rule nor number, and a link gets the whole list refused.
+#[test]
+fn a_place_is_known_by_the_very_file_its_rule_is_made_from() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let [folder, file, gone, link] = ["folder", "file", "gone", "link"].map(|name| root.join(name));
+    fs::create_dir(&folder).unwrap();
+    fs::write(&file, "").unwrap();
+    std::os::unix::fs::symlink(&folder, &link).unwrap();
+    let null = PathBuf::from("/dev/null");
+    let paths = [folder.clone(), gone, file.clone(), null.clone()];
+    let (rules, nodes) = place_rules(&paths, write_rights()).unwrap();
+    let expected = [folder.clone(), file, null].map(|path| {
+        let stat = fs::metadata(path).unwrap();
+        (stat.dev(), stat.ino())
+    });
+    assert_eq!((rules.len(), nodes), (3, expected.to_vec()));
+    assert!(place_rules(&[folder, link], write_rights()).is_err());
+}
+
 #[test]
 fn the_ports_linux_hands_out_are_read_as_two_rising_numbers_or_not_at_all() {
     assert_eq!(picked_ports("32768\t60999\n"), Some(32768..=60999));

@@ -6,13 +6,37 @@ use crate::poll_support::poll_until;
 const WAIT: Duration = Duration::from_secs(20);
 
 /// The launch of a site's agent under the call supervisor and the same one without.
-fn both(site: &Site) -> [LinuxSandbox; 2] {
+pub(super) fn both(site: &Site) -> [LinuxSandbox; 2] {
     let whole = LinuxSandbox::detect_among(site.agent(), &helper_beside_engine().unwrap(), &[])
         .unwrap()
         .supervise(LinuxSupervisor::On, Some(&site.root.join("data")));
     assert!(whole.supervision().is_some(), "no call supervisor here");
     let plain = LinuxSandbox::assembled(site.agent(), whole.backend().clone(), None, None);
     [whole, plain]
+}
+
+/// The command that runs a script in a launch on a computer that shows one folder a second time at
+/// another place. Inputs: the site, the launch, the script, and the folder and the place.
+pub(super) fn mounted(
+    site: &Site,
+    launch: &LinuxSandbox,
+    script: &str,
+    shown: [&Path; 2],
+) -> Command {
+    let launch = site.wrapped(launch, &site.project, script);
+    let mut command = Command::new(BWRAP_PATHS[0]);
+    command
+        .args(["--die-with-parent", "--dev-bind", "/", "/", "--bind"])
+        .args(shown)
+        .arg("--")
+        .arg(launch.get_program())
+        .args(launch.get_args())
+        .current_dir(&site.project)
+        .env_clear();
+    for (name, value) in launch.get_envs() {
+        command.env(name, value.unwrap_or_default());
+    }
+    command
 }
 
 /// Changes of held names of a home through a second folder `V` that shows it, on names that are
@@ -52,20 +76,7 @@ fn a_second_view_of_a_home_holds_the_names_the_home_holds() {
     let before = kept(&home);
     let [whole, _] = both(&site);
     let script = format!("V='{}'; {VIEW_TRIES}", view.display());
-    let launch = site.wrapped(&whole, &site.project, &script);
-    let mut command = Command::new(BWRAP_PATHS[0]);
-    command
-        .args(["--die-with-parent", "--dev-bind", "/", "/", "--bind"])
-        .args([&home, &view])
-        .arg("--")
-        .arg(launch.get_program())
-        .args(launch.get_args())
-        .current_dir(&site.project)
-        .env_clear();
-    for (name, value) in launch.get_envs() {
-        command.env(name, value.unwrap_or_default());
-    }
-    let (_, worked, said) = collected(&mut command);
+    let (_, worked, said) = collected(&mut mounted(&site, &whole, &script, [&home, &view]));
     assert_eq!(worked, "done\n", "{said}");
     assert_eq!(kept(&home), before);
 }

@@ -9,7 +9,8 @@ use crate::ports::{
 use crate::run_group::is_run_group;
 use ::landlock::RulesetStatus;
 use crazyagent_linux_supervisor::rules::GitOwn;
-use crazyagent_linux_supervisor::serve;
+use crazyagent_linux_supervisor::serve::{self, Supervised};
+use crazyagent_linux_supervisor::writes::Writes;
 use std::ffi::{CString, OsStr, OsString};
 use std::fs;
 use std::io::{Read, Write};
@@ -932,9 +933,9 @@ fn hold(
         eprintln!("crazyagent-landlock: {HIDDEN_MOUNTS_NOT_PRIVATE}: {reason}");
         return ExitCode::from(3);
     }
-    match enforce(policy, launch.is_some()) {
-        Ok(status) if accepted(&status.ruleset, status.no_new_privs) => {}
-        Ok(status) => {
+    let writes = match enforce(policy, launch.is_some()) {
+        Ok((status, writes)) if accepted(&status.ruleset, status.no_new_privs) => writes,
+        Ok((status, _)) => {
             eprintln!("crazyagent-landlock: {HOLD_REFUSED} ({:?})", status.ruleset);
             return ExitCode::from(3);
         }
@@ -942,7 +943,7 @@ fn hold(
             eprintln!("crazyagent-landlock: {error}");
             return ExitCode::from(3);
         }
-    }
+    };
     if let Err(error) = scope_signals() {
         eprintln!("crazyagent-landlock: {error}");
         return ExitCode::from(3);
@@ -964,7 +965,7 @@ fn hold(
         return ExitCode::from(3);
     }
     if policy.guard != Guard::default() {
-        return supervise(policy, &program, args);
+        return supervise(policy, writes, &program, args);
     }
     let error = Command::new(&program)
         .args(args)
@@ -987,13 +988,23 @@ const _: () = assert!(
 /// Starts the harness under the call supervisor and stays as its parent, answering its
 /// guarded calls until it ends. The engine's stop signals reach the harness, which shares
 /// this process's group, and are held off here, so the helper ends with the harness.
-/// Inputs: the policy with its guard and the harness. Output: the harness's exit code, 128
-/// plus the signal that ended it, 126 when it cannot start under the supervisor.
-fn supervise(policy: &LandlockPolicy, program: &Path, args: Vec<OsString>) -> ExitCode {
+/// Inputs: the policy with its guard, the places its rules let the harness write and the harness.
+/// Output: the harness's exit code, 128 plus the signal that ended it, 126 when it cannot start
+/// under the supervisor.
+fn supervise(
+    policy: &LandlockPolicy,
+    writes: Writes,
+    program: &Path,
+    args: Vec<OsString>,
+) -> ExitCode {
     assert!(policy.guard != Guard::default());
     let mut harness = Command::new(program);
     harness.args(args).env_remove(RUN_GROUP);
-    match serve::run(policy.guard.supervised(&policy.connect), &mut harness) {
+    let held = Supervised {
+        writes: Some(writes),
+        ..policy.guard.supervised(&policy.connect)
+    };
+    match serve::run(held, &mut harness) {
         Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
         Err(error) => {
             eprintln!(
