@@ -1,7 +1,7 @@
 # Runs a program at a desk of its own on a GitHub-hosted Ubuntu: a screen, a session bus, an
-# unlocked key store, a home that holds only the wish for a still screen and a control group the user may divide, as a
-# login gives one. Inputs: the system, "x11" for Xvfb with openbox or "sway", the folder for what
-# is kept, and the program with its arguments. Output: the program's exit code.
+# unlocked key store, a home that holds only the wish for a still screen, and a control group the
+# user may divide, as a login gives one. Inputs: the system, "x11" for Xvfb with openbox or "sway",
+# the folder for what is kept, and the program with its arguments. Output: the program's exit code.
 set -euo pipefail
 [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || { echo "desk.sh takes rights with sudo and runs only on a GitHub-hosted runner" >&2; exit 1; }
 system=$1 kept=$2
