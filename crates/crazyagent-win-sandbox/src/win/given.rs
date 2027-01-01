@@ -4,7 +4,7 @@ use super::list::{self, Fault, Found};
 use super::private::info;
 use super::spot::Spot;
 use super::turn::Files;
-use super::walk::{Left, Seen, Stopped, Visited, going, opened, to_list, walked};
+use super::walk::{Left, Seen, Stopped, Visited, gone, opened, opened_in_time, to_list, walked};
 use super::{BoundaryError, Words};
 use crate::back::{Root, Within, goes_in, walks};
 use crate::edit::following;
@@ -37,7 +37,8 @@ pub(super) struct Below<'a> {
 /// changes. A path whose list takes nothing from above is left as it is with all below it, and so is what a
 /// link or junction leads to. Another folder that came in the place of one of the paths is not gone into
 /// and ends this. What this account may not change stays as it is and is counted in the helper's log, or
-/// ends this below a path that is `strict`. Inputs: the container SID, the paths, the places of single
+/// ends this below a path that is `strict`. Below a `whole` one that is so for what a program is deleting and is
+/// not done with in time, too; the container alone gets nothing there. Inputs: the container SID, the paths, the places of single
 /// files and what this pass may still do. Output: the paths with something below that has a list to be
 /// changed still, or the refusal, also when other agents were in the way all the time or the limit is
 /// reached.
@@ -150,7 +151,15 @@ impl Giving<'_> {
     /// Hands on to one file or folder and opens a folder to be listed. A path of the plan below another one
     /// has a role of its own, so the other one's does not bound it.
     fn visited<'a>(&mut self, seen: Seen<'_, 'a>) -> Visited<'a> {
-        let (held, changeable) = match opened(seen.above, seen.name) {
+        let around = &self.below[seen.within];
+        let whole = around.iter().any(|one| one.whole);
+        let strict = !seen.root && around.iter().any(|one| one.strict);
+        let found = match opened(seen.above, seen.name) {
+            Err(Stopped::Going) if !whole => Ok(None),
+            Err(Stopped::Going) => opened_in_time(seen.above, seen.name),
+            found => found,
+        };
+        let (held, changeable) = match found {
             Ok(Some(opened)) => opened,
             Ok(None) => return (None, None),
             Err(stopped) => return (None, Some(stopped)),
@@ -164,12 +173,9 @@ impl Giving<'_> {
                 Err(error) => return (None, Some(error.into())),
             }
         }
-        let around = &self.below[seen.within];
         let done = if seen.top {
             Ok(true)
         } else {
-            let whole = around.iter().any(|one| one.whole);
-            let strict = !seen.root && around.iter().any(|one| one.strict);
             self.given(
                 seen.above,
                 &held,
@@ -189,7 +195,7 @@ impl Giving<'_> {
                 Err(error) => stopped = stopped.or(Some(error.into())),
             }
         }
-        let stopped = stopped.filter(|_| !going(&held));
+        let stopped = stopped.filter(|_| !gone(seen.above, seen.name, &held));
         if matches!(stopped, Some(Stopped::Fixed | Stopped::List(_))) {
             self.lacking[seen.place.root] = true;
         }

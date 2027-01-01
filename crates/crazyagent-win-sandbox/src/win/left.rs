@@ -4,7 +4,9 @@ use super::list::{self, Fault};
 use super::private::{info, user_sid};
 use super::record::STOPPED_EXIT;
 use super::turn::Files;
-use super::walk::{Left, Seen, Stopped, Visited, above, going, opened, to_list, walked};
+use super::walk::{
+    Left, Seen, Stopped, Visited, above, gone, opened, opened_in_time, to_list, walked,
+};
 use super::{Words, failing};
 use crate::back::{Reach, Root, Within, goes_in};
 use crate::limit::Limit;
@@ -27,7 +29,8 @@ pub(super) struct Cleared {
 /// roots in it ([`walked`]), whoever wrote the entries and however they came there. Each list is
 /// changed through a handle of its own while no other helper changes it, and nothing above a change is
 /// changed with it: a link or junction loses its own entries and is not gone into. Where the agent
-/// could write, a list that cannot be looked at counts as left, and one that is missing, which lets
+/// could write, a list that cannot be looked at counts as left, also one of a file that a program is
+/// deleting and is not done with in time ([`opened_in_time`]), and one that is missing, which lets
 /// everyone in, is given again in the agent's own folder and counts elsewhere. Inputs: the roots, the
 /// first one around the others, the container SID, the places of single files and what this pass may
 /// still do. Output: what is left in each root, nothing for one that is gone.
@@ -97,7 +100,7 @@ impl Taking<'_> {
     /// here, opens it to be listed.
     fn visited<'a>(&self, seen: Seen<'_, 'a>) -> Visited<'a> {
         let mut place = seen.place;
-        let (held, changeable) = match opened(seen.above, seen.name) {
+        let (held, changeable) = match opened_in_time(seen.above, seen.name) {
             Ok(Some(opened)) => opened,
             Ok(None) => return (None, None),
             Err(Stopped::Unread(_)) if !place.wrote => return (None, None),
@@ -122,7 +125,10 @@ impl Taking<'_> {
             }
         }
         let entered = entered.map(|folder| (folder, place));
-        (entered, stopped.filter(|_| !going(&held)))
+        (
+            entered,
+            stopped.filter(|_| !gone(seen.above, seen.name, &held)),
+        )
     }
 
     /// Does a step on the list of one file while no other helper changes it.

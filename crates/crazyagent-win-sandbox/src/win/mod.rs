@@ -52,6 +52,7 @@ use crate::limit::Reached;
 use crate::plan::{nested_read_roots, plan, ways as ways_to};
 use crate::profile::{BoundaryProfile, ProfileError};
 use crate::request::Request;
+use crate::wait::Wait;
 use std::borrow::Cow;
 use std::fmt;
 use std::io;
@@ -217,7 +218,8 @@ fn access_list(step: &'static str, path: &str) -> impl FnOnce(u32) -> BoundaryEr
 /// granted, for an agent only ([`ways_to`]), puts the planned entries in place and runs the agent ([`confined`]).
 /// When the agent ended or did not start, it closes the container's ways again, unless another
 /// run of the same agent is there. It waits for other helpers at most five minutes before the agent
-/// starts and as long again after it. Input: the request. Output: the agent's exit code, why nothing
+/// starts and as long again after it, and, before it waits for any, half a second at most for a program that
+/// is deleting one of the protected paths. Input: the request. Output: the agent's exit code, why nothing
 /// started, or why the boundary ended the agent.
 pub fn run(request: &Request) -> Result<u32, BoundaryError> {
     let profile = BoundaryProfile::load(&request.profile).map_err(BoundaryError::Profile)?;
@@ -227,7 +229,14 @@ pub fn run(request: &Request) -> Result<u32, BoundaryError> {
         let present = |path: &str| spot::present(path, &roots);
         plan(&profile, present).map_err(BoundaryError::Refused)
     };
-    let aces = planned()?;
+    let look = || match planned() {
+        Err(BoundaryError::Kept { .. }) => Ok(None),
+        made => made.map(Some),
+    };
+    let aces = match Wait::lasting(bounded::ANSWER_WAIT).answer(look)? {
+        Some(aces) => aces,
+        None => planned()?,
+    };
     let ways = ways_to(&profile, &ways::left_alone()?);
     let queue = turn::Queue::join()?;
     record::sweep(&profile.grants, &profile.container, &queue);

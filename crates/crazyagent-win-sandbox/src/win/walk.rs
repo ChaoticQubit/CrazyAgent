@@ -1,9 +1,9 @@
 use super::acl::away;
 use super::below::{Listed, Listing};
-use super::bounded::waited;
+use super::bounded::{ANSWER_WAIT, BETWEEN, waited, waits};
 use super::failing;
 use super::list::Fault;
-use super::private::{Call, info, nt_create, nt_open_list, segment};
+use super::private::{Call, info, nt_create, nt_tried, same, segment, there};
 use crate::back::{Ahead, Root};
 use crate::limit::{Limit, WAITS_MAX};
 use std::ffi::{OsStr, OsString};
@@ -11,10 +11,13 @@ use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
+use std::time::Instant;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FILE_DIRECTORY_FILE, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT,
+    FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_NO_RECALL, FILE_SYNCHRONOUS_IO_NONALERT,
 };
-use windows_sys::Win32::Foundation::{ERROR_DIRECTORY, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
+use windows_sys::Win32::Foundation::{
+    ERROR_DIRECTORY, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, STATUS_DELETE_PENDING,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY,
     FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
@@ -63,6 +66,8 @@ pub(super) enum Stopped {
     Moved,
     /// It lets the agent do more than it may.
     Open,
+    /// A program is deleting it, and may still take that back.
+    Going,
 }
 
 impl fmt::Display for Stopped {
@@ -78,6 +83,7 @@ impl fmt::Display for Stopped {
             Self::Endless => write!(f, "going through its files came to no end"),
             Self::Moved => write!(f, "another folder came in its place meanwhile"),
             Self::Open => write!(f, "it lets this agent do more than it may"),
+            Self::Going => write!(f, "a program is deleting it and has not finished"),
         }
     }
 }
@@ -251,7 +257,13 @@ fn walked_once<'a>(
             }
             Err(error) => {
                 let root = folder.place.root;
-                if !going(&folder.held) {
+                let around = way
+                    .iter()
+                    .rev()
+                    .nth(1)
+                    .map_or(&above, |around| &around.held);
+                let folder = way.last().expect("the walk is in a folder");
+                if !gone(around, &folder.name, &folder.held) {
                     left[root].add(top.path, &way, None, error.into());
                 }
                 way.pop();
@@ -363,27 +375,66 @@ impl Left {
     }
 }
 
-/// Whether an open file or folder is deleted and only its handles keep it.
-pub(super) fn going(held: &File) -> bool {
-    info::<FILE_STANDARD_INFO>(held, FileStandardInfo)
-        .is_ok_and(|found| found.DeletePending || found.NumberOfLinks == 0)
+/// Whether an open file or folder is deleted for good: its name leads to nothing, or to something else. One
+/// that a program is deleting is not, since that program may take it back. Inputs: the folder it is in, its
+/// name there and itself.
+pub(super) fn gone(above: &File, name: &OsStr, held: &File) -> bool {
+    let going = info::<FILE_STANDARD_INFO>(held, FileStandardInfo)
+        .is_ok_and(|found| found.DeletePending || found.NumberOfLinks == 0);
+    going
+        && match opened(above, name) {
+            Ok(None) => true,
+            Ok(Some((now, _))) => same(held, &now).is_ok_and(|same| !same),
+            Err(_) => false,
+        }
+}
+
+/// Opens one entry of a held folder as itself, to read or change its access list alone. What another program
+/// keeps a lock on is opened, too: such a lock is on the content, which the handle does not reach. Inputs: the
+/// folder, the name and the access, to the list and the attributes only. Output: the handle, none when nothing
+/// is there, or why it cannot be looked at, as one that is being deleted.
+pub(super) fn entry(above: &File, name: &OsStr, access: u32) -> Result<Option<File>, Stopped> {
+    assert!(access & !(LOOKS | WRITE_DAC) == 0, "no content is reached");
+    let call = Call {
+        access,
+        share: SHARE_ALL,
+        disposition: FILE_OPEN,
+        options: FILE_OPEN_NO_RECALL,
+    };
+    match nt_tried(above, &segment(name)?, &call, None, true) {
+        Err(STATUS_DELETE_PENDING) => Err(Stopped::Going),
+        asked => Ok(there(asked)?),
+    }
 }
 
 /// Opens one entry of a held folder as itself to read its list, and to change it where this account
-/// may, also while another program keeps a lock on it ([`nt_open_list`]). Inputs: the folder and the name.
+/// may, also while another program keeps a lock on it ([`entry`]). Inputs: the folder and the name.
 /// Output: the handle and whether the list may be changed through it, none for an entry that is gone, or
 /// why it cannot be looked at.
 pub(super) fn opened(above: &File, name: &OsStr) -> Result<Option<(File, bool)>, Stopped> {
-    let units = segment(name)?;
-    match nt_open_list(above, &units, LOOKS | WRITE_DAC) {
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
+    let denied = |error: &io::Error| error.kind() == io::ErrorKind::PermissionDenied;
+    match entry(above, name, LOOKS | WRITE_DAC) {
+        Err(Stopped::Windows(error)) if denied(&error) => {}
         opened => return Ok(opened?.map(|held| (held, true))),
     }
-    match nt_open_list(above, &units, LOOKS) {
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            Err(Stopped::Unread(error))
-        }
+    match entry(above, name, LOOKS) {
+        Err(Stopped::Windows(error)) if denied(&error) => Err(Stopped::Unread(error)),
         opened => Ok(opened?.map(|held| (held, false))),
+    }
+}
+
+/// Opens as [`opened`] does and gives a program that is deleting the entry up to [`ANSWER_WAIT`] to be done,
+/// which counts as a wait of the walk. This helper must hold neither the turn nor the place of a file.
+pub(super) fn opened_in_time(above: &File, name: &OsStr) -> Result<Option<(File, bool)>, Stopped> {
+    let began = Instant::now();
+    loop {
+        match opened(above, name) {
+            Err(Stopped::Going) if began.elapsed() < ANSWER_WAIT => {
+                std::thread::sleep(BETWEEN);
+                waits(BETWEEN);
+            }
+            done => return done,
+        }
     }
 }
 

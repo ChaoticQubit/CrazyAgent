@@ -6,7 +6,7 @@ use super::started::{ENDS, as_windows, beside, many, say, starting, succeeds};
 use crazyagent_win_sandbox::profile::{BoundaryProfile, Guard, Guarded};
 use crazyagent_win_sandbox::request::REFUSED_EXIT;
 use crazyagent_win_sandbox::wait::Wait;
-use crazyagent_win_sandbox::{private, release};
+use crazyagent_win_sandbox::{BoundaryError, private, release};
 use std::fs::{self, File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -15,7 +15,10 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, WAIT_OBJECT_0};
-use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED;
+use windows_sys::Win32::Storage::FileSystem::{
+    DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_OVERLAPPED, FileDispositionInfo,
+    SetFileInformationByHandle,
+};
 use windows_sys::Win32::System::IO::{
     CancelIoEx, DeviceIoControl, GetOverlappedResult, OVERLAPPED,
 };
@@ -536,6 +539,108 @@ fn a_start_beside_one_that_hides_a_folder_leaves_no_file_open() {
         release(&other, BESIDE).unwrap();
         assert!(lists(&files) == before, "round {round}");
     }
+}
+
+/// A file a program is deleting and may take back while the program holds it.
+struct Deleting(File);
+
+impl Deleting {
+    fn of(path: &Path) -> Self {
+        let file = OpenOptions::new().access_mode(DELETE).open(path).unwrap();
+        let this = Self(file);
+        this.mark(true);
+        this
+    }
+
+    fn mark(&self, delete: bool) {
+        let asked = FILE_DISPOSITION_INFO { DeleteFile: delete };
+        // SAFETY: the handle is open, and the call reads one whole record that outlives it.
+        let marked = unsafe {
+            SetFileInformationByHandle(
+                self.0.as_raw_handle(),
+                FileDispositionInfo,
+                std::ptr::from_ref(&asked).cast(),
+                size_of::<FILE_DISPOSITION_INFO>() as u32,
+            )
+        };
+        assert_ne!(marked, 0, "{}", std::io::Error::last_os_error());
+    }
+
+    fn taken_back(self) {
+        self.mark(false);
+    }
+}
+
+/// A program is deleting a file while the agent loses the folder it is in, and takes that back later. The
+/// agent does not start and is not released with the file as it was: each time the file is named, and once
+/// the program is done the start and the release have it follow. A file that is gone in time, and one that an
+/// agent does not lose, stop nothing.
+#[test]
+fn a_file_that_is_being_deleted_does_not_escape_a_guard_or_a_release() {
+    const CONTAINER: &str = "crazyagent.test.guarded.deleting";
+    const MODIFY: &str = "0x1301bf";
+    let case = case(CONTAINER);
+    let [context, readme] = ["context", "readme.txt"].map(|name| case.project.join(name));
+    let [draft, late] = ["draft.txt", "late.txt"].map(|name| context.join(name));
+    for file in [&draft, &late] {
+        fs::write(file, "x").unwrap();
+    }
+    let paths = [draft.clone()];
+    let before = lists(&paths);
+    guards(&case, &[(&readme, Guard::ReadOnly)]);
+    let deleting = Deleting::of(&late);
+    succeeds(starting(&case.profile, &case.project, None));
+    drop(deleting);
+    let writes = format!("{MODIFY};;;{}", sid_of(CONTAINER));
+    assert!(read_sddl(&draft).contains(&writes), "{}", read_sddl(&draft));
+
+    let refused = |named: &Path| {
+        let began = Instant::now();
+        let done = output(starting(&case.profile, &case.project, None), &ENDS);
+        let told = ran(&done);
+        say(&format!(
+            "beside a program that deletes, after {:?}: {told}",
+            began.elapsed()
+        ));
+        assert_eq!(done.status.code(), Some(i32::from(REFUSED_EXIT)), "{told}");
+        assert!(told.contains(&plain(named)), "{told}");
+    };
+    let both = [
+        (context.as_path(), Guard::ReadOnly),
+        (readme.as_path(), Guard::ReadOnly),
+    ];
+    guards(&case, &both);
+    for named in [&draft, &readme] {
+        let deleting = Deleting::of(named);
+        refused(named);
+        deleting.taken_back();
+    }
+    fs::write(&late, "x").unwrap();
+    let deleting = Deleting::of(&late);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let never =
+                Wait::lasting(Duration::from_millis(100)).answer(|| Ok::<Option<()>, ()>(None));
+            assert_eq!(never, Ok(None));
+            drop(deleting);
+        });
+        succeeds(starting(&case.profile, &case.project, None));
+    });
+    let now = read_sddl(&draft);
+    assert!(
+        !now.contains(&writes) && now.contains(&sid_of(CONTAINER)),
+        "{now}"
+    );
+
+    let deleting = Deleting::of(&draft);
+    let left = release(&case.profile, CONTAINER);
+    assert!(
+        matches!(&left, Err(BoundaryError::Stays { count: 1, first, .. }) if *first == plain(&draft)),
+        "{left:?}"
+    );
+    deleting.taken_back();
+    release(&case.profile, CONTAINER).unwrap();
+    assert_eq!(lists(&paths), before);
 }
 
 /// The same below a folder whose lists never said what they inherited: each comes back byte for byte.

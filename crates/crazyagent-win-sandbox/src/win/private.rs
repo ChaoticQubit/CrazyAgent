@@ -711,23 +711,8 @@ pub(super) fn nt_open_if_there(
     there(nt_asked(folder, units, call, None))
 }
 
-/// Opens as [`nt_open_if_there`] does something to read or change its access list alone. What another
-/// program keeps a lock on is opened, too: such a lock is on the content, which the handle does not reach.
-/// Inputs: the folder, the checked name and the access, to the list and the attributes only.
-pub(super) fn nt_open_list(folder: &File, units: &[u16], access: u32) -> io::Result<Option<File>> {
-    const LIST_ONLY: u32 = READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES;
-    assert!(access & !LIST_ONLY == 0, "no content is reached");
-    let call = Call {
-        access,
-        share: FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        disposition: FILE_OPEN,
-        options: FILE_OPEN_NO_RECALL,
-    };
-    there(nt_tried(folder, units, &call, None, true))
-}
-
 /// Tells something that is gone or on its way out from an error.
-fn there(asked: Result<File, NTSTATUS>) -> io::Result<Option<File>> {
+pub(super) fn there(asked: Result<File, NTSTATUS>) -> io::Result<Option<File>> {
     const GONE: [NTSTATUS; 4] = [
         STATUS_OBJECT_NAME_NOT_FOUND,
         STATUS_OBJECT_PATH_NOT_FOUND,
@@ -757,9 +742,9 @@ pub(super) fn nt_asked(
     nt_tried(folder, units, call, planned, false)
 }
 
-/// The work of [`nt_asked`] and [`nt_open_list`]. Inputs: those of [`nt_asked`] and whether a handle to
-/// what another program keeps a lock on may be used. Output: as [`nt_asked`].
-fn nt_tried(
+/// The work of [`nt_asked`]. Inputs: its own and whether a handle to what another program keeps a lock on
+/// may be used, as it may to reach no content. Output: as [`nt_asked`].
+pub(super) fn nt_tried(
     folder: &File,
     units: &[u16],
     call: &Call,

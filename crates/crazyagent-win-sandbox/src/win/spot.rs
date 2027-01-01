@@ -1,7 +1,7 @@
 use super::below::{again, descriptor, passed_on_to};
 use super::list::{self, Fault, Found};
 use super::name::final_name;
-use super::private::{self, info, nt_open_list, segment};
+use super::private::{self, info};
 use super::walk::{self, Stopped};
 use super::{BoundaryError, Words, access_list, left};
 use crate::back::leads_elsewhere;
@@ -88,9 +88,8 @@ pub(super) fn guarded(path: &str, roots: &[&str]) -> Result<Place, BoundaryError
     let mut way = vec![above];
     for name in names {
         let folder = way.last().expect("the walk began somewhere");
-        let units = segment(name).map_err(|error| failed(READS, path, &error))?;
-        let next = nt_open_list(folder, &units, FILE_READ_ATTRIBUTES);
-        let Some(next) = next.map_err(|error| failed(READS, path, &error))? else {
+        let next = walk::entry(folder, name, FILE_READ_ATTRIBUTES);
+        let Some(next) = next.map_err(told(path))? else {
             return Ok(Place::Missing);
         };
         let tag: FILE_ATTRIBUTE_TAG_INFO =
@@ -324,11 +323,15 @@ fn blamed(step: &'static str, path: &str, fault: Fault) -> BoundaryError {
     }
 }
 
-/// Names a path that could not be opened.
+/// Names a path that could not be opened. One that a program is deleting may come back as it is now.
 fn told(path: &str) -> impl Fn(Stopped) -> BoundaryError + '_ {
     |stopped| match stopped {
         Stopped::Windows(error) | Stopped::Unread(error) => failed(READS, path, &error),
         Stopped::List(fault) => blamed(READS, path, fault),
+        Stopped::Going => BoundaryError::Kept {
+            count: 1,
+            first: path.to_owned(),
+        },
         _ => BoundaryError::Refused("a granted folder cannot be read"),
     }
 }
