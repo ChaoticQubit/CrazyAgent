@@ -225,6 +225,52 @@ test("a key press counts after a pointer whose release never came", () => {
   assert.equal(sent().length, 1);
 });
 
+test("a release that comes as a mouse event only ends its press, and the next press counts", () => {
+  const { worker, button, click, point, fire, sent, settle, shows } = drawn(reply(go()));
+  point("pointerdown", button("Go"));
+  point("mousedown", button("Go"));
+  point("mouseup", button("Go"));
+  click("Go");
+  fire(0);
+  settle();
+  worker.reply(reply(go(), said("two")));
+  assert.equal(shows("two"), true, "the act's page is not put off");
+  fire(POINTER_MS_MAX);
+  fire(ACT_DWELL_MS);
+  point("mousedown", button("Go"));
+  point("pointerup", button("Go"));
+  point("mouseup", button("Go"));
+  click("Go");
+  assert.equal(sent().length, 2);
+});
+
+test("a page is not drawn under a button whose press comes as a mouse event only", () => {
+  const { worker, button, click, point, fire, redraw, sent, shows } = drawn(reply(go()));
+  redraw();
+  point("mousedown", button("Go"));
+  worker.reply(reply(said("two"), go()));
+  assert.equal(shows("two"), false);
+  point("pointerup", button("Go"));
+  point("mouseup", button("Go"));
+  click("Go");
+  fire(0);
+  assert.equal(shows("two"), true);
+  assert.equal(sent().length, 1);
+});
+
+test("the second button's release does not end the press of the first", () => {
+  const { worker, button, point, fire, redraw, shows } = drawn(reply(go()));
+  redraw();
+  point("pointerdown", button("Go"));
+  worker.reply(reply(said("two"), go()));
+  point("mouseup", button("Go"), { button: 2 });
+  fire(0);
+  assert.equal(shows("two"), false);
+  point("mouseup", button("Go"));
+  fire(0);
+  assert.equal(shows("two"), true);
+});
+
 test("a page put off under the pointer does not come back over a plugin that stopped", () => {
   const { worker, button, point, fire, redraw, shows, frame } = drawn(reply(go()));
   redraw();

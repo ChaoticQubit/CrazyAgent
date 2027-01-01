@@ -9,10 +9,11 @@ function within(node, root) {
 /** Keeps the owner's presses while pages draw. A page is not drawn under the pointer while its
  * button is down, for at most POINTER_MS_MAX, and one press made while the page's plugin draws
  * waits for that draw, then is sent once if the page still offers the same control and it was
- * made at most HELD_MS_MAX ago. It also notes, for each plugin, the press whose act just
- * started. Inputs: the document, the timers, plugins, which lists the open
- * ones, show, which draws a state, now, and unsent, run for a press that got too old.
- * Output: began, claim, takeOrigin, reset, late, wait, hold, send and drop. */
+ * made at most HELD_MS_MAX ago. A press begins and ends with its pointer or its mouse event,
+ * since a web view sends no pointer event while it counts another button as down. It also
+ * notes, for each plugin, the press whose act just started. Inputs: the document, the timers,
+ * plugins, which lists the open ones, show, which draws a state, now, and unsent, run for a
+ * press that got too old. Output: began, claim, takeOrigin, reset, late, wait, hold, send and drop. */
 export function createPresses({ document, timers, plugins, show, now, unsent }) {
   const waiting = new Map();
   const held = new Map();
@@ -34,21 +35,24 @@ export function createPresses({ document, timers, plugins, show, now, unsent }) 
     release();
   }
 
-  document.addEventListener?.("pointerdown", (event) => {
-    if (event.isTrusted !== true || event.button !== 0 || event.ctrlKey) return;
-    if (down !== null) timers.clear(down.timer);
-    const press = { target: event.target, late: false, over: false, timer: null };
-    press.timer = timers.set(() => {
-      if (down !== press) return;
-      press.over = true;
-      release();
-    }, POINTER_MS_MAX);
-    down = press;
-  }, true);
-  for (const type of ["pointerup", "pointercancel"]) {
+  for (const type of ["pointerdown", "mousedown"]) {
+    document.addEventListener?.(type, (event) => {
+      if (event.isTrusted !== true || event.button !== 0 || event.ctrlKey) return;
+      if (down !== null) timers.clear(down.timer);
+      const press = { target: event.target, late: false, over: false, timer: null };
+      press.timer = timers.set(() => {
+        if (down !== press) return;
+        press.over = true;
+        release();
+      }, POINTER_MS_MAX);
+      down = press;
+    }, true);
+  }
+  for (const type of ["pointerup", "pointercancel", "mouseup"]) {
     document.addEventListener?.(type, (event) => {
       const press = down;
-      if (event.isTrusted === true && press !== null) timers.set(() => lift(press), 0);
+      if (event.isTrusted !== true || press === null || (type === "mouseup" && event.button !== 0)) return;
+      timers.set(() => lift(press), 0);
     }, true);
   }
 
