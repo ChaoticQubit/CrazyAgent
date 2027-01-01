@@ -30,7 +30,7 @@ const LONGEST_HOLD: Duration = {
     #[cfg(unix)]
     let tool = super::uv_tool::LONGEST;
     #[cfg(windows)]
-    let tool = Duration::ZERO;
+    let tool = super::windows::TOOL_LONGEST;
     longer(longer(archive, tool), NPM_LIMIT)
 };
 
@@ -69,13 +69,14 @@ const fn longer(one: Duration, other: Duration) -> Duration {
 /// The executor behind `InstallCaps::HOST`: runs one pinned npm install or update of a
 /// harness CLI with package scripts off, from a fixed environment, in the prefix under the
 /// recorded state root, and for Claude Code places its native binary after a successful
-/// run. On Windows each CLI has a folder of its own, put in place whole, and the Python tools are
-/// not installed. Nothing from the call, the process environment or npm's output names a path.
+/// run. On Windows each tool has a folder of its own, put in place whole. Nothing from the call,
+/// the process environment or npm's output names a path.
 ///
 /// # Errors
 ///
 /// `install_layout_unrecorded` with no recorded layout, `installer_unavailable` on Windows for
-/// what is not installed there, `installer_unpinned` for any recipe the pins do not give, `install_setup_unsafe`,
+/// what is not installed there, `installer_unpinned` for any recipe the pins do not give,
+/// `install_setup_unsafe`, `install_uv_missing` for a Python tool without the app's own uv,
 /// `install_node_missing`, `installer_not_installed_here` for an update of a package that is
 /// not in the prefix, `install_lock_failed`, the run's own code, an `install_native_*`
 /// code from the placement, or on Windows `install_in_use` while a program of the tool runs.
@@ -97,24 +98,28 @@ pub(crate) fn pinned(recipe: &Recipe) -> Result<Ran, &'static str> {
 /// # Errors
 ///
 /// `install_layout_unrecorded` with no recorded layout, `installer_unavailable` on Windows for
-/// anything but PowerShell and context-mode, `installer_unpinned` for any other package,
+/// anything but PowerShell, context-mode and the Python tools, `installer_unpinned` for any other package,
 /// `install_setup_unsafe`, `install_lock_failed`, `install_store_unavailable` when the tool stayed
 /// or, but on Windows, a file of it, or on Windows `install_in_use` while a program of it runs.
 pub(crate) fn removed(package: &str) -> Result<Ran, &'static str> {
     let layout = layout::installed_layout().ok_or(LAYOUT_UNRECORDED)?;
     #[cfg(windows)]
     {
+        let tool = installers::tool_pin(package);
         let folder = if package == super::programs::POWERSHELL {
             super::windows::POWERSHELL_FOLDER
         } else if package == installers::CONTEXT_MODE.package {
             super::context_mode::SHELF
         } else {
-            return Err(installers::UNAVAILABLE);
+            tool.ok_or(installers::UNAVAILABLE)?.id
         };
         let setup = layout.setup();
         setup.prepare()?;
         let _lock = PrefixLock::take(&setup.prefix_lock)?;
-        super::windows::remove(&setup.setup, folder)?;
+        match tool {
+            Some(pin) => super::windows::remove_tool(&setup.setup, pin)?,
+            None => super::windows::remove(&setup.setup, folder)?,
+        }
         Ok(Ran {
             code: 0,
             output: b"removed".to_vec(),
@@ -315,7 +320,6 @@ fn run_archive(layout: &HostLayout, target: &str, recipe: &Recipe) -> Result<Ran
 /// Installs a pinned Python tool of a target, under the setup lock. Inputs: the layout,
 /// the target triple, the recipe's package and the recipe. Output: what ran,
 /// `installer_unpinned` for a recipe that is not the pin's, or the install's code.
-#[cfg(unix)]
 fn run_tool(
     layout: &HostLayout,
     target: &str,
@@ -330,7 +334,16 @@ fn run_tool(
     let setup = layout.setup();
     setup.prepare()?;
     let _lock = PrefixLock::take(&setup.prefix_lock)?;
-    super::uv_tool::install(&setup, pin, recipe)
+    #[cfg(windows)]
+    {
+        super::windows::install_tool(&setup, pin, recipe, |step, env| {
+            kernel_install::run(step, env, &setup.home, super::windows::UV_LIMIT)
+        })
+    }
+    #[cfg(unix)]
+    {
+        super::uv_tool::install(&setup, pin, recipe)
+    }
 }
 
 /// Installs the pinned context-mode with the pinned Node's npm, under the setup lock. Inputs:
@@ -360,6 +373,9 @@ fn run_context_mode(
 /// layout, the target triple and the recipe. Output: what ran, or the refusal.
 #[cfg(windows)]
 fn run_on(layout: &HostLayout, target: &str, recipe: &Recipe) -> Result<Ran, &'static str> {
+    if let Recipe::UvTool { package, .. } = recipe {
+        return run_tool(layout, target, package, recipe);
+    }
     let Recipe::NpmGlobal { package, .. } = recipe else {
         return run_archive(layout, target, recipe);
     };

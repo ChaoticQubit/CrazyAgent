@@ -201,10 +201,9 @@ pub fn installer(id: &str) -> Result<Installer, &'static str> {
 
 /// The pinned recipe of one installer and verb on one target: uv, Node and, on Windows,
 /// PowerShell download their pinned archive for either verb. The two CLIs and context-mode run
-/// npm with their pinned version and [`IGNORE_SCRIPTS`]. On macOS and Linux a Python tool
-/// installs its [`ToolPin`]; on Windows these are not offered. Inputs: the installer, the verb
-/// and the target triple. Output: a recipe the kernel validates, or [`TARGET_UNKNOWN`] or
-/// [`UNAVAILABLE`].
+/// npm with their pinned version and [`IGNORE_SCRIPTS`], and a Python tool installs its
+/// [`ToolPin`]. Inputs: the installer, the verb and the target triple. Output: a recipe the kernel
+/// validates, or [`TARGET_UNKNOWN`] or [`UNAVAILABLE`].
 pub fn recipe(
     installer: Installer,
     verb: Verb,
@@ -213,7 +212,6 @@ pub fn recipe(
     if !TARGETS.contains(&target) {
         return Err(TARGET_UNKNOWN);
     }
-    let windows = POWERSHELL_SHA256.iter().any(|(known, _)| *known == target);
     let pinned = |table: &[(&str, &'static str)]| {
         table
             .iter()
@@ -227,15 +225,11 @@ pub fn recipe(
         verb,
         flags: vec![IGNORE_SCRIPTS.to_owned()],
     };
-    let tool = |pin: &ToolPin| {
-        (!windows)
-            .then(|| InstallRecipe::UvTool {
-                package: pin.package.to_owned(),
-                version: pin.version.to_owned(),
-                python: pin.python.to_owned(),
-                lock: pin.lock.to_owned(),
-            })
-            .ok_or(UNAVAILABLE)
+    let tool = |pin: &ToolPin| InstallRecipe::UvTool {
+        package: pin.package.to_owned(),
+        version: pin.version.to_owned(),
+        python: pin.python.to_owned(),
+        lock: pin.lock.to_owned(),
     };
     let recipe = match installer {
         Installer::Uv => InstallRecipe::UvRelease {
@@ -255,8 +249,8 @@ pub fn recipe(
         },
         Installer::ClaudeCode => npm("@anthropic-ai/claude-code", CLAUDE_CODE_VERSION),
         Installer::Codex => npm("@openai/codex", CODEX_VERSION),
-        Installer::Graphify => tool(&GRAPHIFY)?,
-        Installer::Headroom => tool(&HEADROOM)?,
+        Installer::Graphify => tool(&GRAPHIFY),
+        Installer::Headroom => tool(&HEADROOM),
         Installer::ContextMode => npm(CONTEXT_MODE.package, CONTEXT_MODE.version),
     };
     assert_eq!(validate(&recipe), Ok(()));

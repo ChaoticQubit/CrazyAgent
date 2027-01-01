@@ -82,7 +82,7 @@ impl PythonTool {
 
 /// The folder an environment's settings name its Python in. Input: the file. Output: the
 /// folder as written, or none for a file that is a link, too long or names no clean path.
-fn python_folder(settings: &Path) -> Option<PathBuf> {
+pub fn python_folder(settings: &Path) -> Option<PathBuf> {
     let about = fs::symlink_metadata(settings).ok()?;
     if !about.is_file() || about.len() > SETTINGS_BYTES_MAX {
         return None;
