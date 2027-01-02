@@ -1,4 +1,5 @@
 //! Every order in which three helpers and the owner can change the lists of one project.
+mod closed;
 mod disk;
 mod helper;
 mod nested;

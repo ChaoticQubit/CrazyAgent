@@ -6,25 +6,25 @@ const DEEP: Act = Act::Start(Plan::GuardsDeep);
 const HIDES_DEEP: Act = Act::Start(Plan::HidesDeep);
 const HIDES_IN: Act = Act::Start(Plan::HidesIn);
 const INSIDE_DEEP: Act = Act::Start(Plan::InsideGuardsDeep);
-const PLAIN: Own = Own {
+pub(super) const PLAIN: Own = Own {
     cut: false,
     lets: None,
 };
 /// The guarded folder lets packaged programs in by entries of its own, and by those of the project.
-const LETS_IN: Own = Own {
+pub(super) const LETS_IN: Own = Own {
     lets: Some(GUARDED),
     ..PLAIN
 };
-const LETS_IN_ABOVE: Own = Own {
+pub(super) const LETS_IN_ABOVE: Own = Own {
     lets: Some(0),
     ..PLAIN
 };
 const NO_EDIT: Edits = [None; 2];
 const LETS_A_STRANGER_IN: Edits = [Some(EDITS[4]), None];
 
-type Edits = [Option<Edit>; 2];
+pub(super) type Edits = [Option<Edit>; 2];
 
-const fn does(kind: Kind) -> Edits {
+pub(super) const fn does(kind: Kind) -> Edits {
     [Some(Edit { at: GUARDED, kind }), None]
 }
 
@@ -34,7 +34,13 @@ const fn adds(at: usize, allows: bool, sid: &'static [u8]) -> Edits {
 
 /// Walks some stories with each of some changes of the owner's. Inputs: a name, the stories, the owner's project,
 /// the changes, and how many helpers are stopped and how many writes fail.
-fn run(name: &str, stories: &[Story], own: Own, edits: &[Edits], (kills, fails): (u8, u8)) {
+pub(super) fn run(
+    name: &str,
+    stories: &[Story],
+    own: Own,
+    edits: &[Edits],
+    (kills, fails): (u8, u8),
+) {
     let cases = stories.iter().flat_map(|story| {
         edits.iter().map(move |edits| Case {
             own,
@@ -54,7 +60,7 @@ fn nobody_hides() -> Vec<Story> {
 }
 
 /// Two agents with guards one in the other.
-fn deep() -> Vec<Story> {
+pub(super) fn deep() -> Vec<Story> {
     vec![
         Story::of(&[(R, WRITES), (Q, HIDES_IN)], [&[READS], &[ENDS], &[]]),
         Story::of(&[(R, WRITES)], [&[READS], &[HIDES_IN, ENDS], &[]]),
