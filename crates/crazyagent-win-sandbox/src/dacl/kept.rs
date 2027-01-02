@@ -1,16 +1,16 @@
 use super::{ACL_HEADER_BYTES, Span, spans};
+use crate::marks;
 use std::ops::Range;
 
-/// The access list without anything that names `sid`: entries of every type go, inherited ones,
-/// conditional ones and ones a program wrote itself included, and every other entry is kept byte
-/// for byte and in order. Inputs: the access list bytes and the SID. Output: the new list, None
-/// when nothing in it names the SID, or the reason it is malformed.
+/// The access list without anything that names `sid`: entries of every type go, inherited ones, conditional ones and
+/// ones a program wrote itself included, but for the one that says a guard wrote the list ([`marks`]), and every other
+/// entry is kept byte for byte and in order. Inputs: the access list bytes and the SID. Output: the new list, None when
+/// nothing in it names the SID, or the reason it is malformed.
 pub fn without_any(acl: &[u8], sid: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
     assert!(!sid.is_empty());
     keeping(acl, |span| {
-        !acl[span.range.clone()]
-            .windows(sid.len())
-            .any(|bytes| bytes == sid)
+        let entry = &acl[span.range.clone()];
+        marks::is(entry) || !entry.windows(sid.len()).any(|bytes| bytes == sid)
     })
 }
 

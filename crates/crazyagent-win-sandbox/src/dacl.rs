@@ -106,16 +106,16 @@ pub(crate) fn spans(acl: &[u8]) -> Result<Vec<Span<'_>>, &'static str> {
     Ok(found)
 }
 
-/// The access list without the entries the boundary puts there for `sid`: every allow or
-/// deny entry of that SID that is not inherited goes, inherit-only ones included, and every
-/// other entry is kept byte for byte and in order, so the list stays in Windows' canonical
-/// order. Unused room at the end is dropped. Inputs: the access list bytes and the SID.
-/// Output: the new list, None when it holds no such entry, or the reason it is malformed.
+/// The access list without the entries the boundary puts there for `sid`: every allow or deny entry of that SID that is
+/// not inherited goes, inherit-only ones included, but for the one that says a guard wrote the list ([`crate::marks`]),
+/// and every other entry is kept byte for byte and in order, so the list stays in Windows' canonical order. Unused room
+/// at the end is dropped. Inputs: the access list bytes and the SID. Output: the new list, None when it holds no such
+/// entry, or the reason it is malformed.
 pub fn without(acl: &[u8], sid: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
     keeping(acl, |span| {
-        !span
-            .entry
-            .is_some_and(|entry| entry.sid == sid && entry.flags & INHERITED == 0)
+        let theirs = span.entry.as_ref().filter(|entry| entry.sid == sid);
+        theirs.is_none_or(|entry| entry.flags & INHERITED != 0)
+            || crate::marks::is(&acl[span.range.clone()])
     })
 }
 
@@ -672,7 +672,7 @@ fn narrowed(entry: &Entry<'_>, rights: Rights, folder: bool) -> Vec<Vec<u8>> {
 
 /// One allow or deny entry's bytes. Inputs: the type, flags, rights and SID bytes. Output:
 /// the entry.
-fn ace_bytes(kind: u8, flags: u8, mask: u32, sid: &[u8]) -> Vec<u8> {
+pub(crate) fn ace_bytes(kind: u8, flags: u8, mask: u32, sid: &[u8]) -> Vec<u8> {
     assert!(sid.len() <= SID_BYTES_MAX);
     let length = u16::try_from(ACE_HEADER_BYTES + sid.len()).expect("a SID is short");
     let mut bytes = Vec::with_capacity(usize::from(length));
