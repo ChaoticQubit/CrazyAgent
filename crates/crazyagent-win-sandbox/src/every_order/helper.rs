@@ -564,9 +564,11 @@ impl<'v, 't> Helper<'v, 't> {
                         (true, strict)
                     }
                     told => {
-                        assert_eq!(told, Told::Yes(false));
-                        strict_holds &= !around.iter().any(|one| one.strict);
-                        lacking.push(within_root);
+                        assert!(matches!(told, Told::Yes(false) | Told::Going));
+                        if whole || told != Told::Going {
+                            strict_holds &= !around.iter().any(|one| one.strict);
+                            lacking.push(within_root);
+                        }
                         continue;
                     }
                 };

@@ -1,5 +1,12 @@
 use super::*;
 
+fn rollout(home: &Path, path: &Path) -> Option<Vec<u8>> {
+    let mut patience = Patience::new();
+    let read = super::rollout(home, path, &mut patience);
+    assert_eq!(patience.unread, 0);
+    read
+}
+
 fn found(folder: &Path) -> Vec<(String, u64)> {
     let mut found = Vec::new();
     rollouts(folder, ROLLOUT_DEPTH_MAX, &mut found);

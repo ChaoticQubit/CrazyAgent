@@ -21,7 +21,10 @@ use std::time::Instant;
 use windows_sys::Wdk::Storage::FileSystem::{
     FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_NO_RECALL, FILE_SYNCHRONOUS_IO_NONALERT,
 };
-use windows_sys::Win32::Foundation::{ERROR_CANT_RESOLVE_FILENAME, STATUS_DELETE_PENDING};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_CANT_RESOLVE_FILENAME, ERROR_SHARING_VIOLATION,
+    STATUS_DELETE_PENDING,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
@@ -46,8 +49,8 @@ pub(super) fn limit() -> Limit {
 pub(super) struct Left {
     pub(super) count: usize,
     pub(super) first: Option<(String, Stopped)>,
-    /// Whether a program was deleting one of them still when the walk ended.
-    pub(super) going: bool,
+    /// The first of them that a later walk may do ([`Stopped::passes`]).
+    pub(super) later: Option<String>,
     /// How many of them let the agent do more only since another agent guards them.
     pub(super) guarded: usize,
 }
@@ -81,6 +84,31 @@ pub(super) enum Stopped {
     Going,
     /// The folder told is a link on the way to it that an agent may have put there.
     Linked(String),
+}
+
+impl Stopped {
+    /// Whether a later walk may do what this one did not: a program is deleting the file or folder, keeps a lock
+    /// on it or holds it for itself, or the list kept changing or was not written this time. A list this account
+    /// may not change, and one that cannot be read, stay as they are.
+    pub(super) fn passes(&self) -> bool {
+        match self {
+            Self::Going | Self::List(Fault::ChangedMeanwhile) => true,
+            Self::List(Fault::Windows { code, .. }) => *code != ERROR_ACCESS_DENIED,
+            _ => self.by_a_lock(),
+        }
+    }
+
+    /// Whether a list could not be changed since another program keeps a lock on the file or folder, or a folder
+    /// not be listed since one holds it for itself.
+    pub(super) fn by_a_lock(&self) -> bool {
+        match self {
+            Self::List(Fault::Windows { code, .. }) => *code == ERROR_SHARING_VIOLATION,
+            Self::Windows(error) => {
+                error.raw_os_error() == Some(ERROR_SHARING_VIOLATION.cast_signed())
+            }
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Display for Stopped {
@@ -152,7 +180,7 @@ pub(super) struct Seen<'f, 'a> {
 
 /// What a visit gives: the folder to go into, opened to be listed, with where it is, if any, and what
 /// failed, if anything; neither for something that is gone. What a program is deleting ([`Stopped::Going`]) is
-/// visited once more at the end.
+/// visited again at the end.
 pub(super) type Visited<'a> = (Option<(File, Place<'a>)>, Option<Stopped>);
 
 /// What a walk does with each file and folder it comes to.
@@ -229,7 +257,7 @@ impl<'a> Going<'a> {
 /// agent made nor the length of a path leads elsewhere. A root the walk does not come to, as one
 /// behind a junction, is walked by its own path afterwards, but not through a link below a root the agent
 /// wrote in: what was there is done with where the agent moved it. What a program is deleting when the walk
-/// comes to it is visited once more when all else is done ([`Pass::again`]). What fails is counted and the rest
+/// comes to it is visited again when all else is done ([`Pass::again`]). What fails is counted and the rest
 /// goes on, but for [`Stopped::Busy`] and the limit, which end the walk and count for each of its roots; a
 /// folder is read piece by piece. The limit takes note of the folder that holds the most. Inputs: the
 /// roots, the first one around the others, what the pass may still do and the visit. Output: what is left
@@ -270,7 +298,7 @@ pub(super) fn walked<'a>(
     left
 }
 
-/// The walks of one [`walked`]: the folder that held the most so far, what is to be visited once more and the
+/// The walks of one [`walked`]: the folder that held the most so far, what is to be visited again and the
 /// visit.
 struct Pass<'p, 'v, 'a> {
     most: (String, u64),
@@ -433,14 +461,24 @@ impl<'a> Pass<'_, '_, 'a> {
         (entered, None)
     }
 
-    /// Visits once more what programs were deleting, and gives all of them together up to [`ANSWER_WAIT`] to be
-    /// done. What is gone then is done with, what is there is visited like any other, with all below it, and
-    /// only what is being deleted still counts as left. This helper must hold neither the turn nor the place of
-    /// a file. Inputs: all roots and what is left in each.
+    /// Visits again what programs were deleting, for as long as they go on with it: until all of it is done or
+    /// none of it was for [`ANSWER_WAIT`]. What is gone then is done with, what is there is visited like any
+    /// other, with all below it, and only what was being deleted at each of these visits counts as left. The
+    /// limit of the pass ends this, too. This helper must hold neither the turn nor the place of a file. Inputs:
+    /// all roots and what is left in each.
     fn again(&mut self, roots: &[Root<'a>], left: &mut [Left]) {
-        let began = Instant::now();
         let mut met = vec![true; roots.len()];
-        while let Some(going) = self.going.pop_front() {
+        let mut stay = VecDeque::new();
+        let (mut began, mut went) = (Instant::now(), false);
+        loop {
+            let Some(going) = self.going.pop_front() else {
+                if !went {
+                    break;
+                }
+                std::mem::swap(&mut self.going, &mut stay);
+                (began, went) = (Instant::now(), false);
+                continue;
+            };
             let (entered, stopped) = loop {
                 let done = (self.visit)(going.seen());
                 let waits_on = matches!(done.1, Some(Stopped::Going));
@@ -450,6 +488,11 @@ impl<'a> Pass<'_, '_, 'a> {
                 std::thread::sleep(BETWEEN);
                 waits(BETWEEN);
             };
+            if matches!(stopped, Some(Stopped::Going)) {
+                stay.push_back(going);
+                continue;
+            }
+            went = true;
             let here = if going.of == 0 {
                 0..roots.len()
             } else {
@@ -477,7 +520,11 @@ impl<'a> Pass<'_, '_, 'a> {
                     .zip(ends.each(roots))
                     .for_each(|(left, ended)| *left = ended);
                 self.going.clear();
+                stay.clear();
             }
+        }
+        for going in stay {
+            left[going.of + going.place.root].add(Stopped::Going, || going.path.clone());
         }
     }
 }
@@ -501,7 +548,7 @@ impl Ends {
                     Self::Endless => Stopped::Endless,
                 },
             )),
-            going: false,
+            later: None,
             guarded: 0,
         });
         left.collect()
@@ -734,10 +781,12 @@ fn denied(error: &io::Error) -> bool {
 }
 
 impl Left {
-    /// Counts one failure and names the first. Inputs: the failure and the path it is at.
-    fn add(&mut self, stopped: Stopped, path: impl FnOnce() -> String) {
+    /// Counts one failure and names the first, and the first that passes. Inputs: the failure and the path it is at.
+    fn add(&mut self, stopped: Stopped, path: impl Fn() -> String) {
         self.count += 1;
-        self.going |= matches!(stopped, Stopped::Going);
+        if self.later.is_none() && stopped.passes() {
+            self.later = Some(path());
+        }
         self.guarded += usize::from(matches!(stopped, Stopped::Guarded));
         if self.first.is_none() {
             self.first = Some((path(), stopped));
@@ -851,6 +900,7 @@ mod tests {
     use std::io::Write;
     use std::path::Path;
     use std::time::Duration;
+    use windows_sys::Win32::Foundation::ERROR_DISK_FULL;
 
     const LONG: Duration = Duration::from_secs(1);
 
@@ -924,11 +974,14 @@ mod tests {
         assert!((20..=70).contains(&entries), "{entries}");
     }
 
-    /// A thousand files that a program is deleting hold a walk up for one wait, not for one each: the ones that
-    /// are gone then are done with, one that is there again is gone through, and the rest count as left.
+    /// A thousand files that a program is deleting hold a walk up for one wait in each round at its end, not for
+    /// one each. A round looks once at each of them, and at the first that stays again every [`BETWEEN`] for as
+    /// long as the wait. Another round comes only when something went in the last one, here a folder that is there
+    /// again and is gone through once; the files that stay count as left.
     #[test]
-    fn what_is_being_deleted_is_waited_for_once_at_the_end() {
+    fn what_is_being_deleted_is_waited_for_once_in_each_round() {
         const FILES: usize = 1_000;
+        const WAITS: usize = (ANSWER_WAIT.as_millis() / BETWEEN.as_millis()) as usize;
         let top = tempfile::tempdir().unwrap();
         for file in 0..FILES {
             fs::write(top.path().join(file.to_string()), "").unwrap();
@@ -938,11 +991,10 @@ mod tests {
         fs::write(back.join("below"), "").unwrap();
         let path = top.path().to_str().unwrap();
         let roots = [Root { path, wrote: true }];
-        for stays in [false, true] {
+        for (stays, rounds, waits) in [(false, 1, 0), (true, 2, WAITS)] {
             let began = Instant::now();
-            let (looks, came) = (Cell::new(0), RefCell::new(Vec::new()));
+            let came = RefCell::new(Vec::new());
             let left = walked(&roots, &mut Limit::default(), &mut |seen| {
-                looks.set(looks.get() + 1);
                 let first = !came.borrow().contains(&seen.name.to_owned());
                 came.borrow_mut().push(seen.name.to_owned());
                 if !seen.may_hold && seen.name != "below" && (first || stays) {
@@ -957,13 +1009,94 @@ mod tests {
             });
             let took = began.elapsed();
             let said = format!("{FILES} files in deletion, stay {stays}: {took:?}");
-            writeln!(io::stderr(), "{said}, {} looks", looks.get()).unwrap();
+            let came = came.into_inner();
+            writeln!(io::stderr(), "{said}, {} looks", came.len()).unwrap();
             let wanted = if stays { FILES } else { 0 };
-            assert_eq!((left[0].count, left[0].going), (wanted, stays));
-            let came = came.borrow();
-            assert_eq!(came.iter().filter(|name| *name == "below").count(), 1);
-            assert!(looks.get() <= 2 * FILES + 100, "{}", looks.get());
+            let later = left[0].later.is_some();
+            assert_eq!((left[0].count, later), (wanted, stays));
+            let looks = |name: &str| came.iter().filter(|one| *one == name).count();
+            assert_eq!((looks("back"), looks("below")), (2, 1));
+            let once_a_round = 1 + rounds;
+            let files = (0..FILES).map(|file| looks(&file.to_string()));
+            let more: Vec<usize> = files.filter(|looks| *looks != once_a_round).collect();
+            let bound = once_a_round + rounds * waits;
+            assert!(
+                more.len() <= 1
+                    && more
+                        .iter()
+                        .all(|looks| (once_a_round..=bound).contains(looks)),
+                "{more:?} looks at a file, not {once_a_round} or, at one, up to {bound}"
+            );
+            let least = if stays {
+                ANSWER_WAIT * 2
+            } else {
+                Duration::ZERO
+            };
+            assert!(took >= least, "each round waits: {took:?}");
             assert!(took < ANSWER_WAIT * 20, "one wait, not {FILES}: {took:?}");
+        }
+    }
+
+    /// Files that go one after the other, the first of the list last, are waited for as long as they go on, also
+    /// when that is far longer than one wait. Only the ones that stay count as left.
+    #[test]
+    fn what_goes_on_being_deleted_is_waited_for() {
+        const FILES: u32 = 30;
+        const STAY: usize = 3;
+        let each = ANSWER_WAIT / 10;
+        let top = tempfile::tempdir().unwrap();
+        for file in 0..FILES {
+            fs::write(top.path().join(format!("{file:02}")), "").unwrap();
+        }
+        for file in 0..STAY {
+            fs::write(top.path().join(format!("stays-{file}")), "").unwrap();
+        }
+        let path = top.path().to_str().unwrap();
+        let roots = [Root { path, wrote: true }];
+        let began = Instant::now();
+        let left = walked(&roots, &mut Limit::default(), &mut |seen| {
+            if seen.top {
+                let (held, _) = opened(seen.above, seen.name).unwrap().unwrap();
+                return (Some((to_list(&held, 0).unwrap(), seen.place)), None);
+            }
+            let file = seen.name.to_str().unwrap().parse::<u32>();
+            let gone = file.is_ok_and(|file| began.elapsed() >= each * (FILES - file));
+            (None, (!gone).then_some(Stopped::Going))
+        });
+        let took = began.elapsed();
+        assert!(took >= each * FILES, "{took:?}");
+        assert_eq!((left[0].count, left[0].later.is_some()), (STAY, true));
+        let (first, _) = left[0].first.as_ref().unwrap();
+        assert!(first.contains("stays-"), "{first}");
+        assert_eq!(left[0].later.as_ref(), Some(first));
+    }
+
+    /// What another program or the moment keeps from a walk is done by a later one; what this account may not do,
+    /// or nobody can read, is not.
+    #[test]
+    fn what_a_later_walk_may_do_is_told_from_what_stays() {
+        const CHANGE: &str = "change its access list";
+        let failed = |code: u32| io::Error::from_raw_os_error(code.cast_signed());
+        let list = |code: u32| Stopped::List(Fault::Windows { step: CHANGE, code });
+        for (stopped, later) in [
+            (Stopped::Going, true),
+            (Stopped::List(Fault::ChangedMeanwhile), true),
+            (list(ERROR_SHARING_VIOLATION), true),
+            (list(ERROR_DISK_FULL), true),
+            (failed(ERROR_SHARING_VIOLATION).into(), true),
+            (list(ERROR_ACCESS_DENIED), false),
+            (Stopped::List(Fault::Unreadable("it is too long")), false),
+            (failed(ERROR_ACCESS_DENIED).into(), false),
+            (Stopped::Unread(failed(ERROR_ACCESS_DENIED)), false),
+            (Stopped::Fixed, false),
+        ] {
+            assert_eq!(stopped.passes(), later, "{stopped:?}");
+            let mut left = Left::default();
+            left.add(Stopped::Fixed, || "first".to_owned());
+            left.add(stopped, || "second".to_owned());
+            assert_eq!(left.count, 2);
+            assert!(matches!(&left.first, Some((path, _)) if path == "first"));
+            assert_eq!(left.later.as_deref(), later.then_some("second"));
         }
     }
 

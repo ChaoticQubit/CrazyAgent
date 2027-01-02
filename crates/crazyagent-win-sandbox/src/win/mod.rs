@@ -221,6 +221,27 @@ const fn failing(_how: &str) -> bool {
     false
 }
 
+/// Test only: stops the helper at one point until a row lets it go on. In the folder the row names it makes
+/// the file `POINT.here` and waits for the file `POINT.go`. Without the feature, or a folder, it goes on.
+///
+/// # Panics
+///
+/// When it is not let go on within two minutes.
+#[cfg(feature = "test-watch")]
+fn held_up(point: &str) {
+    let Some(folder) = std::env::var_os("CRAZYAGENT_TEST_HELD_UP") else {
+        return;
+    };
+    let file = |ends: &str| Path::new(&folder).join(format!("{point}.{ends}"));
+    std::fs::write(file("here"), "").expect("the row's folder is there");
+    let goes_on = || Ok::<_, std::convert::Infallible>(file("go").exists().then_some(()));
+    let went = Wait::lasting(Duration::from_secs(120)).answer(goes_on);
+    assert_eq!(went, Ok(Some(())), "the row lets the helper go on");
+}
+
+#[cfg(not(feature = "test-watch"))]
+const fn held_up(_point: &str) {}
+
 fn windows(step: &'static str) -> impl FnOnce(u32) -> BoundaryError {
     move |code| BoundaryError::Windows { step, code }
 }

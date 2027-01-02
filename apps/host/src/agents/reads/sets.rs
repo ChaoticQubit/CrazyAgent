@@ -193,7 +193,8 @@ fn unseen(out: &[u8]) -> Vec<[Option<&'static str>; 3]> {
 /// Adds what tells every entry below an open folder from itself after a write to `told`, the
 /// entries of a folder by their names. No link is followed. Inputs: the folder, how deep it is,
 /// how many entries are left to look at, the digest and the latest change time met. Output:
-/// none when a folder cannot be read or the bounds are passed.
+/// none when a folder cannot be read, the bounds are passed or a link stands for a folder that git can
+/// go into.
 fn walked(
     folder: &Below,
     depth: usize,
@@ -208,6 +209,7 @@ fn walked(
     names.sort_unstable_by(|(one, _), (other, _)| one.cmp(other));
     for (name, _) in names {
         let found = folder.look(&name).ok()??;
+        (!found.is_linked_folder()).then_some(())?;
         name.hash(told);
         (found.number, found.size, found.rights).hash(told);
         (found.written, found.changed).hash(told);

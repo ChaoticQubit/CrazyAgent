@@ -225,6 +225,35 @@ mod tests {
         assert_eq!(having("Leave::apart()"), apart);
     }
 
+    /// Whatever a row may ask of a helper, to fail or to wait, is built with `test-watch` only, and a release with
+    /// that feature is no program: it does not build.
+    #[test]
+    fn what_rows_ask_of_a_helper_is_in_no_release() {
+        const ASKED: &str = "CRAZYAGENT_TEST_";
+        const ONLY: &str = "\n#[cfg(feature = \"test-watch\")]\n";
+        const REFUSED: &str =
+            "#[cfg(all(feature = \"test-watch\", not(debug_assertions)))]\ncompile_error!(";
+        let crate_folder = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut all = Vec::new();
+        sources(&crate_folder.join("src"), "", &mut all);
+        let mut asked = 0;
+        for (name, code) in &all {
+            for (at, _) in code.match_indices(ASKED) {
+                let before = &code[..at];
+                let item = before.rfind(ONLY).map(|from| &before[from..]);
+                let only = item.is_some_and(|item| !item.contains("\n}\n"));
+                assert!(only, "{name}: {}", code[at..].lines().next().unwrap());
+                asked += 1;
+            }
+        }
+        assert!(asked >= 3, "{asked}");
+        let root = all.iter().find(|(name, _)| name == "lib.rs").unwrap();
+        assert!(root.1.contains(REFUSED));
+        let workspace = crate_folder.join("../../Cargo.toml");
+        let workspace = std::fs::read_to_string(workspace).unwrap();
+        assert!(!workspace.contains("debug-assertions"));
+    }
+
     #[test]
     fn the_turn_and_a_file_come_one_after_the_other() {
         let held = Held::default();

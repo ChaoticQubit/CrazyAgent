@@ -123,6 +123,19 @@ impl Snapshot {
         let (bare, _) = split(list)?;
         owned::from_above(list, &self.packages(&bare, true)?)
     }
+
+    /// The snapshot, or the refusal when one of its lists is longer than the record keeps.
+    fn kept(self) -> Result<Self, &'static str> {
+        let lists = [Some(&self.original), Some(&self.set), self.before.as_ref()];
+        if lists
+            .into_iter()
+            .flatten()
+            .any(|list| list.len() > LIST_BYTES_MAX)
+        {
+            return Err("a guarded path's access list is too long to keep");
+        }
+        Ok(self)
+    }
 }
 
 /// What releasing a guarded path does: the list to write (None leaves it), the protection to
@@ -291,10 +304,7 @@ pub fn granted(
         true => original,
         false => holding(&original, &[owned::of(&original)?, all].concat())?,
     };
-    if original.len() > LIST_BYTES_MAX {
-        return Err("a guarded path's access list is too long to keep");
-    }
-    Ok(Snapshot { original, ..noted })
+    Snapshot { original, ..noted }.kept()
 }
 
 /// What releasing one container's guard on a path does, called while the shared lock is held.
@@ -306,7 +316,8 @@ pub fn granted(
 /// The ways other containers have through the path stay open and count as no change. What is kept
 /// for the path names no container that is gone once the list is written. Inputs: the snapshot, the path's list
 /// now, the container SID, the containers that are gone, this one among them, and how other containers'
-/// records still guard the path. Output: the release, or the refusal for a malformed list.
+/// records still guard the path. Output: the release, or the refusal when a list is malformed or longer than the
+/// boundary keeps.
 pub fn release(
     saved: &Snapshot,
     current: &[u8],
@@ -332,13 +343,14 @@ pub fn release(
     let (set, ways) = split(withdrawn.as_deref().unwrap_or(current))?;
     let original = gone.original(saved)?;
     if standing.here {
+        let snapshot = Snapshot {
+            original,
+            before: withdrawn.is_some().then_some(bare),
+            set,
+            ..saved.clone()
+        };
         return Ok(Release {
-            snapshot: Some(Snapshot {
-                original,
-                before: withdrawn.is_some().then_some(bare),
-                set,
-                ..saved.clone()
-            }),
+            snapshot: Some(snapshot.kept()?),
             list: withdrawn,
             protected: None,
             owner_changed: false,
@@ -426,7 +438,7 @@ pub fn opened(
 /// later release of a container that guards the path does not take the difference for the owner's
 /// change, and in any case an original without them. Inputs: the saved snapshot, the path's list
 /// now, none when it cannot be told, and the containers that are gone, first the one that is taken off the
-/// path. Output: the snapshot to save, none when it stays as it is, or why a list is malformed.
+/// path. Output: the snapshot to save, none when it stays as it is, or why a list is malformed or too long to keep.
 pub fn without_container(
     saved: &Snapshot,
     current: Option<&[u8]>,
@@ -451,7 +463,7 @@ pub fn without_container(
         set,
         ..saved.clone()
     };
-    Ok((kept != *saved).then_some(kept))
+    (kept != *saved).then(|| kept.kept()).transpose()
 }
 
 /// Stands in the record for a list that is not there.
@@ -889,6 +901,41 @@ mod tests {
         assert!(list.len() > LIST_BYTES_MAX);
         assert!(guard(None, HOOKS, &CONTAINER, false, &list, &cut()).is_err());
         assert!(guard(None, HOOKS, &CONTAINER, false, &uncut(), &list).is_err());
+    }
+
+    /// The owner makes the list of a path two containers guard longer than the record keeps, or a program writes
+    /// one of its entries many times: taking one container off is refused before that list is saved.
+    #[test]
+    fn a_list_that_grew_too_long_while_guarded_is_refused_and_not_saved() {
+        const TOO_LONG: Result<(), &str> = Err("a guarded path's access list is too long to keep");
+        let both = acl(&[
+            ace(0, 3, FULL, &OWNER),
+            ace(0, 3, READ_EXECUTE, &CONTAINER),
+            ace(0, 3, READ_EXECUTE, &TEAMMATE),
+        ]);
+        let saved = settled(guard(None, HOOKS, &CONTAINER, true, &cut(), &both).unwrap());
+        let grown = |more: &dyn Fn(u8) -> Vec<u8>| {
+            let more = (0..=u8::MAX).chain(0..=u8::MAX).map(more);
+            let last = [
+                ace(0, 3, READ_EXECUTE, &CONTAINER),
+                ace(0, 3, READ_EXECUTE, &TEAMMATE),
+            ];
+            let list = acl(&more.chain(last).collect::<Vec<_>>());
+            assert!(list.len() > LIST_BYTES_MAX);
+            list
+        };
+        let edited = grown(&|one| ace(0, 3, u32::from(one) + 1, &OWNER));
+        let repeated = grown(&|_| ace(0, 3, FULL, &OWNER));
+        for list in [&edited, &repeated] {
+            let release = release(&saved, list, &CONTAINER, &GONE_CONTAINER, true);
+            assert_eq!(release.map(|_| ()), TOO_LONG);
+            let last = super::release(&saved, list, &CONTAINER, &GONE_CONTAINER, false);
+            assert!(last.is_ok(), "the last guard keeps nothing: {last:?}");
+        }
+        let kept = without_container(&saved, Some(&edited), &GONE_CONTAINER).unwrap();
+        assert!(kept.is_none_or(|kept| kept.set.len() < LIST_BYTES_MAX));
+        let repeats = without_container(&saved, Some(&repeated), &GONE_CONTAINER);
+        assert_eq!(repeats.map(|_| ()), TOO_LONG);
     }
 
     /// A teammate guards a path this container only has an entry on. Once that entry is off, the

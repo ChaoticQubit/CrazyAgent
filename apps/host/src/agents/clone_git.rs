@@ -107,9 +107,12 @@ impl Copy<'_> {
     /// # Errors
     ///
     /// A fixed code, with the copy as it was, when some of the work cannot be kept safely or in
-    /// time.
+    /// time, and before anything is read or made on a system that cannot exchange the two folders.
     pub(super) fn renewed(&self, put_away: &dyn Fn(&Path)) -> Result<(), &'static str> {
         let copy = self.folder()?;
+        if !copy.exchanges() {
+            return Err(UNSAFE);
+        }
         let old = files::inside(&copy, GIT)?.ok_or(UNSAFE)?;
         alone(&copy, FOLDERS_MAX, Some(&old), self.over)?;
         let admin = self.admin()?;
@@ -183,7 +186,8 @@ fn swapped(
 }
 
 /// Refuses a folder with another repository anywhere below it, a `.git` of any kind as the
-/// volume finds the name. The folder `own`, the copy's own git folder, is not looked in.
+/// volume finds the name, and one with a link below it that git can take for a folder, since what is
+/// behind that is not looked at. The folder `own`, the copy's own git folder, is not looked in.
 fn alone(
     at: &Below,
     depth: u32,
@@ -192,7 +196,10 @@ fn alone(
 ) -> Result<(), &'static str> {
     super::land::steps::did("look through");
     in_time(over)?;
-    for (name, kind) in files::entries(at)? {
+    for (name, kind) in files::entries_in_time(at, over)? {
+        if files::is_linked_folder(at, &name, kind) {
+            return Err(UNSAFE);
+        }
         if kind != Kind::Folder {
             continue;
         }
@@ -304,7 +311,7 @@ fn tree(
     each: Each,
     over: &dyn Fn() -> bool,
 ) -> Result<(), &'static str> {
-    for (name, kind) in files::entries(from)? {
+    for (name, kind) in files::entries_in_time(from, over)? {
         super::land::steps::did("carry");
         in_time(over)?;
         match kind {
@@ -340,7 +347,7 @@ fn stored(from: &Below, to: &Below, over: &dyn Fn() -> bool) -> Result<(), &'sta
             continue;
         };
         let into = files::inside(to, folder.as_str())?.ok_or(UNSAFE)?;
-        for (name, _) in files::entries(&at)? {
+        for (name, _) in files::entries_in_time(&at, over)? {
             super::land::steps::did("carry");
             in_time(over)?;
             if named(&folder, &name) {
@@ -387,5 +394,5 @@ fn packed(text: &[u8]) -> bool {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

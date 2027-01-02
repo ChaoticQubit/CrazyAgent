@@ -317,3 +317,38 @@ fn a_git_folder_with_a_file_no_work_makes_that_large_is_refused_unread() {
         );
     }
 }
+
+#[test]
+fn a_link_in_a_copy_passes_and_a_folder_of_many_entries_is_left_once_the_time_is_over() {
+    let project = Project::new();
+    let outside = project.outside();
+    fs::create_dir(outside.join(".git")).expect("a repository");
+    fs::remove_dir_all(project.copy.join(".git")).expect("no git folder of its own");
+    symlink(&outside, project.copy.join("sub")).expect("a link");
+    let many = project.copy.join("many");
+    fs::create_dir(&many).expect("a folder");
+    for n in 0..3000 {
+        fs::write(many.join(n.to_string()), "").expect("a file");
+    }
+    let asked = Cell::new(0);
+    let judged = |allowed: usize| {
+        asked.set(0);
+        let over = || asked.replace(asked.get() + 1) >= allowed;
+        let (root, id, base) = (&project.root, ID, COMMIT);
+        let over = &over;
+        Copy {
+            root,
+            id,
+            base,
+            over,
+        }
+        .judged()
+    };
+    assert_eq!(judged(usize::MAX), Ok(()));
+    assert_eq!(
+        judged(2),
+        Err(TOOK_LONG),
+        "within the folder of many entries"
+    );
+    assert_eq!(asked.get(), 3);
+}

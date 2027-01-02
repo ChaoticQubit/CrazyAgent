@@ -14,6 +14,9 @@ use crazyagent_win_sandbox::private;
 use super::windows::{BETWEEN, ENTRIES_AT_ONCE, STEP_WAIT, TRIES};
 use super::*;
 
+/// Folders of many entries, and writes a look may not see.
+mod listing_rows;
+
 /// How long one try waits for a program that does not answer.
 const ANSWER_WAIT: Duration = Duration::from_millis(500);
 const SHARE_READ: u32 = 0x1;

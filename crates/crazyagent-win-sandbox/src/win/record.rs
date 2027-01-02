@@ -240,6 +240,7 @@ impl Record {
         }
         if !back.roots.is_empty() {
             drop(shared);
+            super::held_up("walks");
             let through: Vec<&str> = back.roots.iter().map(|root| root.path).collect();
             let files = queue.files(self.saved.declares(&through))?;
             let mut limit = limit();
@@ -251,6 +252,7 @@ impl Record {
             if failing("walked") {
                 std::process::exit(STOPPED_EXIT);
             }
+            super::held_up("walked");
             shared = Shared::open(&self.folder, &queue.afterwards())?;
             walk = Walk::new(container, shared.turn.leave());
             others = records::others(&self.folder, &self.path);
@@ -363,7 +365,7 @@ impl Record {
                 if aces.iter().any(|ace| same(&ace.path, one.path)) {
                     lacking.push(one.path);
                 }
-                if one.locked.is_some() && back.ended.iter().any(|path| same(path, one.path)) {
+                if one.later.is_some() && back.ended.iter().any(|path| same(path, one.path)) {
                     behind.push(one.path);
                 }
             }
@@ -455,8 +457,8 @@ impl Record {
             Ok(lacking) => {
                 behind.clear();
                 for one in lacking {
-                    if let Some(locked) = one.locked {
-                        left.add(1, &locked, false);
+                    if let Some(later) = one.later {
+                        left.add_once(&later);
                         behind.push(one.path);
                     }
                 }
