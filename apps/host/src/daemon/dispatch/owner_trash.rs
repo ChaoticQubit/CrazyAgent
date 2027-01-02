@@ -120,6 +120,8 @@ impl Dispatch {
         let done = serde_json::from_str::<(String, String)>(value)
             .map_err(|_| "projects_trash_missing")
             .and_then(|(project, shown)| {
+                #[cfg(unix)]
+                let _closed = self.editor.keep_closed(Some(&project));
                 let path = self.trash_target(&project)?;
                 if path != Path::new(&shown) {
                     return Err("projects_trash_changed");

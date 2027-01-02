@@ -496,6 +496,8 @@ impl Dispatch {
         confirmed: Option<Confirmed>,
     ) -> Vec<u8> {
         #[cfg(unix)]
+        let _closed = confirmed.is_some().then(|| self.editor.keep_closed(None));
+        #[cfg(unix)]
         if confirmed.is_some()
             && let Err(code) = self.home_left(capability)
         {

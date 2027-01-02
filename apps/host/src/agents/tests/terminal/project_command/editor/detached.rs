@@ -1,5 +1,3 @@
-//! What a program started in a terminal of a project does after the terminal's end.
-
 use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -840,6 +838,60 @@ fn a_project_stays_only_while_it_cannot_be_told_what_its_editor_left() {
         assert!(!refused(&gone), "{name}: {gone}");
         let left = living(&place.base.join("numbers"));
         assert!(left.is_empty(), "{name}: {left:?} lives on");
+    }
+}
+
+#[test]
+fn no_editor_opens_in_a_folder_while_it_goes() {
+    for (name, root) in [
+        ("move", "kept/alpha"),
+        ("home", "projects/alpha"),
+        ("trash", "projects/alpha"),
+    ] {
+        let held = tempfile::tempdir().expect("a folder");
+        let place = Place::at(held.path(), root);
+        let host = place.host();
+        install(layout_of(&place.env).state_root(), EDITOR);
+        let plan = |picking, value: &str| host.pick(picking, value);
+        let next = place.base.join("next").display().to_string();
+        let value = match name {
+            "move" => {
+                let plan = plan(Picking::PlanProjectMove, &host.project);
+                json!([host.project, plan["source"], plan["target"], "move"])
+            }
+            "home" => json!({ "target": plan(Picking::MoveHome, &next)["pick"] }),
+            _ => json!([
+                host.project,
+                plan(Picking::PlanTrash, &host.project)["path"]
+            ]),
+        };
+        let goes = || match name {
+            "move" => host.pick(Picking::MoveProject, &value.to_string()),
+            "home" => act(&host.dispatch, "settings-ui", "projects.move_home", &value),
+            _ => host.pick(Picking::Trash, &value.to_string()),
+        };
+        let editor = host.dispatch.editor_host();
+        let asked = || -> Value {
+            let action = json!({ "do": "open", "project": host.project });
+            serde_json::from_slice(&host.dispatch.editor(action)).expect("a reply")
+        };
+        let gone = std::thread::scope(|scope| {
+            let going = host.dispatch.holding_the_store(|| {
+                let going = scope.spawn(goes);
+                let kept = || editor.kept_closed(&host.project);
+                assert!(poll_until(Instant::now() + WAIT, kept), "{name}");
+                assert_eq!(asked()["refused"], "projects_moving", "{name}");
+                going
+            });
+            going.join().expect("an answer")
+        });
+        assert!(!refused(&gone), "{name}: {gone}");
+        assert!(!editor.kept_closed(&host.project), "{name}");
+        let opened = asked();
+        match name {
+            "trash" => assert!(refused(&opened), "{opened}"),
+            _ => assert_eq!(opened["starting"], true, "{name}: {opened}"),
+        }
     }
 }
 

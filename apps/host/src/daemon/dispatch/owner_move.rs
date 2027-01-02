@@ -554,6 +554,7 @@ impl Dispatch {
                 false => Err("projects_move_changed"),
             }
         };
+        let _closed = self.editor.keep_closed(Some(&project));
         let _ = self.terminals_closed(Some(&project), TERMINALS_OPEN);
         {
             let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);

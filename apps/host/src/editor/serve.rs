@@ -269,6 +269,17 @@ impl EditorHost {
         }
     }
 
+    /// [`Servers::keep_closed`].
+    pub(crate) fn keep_closed(&self, project: Option<&str>) -> super::server::Kept {
+        self.servers.keep_closed(project)
+    }
+
+    /// [`Servers::kept_closed`].
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn kept_closed(&self, project: &str) -> bool {
+        self.servers.kept_closed(project)
+    }
+
     /// Stops a project's editor, or every one for none, before the folder it is in changes.
     ///
     /// # Errors

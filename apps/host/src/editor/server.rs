@@ -28,11 +28,13 @@ use super::workspace::Section;
 use super::{builtin, env, hide, lock, private, proxy, replace, token, workspace};
 use crate::confined::{self, EDITOR_DATA as DATA};
 
+mod kept;
 mod left;
 mod seat;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) mod tests;
 
+pub(crate) use kept::Kept;
 use left::{Ask, Left, group_there, there};
 use seat::{Found, Holder, Seat};
 
@@ -268,6 +270,8 @@ pub struct Servers {
     slots: Mutex<HashMap<String, Arc<Slot>>>,
     /// The projects whose editor runs or is being started or ended.
     seats: Mutex<BTreeSet<String>>,
+    /// The projects whose editor may not open now, none for every one.
+    kept: Mutex<Vec<Option<String>>>,
     left: Mutex<HashMap<String, Vec<Left>>>,
     watching: AtomicBool,
     closed: AtomicBool,
@@ -420,6 +424,7 @@ impl Servers {
             timing,
             slots: Mutex::default(),
             seats: Mutex::default(),
+            kept: Mutex::default(),
             left: Mutex::default(),
             watching: AtomicBool::new(false),
             closed: AtomicBool::new(false),
@@ -478,6 +483,9 @@ impl Servers {
         mut stage: MutexGuard<'_, Stage>,
     ) -> Result<Opening, &'static str> {
         let mut seats = locked(&self.seats);
+        if self.kept_closed(project) {
+            return Err(kept::MOVING);
+        }
         if !seats.contains(project) && seats.len() >= SERVERS_MAX {
             return Err("editor_servers_full");
         }

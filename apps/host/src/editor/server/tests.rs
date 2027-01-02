@@ -255,6 +255,25 @@ fn an_untouched_editor_stops_and_a_closed_host_starts_none() {
 }
 
 #[test]
+fn an_editor_that_is_kept_closed_opens_once_no_hold_is_left() {
+    let place = place(AgentAccess::Sandboxed);
+    let servers = place.servers(Duration::from_secs(60));
+    place.open(&servers).unwrap();
+    let own = servers.keep_closed(Some("p1"));
+    assert!(place.open(&servers).is_err(), "one that ran is not taken");
+    assert_eq!(servers.leave(Some("p1")), Ok(()));
+    let all = servers.keep_closed(None);
+    let other = servers.keep_closed(Some("p2"));
+    assert_eq!(place.open(&servers), Err("projects_moving"));
+    drop(own);
+    assert_eq!(place.open(&servers), Err("projects_moving"));
+    drop(all);
+    assert!(place.open(&servers).is_ok(), "only p2 is kept closed");
+    assert!(servers.kept_closed("p2") && !servers.kept_closed("p1"));
+    drop(other);
+}
+
+#[test]
 fn dropping_the_host_leaves_no_editor_process() {
     for access in [AgentAccess::Sandboxed, AgentAccess::Full] {
         let place = place(access);
