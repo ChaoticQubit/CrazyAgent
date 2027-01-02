@@ -1,7 +1,8 @@
 use super::*;
 use crate::poll_support::poll_until;
+use crazyagent_macos_fs::{Birth, birth, signal_born};
 use kernel_processes::exec::{End, Owner, RunId, Runs};
-use rustix::process::{Pid, Signal, kill_process, test_kill_process};
+use rustix::process::Signal;
 use std::path::Path;
 
 const OWNER: Owner = Owner(1);
@@ -27,8 +28,11 @@ const DETACH: &str = r#"/usr/bin/perl -mPOSIX -e '
     waitpid($middle, 0);
 '"#;
 
-/// A process a row's own run detached, ended on drop.
-struct Detached(Pid);
+/// A process a row's own run detached, ended on drop by its own birth.
+struct Detached {
+    pid: i32,
+    unique: u64,
+}
 
 impl Detached {
     fn printed(runs: &Runs, run: RunId) -> Self {
@@ -39,19 +43,22 @@ impl Detached {
             pid = said.strip_suffix('\n').and_then(|said| said.parse().ok());
             pid.is_some()
         }));
-        let pid = pid.and_then(Pid::from_raw);
-        Self(pid.expect("the detached process said its number"))
+        let pid = pid.expect("the detached process said its number");
+        let unique = birth(pid).expect("it is running").ids.unique;
+        Self { pid, unique }
     }
 
-    fn running(&self) -> bool {
-        test_kill_process(self.0).is_ok()
+    /// Its birth until it ended. One that ended and that launchd has not reaped yet still takes a
+    /// signal by its number, but runs nothing and holds no file.
+    fn running(&self) -> Option<Birth> {
+        birth(self.pid).filter(|born| born.ids.unique == self.unique && !born.ended)
     }
 }
 
 impl Drop for Detached {
     fn drop(&mut self) {
-        if self.running() {
-            let _ = kill_process(self.0, Signal::KILL);
+        if let Some(born) = self.running() {
+            let _ = signal_born(self.pid, &born, Signal::KILL.as_raw());
         }
     }
 }
@@ -71,7 +78,10 @@ fn confirmed(end_of: impl Fn(&Runs, RunId) -> End) {
         let run = started(&runs, &format!("{DETACH}\nread -r go"));
         let detached = Detached::printed(&runs, run);
         let end = end_of(&runs, run);
-        assert!(!detached.running() || end == End::Unconfirmed, "{end:?}");
+        assert!(
+            detached.running().is_none() || end == End::Unconfirmed,
+            "{end:?}"
+        );
         end == End::Whole
     });
     assert!(whole, "no end of {TRIES} was confirmed");

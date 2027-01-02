@@ -1013,6 +1013,7 @@ dependencies = [
  "crazyagent-kernel-processes",
  "crazyagent-kernel-security",
  "crazyagent-linux-supervisor",
+ "crazyagent-macos-fs",
  "crazyagent-win-sandbox",
  "getrandom 0.4.3",
  "landlock",
