@@ -163,6 +163,12 @@ impl Rig {
     }
 }
 
+/// Keeps that a stop of a project's editor was not confirmed. Inputs: the host's editor and the
+/// project.
+pub(crate) fn unconfirm(editor: &EditorHost, project: &str) {
+    crate::editor::server::tests::unconfirm(&editor.servers, project);
+}
+
 /// Puts a stand-in where a state root's editor build is. Inputs: the state root and its text.
 pub(crate) fn install(state: &Path, text: &str) {
     let pin = build::pinned().unwrap();

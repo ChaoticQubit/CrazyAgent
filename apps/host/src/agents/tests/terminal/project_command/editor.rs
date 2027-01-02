@@ -18,6 +18,7 @@ use crate::editor::bridge::{Bridge, CAPABILITY_VARIABLE, SOCKET_VARIABLE};
 use crate::poll_support::poll_until;
 use crate::project_policy::LaunchPaths;
 
+mod detached;
 
 const WAIT: Duration = Duration::from_secs(60);
 

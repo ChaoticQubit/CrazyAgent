@@ -296,6 +296,16 @@ fn at_full_access_a_process_that_left_the_group_ends_too_or_the_stop_says_it_can
     assert!(confirmed, "no stop was confirmed");
 }
 
+/// Keeps that a stop of a project's editor was not confirmed. Inputs: the editors and the project.
+pub(crate) fn unconfirm(servers: &Servers, project: &str) {
+    let left = Left {
+        processes: Vec::new(),
+        group: None,
+        untold: true,
+    };
+    let _ = servers.ended(project, Err(left));
+}
+
 #[test]
 fn a_server_that_never_listens_is_ended_with_its_children() {
     let place = place(AgentAccess::Sandboxed);
