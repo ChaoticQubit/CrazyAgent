@@ -68,6 +68,7 @@ mod landing_choice;
 #[cfg(all(test, unix))]
 mod landing_choice_tests;
 mod launching;
+mod left;
 mod live_box;
 mod openings;
 mod own_branch;
@@ -1309,9 +1310,10 @@ impl AgentCaps {
     /// network, or a toolchain, its project no longer allows, or whose project's saved access
     /// no longer launches, and every agent holding a shared folder or secret its project has
     /// since taken away or made read-only, and both for a folder hidden or a read folder
-    /// removed since. What the owner detached from a Full access shell, in a tab of the app or in
-    /// the project's editor, is left alone. The project's activity tells of each one whose end is
-    /// not known.
+    /// removed since. It ends what closed sandboxed shells left running too, as
+    /// [`Self::end_lowered`] does. What the owner detached from a Full access shell, in a tab of the
+    /// app or in the project's editor, is left alone. The project's activity tells of each one whose
+    /// end is not known.
     pub(crate) fn enforce_access(&self) {
         let mut held = self.held();
         let now = |project: &str| {
@@ -1338,24 +1340,27 @@ impl AgentCaps {
                 self.lowered_stop_failed(project, &id, record, &refusal);
             }
         }
-        let shells: Vec<(String, String)> = held
+        self.settle_shells(&mut held);
+        let shells: Vec<(String, String, bool)> = held
             .shells
             .iter()
             .filter(|(_, shell)| {
-                now(&shell.project).is_none_or(|(paths, root)| shell.wider_than(paths, &root))
+                now(&shell.project).is_none_or(|(paths, root)| shell.was.wider_than(paths, &root))
             })
-            .map(|(id, shell)| (id.clone(), shell.project.clone()))
+            .map(|(id, shell)| (id.clone(), shell.project.clone(), shell.was.confined()))
             .collect();
-        for (id, project) in shells {
+        for (id, project, confined) in shells {
             if let Err(refusal) = self.end_shell(&mut held, &id) {
-                self.lowered_stop_failed(Some(&project), &id, None, &refusal);
+                let told = (!confined).then_some(project.as_str());
+                self.lowered_stop_failed(told, &id, None, &refusal);
             }
         }
+        self.end_lowered(&mut held);
     }
 
     /// Logs a stop of [`Self::enforce_access`] that failed, and tells of it in the project's
-    /// activity when the end is not known. Inputs: the project, the id of what was stopped, the
-    /// agent's record, none for a terminal, and the refusal.
+    /// activity when the end is not known. Inputs: the project, none to tell nobody, the id
+    /// of what was stopped, the agent's record, none for a terminal, and the refusal.
     fn lowered_stop_failed(
         &self,
         project: Option<&str>,

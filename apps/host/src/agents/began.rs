@@ -34,6 +34,49 @@ pub(crate) struct Had {
     shared_cache: bool,
 }
 
+/// What a project's terminal was given, kept for as long as something it started may run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Was {
+    had: Had,
+    /// The level it was opened at when the project's editor shows it, and no tab of the app does.
+    pub(super) editor: Option<AgentAccess>,
+}
+
+impl Was {
+    /// What a terminal is given. Inputs: what it began with and the editor's level, none for a tab.
+    pub(super) fn given(began: &Began, editor: Option<AgentAccess>) -> Self {
+        let had = began.had.clone();
+        Self { had, editor }
+    }
+
+    /// Whether it ran inside a sandbox.
+    pub(super) fn confined(&self) -> bool {
+        self.had.access != AgentAccess::Full
+    }
+
+    /// Whether it is more than one opened in its place would get now. Inputs: what the project's
+    /// saved choices launch with and its folder.
+    pub(super) fn wider_than(&self, now: LaunchPaths, root: &Path) -> bool {
+        let now = match self.editor {
+            Some(level) => now.in_editor(level),
+            None => Some(now),
+        };
+        now.is_none_or(|now| self.had.wider_than(&Began::shell(&now, root).had))
+    }
+
+    /// What an editor's terminal is given at Own branch, or else at Sandboxed, for a row.
+    #[cfg(test)]
+    pub(super) fn shown(branch: bool) -> Self {
+        let policy = kernel_sandbox::policy::AgentPolicy::default();
+        let began = Began::shell(&LaunchPaths::under(policy), Path::new("/"));
+        let level = match branch {
+            true => AgentAccess::OwnBranch,
+            false => AgentAccess::Sandboxed,
+        };
+        Self::given(&began, Some(level))
+    }
+}
+
 impl Began {
     /// Whether it runs inside a sandbox.
     pub(super) fn confined(&self) -> bool {

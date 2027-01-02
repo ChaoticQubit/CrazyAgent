@@ -1,8 +1,7 @@
 //! What an agent's records and copies hold of its project's folder, rewritten when that
 //! folder moves.
 
-use super::activity::{self, Leaver, Told};
-use super::unended::end_left;
+use super::activity::{self, Told};
 use super::{AgentCaps, aside, discarded_git, now_ms};
 use crate::plain_file;
 use kernel_common::names::CRAZYAGENT_DIRECTORY;
@@ -29,34 +28,6 @@ pub(crate) enum Terminals {
 }
 
 impl AgentCaps {
-    /// What the terminals of a project leave, with those of its editor. Once none is open, it asks
-    /// whether something a closed sandboxed one started still runs, ends it, and tells in the
-    /// project's activity of each program it could not end. Input: the project id, none for every
-    /// project. Output: none when no terminal is open and everything the sandboxed ones started has
-    /// ended.
-    pub(crate) fn terminals_left(&self, project: Option<&str>) -> Option<Terminals> {
-        let mut held = self.held();
-        let of =
-            |shell: &super::terminal::Shell| project.is_none_or(|named| shell.project == named);
-        if held.shells.values().any(of) || held.unended.opens(project) {
-            return Some(Terminals::Open);
-        }
-        let state_root = self.layout.state_root();
-        let ask = |project: &str| end_left(state_root, project);
-        let left = match project {
-            Some(project) => held
-                .unended
-                .settled(project, ask)
-                .map_err(|left| vec![left]),
-            None => held.unended.all_settled(state_root, ask),
-        };
-        drop(held);
-        for (project, programs) in left.as_ref().err()? {
-            activity::note_left(state_root, project, Leaver::Terminal, programs, now_ms());
-        }
-        Some(Terminals::Unended)
-    }
-
     /// Closes every open terminal of a project that is about to go, those of its editor too.
     /// Input: the project id. Output: whether nothing one of them started is left unconfirmed.
     pub(crate) fn end_terminals(&self, project: &str) -> bool {

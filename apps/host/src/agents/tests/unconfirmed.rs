@@ -68,12 +68,16 @@ fn a_lowered_access_tells_of_each_agent_and_terminal_whose_end_is_not_known() {
     case.caps.enforce_access();
     assert_eq!(told(&case), [], "nothing was lowered");
     narrowed(&saved);
+    let home = case.state_root().join("ide-shell/p1");
+    std::fs::rename(&home, home.with_extension("aside")).expect("aside");
+    std::fs::write(&home, "").expect("nothing can be told by it");
     case.caps.enforce_access();
     let rows = told(&case);
     let [(of_shell, closed), (of_agent, stopped)] = rows.as_slice() else {
         panic!("{rows:?}");
     };
-    assert_eq!((of_shell, of_agent), (&shell, &agent.id));
+    assert!(case.caps.held().shells.is_empty(), "{shell} is open");
+    assert_eq!((of_shell.as_str(), of_agent), ("terminal", &agent.id));
     let rest = "but it can't tell whether everything that was started there has ended, so a program may still be running.";
     assert_eq!(
         stopped,
@@ -83,9 +87,7 @@ fn a_lowered_access_tells_of_each_agent_and_terminal_whose_end_is_not_known() {
     );
     assert_eq!(
         closed,
-        &format!(
-            "The project's access was lowered, so CrazyAgent closed a terminal of the project, {rest} If you see it, quit it. CrazyAgent looks again for what a sandboxed terminal left, and ends it, before the project moves or is removed"
-        )
+        "CrazyAgent can't tell whether everything that a closed terminal of this project started has ended, so a program may still be running with the access the project had before. Restart this computer to end it for sure"
     );
 }
 

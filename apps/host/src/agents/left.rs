@@ -1,0 +1,119 @@
+//! What the closed sandboxed terminals of the projects left running: asked of, ended and told of, by
+//! one way for every event that has to know.
+
+use super::activity::{self, Leaver};
+use super::project_move::Terminals;
+use super::turn::Turn;
+use super::unended::Left;
+use super::{AgentCaps, now_ms};
+use crate::confined;
+
+impl AgentCaps {
+    /// Ends what the closed sandboxed terminals of a project, or of every one for none, left running,
+    /// while every agent can be looked at. A project that has one open is left as it is, since asking
+    /// would end that too. Input: the turn, so that none opens meanwhile, and the project.
+    ///
+    /// # Errors
+    ///
+    /// Each project of which something still runs or cannot be told, none where the projects cannot
+    /// be told.
+    fn terminals_ended(&self, held: &mut Turn<'_>, project: Option<&str>) -> Result<(), Vec<Left>> {
+        let state_root = self.layout.state_root();
+        let asked = held
+            .unended
+            .unsettled(state_root, project)
+            .map_err(|error| {
+                eprintln!("terminals_unlisted {}", error.kind());
+                Vec::new()
+            })?;
+        let homes: Vec<_> = asked
+            .iter()
+            .map(|project| confined::of_terminals(state_root, project))
+            .collect();
+        let answers = match homes.is_empty() {
+            true => Vec::new(),
+            false => held.apart(|| confined::ended(&homes)),
+        };
+        assert_eq!(answers.len(), asked.len(), "an answer for each project");
+        held.unended.told(project, asked.into_iter().zip(answers))
+    }
+
+    /// [`Self::terminals_ended`], and tells in each project's activity of the programs that could not
+    /// be ended. Output: whether nothing is left.
+    pub(super) fn terminals_ended_or_told(
+        &self,
+        held: &mut Turn<'_>,
+        project: Option<&str>,
+    ) -> bool {
+        let ended = self.terminals_ended(held, project);
+        for (project, programs) in ended.as_ref().err().into_iter().flatten() {
+            let state_root = self.layout.state_root();
+            activity::note_left(state_root, project, Leaver::Terminal, programs, now_ms());
+        }
+        ended.is_ok()
+    }
+
+    /// Ends, once the access of a project was lowered, whatever its closed sandboxed terminals left
+    /// running. The ones still open where something left has more than the project allows now are
+    /// closed first, since it can only be ended together with them. The project's activity tells of
+    /// that, and of what is not known to have ended.
+    pub(super) fn end_lowered(&self, held: &mut Turn<'_>) {
+        let state_root = self.layout.state_root();
+        let wider = held.unended.wider(state_root, |project, was| {
+            let now = self.projects.launch_paths(project).ok();
+            let now = now.zip(self.projects.root(project));
+            now.zip(was)
+                .is_none_or(|((paths, root), was)| was.wider_than(paths, &root))
+        });
+        for project in &wider {
+            let open: Vec<String> = held
+                .shells
+                .iter()
+                .filter(|(_, shell)| shell.project == *project && shell.was.confined())
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in &open {
+                if let Err(refusal) = self.end_shell(held, id) {
+                    eprintln!("agents_lowered_stop_failed id={id} {refusal:?}");
+                }
+            }
+            if !open.is_empty() {
+                activity::note_closed_terminals(state_root, project, now_ms());
+            }
+        }
+        for (project, programs) in self.terminals_ended(held, None).err().into_iter().flatten() {
+            if wider.contains(&project) {
+                let from = Leaver::Terminal;
+                activity::note_keeps_access(state_root, &project, from, &programs, now_ms());
+            }
+        }
+    }
+
+    /// What the terminals of a project, or of any for none, with those of its editor, leave as far as
+    /// is known, with nothing asked. Inputs: what is held and the project. Output: none when no
+    /// terminal is open and everything the sandboxed ones started is known to have ended.
+    fn known(held: &Turn<'_>, project: Option<&str>) -> Option<Terminals> {
+        let mut shells = held.shells.values();
+        if shells.any(|shell| project.is_none_or(|named| shell.project == named))
+            || held.unended.opens(project)
+        {
+            return Some(Terminals::Open);
+        }
+        held.unended
+            .may_remain(project)
+            .then_some(Terminals::Unended)
+    }
+
+    /// [`Self::known`], once what the closed ones left running was ended. Input: the
+    /// project, none for every one.
+    pub(crate) fn terminals_left(&self, project: Option<&str>) -> Option<Terminals> {
+        let mut held = self.held();
+        match Self::known(&held, project)? {
+            Terminals::Open => Some(Terminals::Open),
+            Terminals::Unended => {
+                let ended = self.terminals_ended_or_told(&mut held, project);
+                (!ended).then_some(Terminals::Unended)
+            }
+        }
+    }
+}

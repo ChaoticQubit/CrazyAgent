@@ -5,18 +5,8 @@ use std::path::{Path, PathBuf};
 use kernel_storage::private_files;
 use serde::{Deserialize, Serialize};
 
-use crate::confined;
-
-/// Ends what still runs in the sandbox of a project's terminals, none of which may be open. Inputs:
-/// the host's state folder and the project.
-///
-/// # Errors
-///
-/// The name and number of each program that still runs, or none when it cannot be told at this
-/// moment whether one does.
-pub(super) fn end_left(state_root: &Path, project: &str) -> Result<(), Vec<String>> {
-    confined::ended(&[confined::of_terminals(state_root, project)]).remove(0)
-}
+use super::began::Was;
+use crate::confined::Programs;
 
 /// Every project that may have had a sandboxed terminal. Input: the host's state folder. Output:
 /// them, or the error of a folder that cannot be read.
@@ -29,17 +19,20 @@ fn projects(state_root: &Path) -> io::Result<Vec<String>> {
 
 /// A project and the programs its closed terminals left running, by name and number, none where
 /// that cannot be told.
-pub(super) type Left = (String, Vec<String>);
+pub(super) type Left = (String, Programs);
 
 /// The file, in the folder of the agents' records, that says where one may still run.
 const FILE: &str = "terminals.unended";
 
 /// Where a sandboxed project terminal, or something it started, may still run: the project,
-/// none for any of them, and the boot of this computer, empty when that could not be told.
-#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+/// none for any of them, the boot of this computer, empty when that could not be told, and what the
+/// terminal was given, none when that was not kept.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 struct Place {
     project: Option<String>,
     boot: String,
+    #[serde(default)]
+    was: Option<Was>,
 }
 
 /// The sandboxed project terminals not known to have ended with everything they started, on
@@ -51,7 +44,7 @@ pub(super) struct Unended {
     /// The open terminals by id.
     open: BTreeMap<String, Place>,
     /// Where one that is no longer open may still run.
-    lost: BTreeSet<Place>,
+    lost: Vec<Place>,
 }
 
 impl Unended {
@@ -62,26 +55,27 @@ impl Unended {
     pub(super) fn read(folder: &Path, boot: Option<&str>) -> Self {
         let boot = boot.unwrap_or_default().to_owned();
         let found = match private_files::read(&folder.join(FILE)) {
-            Ok(bytes) => serde_json::from_slice::<BTreeSet<Place>>(&bytes).map_err(io::Error::from),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+            Ok(bytes) => serde_json::from_slice::<Vec<Place>>(&bytes).map_err(io::Error::from),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(error) => Err(error),
         };
         let found = found.unwrap_or_else(|error| {
             eprintln!("terminals_unended_unreadable {error}");
-            BTreeSet::from([Place {
+            vec![Place {
                 project: None,
                 boot: String::new(),
-            }])
+                was: None,
+            }]
         });
         let lost = found
             .iter()
             .filter(|place| place.boot.is_empty() || boot.is_empty() || place.boot == boot)
             .map(|place| Place {
-                project: place.project.clone(),
                 boot: match place.boot.as_str() {
                     "" => boot.clone(),
                     named => named.to_owned(),
                 },
+                ..place.clone()
             })
             .collect();
         let unended = Self {
@@ -96,12 +90,13 @@ impl Unended {
         unended
     }
 
-    /// Keeps that a terminal of a project is about to start, on disk before it answers.
-    /// Output: done, or the disk error, with nothing kept.
-    pub(super) fn begun(&mut self, id: &str, project: &str) -> io::Result<()> {
+    /// Keeps that a terminal of a project is about to start, on disk before it answers. Inputs: its
+    /// id, the project and what it is given. Output: done, or the disk error, with nothing kept.
+    pub(super) fn begun(&mut self, id: &str, project: &str, was: Option<Was>) -> io::Result<()> {
         let place = Place {
             project: Some(project.to_owned()),
             boot: self.boot.clone(),
+            was,
         };
         let before = self.open.insert(id.to_owned(), place);
         assert!(before.is_none(), "a terminal's id is given once");
@@ -116,8 +111,8 @@ impl Unended {
         let Some(place) = self.open.remove(id) else {
             return;
         };
-        if !whole {
-            self.lost.insert(place);
+        if !whole && !self.lost.contains(&place) {
+            self.lost.push(place);
         }
         self.saved_or_told();
     }
@@ -133,72 +128,93 @@ impl Unended {
         self.open.values().any(of)
     }
 
-    /// Whether something a terminal of a project started, and that no closing can reach any
-    /// more, is not known to have ended.
-    fn may_remain(&self, project: &str) -> bool {
+    /// Whether something a terminal of a project, or of any for none, started, and that no closing can
+    /// reach any more, is not known to have ended.
+    pub(super) fn may_remain(&self, project: Option<&str>) -> bool {
         self.lost.iter().any(|place| {
-            place
-                .project
-                .as_deref()
-                .is_none_or(|named| named == project)
+            project.is_none() || place.project.is_none() || place.project.as_deref() == project
         })
     }
 
-    /// Asks whether something the closed terminals of a project started still runs, and ends it. It
-    /// asks nothing of a project whose terminals are all known to have ended. Inputs: the project,
-    /// which has no open terminal, since asking would end it, and what asks, as [`end_left`].
+    /// The projects where something that may remain can have more than a terminal gets now. Inputs:
+    /// the host's state folder and what tells that of a project and of what its terminal was given.
+    pub(super) fn wider(
+        &self,
+        state_root: &Path,
+        more: impl Fn(&str, Option<&Was>) -> bool,
+    ) -> BTreeSet<String> {
+        let mut found = BTreeSet::new();
+        for place in &self.lost {
+            match &place.project {
+                Some(project) if more(project, place.was.as_ref()) => {
+                    found.insert(project.clone());
+                }
+                Some(_) => {}
+                None => {
+                    let listed = projects(state_root).unwrap_or_default();
+                    let open = self.open.values().filter_map(|place| place.project.clone());
+                    found.extend(listed.into_iter().chain(open));
+                }
+            }
+        }
+        found
+    }
+
+    /// The projects to ask of: those with something that may remain and no open terminal, which an
+    /// ask would end. Inputs: the host's state folder and the project, none for every one. Output:
+    /// them, or the error of projects that cannot be told.
+    pub(super) fn unsettled(
+        &self,
+        state_root: &Path,
+        project: Option<&str>,
+    ) -> io::Result<Vec<String>> {
+        let mut asked: BTreeSet<String> = match project {
+            Some(project) => {
+                let remains = self.may_remain(Some(project));
+                remains.then(|| project.to_owned()).into_iter().collect()
+            }
+            None => {
+                let named = self.lost.iter().filter_map(|place| place.project.clone());
+                let mut asked: BTreeSet<String> = named.collect();
+                if self.lost.iter().any(|place| place.project.is_none()) {
+                    asked.extend(projects(state_root)?);
+                }
+                asked
+            }
+        };
+        asked.retain(|project| !self.open(project));
+        Ok(asked.into_iter().collect())
+    }
+
+    /// Keeps what was told of the projects [`Self::unsettled`] gave, with no terminal opened since.
+    /// Inputs: the project it was asked for and the answer for each.
     ///
     /// # Errors
     ///
-    /// What still runs or cannot be told of.
-    pub(super) fn settled(
+    /// Each project of which something still runs or cannot be told.
+    pub(super) fn told(
         &mut self,
-        project: &str,
-        ask: impl Fn(&str) -> Result<(), Vec<String>>,
-    ) -> Result<(), Left> {
-        if !self.may_remain(project) {
-            return Ok(());
-        }
-        assert!(!self.open(project), "an open terminal would be ended");
-        ask(project).map_err(|left| (project.to_owned(), left))?;
+        project: Option<&str>,
+        answers: impl IntoIterator<Item = (String, Result<(), Programs>)>,
+    ) -> Result<(), Vec<Left>> {
         let before = self.lost.len();
-        self.lost
-            .retain(|place| place.project.as_deref() != Some(project));
+        let mut left = Vec::new();
+        for (asked, answer) in answers {
+            assert!(!self.open(&asked), "an open terminal would be ended");
+            match answer {
+                Ok(()) => self
+                    .lost
+                    .retain(|place| place.project.as_deref() != Some(&asked)),
+                Err(programs) => left.push((asked, programs)),
+            }
+        }
+        if project.is_none() && left.is_empty() && self.open.is_empty() {
+            self.lost.clear();
+        }
         if self.lost.len() != before {
             self.saved_or_told();
         }
-        Ok(())
-    }
-
-    /// [`Self::settled`] for every project, none of which has an open terminal. Inputs: the host's
-    /// state folder and what asks.
-    ///
-    /// # Errors
-    ///
-    /// Each project of which something still runs or cannot be told, none where the projects
-    /// cannot be told.
-    pub(super) fn all_settled(
-        &mut self,
-        state_root: &Path,
-        ask: impl Fn(&str) -> Result<(), Vec<String>>,
-    ) -> Result<(), Vec<Left>> {
-        let named = self.lost.iter().filter_map(|place| place.project.clone());
-        let mut asked: BTreeSet<String> = named.collect();
-        let unnamed = self.lost.iter().any(|place| place.project.is_none());
-        if unnamed {
-            asked.extend(projects(state_root).map_err(|_| Vec::new())?);
-        }
-        let settled = asked.iter().map(|project| self.settled(project, &ask));
-        let left: Vec<Left> = settled.filter_map(Result::err).collect();
-        if !left.is_empty() {
-            return Err(left);
-        }
-        if unnamed {
-            self.lost.clear();
-            self.saved_or_told();
-        }
-        assert!(self.lost.is_empty(), "every project was asked of");
-        Ok(())
+        left.is_empty().then_some(()).ok_or(left)
     }
 
     /// Saves everything held, and on a disk error leaves the last file, which holds more.
@@ -209,7 +225,12 @@ impl Unended {
     }
 
     fn save(&self) -> io::Result<()> {
-        let all: BTreeSet<&Place> = self.open.values().chain(&self.lost).collect();
+        let mut all: Vec<&Place> = Vec::new();
+        for place in self.open.values().chain(&self.lost) {
+            if !all.contains(&place) {
+                all.push(place);
+            }
+        }
         let next = self.folder.join(format!("{FILE}.next"));
         private_files::replace(&self.folder.join(FILE), &next, |file| {
             file.write_all(&serde_json::to_vec(&all)?)
@@ -228,97 +249,122 @@ mod tests {
         tempfile::tempdir().expect("a folder")
     }
 
+    /// Asks as the provider does, and answers each project with the given answer.
+    fn settled(
+        now: &mut Unended,
+        root: &Path,
+        project: Option<&str>,
+        answer: impl Fn(&str) -> Result<(), Programs>,
+    ) -> Result<Vec<String>, Vec<Left>> {
+        let asked = now.unsettled(root, project).expect("the projects");
+        let answers = asked.iter().map(|each| (each.clone(), answer(each)));
+        now.told(project, answers).map(|()| asked.clone())
+    }
+
     #[test]
     fn what_a_terminal_left_is_asked_of_each_time_until_it_ended() {
         let held = folder();
         let mut now = Unended::read(held.path(), Some("a"));
         for project in ["p1", "p2"] {
-            now.begun(project, project).expect("kept");
+            now.begun(project, project, None).expect("kept");
             now.ended(project, false);
         }
-        let asked = std::cell::RefCell::new(Vec::new());
-        let ask = |answer: Result<(), Vec<String>>| {
-            let asked = &asked;
-            move |project: &str| {
-                asked.borrow_mut().push(project.to_owned());
-                answer.clone()
-            }
-        };
         let left = |project: &str, names: &[&str]| {
             let names = names.iter().map(|name| (*name).to_owned()).collect();
             (project.to_owned(), names)
         };
-        let runs = ask(Err(vec!["node (process 7)".into()]));
+        let runs = |_: &str| Err(vec!["node (process 7)".to_owned()]);
+        let (root, one) = (held.path(), Some("p1"));
+        let node = ["node (process 7)"];
         assert_eq!(
-            now.settled("p1", &runs),
-            Err(left("p1", &["node (process 7)"]))
+            settled(&mut now, root, one, runs),
+            Err(vec![left("p1", &node)])
+        );
+        let untold = settled(&mut now, root, one, |_| Err(Vec::new()));
+        assert_eq!(untold, Err(vec![left("p1", &[])]));
+        let none = settled(&mut now, root, Some("p3"), runs);
+        assert_eq!(none, Ok(vec![]), "it had no terminal");
+        let both = Err(vec![left("p1", &node), left("p2", &node)]);
+        assert_eq!(settled(&mut now, root, None, runs), both);
+        assert_eq!(
+            settled(&mut now, root, one, |_| Ok(())),
+            Ok(vec!["p1".into()])
         );
         assert_eq!(
-            now.settled("p1", ask(Err(Vec::new()))),
-            Err(left("p1", &[]))
+            settled(&mut now, root, one, runs),
+            Ok(vec![]),
+            "it is settled"
         );
-        assert_eq!(now.settled("p3", &runs), Ok(()), "it had no terminal");
-        assert_eq!(asked.take(), ["p1", "p1"]);
-        let both = Err(vec![
-            left("p1", &["node (process 7)"]),
-            left("p2", &["node (process 7)"]),
-        ]);
-        assert_eq!(now.all_settled(held.path(), &runs), both);
-        assert_eq!(now.settled("p1", ask(Ok(()))), Ok(()));
-        asked.take();
-        assert_eq!(now.settled("p1", &runs), Ok(()), "it is settled");
-        assert!(!Unended::read(held.path(), Some("a")).may_remain("p1"));
-        assert_eq!(asked.take(), Vec::<String>::new());
-        assert_eq!(now.all_settled(held.path(), ask(Ok(()))), Ok(()));
-        assert_eq!(asked.take(), ["p2"]);
-        assert!(!Unended::read(held.path(), Some("a")).may_remain("p2"));
+        assert!(!Unended::read(root, Some("a")).may_remain(Some("p1")));
+        now.begun("open", "p2", None).expect("kept");
+        assert_eq!(
+            settled(&mut now, root, None, runs),
+            Ok(vec![]),
+            "one is open"
+        );
+        assert!(now.may_remain(Some("p2")));
+        now.ended("open", true);
+        assert_eq!(
+            settled(&mut now, root, None, |_| Ok(())),
+            Ok(vec!["p2".into()])
+        );
+        assert!(!Unended::read(root, Some("a")).may_remain(None));
     }
 
     #[test]
     fn a_terminal_not_known_ended_remains_until_the_computer_starts_again() {
         let held = folder();
         let mut now = Unended::read(held.path(), Some("a"));
-        now.begun("one", "p1").expect("kept");
-        now.begun("two", "p1").expect("kept");
-        assert!(!now.may_remain("p1"), "both can still be closed");
+        now.begun("one", "p1", None).expect("kept");
+        now.begun("two", "p1", None).expect("kept");
+        assert!(!now.may_remain(Some("p1")), "both can still be closed");
         assert!(now.open("p1") && !now.open("p2"));
         now.ended("one", true);
-        assert!(!now.may_remain("p1"));
-        assert!(Unended::read(held.path(), Some("a")).may_remain("p1"));
+        assert!(!now.may_remain(Some("p1")));
+        assert!(Unended::read(held.path(), Some("a")).may_remain(Some("p1")));
         now.ended("two", false);
-        assert!(now.may_remain("p1") && !now.open("p1"));
+        assert!(now.may_remain(Some("p1")) && !now.open("p1"));
         assert!(Unended::read(held.path(), Some("b")).lost.is_empty());
         now.saved_or_told();
-        assert!(!now.may_remain("p2"));
-        now.begun("three", "p1").expect("kept");
+        assert!(!now.may_remain(Some("p2")));
+        now.begun("three", "p1", None).expect("kept");
         now.ended("three", true);
-        assert!(now.may_remain("p1"), "a later terminal settles nothing");
-        assert!(Unended::read(held.path(), None).may_remain("p1"));
-        assert!(Unended::read(held.path(), Some("a")).may_remain("p1"));
-        assert!(!Unended::read(held.path(), Some("b")).may_remain("p1"));
+        assert!(
+            now.may_remain(Some("p1")),
+            "a later terminal settles nothing"
+        );
+        assert!(Unended::read(held.path(), None).may_remain(Some("p1")));
+        assert!(Unended::read(held.path(), Some("a")).may_remain(Some("p1")));
+        assert!(!Unended::read(held.path(), Some("b")).may_remain(Some("p1")));
     }
 
     #[test]
     fn a_boot_that_could_not_be_told_is_settled_by_the_next_start_of_the_computer() {
         let held = folder();
         let mut now = Unended::read(held.path(), None);
-        now.begun("one", "p1").expect("kept");
-        assert!(Unended::read(held.path(), None).may_remain("p1"));
-        assert!(Unended::read(held.path(), Some("a")).may_remain("p1"));
-        assert!(!Unended::read(held.path(), Some("b")).may_remain("p1"));
+        now.begun("one", "p1", None).expect("kept");
+        assert!(Unended::read(held.path(), None).may_remain(Some("p1")));
+        assert!(Unended::read(held.path(), Some("a")).may_remain(Some("p1")));
+        assert!(!Unended::read(held.path(), Some("b")).may_remain(Some("p1")));
     }
 
     #[test]
     fn a_file_that_cannot_be_read_holds_every_project_until_the_computer_starts_again() {
         let held = folder();
         fs::write(held.path().join(FILE), "[{").expect("a file");
-        assert!(Unended::read(held.path(), Some("a")).may_remain("p1"));
-        assert!(Unended::read(held.path(), Some("a")).may_remain("p2"));
-        assert!(!Unended::read(held.path(), Some("b")).may_remain("p1"));
+        assert!(Unended::read(held.path(), Some("a")).may_remain(Some("p1")));
+        assert!(Unended::read(held.path(), Some("a")).may_remain(Some("p2")));
+        assert!(!Unended::read(held.path(), Some("b")).may_remain(Some("p1")));
         fs::write(held.path().join(FILE), "[{").expect("a file");
         let mut now = Unended::read(held.path(), Some("a"));
-        assert_eq!(now.settled("p1", |_| Ok(())), Ok(()));
-        assert!(now.may_remain("p2"), "one answer tells of one project");
+        assert_eq!(
+            settled(&mut now, held.path(), Some("p1"), |_| Ok(())),
+            Ok(vec!["p1".into()])
+        );
+        assert!(
+            now.may_remain(Some("p2")),
+            "one answer tells of one project"
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -329,7 +375,8 @@ mod tests {
             fs::write(held.path().join(FILE), "[{").expect("a file");
             Unended::read(held.path(), Some("a"))
         };
-        assert_eq!(unread().all_settled(held.path(), |_| Ok(())), Ok(()));
+        let root = held.path();
+        assert_eq!(settled(&mut unread(), root, None, |_| Ok(())), Ok(vec![]));
         for project in ["p1", "p2"] {
             fs::create_dir_all(held.path().join("ide-shell").join(project)).expect("a folder");
         }
@@ -339,19 +386,38 @@ mod tests {
             _ => Err(Vec::new()),
         };
         let left = vec![("p2".to_owned(), Vec::new())];
-        assert_eq!(now.all_settled(held.path(), one), Err(left));
-        assert!(now.may_remain("p1") && now.may_remain("p2"));
-        assert_eq!(now.all_settled(held.path(), |_| Ok(())), Ok(()));
-        assert!(!now.may_remain("p1") && !now.may_remain("p2"));
+        assert_eq!(settled(&mut now, root, None, one), Err(left));
+        assert!(now.may_remain(Some("p1")) && now.may_remain(Some("p2")));
+        let all = Ok(vec!["p1".to_owned(), "p2".into()]);
+        assert_eq!(settled(&mut now, root, None, |_| Ok(())), all);
+        assert!(!now.may_remain(Some("p1")) && !now.may_remain(Some("p2")));
         assert!(Unended::read(held.path(), Some("a")).lost.is_empty());
+    }
+
+    #[test]
+    fn what_a_terminal_was_given_is_kept_and_what_was_not_kept_counts_as_more() {
+        let held = folder();
+        let (wide, narrow) = (Was::shown(true), Was::shown(false));
+        let mut now = Unended::read(held.path(), Some("a"));
+        for (id, was) in [
+            ("p1", Some(wide.clone())),
+            ("p2", Some(narrow)),
+            ("p3", None),
+        ] {
+            now.begun(id, id, was).expect("kept");
+            now.ended(id, false);
+        }
+        let again = Unended::read(held.path(), Some("a"));
+        let more = again.wider(held.path(), |_, was| was.is_none_or(|was| *was == wide));
+        assert_eq!(more, BTreeSet::from(["p1".into(), "p3".into()]));
     }
 
     #[test]
     fn a_terminal_that_cannot_be_kept_is_not_begun() {
         let held = folder();
         let mut now = Unended::read(&held.path().join("gone"), Some("a"));
-        now.begun("one", "p1").expect_err("no folder");
+        now.begun("one", "p1", None).expect_err("no folder");
         now.ended("one", false);
-        assert!(!now.may_remain("p1"));
+        assert!(!now.may_remain(Some("p1")));
     }
 }

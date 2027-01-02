@@ -14,6 +14,7 @@ use sdk::generated::projects::CommandMode;
 use sdk::launch::Role;
 use serde::Deserialize;
 
+use super::began::Was;
 use super::starting::{Asked, Born};
 use super::turn::Turn;
 use super::{
@@ -169,23 +170,9 @@ pub(super) type Shells = std::collections::BTreeMap<String, Shell>;
 /// it.
 pub(super) struct Shell {
     pub(super) project: String,
-    pub(super) began: super::Began,
+    pub(super) was: Was,
     pub(super) run: (Owner, RunId),
-    /// The level it was opened at when the project's editor shows it, and no tab of the app does.
-    editor: Option<AgentAccess>,
     _proxy: Option<ModelProxy>,
-}
-
-impl Shell {
-    /// Whether it holds more than one opened in its place would get now. Inputs: what the project's
-    /// saved choices launch with and its folder.
-    pub(super) fn wider_than(&self, now: LaunchPaths, root: &Path) -> bool {
-        let now = match self.editor {
-            Some(level) => now.in_editor(level),
-            None => Some(now),
-        };
-        now.is_none_or(|now| self.began.wider_than(&super::Began::shell(&now, root)))
-    }
 }
 
 /// What a new project shell must be: at the choices the owner confirmed, when there are such,
@@ -553,7 +540,7 @@ impl AgentCaps {
         let running = held
             .shells
             .iter()
-            .filter(|(_, shell)| shell.editor.is_none() && self.shell_runs(shell));
+            .filter(|(_, shell)| shell.was.editor.is_none() && self.shell_runs(shell));
         running
             .map(|(id, shell)| (id.clone(), shell.project.clone()))
             .collect()
@@ -795,7 +782,7 @@ impl AgentCaps {
         let choice = paths.policy().network;
         let run = i64::try_from(owner.0).unwrap_or(i64::MAX);
         let access = paths.policy().access;
-        let began = super::Began::shell(&paths, root);
+        let was = Was::given(&super::Began::shell(&paths, root), wanted.editor);
         let reach = match access {
             AgentAccess::Full => reach::unbounded(),
             AgentAccess::Sandboxed | AgentAccess::OwnBranch => {
@@ -816,9 +803,9 @@ impl AgentCaps {
         let mut command = on_terminal(&command);
         let launcher = PathBuf::from(command.get_program());
         let id = format!("shell-{}", SEQ.fetch_add(1, super::Ordering::Relaxed));
-        if began.confined() {
+        if was.confined() {
             held.unended
-                .begun(&id, project)
+                .begun(&id, project, Some(was.clone()))
                 .map_err(|_| failed("agents_record_write_failed"))?;
         }
         let started = held.apart(|| {
@@ -837,9 +824,8 @@ impl AgentCaps {
         }
         let shell = Shell {
             project: project.to_owned(),
-            began,
+            was,
             run: (owner, run),
-            editor: wanted.editor,
             _proxy: reach.proxy,
         };
         held.shells.insert(id.clone(), shell);

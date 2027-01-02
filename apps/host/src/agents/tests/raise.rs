@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
@@ -508,21 +508,29 @@ pub(super) fn terminal(case: &Case) -> String {
     )
 }
 
+/// Puts a file in the place of a folder, so that nothing can be told by it. Output: what puts it back.
+fn hidden(folder: &Path) -> impl FnOnce() + use<> {
+    let (folder, aside) = (folder.to_path_buf(), folder.with_extension("aside"));
+    fs::rename(&folder, &aside).expect("aside");
+    fs::write(&folder, "").expect("a file in its place");
+    move || {
+        fs::remove_file(&folder).expect("removed");
+        fs::rename(&aside, &folder).expect("back");
+    }
+}
+
 /// Checks that an agent does not start at Full access while it cannot be told what a terminal left,
 /// with this host or with one that starts again, and that it starts as soon as that can be told.
 fn kept_back(case: &Case, saved: &Arc<Mutex<AgentPolicy>>, agent: &Agent) {
     raise(case, saved);
     let folder = case.state_root().join("ide-shell/p1");
-    let aside = folder.with_extension("aside");
-    fs::rename(&folder, &aside).expect("aside");
-    fs::write(&folder, "").expect("a file in its place");
+    let back = hidden(&folder);
     let refused = code(case.caps.restart(PLUGIN, agent.id.clone()));
     assert_eq!(refused, "agents_copy_terminal_unended");
     let caps = host_again(case, saved);
     let refused = code(caps.restart(PLUGIN, agent.id.clone()));
     assert_eq!(refused, "agents_copy_terminal_unended", "a host start");
-    fs::remove_file(&folder).expect("removed");
-    fs::rename(&aside, &folder).expect("back");
+    back();
     caps.restart(PLUGIN, agent.id.clone()).expect("started");
     caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
 }
@@ -547,7 +555,9 @@ fn a_terminal_stopped_by_a_narrower_choice_without_its_end_confirmed_is_told_bef
     case.caps.runs = Arc::new(Runs::contained(unconfirming));
     let id = terminal(&case);
     saved.lock().expect("policy").network = AgentNetwork::None;
+    let back = hidden(&case.state_root().join("ide-shell/p1"));
     case.caps.enforce_access();
+    back();
     let gone = case.caps.terminal(Action::Read { id, from: 0 });
     assert!(gone.is_err(), "the terminal was stopped");
     kept_back(&case, &saved, &agent);
