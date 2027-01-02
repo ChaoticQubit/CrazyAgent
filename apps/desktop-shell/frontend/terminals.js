@@ -198,9 +198,13 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     invoke("terminal_menu", { view, x, y }).catch(() => {});
   }
 
+  /** Hears what one opening's view says of itself. What it says before the opening is answered
+   * waits, so the answer never wipes out why a program ended. Inputs: the item and the view's id,
+   * null until the answer. Output: the channel, and `told`, which hears what waited. */
   function hear(item, view) {
     const events = channel();
-    events.onmessage = (event) => {
+    const early = [];
+    const hears = (event) => {
       if (event?.type === "menu") return menu(item, view(), event);
       if (event?.type === "behind") {
         item.behind = event.behind === true;
@@ -223,7 +227,8 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
       changed();
       place();
     };
-    return events;
+    events.onmessage = (event) => (view() === null ? void early.push(event) : hears(event));
+    return { events, told: () => early.splice(0).forEach(hears) };
   }
 
   /** Closes a terminal's view and leaves what runs in it alone, so nothing reads it. */
@@ -296,7 +301,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     const item = known ?? { terminal: null, title, view: null, note: "", sent: "", project, shell: runs || target.kind === "shell" };
     let view = null;
     let heir = false;
-    const events = hear(item, () => view);
+    const { events, told } = hear(item, () => view);
     changed();
     try {
       const sent = target.kind === "agent" && project !== null ? { ...target, project } : target;
@@ -335,6 +340,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     } finally {
       opening.delete(key);
     }
+    if (view !== null) told();
     changed();
     const shown = view !== null && (latest() || heir);
     if (shown && !typing()) reveal();
