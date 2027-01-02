@@ -546,13 +546,54 @@ fn the_shells_the_host_kept_are_listed_again_once_each() {
 }
 
 #[test]
-fn restoring_stops_at_the_most_terminals_the_app_holds() {
+fn restoring_stops_at_the_most_shells_the_app_holds() {
     let terminals = Terminals::default();
-    let shells: Vec<Value> = (0..TERMINALS_MAX + 3)
+    let shells: Vec<Value> = (0..SHELLS_MAX + 3)
         .map(|at| json!({ "terminal": format!("t{at}"), "project": "p1" }))
         .collect();
     terminals.restore(&json!({ "shells": shells }));
-    assert_eq!(terminals.list().len(), TERMINALS_MAX);
+    assert_eq!(terminals.list().len(), SHELLS_MAX);
+}
+
+#[test]
+fn agents_and_shells_each_have_room_of_their_own() {
+    let terminals = Terminals::default();
+    let named = |id: usize| Target::Attach {
+        id: format!("ag-{id}"),
+        project: "p1".to_owned(),
+    };
+    let session = Target::Session {
+        project: "p1".to_owned(),
+        harness: "claude".to_owned(),
+    };
+    let shell = || Target::Shell {
+        project: "p1".to_owned(),
+    };
+    let command = Target::Command {
+        project: "p1".to_owned(),
+        version: 1,
+        line: 0,
+        digest: "a".repeat(64),
+    };
+    for at in 0..TERMINALS_MAX {
+        assert!(!terminals.full(&named(at)));
+        terminals.keep(&format!("ag-{at}"), "Agent".to_owned(), &named(at));
+    }
+    assert!(terminals.full(&named(TERMINALS_MAX)) && terminals.full(&session));
+    assert!(!terminals.full(&named(3)), "one already kept is no other");
+    for at in 0..SHELLS_MAX {
+        assert!(!terminals.full(&shell()) && !terminals.full(&command));
+        terminals.keep(&format!("shell-{at}"), "Shell".to_owned(), &shell());
+    }
+    assert!(terminals.full(&shell()) && terminals.full(&command));
+    terminals.take("shell-0");
+    assert!(!terminals.full(&shell()) && terminals.full(&session));
+    terminals.restore(&json!({ "shells": [{ "terminal": "shell-9", "project": "p1" }] }));
+    assert_eq!(
+        terminals.list().len(),
+        TERMINALS_MAX + SHELLS_MAX,
+        "a shell comes back beside all the agents"
+    );
 }
 
 #[test]

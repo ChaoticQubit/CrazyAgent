@@ -86,7 +86,7 @@ pub async fn terminal_open(
 ) -> Result<Value, String> {
     placed(rect, viewport)?;
     let mut replayed = target.action(1, 1)?.is_none();
-    if !replayed && terminals.full() {
+    if !replayed && terminals.full(&target) {
         return Err("terminal_limit".to_owned());
     }
     let title = terminals::title_of(&title);

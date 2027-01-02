@@ -8,6 +8,7 @@ use std::pin::Pin;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use kernel_processes::terminal::DESKTOP_VIEWS_MAX;
 use native_terminal::host::{Ending, Fed, OUTPUT_BYTES_MAX, Wire};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -71,8 +72,11 @@ const ENTER_REST: Duration = Duration::from_millis(200);
 const NAME_BYTES_MAX: usize = 128;
 const TITLE_BYTES_MAX: usize = 256;
 
-/// The most terminals the shell keeps at once.
+/// The most terminals of agents the shell keeps at once, and the most shells. Each has room of its
+/// own, so that an owner with many agents can always open a shell.
 pub const TERMINALS_MAX: usize = 16;
+pub const SHELLS_MAX: usize = 8;
+const _: () = assert!(TERMINALS_MAX + SHELLS_MAX < DESKTOP_VIEWS_MAX);
 
 /// What the page asks to see in a terminal.
 #[derive(Debug, Clone, Deserialize)]
@@ -185,6 +189,11 @@ impl Target {
 }
 
 impl Target {
+    /// Whether it opens a shell, which no agent runs in.
+    fn is_shell(&self) -> bool {
+        matches!(self, Self::Shell { .. } | Self::Command { .. })
+    }
+
     /// The project a terminal opened for this target belongs to, when the target names one.
     pub fn project(&self) -> Option<&str> {
         match self {
@@ -238,9 +247,18 @@ impl Terminals {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether one more terminal may be opened.
-    pub fn full(&self) -> bool {
-        self.held().len() >= TERMINALS_MAX
+    /// Whether what a target names finds no room: an agent's terminal among the agents', a shell
+    /// among the shells. A terminal already kept always has its place.
+    pub fn full(&self, target: &Target) -> bool {
+        let held = self.held();
+        if let Target::Agent { id, .. } | Target::Attach { id, .. } = target
+            && held.contains_key(id)
+        {
+            return false;
+        }
+        let shell = target.is_shell();
+        let kept = held.values().filter(|listed| listed.shell == shell).count();
+        kept >= if shell { SHELLS_MAX } else { TERMINALS_MAX }
     }
 
     /// Keeps a terminal the host opened. One already kept keeps the view that shows it,
@@ -253,7 +271,7 @@ impl Terminals {
             title,
             view,
             project: target.project().map(str::to_owned),
-            shell: matches!(target, Target::Shell { .. } | Target::Command { .. }),
+            shell: target.is_shell(),
         };
         held.insert(terminal.to_owned(), listed);
     }
@@ -304,7 +322,8 @@ impl Terminals {
             let (Some(terminal), Some(project)) = (named("terminal"), named("project")) else {
                 continue;
             };
-            if held.contains_key(terminal) || held.len() >= TERMINALS_MAX {
+            let shells = held.values().filter(|listed| listed.shell).count();
+            if held.contains_key(terminal) || shells >= SHELLS_MAX {
                 continue;
             }
             let title = (1..)
