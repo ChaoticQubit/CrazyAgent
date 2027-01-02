@@ -747,7 +747,8 @@ impl AgentCaps {
         self.type_or_close(id, (owner, run), keys)
     }
 
-    /// Types bytes into a shell just opened and closes one that does not take them.
+    /// Types bytes into a shell just opened and closes one that does not take them, which tells the
+    /// owner nothing of its end.
     ///
     /// # Errors
     ///
@@ -759,7 +760,10 @@ impl AgentCaps {
         keys: &[u8],
     ) -> Result<(), Refusal> {
         self.table(id).write(owner, run, keys).map_err(|code| {
-            if let Err(refusal) = self.terminal(Action::Close { id: id.to_owned() }) {
+            let mut held = self.held();
+            if held.shells.contains_key(id)
+                && let Err(refusal) = self.end_shell(&mut held, id)
+            {
                 eprintln!("terminal_unclosed id={id} {refusal:?}");
             }
             failed(code)
@@ -851,7 +855,6 @@ impl AgentCaps {
             held.unended.ended(&id, code != CLEANUP_UNCONFIRMED);
             if code == CLEANUP_UNCONFIRMED {
                 held.unsure.add(&id, project);
-                held.unsure.close(&id);
             }
             unstarted(code)
         })?;

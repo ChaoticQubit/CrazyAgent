@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use kernel_processes::exec::Size;
+use kernel_processes::exec::{RunId, Size};
 use kernel_sandbox::policy::AgentAccess;
 
 use super::super::Case;
@@ -83,6 +83,20 @@ fn an_editors_shell_whose_end_is_not_confirmed_is_listed_and_closed_as_any_other
     assert_eq!(listed(&case), [""; 0], "the editor shows it");
     let gone = case.caps.terminal(Action::Close { id: id.clone() });
     refused(gone, "agents_stop_unconfirmed");
+    counts(&case, &id);
+    closed_twice(&case, &id);
+}
+
+/// A shell the host itself closes, as it takes no bytes, tells the owner nothing of its end.
+#[test]
+fn a_shell_the_host_closed_counts_as_open_until_the_owner_closed_it_twice() {
+    let case = unsure();
+    let id = shell(&case);
+    let (owner, _) = case.caps.held().shells[&id].run;
+    let typed = case
+        .caps
+        .type_or_close(&id, (owner, RunId(u64::MAX)), b"echo");
+    assert!(typed.is_err(), "another run takes no bytes of it");
     counts(&case, &id);
     closed_twice(&case, &id);
 }
