@@ -1107,6 +1107,70 @@ fn a_grant_on_a_guarded_path_outlives_the_guards() {
     }
 }
 
+/// The owner's list had the entry of another container before the first guard, whose write failed, and the owner closes
+/// the path without a change of its entries: that entry proves nothing, and the path stays closed. The list the guard
+/// was to write is its own where it is on the path.
+#[test]
+fn an_entry_from_before_the_first_guard_does_not_say_that_a_guard_wrote_the_list() {
+    let owners = acl(&[
+        marks::of(&TEAMMATE),
+        ace(0, 3, FULL, &OWNER),
+        ace(0, 3, READ_EXECUTE, &OTHER),
+    ]);
+    for access in [Access::ReadOnly, Access::Hidden] {
+        let set = converge(&owners, &CONTAINER, access, true);
+        let set = set.unwrap().unwrap();
+        let saved = guard(None, HOOKS, &CONTAINER, false, &owners, &set).unwrap();
+        let whose = |list: &[u8]| saved.whose(list, true, &GONE_CONTAINER);
+        assert_eq!(whose(&set), Ok(Whose::Guards), "{access:?}");
+        assert_eq!(whose(&owners), Ok(Whose::Owners), "{access:?}");
+        let last = release(&saved, (&owners, true), &CONTAINER, &GONE_CONTAINER, false);
+        let last = last.unwrap();
+        assert_eq!((last.list, last.protected), (None, None), "{access:?}");
+    }
+}
+
+/// The path had the container's own entry before its first guard, and all that guard changes is that the path takes
+/// nothing from above. Until that is known to be done, a closed path is its owner's.
+#[test]
+fn a_path_with_the_entry_of_its_first_guard_is_its_owners_until_that_guard_wrote_it() {
+    let open = acl(&[marks::of(&CONTAINER), ace(0, 3, FULL, &OWNER)]);
+    let saved = guard(None, HOOKS, &CONTAINER, false, &open, &open).unwrap();
+    let whose = |saved: &Snapshot| saved.whose(&open, true, &GONE_CONTAINER);
+    assert_eq!(whose(&saved), Ok(Whose::Owners));
+    assert_eq!(whose(&saved.settled()), Ok(Whose::Guards));
+}
+
+/// The owner has a guarded path take from above again, and then something more is noted there: another guard whose
+/// write fails, or a grant. The owner closes the path without a change of its entries, and it stays closed.
+#[test]
+fn a_path_its_owner_opened_and_closed_again_stays_closed() {
+    let first = guard(None, HOOKS, &CONTAINER, false, &uncut(), &cut()).unwrap();
+    let first = first.settled();
+    let set = converge(&cut(), &TEAMMATE, Access::Hidden, true);
+    let failed = guard(
+        Some(&first),
+        HOOKS,
+        &TEAMMATE,
+        false,
+        &cut(),
+        &set.unwrap().unwrap(),
+    );
+    let role = Role {
+        sid: &THIRD,
+        access: Access::Modify,
+    };
+    let opened = cut();
+    let at = (HOOKS, found(&opened, false));
+    let edit = giving(role, at, Some(&first), &Gone::default()).unwrap();
+    let granted = left(edit.wanted, &cut());
+    let both = [reach(&CONTAINER), reach(&TEAMMATE)];
+    for (saved, closed) in [(failed.unwrap(), cut()), (edit.noted.unwrap(), granted)] {
+        let last = release(&saved, (&closed, true), &CONTAINER, &gone(&both), false);
+        assert_eq!(last.unwrap().protected, None, "{saved:?}");
+    }
+}
+
 /// An entry of an agent that is being released may be gone at any time; one more of them is not the
 /// helper's.
 #[test]

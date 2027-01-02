@@ -9,6 +9,7 @@ const INSIDE_DEEP: Act = Act::Start(Plan::InsideGuardsDeep);
 pub(super) const PLAIN: Own = Own {
     cut: false,
     lets: None,
+    marked: None,
 };
 /// The guarded folder lets packaged programs in by entries of its own, and by those of the project.
 pub(super) const LETS_IN: Own = Own {
@@ -385,7 +386,11 @@ fn a_folder_its_owner_had_cut_comes_back_beside_a_stopped_helper_or_a_failed_wri
         [Kind::Close, Kind::Open].map(|kind| does(kind)[0]),
     ];
     for lets in [None, Some(GUARDED)] {
-        let own = Own { cut: true, lets };
+        let own = Own {
+            cut: true,
+            lets,
+            ..PLAIN
+        };
         run("had cut, one stopped", &two(), own, &changes, (1, 0));
         run("had cut, one write fails", &two(), own, &changes, (0, 1));
     }

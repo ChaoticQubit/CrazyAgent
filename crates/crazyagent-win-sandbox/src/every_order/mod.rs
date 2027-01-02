@@ -108,6 +108,8 @@ struct Own {
     cut: bool,
     /// The place of the folder that lets packaged programs in, each by another kind of entry.
     lets: Option<usize>,
+    /// The agent whose entry of [`marks`] another program put onto the guarded folder.
+    marked: Option<&'static [u8]>,
 }
 
 /// Where an agent's helper is: which one of its acts, what that one was told, which plan the agent runs by and whether
@@ -664,6 +666,7 @@ impl Orders<'_> {
         for (path, held) in PATHS.iter().zip(&held) {
             let ended = held
                 .iter()
+                .filter(|entry| !self.case.own.marks(entry))
                 .any(|entry| AGENTS.iter().any(|sid| entry[8..] == *sid));
             assert!(!ended, "{path} names an ended agent: {held:02x?}");
         }
@@ -678,7 +681,9 @@ impl Orders<'_> {
         let stopped = (state.kills, state.fails) != (self.case.kills, self.case.fails);
         let copied = edits[..done].iter().flatten();
         let copied = copied.filter(|edit| self.copies_a_guards(edit));
-        let copied = copied.map(|edit| edit.at).min();
+        let marked = self.case.own.marked.filter(|sid| self.comes(sid));
+        let marked = marked.map(|_| GUARDED).into_iter();
+        let copied = copied.map(|edit| edit.at).chain(marked).min();
         for (at, path) in PATHS.iter().enumerate() {
             let taken = |entry: &[u8]| {
                 let taken = (0..done).filter(|edit| state.owner.took >> edit & 1 == 1);
@@ -700,6 +705,14 @@ impl Orders<'_> {
                 assert!(
                     owners,
                     "{path} lets in whom its owner never did: {held:02x?}"
+                );
+                let mut all = edits[..done].iter().flatten().filter(|edit| edit.at == at);
+                let by_edits = all.clone().any(|edit| self.copies_a_guards(edit));
+                let last = all.rfind(|edit| edit.opens() || edit.kind == Kind::Close);
+                let closed = last.is_some_and(|edit| edit.kind == Kind::Close);
+                assert!(
+                    by_edits || !closed || disk.folders[at].1,
+                    "{path} is open though its owner closed it"
                 );
                 continue;
             }
@@ -744,11 +757,17 @@ impl Orders<'_> {
 
     /// Whether a change puts the entry of an agent that comes to the folder there.
     fn copies_a_guards(&self, edit: &Edit) -> bool {
+        let mut all = AGENTS.iter().filter(|sid| self.comes(&sid[..]));
+        all.any(|sid| edit.copies(&marks::of(sid)))
+    }
+
+    /// Whether an agent comes to the folder in this case.
+    fn comes(&self, sid: &[u8]) -> bool {
         let before = self.case.before.iter().map(|(me, _)| usize::from(*me));
         let scripts = self.case.scripts.iter().enumerate();
         let acts = scripts.filter(|(_, script)| !script.is_empty());
         let mut all = before.chain(acts.map(|(me, _)| me));
-        all.any(|me| edit.copies(&marks::of(&AGENTS[me])))
+        all.any(|me| AGENTS[me] == *sid)
     }
 }
 
@@ -756,6 +775,13 @@ impl Orders<'_> {
 fn no_more(entry: &[u8], other: &[u8]) -> bool {
     let rights = |entry: &[u8]| u32::from_le_bytes(entry[4..8].try_into().unwrap());
     other[0] == 0 && entry[8..] == other[8..] && rights(entry) & !rights(other) == 0
+}
+
+impl Own {
+    /// Whether an entry is the one the guarded folder had before any agent came.
+    fn marks(&self, entry: &[u8]) -> bool {
+        self.marked.is_some_and(|sid| *entry == marks::of(sid))
+    }
 }
 
 impl Edit {
@@ -889,7 +915,8 @@ fn project(values: &mut Values, own: Own) -> Disk {
         Some(lets_in) if lets_in == at => lets.to_vec(),
         _ => Vec::new(),
     };
-    let guarded = [vec![entry(0, 3, FULL, &GROUP)], of(GUARDED)].concat();
+    let marked: Vec<_> = own.marked.map(marks::of).into_iter().collect();
+    let guarded = [marked, vec![entry(0, 3, FULL, &GROUP)], of(GUARDED)].concat();
     let mut disk = Disk::found(values, &of(0), &guarded);
     if own.cut {
         let close = Edit {

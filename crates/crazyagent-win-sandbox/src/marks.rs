@@ -110,6 +110,106 @@ mod tests {
         assert!(!is(&bytes[..8]) && !is(&bytes[..4]));
     }
 
+    /// Whoever may write a list decides what its entries hold, also those Windows itself never makes: entries with more
+    /// after the SID, callback entries with data, entries of other types and of any size. None of them is one of these.
+    #[test]
+    fn an_entry_with_more_than_a_sid_is_none_of_these() {
+        for kind in [0, 1, 2, 5, 6, 9, 10, 11, 12, 17, 0xff] {
+            for more in [4, 48, 52, 1000] {
+                let size = u16::try_from(SID_AT + ONE.len() + more).unwrap();
+                let size = size.to_le_bytes();
+                let head = [&[kind, 0, size[0], size[1]][..], &RIGHTS.to_le_bytes()].concat();
+                let entry = [&head[..], &ONE, &vec![7; more]].concat();
+                assert!(!is(&entry), "type {kind}, {more} bytes more");
+                let held = list(&[entry, owners()]);
+                assert_eq!(split(&held), Ok((held.clone(), vec![])));
+                assert_eq!(without(&held, &OTHER), Ok(None));
+                assert_eq!(without_any(&held, &OTHER), Ok(None));
+                assert_eq!(without_any(&held, &ONE), Ok(Some(list(&[owners()]))));
+            }
+        }
+    }
+
+    /// Numbers that look like any, and are the same each time.
+    struct Any(u64);
+
+    impl Any {
+        fn below(&mut self, end: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            usize::try_from(self.0 >> 33).unwrap() % end
+        }
+
+        /// One of these entries with some bytes changed, some taken off or put on, and a size that is mostly right.
+        fn entry(&mut self) -> Vec<u8> {
+            let mut entry = of([&ONE, &OTHER][self.below(2)]);
+            for _ in 0..self.below(3) {
+                let at = self.below(entry.len());
+                entry[at] = [0, 1, 2, 3, 9, 10, 15, 16, 0xff, self.below(256)][self.below(10)]
+                    .to_le_bytes()[0];
+            }
+            match self.below(4) {
+                0 => entry.truncate(4 * (1 + self.below(6))),
+                1 => entry.extend(vec![1; 4 * self.below(20)]),
+                _ => {}
+            }
+            if self.below(8) != 0 {
+                let size = u16::try_from(entry.len()).unwrap().to_le_bytes();
+                entry[2..4].copy_from_slice(&size);
+            }
+            entry
+        }
+    }
+
+    /// Lists of entries that are nearly these, and entries cut off or too long: each is read or refused. An entry is
+    /// one of these only where it has every byte of a container's, and no other is ever taken for it or off a list.
+    #[test]
+    fn any_bytes_are_read_or_refused() {
+        let mut any = Any(0x2545_f491_4f6c_dd1d);
+        let (mut told, mut read) = (0, 0);
+        for _ in 0..50_000 {
+            let entries: Vec<_> = (0..1 + any.below(4)).map(|_| any.entry()).collect();
+            for entry in &entries {
+                let same = [&ONE, &OTHER].iter().any(|sid| *entry == of(*sid));
+                assert!(!same || is(entry));
+                if is(entry) {
+                    told += 1;
+                    assert_eq!(entry.len(), SID_AT + 8 + 4 * usize::from(entry[9]));
+                    assert_eq!(*entry, of(&entry[SID_AT..]));
+                }
+            }
+            let mut held = [&[2, 0, 0, 0, 0, 0, 0, 0][..], &entries.concat()].concat();
+            let size = u16::try_from(held.len()).unwrap().to_le_bytes();
+            held[2..4].copy_from_slice(&size);
+            held[4] = u8::try_from(entries.len()).unwrap();
+            let Ok((rest, marks)) = split(&held) else {
+                assert!(converged(&held, &ONE, Access::Hidden, true).is_err());
+                continue;
+            };
+            read += 1;
+            let others: Vec<_> = spans(&held)
+                .unwrap()
+                .into_iter()
+                .map(|span| held[span.range].to_vec())
+                .filter(|entry| !is(entry))
+                .collect();
+            assert_eq!(rest, list(&others));
+            assert_eq!(split(&joined(&rest, &marks).unwrap()), Ok((rest, marks)));
+            for sid in [&ONE, &OTHER] {
+                for left in [without(&held, sid), without_any(&held, sid)] {
+                    let left = left.unwrap().unwrap_or_else(|| held.clone());
+                    let kept = split(&left).unwrap().1;
+                    assert_eq!(kept, split(&held).unwrap().1, "an entry went or came");
+                }
+                let _ = converged(&held, sid, Access::ReadOnly, true);
+                let _ = crate::ways::split(&held);
+                let _ = crate::owned::of(&held);
+            }
+        }
+        assert!(told > 10_000 && read > 10_000, "{told} {read}");
+    }
+
     /// A program of the owner's may write the entries in another order.
     #[test]
     fn the_entries_are_told_apart_in_any_order_and_count_once() {

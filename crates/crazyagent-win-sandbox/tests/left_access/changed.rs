@@ -49,12 +49,12 @@ fn owned(folder: &Path) -> Vec<String> {
 }
 
 /// The entry by which the list of a folder a container guards is told.
-fn mark(container: &str) -> String {
+pub(super) fn mark(container: &str) -> String {
     format!("(D;;WO;;;{})", sid_of(container))
 }
 
 /// Starts an agent, which has to end well. Output: what the helper said.
-fn starts(profile: &Path, case: &Case) -> String {
+pub(super) fn starts(profile: &Path, case: &Case) -> String {
     let started = output(starting(profile, &case.project, None), &ENDS);
     assert!(started.status.success(), "{}", ran(&started));
     String::from_utf8_lossy(&started.stderr).into_owned()
@@ -215,6 +215,27 @@ fn a_folder_its_owner_closes_after_a_write_that_failed_stays_closed() {
             release(&case.profile, CONTAINER).unwrap();
             assert_eq!(lists(&paths), closed, "{guard:?} {again}");
         }
+    }
+}
+
+/// A folder has the entry of an agent that never came there before the first guard of it, which cannot write its list.
+/// Its owner closes the folder and leaves its entries as they are: it stays closed, and that entry stays.
+#[test]
+fn a_folder_with_an_entry_from_before_its_first_guard_stays_closed() {
+    const CONTAINER: &str = "crazyagent.test.changed.before";
+    const NEVER: &str = "crazyagent.test.changed.before.never";
+    for guard in [Guard::Hidden, Guard::ReadOnly] {
+        let (case, paths) = guarding(CONTAINER, guard);
+        icacls(&paths[1], &["/deny", &format!("*{}:(WO)", sid_of(NEVER))]);
+        let before = read_sddl(&paths[1]);
+        assert!(before.contains(&mark(NEVER)), "{before}");
+        let refused = starting(&case.profile, &case.project, Some("unwritten"));
+        let refused = output(refused, &ENDS);
+        let code = refused.status.code();
+        assert_eq!(code, Some(i32::from(REFUSED_EXIT)), "{}", ran(&refused));
+        let closed = closes(&paths);
+        release(&case.profile, CONTAINER).unwrap();
+        assert_eq!(lists(&paths), closed, "{guard:?}");
     }
 }
 

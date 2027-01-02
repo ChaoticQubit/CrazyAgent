@@ -66,3 +66,23 @@ fn an_entry_no_guard_here_wrote_means_nothing() {
     let all = [Kind::Copies(NEVER), Kind::Brings(NEVER), Kind::Reorders];
     walks("no guard's", &all.map(does));
 }
+
+/// The folder had the entry of an agent before the first guard came to it, and its owner closes it while a helper is
+/// stopped or a write fails: it stays closed. Where that agent never comes the folder is as its owner has it in the
+/// end, that entry with it.
+#[test]
+fn an_entry_from_before_the_first_guard_means_nothing() {
+    let first = two().split_off(10);
+    let changes = [does(Kind::Close), then(Kind::Close, Kind::TakeOff(&GROUP))];
+    for lets in [PLAIN, LETS_IN, LETS_IN_ABOVE] {
+        for sid in [NEVER, Q, R] {
+            let own = Own {
+                marked: Some(sid),
+                ..lets
+            };
+            for stopped in [(1, 0), (0, 1)] {
+                run("before the first guard", &first, own, &changes, stopped);
+            }
+        }
+    }
+}
