@@ -23,7 +23,15 @@ fn guard(
     current: &[u8],
     target: &[u8],
 ) -> Result<Snapshot, &'static str> {
-    super::guard(saved, path, sid, protected, current, target, &[])
+    super::guard(
+        saved,
+        path,
+        sid,
+        protected,
+        current,
+        target,
+        &Gone::default(),
+    )
 }
 
 /// A snapshot once its list is known to be on the path.
@@ -45,6 +53,7 @@ const fn reach(container: &[u8]) -> Reach<'_> {
 const fn gone<'a>(reaches: &'a [Reach<'a>]) -> Gone<'a> {
     Gone {
         reaches,
+        agents: &[],
         private: &PRIVATE,
     }
 }
@@ -516,6 +525,7 @@ fn a_list_that_held_only_what_is_gone_never_becomes_one_that_lets_nobody_in() {
     let gone = Gone {
         reaches: &[reach(&CONTAINER)],
         private: &private,
+        ..Gone::default()
     };
     let first = guard(None, HOOKS, &TEAMMATE, true, &only, &cut()).unwrap();
     for (protected, original, wanted) in [
@@ -757,7 +767,8 @@ impl Place {
         let target = target.unwrap_or_else(|| self.list.clone());
         let noted = (guards || self.saved.is_some()).then(|| {
             let (saved, cut, list) = (self.saved.as_ref(), self.protected, &self.list);
-            let noted = super::guard(saved, HOOKS, sid, cut, list, &target, &leaving).unwrap();
+            let noted =
+                super::guard(saved, HOOKS, sid, cut, list, &target, &gone(&leaving)).unwrap();
             match guards {
                 true => noted,
                 false => granted(noted, sid, role, true).unwrap(),
@@ -953,7 +964,15 @@ fn an_entry_that_is_going_may_be_gone_and_none_may_be_new() {
     let saved = settled(saved);
     let leaving = [reach(&CONTAINER)];
     let changed = |list: &[u8], leaving: &[Reach<'_>]| {
-        let again = super::guard(Some(&saved), HOOKS, &TEAMMATE, true, list, list, leaving);
+        let again = super::guard(
+            Some(&saved),
+            HOOKS,
+            &TEAMMATE,
+            true,
+            list,
+            list,
+            &gone(leaving),
+        );
         again.unwrap().changed
     };
     let fewer = without(&set, &CONTAINER).unwrap().unwrap();
@@ -1003,7 +1022,7 @@ fn start(
         sid: &CONTAINER,
         access,
     };
-    let edit = cutting(role, (HOOKS, found(list, cut)), saved, &[])?;
+    let edit = cutting(role, (HOOKS, found(list, cut)), saved, &Gone::default())?;
     let noted = edit.noted.expect("a guard keeps a snapshot");
     Ok((noted, left(edit.wanted, list)))
 }

@@ -1,5 +1,4 @@
 //! What a start and a release write on the list of one path, and what is saved for it first.
-use crate::back::Reach;
 use crate::dacl::{ALL_APPLICATION_PACKAGES, converge, explicit, reads_root, without, without_any};
 use crate::handed::beyond;
 use crate::others::Standing;
@@ -143,20 +142,20 @@ pub fn needs(role: Role<'_>, found: Found<'_>) -> Result<Needs, &'static str> {
 }
 
 /// The change that cuts a path for a role that guards it. Inputs: the role, the path by name and its list, its
-/// snapshot, if any, and the containers whose access is being taken back. Output: the change, whose snapshot
+/// snapshot, if any, and the containers that are gone. Output: the change, whose snapshot
 /// is worked out from that list, or why the list is refused.
 pub fn cutting(
     role: Role<'_>,
     (path, found): (&str, Found<'_>),
     saved: Option<&Snapshot>,
-    leaving: &[Reach<'_>],
+    gone: &Gone<'_>,
 ) -> Result<Edit, &'static str> {
     let Role { sid, access } = role;
     assert!(access.cuts());
     let target = converge(found.list, sid, access, found.folder)?;
     let rewrite = target.is_some() || !found.cut;
     let target = target.unwrap_or_else(|| found.list.to_vec());
-    let noted = snapshot::guard(saved, path, sid, found.cut, found.list, &target, leaving)?;
+    let noted = snapshot::guard(saved, path, sid, found.cut, found.list, &target, gone)?;
     let noted = Snapshot {
         back: None,
         ..noted
@@ -174,22 +173,15 @@ pub fn giving(
     role: Role<'_>,
     (path, found): (&str, Found<'_>),
     saved: Option<&Snapshot>,
-    leaving: &[Reach<'_>],
+    gone: &Gone<'_>,
 ) -> Result<Edit, &'static str> {
     let Role { sid, access } = role;
     assert!(!access.cuts());
     let target = converge(found.list, sid, access, found.folder)?;
     let noted = match (&target, saved) {
         (Some(target), Some(saved)) => {
-            let noted = snapshot::guard(
-                Some(saved),
-                path,
-                sid,
-                found.cut,
-                found.list,
-                target,
-                leaving,
-            )?;
+            let noted =
+                snapshot::guard(Some(saved), path, sid, found.cut, found.list, target, gone)?;
             Some(snapshot::granted(noted, sid, access, found.folder)?)
         }
         _ => None,
@@ -397,6 +389,7 @@ impl Snapshots {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::back::Reach;
     use crate::dacl::{entries, list_from};
     use crate::plan::{MODIFY, READ_EXECUTE};
 
@@ -436,7 +429,7 @@ mod tests {
             sid: &GUARD,
             access,
         };
-        let edit = cutting(role, (PATH, at(found, false)), None, &[]).unwrap();
+        let edit = cutting(role, (PATH, at(found, false)), None, &Gone::default()).unwrap();
         let Some(Wanted::Cut(set)) = edit.wanted else {
             panic!("{edit:?}");
         };
@@ -450,7 +443,7 @@ mod tests {
                 wrote: false,
                 own: false,
             }],
-            private: &[],
+            ..Gone::default()
         };
         withdrawing(&GUARD, found, saved, &gone, standing, false).unwrap()
     }

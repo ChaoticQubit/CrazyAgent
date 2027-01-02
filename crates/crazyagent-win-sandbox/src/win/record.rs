@@ -6,14 +6,14 @@ use super::undo::{Back, Tally, cleared};
 use super::walk::{Stopped, limit};
 use super::ways::Walk;
 use super::{BoundaryError, Words, acl, container, failing, given};
-use crate::back::{Reach, Root, walks};
+use crate::back::{Root, walks};
 use crate::cuts::{Snapshots, narrowed};
 use crate::grants::{self, RECORD_BYTES_MAX, granting};
 use crate::order::{Step, steps};
 use crate::others::{Others, Standing};
 use crate::plan::{Access, Ace, same, within};
 use crate::say::say;
-use crate::snapshot::{self, Snapshot};
+use crate::snapshot::{self, Gone, Snapshot};
 use crate::wait::Wait;
 use std::fs::{self, File, OpenOptions};
 use std::io::ErrorKind;
@@ -757,14 +757,19 @@ impl Shared {
         others: &Others,
     ) -> Result<bool, BoundaryError> {
         let saved = self.find(&ace.path).cloned();
-        let (leaving, leave) = (others.leaving(&ace.path), self.turn.leave());
+        let (sid, leave) = (container.bytes(), self.turn.leave());
+        let gone = Gone {
+            reaches: &others.leaving(&ace.path),
+            agents: &others.agents(&sid),
+            private: &[],
+        };
         let wrote = acl::cut(
             container,
             ace,
             spot,
             &leave,
             saved.as_ref(),
-            &leaving,
+            &gone,
             |snapshot| self.keep(&ace.path, Some(snapshot)),
         )?;
         self.written.push(ace.path.clone());
@@ -781,14 +786,19 @@ impl Shared {
         others: &Others,
     ) -> Result<bool, BoundaryError> {
         let saved = self.find(&ace.path).cloned();
-        let (leaving, leave) = (others.leaving(&ace.path), self.turn.leave());
+        let (sid, leave) = (container.bytes(), self.turn.leave());
+        let gone = Gone {
+            reaches: &others.leaving(&ace.path),
+            agents: &others.agents(&sid),
+            private: &[],
+        };
         let wrote = acl::give(
             container,
             ace,
             spot,
             &leave,
             saved.as_ref(),
-            &leaving,
+            &gone,
             |snapshot| self.keep(&ace.path, Some(snapshot)),
         )?;
         self.written.push(ace.path.clone());
@@ -807,8 +817,13 @@ impl Shared {
         others: &Others,
     ) -> (Result<(), Stopped>, Result<(), BoundaryError>) {
         let sid = container.bytes();
+        let gone = Gone {
+            reaches: &others.reaches(path, &sid, wrote),
+            agents: &others.agents(&sid),
+            private: &[],
+        };
         let without = match self.find(path) {
-            Some(saved) => acl::unnamed(saved, spot, &others.reaches(path, &sid, wrote)),
+            Some(saved) => acl::unnamed(saved, spot, &gone),
             None => Ok((None, false)),
         };
         let settles = matches!(without, Ok((_, true)));
@@ -905,12 +920,16 @@ impl Shared {
                 }
                 Step::Guard(path) => {
                     let sid = container.bytes();
-                    let reaches = others.reaches(path, &sid, wrote_in(path));
+                    let gone = Gone {
+                        reaches: &others.reaches(path, &sid, wrote_in(path)),
+                        agents: &others.agents(&sid),
+                        private: &[],
+                    };
                     let standing = others.standing(path);
                     let spot = spot::guarded(path, &granted).map(Place::spot);
                     let done = spot.and_then(|spot| {
                         let at = (path, spot.as_ref());
-                        self.guard_back(container, at, planned, &reaches, standing)
+                        self.guard_back(container, at, planned, &gone, standing)
                     });
                     (path, done)
                 }
@@ -1011,10 +1030,10 @@ impl Shared {
         container: &Words,
         (path, spot): (&str, Option<&Spot>),
         planned: &[Ace],
-        reaches: &[Reach<'_>],
+        gone: &Gone<'_>,
         standing: Standing,
     ) -> Result<(), BoundaryError> {
-        self.withdraw(container, (path, spot), reaches, standing)?;
+        self.withdraw(container, (path, spot), gone, standing)?;
         let Some(spot) = spot else { return Ok(()) };
         if acl::stays(
             container,
@@ -1033,7 +1052,7 @@ impl Shared {
         &mut self,
         container: &Words,
         at: (&str, Option<&Spot>),
-        reaches: &[Reach<'_>],
+        gone: &Gone<'_>,
         standing: Standing,
     ) -> Result<(), BoundaryError> {
         let (path, _) = at;
@@ -1044,7 +1063,7 @@ impl Shared {
             at,
             &leave,
             saved.as_ref(),
-            reaches,
+            gone,
             standing,
             |snapshot| self.keep(path, Some(snapshot)),
         )?;

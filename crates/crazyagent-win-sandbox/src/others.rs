@@ -42,6 +42,7 @@ pub struct Others {
     /// The ones among them in which nobody makes anything.
     shut: Vec<String>,
     leaving: Vec<Leaving>,
+    agents: Vec<Vec<u8>>,
 }
 
 /// Whether other containers guard a path itself, and whether they guard a folder around it in which nobody makes
@@ -69,6 +70,7 @@ impl Default for Others {
             guarded: Some(Vec::new()),
             shut: Vec::new(),
             leaving: Vec::new(),
+            agents: Vec::new(),
         }
     }
 }
@@ -81,6 +83,7 @@ impl Others {
             let entries = record.entries.iter().filter(move |entry| wanted(entry));
             entries.map(|entry| entry.path.clone()).collect::<Vec<_>>()
         };
+        self.agents.push(sid.clone());
         if !started || !record.clearing.is_empty() {
             self.leaving.push(Leaving {
                 sid,
@@ -113,6 +116,12 @@ impl Others {
             here: self.guard(path),
             around: self.guarded.is_none() || around,
         }
+    }
+
+    /// The containers of all agents that have a record. Input: the SID of this one's.
+    pub fn agents<'a>(&'a self, sid: &'a [u8]) -> Vec<&'a [u8]> {
+        let others = self.agents.iter().map(Vec::as_slice);
+        others.chain([sid]).collect()
     }
 
     /// What the containers leave at a path whose access is being taken back. Input: the path.

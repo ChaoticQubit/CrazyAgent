@@ -161,11 +161,13 @@ pub struct Release {
     pub owner_changed: bool,
 }
 
-/// Containers whose entries are taken back, each with whether its agent could write at the path, and
-/// the list the path gets where its own one held nothing else.
-#[derive(Debug, Clone, Copy)]
+/// Containers whose entries are taken back, each with whether its agent could write at the path, the containers of
+/// every recorded agent, whose entries are no owner's, and the list the path gets where its own one held nothing
+/// else.
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Gone<'a> {
     pub reaches: &'a [Reach<'a>],
+    pub agents: &'a [&'a [u8]],
     pub private: &'a [u8],
 }
 
@@ -231,7 +233,7 @@ fn written(list: &[u8]) -> Result<Vec<Vec<u8>>, &'static str> {
 /// such edit and is never kept ([`split`]). That a release began to give the path back stays noted while the path
 /// takes nothing from above, and a caller that cuts it takes that off. Inputs: the saved snapshot if any, the
 /// path, the container SID, whether its list is protected now, its list now, the list
-/// about to be written and the other containers whose access is being taken back. Output: the snapshot, or the
+/// about to be written and the containers that are gone. Output: the snapshot, or the
 /// refusal when a list, or what the path had with the owner's change, is malformed or longer than the boundary keeps.
 pub fn guard(
     saved: Option<&Snapshot>,
@@ -240,7 +242,7 @@ pub fn guard(
     protected: bool,
     current: &[u8],
     target: &[u8],
-    leaving: &[Reach<'_>],
+    gone: &Gone<'_>,
 ) -> Result<Snapshot, &'static str> {
     assert_eq!(check_path(path), Ok(()));
     if current.len() > LIST_BYTES_MAX || target.len() > LIST_BYTES_MAX {
@@ -279,12 +281,8 @@ pub fn guard(
         });
     };
     assert!(same(&saved.path, path));
-    let gone = Gone {
-        reaches: leaving,
-        private: &[],
-    };
     let uncut = protected == saved.protected && explicit(&current)? == explicit(&saved.original)?;
-    let saved = if uncut || saved.wrote(&current, &gone)? {
+    let saved = if uncut || saved.wrote(&current, gone)? {
         saved.clone()
     } else {
         saved.seen(&current, protected)?

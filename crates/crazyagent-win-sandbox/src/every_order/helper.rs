@@ -353,6 +353,7 @@ impl<'v, 't> Helper<'v, 't> {
             let (_, list) = self.folder(path)?;
             let gone = Gone {
                 reaches: &reaches,
+                agents: &others.agents(sid),
                 private: &[],
             };
             settles = snapshot::settles(&saved, &list, &gone).unwrap();
@@ -426,6 +427,7 @@ impl<'v, 't> Helper<'v, 't> {
             Some(saved) => {
                 let gone = Gone {
                     reaches: &reaches,
+                    agents: &others.agents(sid),
                     private: &[],
                 };
                 let mut did: Option<cuts::Withdrawal> = None;
@@ -699,11 +701,16 @@ impl<'v, 't> Helper<'v, 't> {
                 continue;
             };
             let (role, leaving) = (self.role(ace), others.leaving(&ace.path));
+            let gone = Gone {
+                reaches: &leaving,
+                agents: &others.agents(role.sid),
+                private: &[],
+            };
             let saved = shared.snapshots.find(&ace.path).cloned();
             let mut tries = Tries::of(saved.as_ref());
             let wrote = self.change(&mut shared, &ace.path, |found, writes| {
                 let known = tries.known(writes);
-                let edit = decides(role, (&ace.path, found), known, &leaving).unwrap();
+                let edit = decides(role, (&ace.path, found), known, &gone).unwrap();
                 Edit {
                     noted: tries.note(edit.noted),
                     ..edit

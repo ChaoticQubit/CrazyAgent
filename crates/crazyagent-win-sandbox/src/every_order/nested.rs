@@ -217,7 +217,7 @@ fn a_shared_record_of_the_version_before_is_gone_on_with() {
     );
     let old = snapshot::decode(&text).unwrap();
     for (now, changed) in [(&two, false), (&one, true)] {
-        let next = guard(Some(&old[0]), OUTER, R, true, now, &two, &[]).unwrap();
+        let next = guard(Some(&old[0]), OUTER, R, true, now, &two, &Gone::default()).unwrap();
         assert_eq!(next.changed, changed);
         assert_eq!(next.original, old[0].original);
         assert!(snapshots(&[next]).starts_with(snapshot::HEADER));
@@ -242,7 +242,7 @@ fn a_shared_record_that_names_a_list_twice_says_that_the_path_is_given_back() {
     }];
     let gone = Gone {
         reaches: &reach,
-        private: &[],
+        ..Gone::default()
     };
     for (before, comes_back) in [(hex(&set), false), ("-".to_owned(), true)] {
         let (whole, set) = (hex(&whole), hex(&set));
