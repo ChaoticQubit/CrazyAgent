@@ -29,6 +29,10 @@ impl Trashing {
     pub(super) fn has(&self, project: &str) -> bool {
         self.all().contains(project)
     }
+
+    pub(super) fn has_any(&self) -> bool {
+        !self.all().is_empty()
+    }
 }
 
 impl Drop for Taken {

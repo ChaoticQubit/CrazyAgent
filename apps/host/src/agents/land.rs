@@ -260,7 +260,8 @@ impl AgentCaps {
     ///
     /// # Errors
     ///
-    /// `home_move_agents_open` while an agent's work is neither accepted nor discarded, and
+    /// `home_move_agents_open` while an agent's work is neither accepted nor discarded,
+    /// `home_move_trashing` while a project's folder may be on its way to the Trash, and
     /// `home_move_terminals_open` while a project's shell is open.
     pub(crate) fn all_closed(&self) -> Result<impl Sized + '_, &'static str> {
         const AGENTS: &str = "home_move_agents_open";
@@ -270,6 +271,9 @@ impl AgentCaps {
             .map_err(|_| AGENTS)?;
         if held.records.all().any(|record| open(record).is_ok()) || self.unsettled() {
             return Err(AGENTS);
+        }
+        if self.trashing.has_any() {
+            return Err("home_move_trashing");
         }
         if self.shell_open(&mut held, |_| true) {
             return Err("home_move_terminals_open");
@@ -563,6 +567,7 @@ impl AgentCaps {
     /// leaves the agent's changes in its copy. Every other agent can be looked at meanwhile.
     pub(super) fn undone(&self, id: &str) -> Result<(), Refusal> {
         let (mut held, still) = self.change_of(id)?;
+        self.stays(&Self::record(&held, id)?.project)?;
         held.reopens(id);
         drop(still);
         self.settled_for(&mut held, id)?;
@@ -733,6 +738,7 @@ impl AgentCaps {
     /// place is taken.
     pub(super) fn restored(&self, id: &str) -> Result<(), Refusal> {
         let (mut held, still) = self.change_of(id)?;
+        self.stays(&Self::record(&held, id)?.project)?;
         held.reopens(id);
         drop(still);
         self.settled_for(&mut held, id)?;

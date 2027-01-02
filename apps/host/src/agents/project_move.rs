@@ -63,8 +63,8 @@ impl AgentCaps {
         }
     }
 
-    /// Refuses a start in a project whose folder may still be on its way to the Trash. Input: the
-    /// project id.
+    /// Refuses what starts something in a project, or opens an agent there again, while its folder
+    /// may still be on its way to the Trash. Input: the project id.
     ///
     /// # Errors
     ///
