@@ -356,3 +356,26 @@ test("a shell that did not open says so beside the words of one whose end is not
   assert.match(message, TOLD);
   assert.match(message, / Too many terminals are open\. Close one first\.$/u);
 });
+
+for (const [how, answered] of [["opens", () => null], ["is refused", () => { throw "terminal_unknown"; }]]) {
+  for (const picks of [1, 2]) {
+    test(`a terminal picked ${picks} times and closed before its view ${how} leaves no box that opens`, async () => {
+      const listed = [{ terminal: "shell-9", title: "Shell", project: "p1", shell: true }];
+      let answer = null;
+      const { terminals, drawn, sent } = rig({ listed, opens: () => new Promise((done) => { answer = done; }).then(answered) });
+      await terminals.list();
+      for (let pick = 0; pick < picks; pick += 1) terminals.show("shell-9");
+      await settle();
+      assert.equal(drawn().opening, true);
+      await terminals.close();
+      answer();
+      await settle();
+      assert.equal(sent("terminal_open").length, 1);
+      assert.deepEqual(drawn().items, []);
+      assert.equal(drawn().opening, false);
+      await terminals.moved();
+      assert.equal(sent("terminal_open").length, 1);
+      assert.equal(drawn().message, "");
+    });
+  }
+}

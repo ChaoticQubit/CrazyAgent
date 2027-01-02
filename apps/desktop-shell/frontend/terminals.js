@@ -295,7 +295,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
       const code = String(error);
       if (known?.end) {
         if (latest() && known.end === UNENDED) advance(known.terminal);
-        return changed();
+        return;
       }
       if (known !== undefined && code === "terminal_unknown") items.delete(target.terminal);
       if (latest()) {
@@ -311,9 +311,9 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
       }
     } finally {
       opening.delete(key);
+      if (view !== null) told();
+      changed();
     }
-    if (view !== null) told();
-    changed();
     const shown = view !== null && (latest() || heir);
     if (shown && !typing()) reveal();
     const placed = place();
@@ -550,6 +550,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
       message = "";
       fix = null;
       forget();
+      if (pending !== null && keyOf(pending.target) === keyOf({ kind: "open", terminal })) pending = null;
       changed();
       const code = await invoke("terminal_close", { terminal }).then(() => "", String);
       if (items.get(terminal) !== closing) return;

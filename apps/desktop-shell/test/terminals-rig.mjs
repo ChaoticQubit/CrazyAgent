@@ -5,13 +5,15 @@ export const settle = () => new Promise((done) => setImmediate(done));
 /** The terminals over a box that is always there. `listed` is what the shell already holds, `refuse`
  * the code every opening fails with, `early` what a view says before its opening is answered, `opens`
  * what an opening waits for and `closes` the codes the next closings fail with, or what gives each. A
- * terminal that was closed is unknown to an opening, as it is to the service. */
+ * terminal that was closed is unknown to an opening, as it is to the service. `drawn` gives the state
+ * the box was last told. */
 export function rig({ covered = false, listed = [], refuse = null, early = [], opens = null, closes = [] } = {}) {
   const calls = [];
   const channels = [];
   const box = { rect: [10, 20, 600, 400], viewport: 800, covered, gone: false, shown: 0 };
   const closed = new Set();
   let next = 0;
+  let drawn = null;
   const terminals = createTerminals({
     invoke: async (command, args) => {
       calls.push([command, args]);
@@ -36,10 +38,10 @@ export function rig({ covered = false, listed = [], refuse = null, early = [], o
       return made;
     },
     measure: () => (box.gone ? null : { rect: box.rect, viewport: box.viewport, covered: box.covered }),
-    draw: () => {},
+    draw: (state) => { drawn = state; },
     reveal: () => { box.shown += 1; },
   });
   const sent = (command) => calls.filter(([name]) => name === command).map(([, args]) => args);
   const places = (view) => sent("terminal_place").filter((args) => args.view === view);
-  return { terminals, calls, channels, box, sent, places, refuse: (code) => { refuse = code; } };
+  return { terminals, calls, channels, box, sent, places, drawn: () => drawn, refuse: (code) => { refuse = code; } };
 }
