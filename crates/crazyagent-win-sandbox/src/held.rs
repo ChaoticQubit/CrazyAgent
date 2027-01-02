@@ -127,14 +127,24 @@ impl Declared {
         }
     }
 
-    /// Looks whether all a walk goes through is named. Input: the folder it begins at.
+    /// Looks whether the record names a folder a helper is about to go through. Input: the folder.
     ///
     /// # Panics
     ///
     /// When the record does not name the folder nor one around it.
-    pub fn covers(&self, path: &str) {
+    pub fn names(&self, path: &str) {
         let named = self.paths.iter().any(|named| within(path, named));
         assert!(named, "the record names what is changed without the turn");
+    }
+
+    /// Looks whether all a walk goes through is named, which the files in it may be changed after
+    /// ([`Taken::as_declared`]). Input: the folder it begins at.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::names`].
+    pub fn covers(&self, path: &str) {
+        self.names(path);
         self.walked.set(true);
     }
 }

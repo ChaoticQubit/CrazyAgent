@@ -60,7 +60,7 @@ impl Record {
         let clearing = self.clearing.iter().map(|root| root.path.as_str());
         let declared = Declared::new(clearing.chain(marked).map(str::to_owned).collect());
         for path in paths {
-            declared.covers(path);
+            declared.names(path);
         }
         declared
     }
@@ -542,6 +542,19 @@ mod tests {
     fn a_root_that_is_only_granted_is_not_declared() {
         let record = Record::from(vec![ace(PROJECT, Access::Modify)]);
         record.declares(&[PROJECT]);
+    }
+
+    /// What a record declares is no leave to change a file before the walk it is in is looked at.
+    #[test]
+    #[should_panic(expected = "a walk is looked at before a file in it is changed")]
+    fn a_declared_folder_is_still_looked_at_before_a_file_in_it_is_changed() {
+        let record = Record {
+            entries: Vec::new(),
+            clearing: vec![clears(TOOLS, false)],
+        };
+        let declared = record.declares(&[TOOLS]);
+        let held = crate::held::Held::default();
+        held.takes(crate::held::Holds::File).as_declared(&declared);
     }
 
     /// What an earlier helper left is cleared with the rest, each root once.
