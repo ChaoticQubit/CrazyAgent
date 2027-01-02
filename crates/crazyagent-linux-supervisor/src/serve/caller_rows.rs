@@ -127,10 +127,12 @@ fn a_caller_is_read_by_its_thread_and_a_gone_one_is_no_caller() {
 
 /// A supervisor for a listener of this process, with no worker of its own.
 pub(super) fn serving(listener: OwnedFd, config: Supervised) -> Arc<Server> {
+    let taken = config.held.as_ref().map(|held| pins::taken(held, 64));
+    let (nodes, pins) = taken.transpose().unwrap().unzip();
     Arc::new(Server {
         config,
-        nodes: None,
-        _pins: Vec::new(),
+        nodes,
+        _pins: pins.unwrap_or_default(),
         calls: Calls::host().unwrap(),
         own: rustix::process::getpid().as_raw_nonzero().get(),
         leads: false,

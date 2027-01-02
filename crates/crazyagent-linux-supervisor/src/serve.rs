@@ -1401,6 +1401,8 @@ mod caller_rows;
 #[cfg(test)]
 mod deep_rows;
 #[cfg(test)]
+mod opens_rows;
+#[cfg(test)]
 mod waits_rows;
 #[cfg(test)]
 mod tests {
