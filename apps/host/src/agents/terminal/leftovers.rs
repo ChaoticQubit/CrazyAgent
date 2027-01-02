@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use crate::layout::{HOST_HOOKS, open_up, remove_folder};
 #[cfg(unix)]
+use crate::plain_file;
+#[cfg(unix)]
 use kernel_sandbox::toolchains::{GIT_FOLDER, GIT_PROGRAM, GitCopy, git_script, tmp_path};
 
 /// The refusal of a shell whose home keeps something that would run in it.
@@ -143,14 +145,11 @@ fn emptied(base: &Path, place: &str, stays: impl Fn(&Path) -> bool) -> io::Resul
 /// host's `git`, if it writes one.
 #[cfg(unix)]
 fn clear_programs(home: &Path, git: Option<&str>) -> io::Result<()> {
-    let bytes = git.map(str::as_bytes);
     emptied(&tmp_path(home), GIT_FOLDER, |entry| {
-        let same = |bytes: &[u8]| {
-            fs::symlink_metadata(entry)
-                .is_ok_and(|found| found.is_file() && found.len() == bytes.len() as u64)
-                && fs::read(entry).is_ok_and(|held| held == bytes)
+        let same = |text: &str| {
+            plain_file::bytes(entry, text.len() as u64).is_ok_and(|held| held == text.as_bytes())
         };
-        entry.ends_with(GIT_PROGRAM) && bytes.is_some_and(same)
+        entry.ends_with(GIT_PROGRAM) && git.is_some_and(same)
     })
 }
 
@@ -214,8 +213,14 @@ pub(crate) fn reset_tool_settings(home: &Path) -> Result<(), &'static str> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::plain_file::pipes::{pipe, soon};
     use kernel_sandbox::toolchains::make_tmp;
     use std::os::unix::fs::symlink;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// How often the folder first on the search path is cleared beside a program that changes it.
+    const CLEARINGS: usize = 4_000;
 
     /// The host's `git` stays first on the search path as long as it is a file with the host's text,
     /// and goes with any other text, as a link and as a folder.
@@ -249,5 +254,62 @@ mod tests {
         assert_eq!(kind(&git).expect("read"), None, "the host writes none");
         assert_eq!(fs::read(&own).expect("kept"), b"host");
         removed(&tmp_path(&home)).expect("removed");
+    }
+
+    /// Clears the folder first on the search path of a home over and over beside a program that runs
+    /// `swap` as often. Inputs: what that program does, given the folder, the path of a named pipe
+    /// and a free path, all on one disk. Fails the row when a clearing waits, and when none was done.
+    fn cleared_beside(swap: fn(&Path, &Path, &Path)) {
+        let base = tempfile::tempdir().expect("a folder");
+        let home = base.path().canonicalize().expect("a real folder");
+        let tmp = make_tmp(HOST_HOOKS.toolchain, &home).expect("the temp folder");
+        let (bin, stage) = (tmp.join(GIT_FOLDER), tmp.join("stage"));
+        fs::create_dir(&stage).expect("a folder");
+        pipe(&stage.join("pipe"));
+        let over = Arc::new(AtomicBool::new(false));
+        let swapper = {
+            let over = Arc::clone(&over);
+            std::thread::spawn(move || {
+                while !over.load(Ordering::SeqCst) {
+                    let _there = fs::create_dir(&bin);
+                    swap(&bin, &stage.join("pipe"), &stage.join("next"));
+                }
+            })
+        };
+        let at = home.clone();
+        let cleared = soon(move || {
+            let clear = || clear_programs(&at, Some("host")).is_ok();
+            (0..CLEARINGS).filter(|_| clear()).count()
+        });
+        over.store(true, Ordering::SeqCst);
+        swapper.join().expect("swapped");
+        assert!(cleared > 0, "no clearing was done");
+        removed(&tmp).expect("removed");
+    }
+
+    /// A named pipe that a program puts in the place of the host's `git` at any moment never makes
+    /// the clearing wait.
+    #[test]
+    fn a_pipe_swapped_in_for_a_program_never_stops_the_clearing() {
+        cleared_beside(|bin, pipe, next| {
+            let git = bin.join(GIT_PROGRAM);
+            let _host = fs::write(next, "host").and_then(|()| fs::rename(next, &git));
+            let _pipe = fs::hard_link(pipe, next).and_then(|()| fs::rename(next, &git));
+        });
+    }
+
+    /// A named pipe that a program puts in the place of the folder at any moment never makes the
+    /// clearing wait.
+    #[test]
+    fn a_pipe_swapped_in_for_the_folder_never_stops_the_clearing() {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        cleared_beside(|bin, pipe, next| {
+            let _planted = fs::write(bin.join("planted"), "");
+            let _pipe = fs::hard_link(pipe, next);
+            for _ in 0..2 {
+                let _swapped = renameat_with(CWD, bin, CWD, next, RenameFlags::EXCHANGE);
+            }
+            let _gone = removed(next);
+        });
     }
 }

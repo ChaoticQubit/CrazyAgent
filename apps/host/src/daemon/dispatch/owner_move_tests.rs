@@ -17,6 +17,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// A store with a saved projects folder and one project, `p1`, kept at `kept` outside it.
@@ -828,6 +829,41 @@ fn only_worktrees_outside_the_project_are_counted_however_they_are_linked() {
         fs::write(note.join("gitdir"), format!("{link}\n")).unwrap();
     }
     assert_eq!(super::outside_worktrees(&origin), 2);
+}
+
+/// A link file that a program swaps for a named pipe at any moment never makes the count of a
+/// project's worktrees or the look at its git link wait.
+#[test]
+fn a_git_link_swapped_for_a_pipe_never_stops_the_look_at_it() {
+    use crate::plain_file::pipes::{pipe, soon};
+    const LOOKS: usize = 20_000;
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let note = base.join("project/.git/worktrees/one");
+    fs::create_dir_all(&note).unwrap();
+    fs::write(base.join("link"), "/elsewhere/.git\n").unwrap();
+    pipe(&base.join("pipe"));
+    let over = Arc::new(AtomicBool::new(false));
+    let swapper = {
+        let (over, base) = (Arc::clone(&over), base.clone());
+        std::thread::spawn(move || {
+            while !over.load(Ordering::SeqCst) {
+                for from in ["link", "pipe"] {
+                    fs::hard_link(base.join(from), base.join("next")).unwrap();
+                    fs::rename(base.join("next"), note.join("gitdir")).unwrap();
+                }
+            }
+        })
+    };
+    let origin = base.join("project");
+    let seen = soon(move || {
+        (0..LOOKS)
+            .filter(|_| super::outside_worktrees(&origin) == 1)
+            .count()
+    });
+    over.store(true, Ordering::SeqCst);
+    swapper.join().unwrap();
+    assert!(seen > 0, "the look never met the link");
 }
 
 #[test]

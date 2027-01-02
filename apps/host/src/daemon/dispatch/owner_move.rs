@@ -350,11 +350,9 @@ fn same_disk(one: &Path, other: &Path) -> bool {
     )
 }
 
-/// The first bytes of a small git link file, none when it is no plain file.
+/// The text of a git link file, none when it is no plain file or holds more than 64 KiB.
 fn link_text(file: &Path) -> Option<String> {
-    let found = std::fs::symlink_metadata(file).ok()?;
-    let small = found.is_file() && found.len() <= 64 * 1024;
-    small.then(|| std::fs::read_to_string(file).ok())?
+    String::from_utf8(crate::plain_file::bytes(file, 64 * 1024).ok()?).ok()
 }
 
 /// A path with every `.` and `..` taken out by its text alone.

@@ -10,6 +10,9 @@ use crate::plain_file;
 /// The failure for an agent whose own git folder could not be made.
 const FAILED: &str = "agents_own_branch_failed";
 
+/// The file git keeps of what a copy has checked out.
+const INDEX: &str = "index";
+
 /// Gives a new worktree a git folder of its own, on the agent's branch at its base, in
 /// place of its link into the project's repository. It borrows the project's objects and
 /// keeps its new ones and its refs to itself, so the agent has full git while the project's
@@ -30,12 +33,19 @@ pub(super) fn give(
     fs::create_dir(&git).map_err(failed)?;
     let made = files::folder(&git).map_err(|_| FAILED)?;
     settings(&made, root, base).map_err(|_| FAILED)?;
-    let head = git.join("refs/heads").join(branch);
-    fs::create_dir_all(head.parent().ok_or(FAILED)?).map_err(failed)?;
-    fs::write(head, format!("{base}\n")).map_err(failed)?;
-    fs::write(git.join("HEAD"), format!("ref: refs/heads/{branch}\n")).map_err(failed)?;
-    fs::copy(admin.join("index"), git.join("index")).map_err(failed)?;
-    Ok(())
+    let written = || {
+        let mut at = files::below(&made, &["refs", "heads"])?;
+        let (folders, name) = branch.rsplit_once('/').unwrap_or(("", branch));
+        for folder in folders.split_terminator('/') {
+            at = files::made(&at, folder)?;
+        }
+        files::write(&at, name, format!("{base}\n").as_bytes())?;
+        let head = format!("ref: refs/heads/{branch}\n");
+        files::write(&made, "HEAD", head.as_bytes())?;
+        files::copy_small(&files::folder(admin)?, &made, INDEX.as_bytes(), &|| false)
+    };
+    written().map_err(|_| FAILED)?;
+    files::exists(&made, INDEX).then_some(()).ok_or(FAILED)
 }
 
 /// Puts into an empty folder everything git reads there as a setting, all of it the host's:
@@ -202,4 +212,42 @@ pub(super) fn quarantine(folder: &Path, root: &Path) -> Result<(), &'static str>
     }
     fs::write(folder.join("objects/info/alternates"), format!("{line}\n")).map_err(failed)?;
     fs::write(folder.join("HEAD"), "ref: refs/heads/main\n").map_err(failed)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::plain_file::pipes::{pipe, soon};
+
+    const BASE: &str = "0123456789012345678901234567890123456789";
+
+    /// A copy gets its branch, its head and the index of its admin folder, and with a named pipe in
+    /// the place of that index a refusal at once.
+    #[test]
+    fn a_copy_gets_its_own_git_folder_and_a_pipe_for_an_index_is_refused_at_once() {
+        let base = tempfile::tempdir().expect("a folder");
+        let base = base.path().canonicalize().expect("a real folder");
+        fs::create_dir_all(base.join("root/.git/objects")).expect("a project");
+        let given = |name: &str, index: &dyn Fn(&Path)| {
+            let (copy, admin) = (base.join(name), base.join(format!("{name}-admin")));
+            fs::create_dir(&copy).expect("a copy");
+            fs::write(copy.join(".git"), "gitdir: elsewhere").expect("a link");
+            fs::create_dir(&admin).expect("an admin folder");
+            index(&admin.join("index"));
+            let root = base.join("root");
+            let git = copy.join(".git");
+            (
+                soon(move || give(&root, &copy, &admin, "crazyagent/one", BASE)),
+                git,
+            )
+        };
+        let (done, git) = given("whole", &|index| fs::write(index, "index").expect("a file"));
+        assert_eq!(done, Ok(()));
+        let read = |name: &str| fs::read_to_string(git.join(name)).expect("written");
+        assert_eq!(read("refs/heads/crazyagent/one"), format!("{BASE}\n"));
+        assert_eq!(read("HEAD"), "ref: refs/heads/crazyagent/one\n");
+        assert_eq!(read("index"), "index");
+        assert_eq!(given("piped", &pipe).0, Err(FAILED));
+        assert_eq!(given("bare", &|_| {}).0, Err(FAILED));
+    }
 }

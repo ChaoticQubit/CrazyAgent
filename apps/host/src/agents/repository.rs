@@ -259,11 +259,16 @@ fn init(root: &Path) -> Result<(), &'static str> {
             .iter()
             .try_for_each(|folder| fs::create_dir_all(git.join(folder)))
     };
-    let files = |()| {
-        FILES
-            .iter()
-            .try_for_each(|(name, text)| fs::write(git.join(name), text))
+    let write = |(name, text): &(&str, &str)| {
+        fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .custom_flags(crate::plain_file::unfollowed())
+            .open(git.join(name))
+            .and_then(|mut file| file.write_all(text.as_bytes()))
     };
+    let files = |()| FILES.iter().try_for_each(write);
     let made = Ok(()).and_then(folders).and_then(files);
     made.map_err(|_: std::io::Error| "agents_repository_failed")
 }
@@ -457,5 +462,40 @@ mod tests {
             assert_eq!(lines.len(), sdk::LIST_ITEMS_MAX);
             assert_eq!(lines.last().map(String::as_str), Some("and 7 more"));
         }
+    }
+
+    /// A first repository is written whole, and with a named pipe or a link in the place of one of
+    /// its files it is refused at once, with nothing written through the link.
+    #[test]
+    fn a_repository_is_never_written_through_a_pipe_or_a_link() {
+        use crate::plain_file::pipes::{pipe, soon};
+        let base = tempfile::tempdir().expect("a folder");
+        let made = |name: &str| {
+            let root = base.path().join(name);
+            fs::create_dir_all(root.join(".git")).expect("a folder");
+            root
+        };
+        let begun = |root: &Path| {
+            let root = root.to_owned();
+            soon(move || init(&root))
+        };
+        let whole = made("whole");
+        fs::write(whole.join(".git/config"), "[core]").expect("a file");
+        assert_eq!(begun(&whole), Ok(()));
+        for (name, text) in FILES {
+            let held = fs::read_to_string(whole.join(".git").join(name));
+            assert_eq!(held.expect("written"), text, "{name}");
+        }
+        let outside = base.path().join("outside");
+        fs::write(&outside, "kept").expect("a file");
+        for (name, _) in FILES {
+            let (piped, linked) = (made(&format!("pipe-{name}")), made(&format!("link-{name}")));
+            pipe(&piped.join(".git").join(name));
+            std::os::unix::fs::symlink(&outside, linked.join(".git").join(name)).expect("a link");
+            for root in [piped, linked] {
+                assert_eq!(begun(&root), Err("agents_repository_failed"), "{root:?}");
+            }
+        }
+        assert_eq!(fs::read_to_string(&outside).expect("kept"), "kept");
     }
 }

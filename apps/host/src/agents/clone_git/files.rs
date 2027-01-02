@@ -44,7 +44,7 @@ pub(in crate::agents) fn made(at: &Below, name: impl AsRef<[u8]>) -> Result<Belo
 }
 
 /// Whether anything has a name in a folder, yes where that cannot be told.
-pub(super) fn exists(at: &Below, name: impl AsRef<[u8]>) -> bool {
+pub(in crate::agents) fn exists(at: &Below, name: impl AsRef<[u8]>) -> bool {
     !matches!(at.look(name.as_ref()), Ok(None))
 }
 
@@ -188,7 +188,7 @@ pub(super) fn copy(
 }
 
 /// [`copy`] for a file that no work makes larger than [`KEPT_BYTES_MAX`], refused above that.
-pub(super) fn copy_small(
+pub(in crate::agents) fn copy_small(
     from: &Below,
     to: &Below,
     name: &[u8],

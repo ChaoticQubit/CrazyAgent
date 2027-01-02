@@ -732,6 +732,29 @@ fn the_home_entry_removal_never_follows_a_planted_link() {
     assert!(outside.join("keep").is_file() && home.is_dir());
 }
 
+/// What is removed, opened up or moved below a named pipe in the place of its folder is an error at
+/// once, never a wait for the other end.
+#[cfg(unix)]
+#[test]
+fn no_work_below_a_pipe_in_the_place_of_a_folder_waits() {
+    use crate::plain_file::pipes::{pipe, soon};
+    let folders = fixture();
+    let root = folders.root.canonicalize().unwrap();
+    pipe(&root.join("pipe"));
+    fs::create_dir(root.join("kept")).unwrap();
+    let errors = soon(move || {
+        let below = root.join("pipe/entry");
+        [
+            super::remove_folder(&below),
+            super::open_up(&below),
+            super::move_folder(&below, &root.join("moved")),
+            super::move_folder(&root.join("kept"), &below),
+        ]
+        .map(|done| done.map_err(|error| error.kind()))
+    });
+    assert_eq!(errors, [Err(std::io::ErrorKind::NotADirectory); 4]);
+}
+
 /// The removal walk takes one plain entry name relative to its folder, never a path.
 #[cfg(unix)]
 #[test]

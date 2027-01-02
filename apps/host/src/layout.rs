@@ -1022,15 +1022,17 @@ fn remove_agent_tree_in(layout: &HostLayout, folder: &Path) -> io::Result<()> {
     remove_folder(&found)
 }
 
-/// The open folder a path is in and the path's own name, refused where a link is on the way.
-/// Input: a path with no link in it.
+/// The open folder a path is in and the path's own name, refused where a link is on the way and,
+/// at once, where anything but a folder is. Input: a path with no link in it.
 #[cfg(unix)]
 fn parent_of(path: &Path) -> io::Result<(std::os::fd::OwnedFd, std::ffi::CString)> {
+    use rustix::fs::{Mode, OFlags};
     use std::os::unix::ffi::OsStrExt as _;
+    const FOLDER: OFlags = OFlags::DIRECTORY.union(OFlags::CLOEXEC);
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(io::ErrorKind::InvalidInput.into());
     };
-    let open = std::os::fd::OwnedFd::from(fs::File::open(parent)?);
+    let open = rustix::fs::open(parent, FOLDER, Mode::empty())?;
     match handle_path(std::os::fd::AsFd::as_fd(&open))? == parent {
         true => Ok((open, std::ffi::CString::new(name.as_bytes())?)),
         false => Err(io::Error::other("host_folder_moved")),
