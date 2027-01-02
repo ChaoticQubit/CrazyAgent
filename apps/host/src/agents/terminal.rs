@@ -20,14 +20,17 @@ use super::{
     AgentCaps, Driver, Held, SEQ, State, failed, known_harness, now_ms, rejected, start_refused,
     unstarted,
 };
-use crate::layout::project_shell;
 use crate::project_policy::LaunchPaths;
-use kernel_sandbox::model_proxy::{self, ModelProxy};
+use kernel_sandbox::model_proxy::ModelProxy;
 use kernel_sandbox::policy::AgentAccess;
 #[cfg(target_os = "macos")]
 use kernel_sandbox::profile::command::{PANE_SHIM, SANDBOX_EXEC};
 
 use super::reach;
+
+mod shell_launch;
+
+use shell_launch::{Place, ShellLaunch};
 
 /// A read in hex, with its fields, fits one reply.
 const _: () = assert!(2 * READ_BYTES_MAX + 256 <= REPLY_BYTES_MAX);
@@ -54,9 +57,6 @@ pub(crate) fn command_keys(line: &str, mode: CommandMode) -> Option<Vec<u8>> {
 
 /// The task recorded for an agent that was started as an interactive session.
 pub(super) const SESSION_TASK: &str = "Interactive session";
-
-/// The shell used when the owner's `SHELL` names none.
-const DEFAULT_SHELL: &str = "/bin/sh";
 
 /// The words of a headless Claude Code launch that an interactive one leaves out, and
 /// whether each takes a value.
@@ -252,12 +252,13 @@ fn warded(command: &Command) -> Vec<&OsStr> {
     words
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn warded(command: &Command) -> Vec<&OsStr> {
     command.get_args().collect()
 }
 
 /// The same launch started through the terminal shim. Input: the command.
+#[cfg(not(target_os = "linux"))]
 fn on_terminal(command: &Command) -> Command {
     let mut wrapped = shimmed(command.get_program());
     wrapped.args(warded(command)).env_clear();
@@ -776,10 +777,6 @@ impl AgentCaps {
         if held.shells.len() >= SHELLS_MAX {
             return Err(rejected("terminal_shells_full"));
         }
-        let shell = std::env::var_os("SHELL")
-            .map(PathBuf::from)
-            .filter(|shell| shell.is_absolute())
-            .unwrap_or_else(|| DEFAULT_SHELL.into());
         held.owners += 1;
         let owner = Owner(held.owners);
         let choice = paths.policy().network;
@@ -792,19 +789,16 @@ impl AgentCaps {
                 reach::reach(choice, run, &[]).map_err(failed)?
             }
         };
-        let installed = held
-            .apart(|| project_shell(&self.layout, project, root, &shell, &paths, reach.network));
-        let mut command = installed.map_err(|error| {
-            eprintln!("terminal_shell_refused {error}");
-            let hidden = crate::project_policy::refusal(&error)
-                .filter(|code| code.starts_with("hidden_path"));
-            failed(hidden.unwrap_or("terminal_shell_refused"))
-        })?;
-        if let Some(proxy) = &reach.proxy {
-            command.envs(model_proxy::variables(proxy.port()));
-        }
-        let mut command = on_terminal(&command);
-        let launcher = PathBuf::from(command.get_program());
+        let place = Place {
+            layout: &self.layout,
+            project,
+            root,
+            paths: &paths,
+        };
+        let proxy = reach.proxy.as_ref().map(ModelProxy::port);
+        let launch = held
+            .apart(|| ShellLaunch::prepared(&place, reach.network, proxy))
+            .map_err(failed)?;
         let id = format!("shell-{}", SEQ.fetch_add(1, super::Ordering::Relaxed));
         if began.confined() {
             held.unended
@@ -813,8 +807,7 @@ impl AgentCaps {
         }
         let started = held.apart(|| {
             super::openings::hold_a_start();
-            self.runs
-                .start_terminal(owner, &mut command, &launcher, true, size)
+            launch.start(&self.runs, owner, size)
         });
         let run = started.map_err(|code| {
             held.unended.ended(&id, code != CLEANUP_UNCONFIRMED);

@@ -31,10 +31,10 @@ use super::remove_below;
 use super::remove_home_entry;
 #[cfg(unix)]
 use super::remove_home_entry_in;
+use super::shell_unserved;
 #[cfg(windows)]
 use super::write_hooks;
 use super::{INSTANCE_LOCK, instance_held};
-use super::{shell_refusal, shell_unserved};
 #[cfg(unix)]
 use kernel_sandbox::toolchains::tmp_path;
 
@@ -1315,26 +1315,52 @@ fn the_start_sweep_removes_only_this_hosts_hook_folders() {
     }
 }
 
-/// A project shell is refused as the agents are built: where they are, the refusal that points to
-/// them, and where they are not, the one that only says terminals are not there.
-#[test]
-fn a_project_shell_is_refused_by_whether_agents_are_built() {
-    assert_eq!(shell_refusal(true, true), None);
-    assert_eq!(shell_refusal(false, true), Some("terminal_shell_unserved"));
-    assert_eq!(shell_refusal(false, false), Some("terminal_unserved"));
-    let built = cfg!(any(unix, windows_agents));
-    assert_eq!(crate::agents::SERVED, built);
-    let mac = cfg!(target_os = "macos");
-    assert_eq!(shell_unserved(), shell_refusal(mac, built));
-}
-
-/// What this build answers for a project shell.
+/// macOS and Linux open a project shell, and Windows says that terminals are not there, whether or
+/// not its agents are built.
 #[test]
 fn this_build_answers_for_a_project_shell() {
-    let expected = match (cfg!(target_os = "macos"), cfg!(unix)) {
-        (true, _) => None,
-        (false, true) => Some("terminal_shell_unserved"),
-        (false, false) => Some("terminal_unserved"),
+    let expected = match cfg!(windows) {
+        true => Some("terminal_unserved"),
+        false => None,
     };
     assert_eq!(shell_unserved(), expected);
+}
+
+/// The owner's own shell is started only where the system lists it and the sandbox opens it, then
+/// the account's, then bash, then sh.
+#[cfg(unix)]
+#[test]
+fn a_project_terminal_starts_the_owners_shell_or_a_named_one() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().canonicalize().unwrap();
+    let made = |name: &str| {
+        let shell = folder.join(name);
+        fs::write(&shell, "").unwrap();
+        shell
+    };
+    let (own, account, closed) = (made("own"), made("account"), made("closed"));
+    let gone = folder.join("gone");
+    let (bash, sh) = (PathBuf::from("/bin/bash"), PathBuf::from("/bin/sh"));
+    let listed = [&own, &account, &closed, &gone].map(Clone::clone);
+    let picked = |owners: &[&PathBuf], listed: &[PathBuf]| {
+        let owners = owners.iter().map(|shell| (*shell).clone());
+        super::shell::shell_that_runs(owners, listed, |real| !real.ends_with("closed"))
+    };
+
+    assert_eq!(picked(&[&own, &account], &listed), Some(own.clone()));
+    assert_eq!(picked(&[&account], &listed), Some(account.clone()));
+    for lost in [&closed, &gone] {
+        assert_eq!(picked(&[lost, &account], &listed), Some(account.clone()));
+        assert_eq!(picked(&[lost], &listed), Some(bash.clone()));
+    }
+    assert_eq!(
+        picked(&[&PathBuf::from("own")], &[PathBuf::from("own")]),
+        Some(bash.clone())
+    );
+    assert_eq!(picked(&[&own], &[]), Some(bash));
+    let only_sh = super::shell::shell_that_runs([own], &[], |real| {
+        Some(real) == sh.canonicalize().ok().as_deref()
+    });
+    assert!(only_sh.is_some());
+    assert_eq!(super::shell::shell_that_runs([], &listed, |_| false), None);
 }

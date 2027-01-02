@@ -16,12 +16,8 @@ use kernel_sandbox::engine_root::EngineRoot;
 #[cfg(unix)]
 use kernel_sandbox::engine_scratch::EngineScratch;
 use kernel_sandbox::error::{SandboxError, invalid};
-#[cfg(unix)]
-use kernel_sandbox::ide_shell;
 use kernel_sandbox::net::SandboxNetwork;
 use kernel_sandbox::policy::AgentAccess;
-#[cfg(unix)]
-use kernel_sandbox::policy::AgentNetwork;
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use kernel_sandbox::profile::{ProfileHooks, ProjectSandbox};
 #[cfg(unix)]
@@ -44,6 +40,10 @@ pub(crate) use hooks::remove_hooks;
 #[cfg(all(windows, any(windows_agents, test)))]
 pub(crate) use hooks::write_hooks;
 mod search;
+mod shell;
+pub(crate) use shell::shell_unserved;
+#[cfg(unix)]
+pub(crate) use shell::{project_shell, shell_access};
 
 #[cfg(all(test, unix))]
 mod pins;
@@ -646,69 +646,6 @@ pub(crate) enum Checkout {
     /// A worktree with a git folder of its own, where the agent has full git.
     #[cfg(unix)]
     Own,
-}
-
-/// Why this computer serves no project shell, as a fixed code, or none.
-pub(crate) fn shell_unserved() -> Option<&'static str> {
-    shell_refusal(cfg!(target_os = "macos"), crate::agents::SERVED)
-}
-
-/// The refusal of a project shell. Inputs: whether this is macOS and whether agents are served.
-fn shell_refusal(mac: bool, agents: bool) -> Option<&'static str> {
-    const OTHER: [&str; 2] = ["terminal_unserved", "terminal_shell_unserved"];
-    (!mac).then_some(OTHER[usize::from(agents)])
-}
-
-/// The access level a project's shell runs at for the saved one. A shell works in the
-/// project's own folder, where Own branch gives nothing more than Sandboxed. Input: the saved
-/// level. Output: Sandboxed or Full access.
-#[cfg(unix)]
-pub(crate) fn shell_access(saved: AgentAccess) -> AgentAccess {
-    match saved {
-        AgentAccess::Full => AgentAccess::Full,
-        AgentAccess::Sandboxed | AgentAccess::OwnBranch => AgentAccess::Sandboxed,
-    }
-}
-
-/// The command of the owner's login shell confined to one project: the project's folder is
-/// writable, the host's state is guarded, and it has a home of its own. It reads what the
-/// project's saved policy lets its agents read and reaches only `network`. Inputs: the
-/// layout, the project's id and folder, the shell, the saved choices and the network.
-/// Output: the command, or the refusal, which every platform but macOS gives.
-#[cfg(unix)]
-pub(crate) fn project_shell(
-    layout: &HostLayout,
-    project: &str,
-    root: &Path,
-    shell: &Path,
-    paths: &LaunchPaths,
-    network: SandboxNetwork,
-) -> Result<std::process::Command, SandboxError> {
-    let engine = EngineRoot::of_database(&layout.state_root.join(ENGINE_DATABASE))?;
-    let terminal = [("TERM".into(), "xterm-256color".into())];
-    ide_shell::command_reaching(
-        &HOST_HOOKS,
-        &ide_shell::Launch {
-            root: &engine,
-            project,
-            folder: root,
-            cwd: root,
-            shell,
-            arguments: &[],
-            incoming: &terminal,
-            extra_reads: &[],
-            level: shell_access(paths.policy().access),
-            network: AgentNetwork::None,
-            kept_ports: &[],
-            agent_files: paths.agent_files(),
-        },
-        network,
-        |sandbox| {
-            let sandbox = sandbox.guard_retained(layout.hooks_root())?;
-            let reader = Reader::ProjectShell;
-            paths.applied(&HOST_ACCESS, sandbox, root, &layout.state_root, reader)
-        },
-    )
 }
 
 /// What decides which programs a project's agents may have the host run, before any agent has

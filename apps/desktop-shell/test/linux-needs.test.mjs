@@ -26,7 +26,7 @@ const HELPFUL = {
   "ip6tables-save": "iptables", "ip6tables-restore": "iptables",
 };
 /** Programs no package is asked for: part of every Debian system, or inside the app. */
-const ALWAYS_THERE = ["cat", "env", "false", "getconf", "id", "nice", "nohup", "perl", "printenv", "sh", "tmux", "true"];
+const ALWAYS_THERE = ["bash", "cat", "env", "false", "getconf", "id", "nice", "nohup", "perl", "printenv", "sh", "tmux", "true"];
 /** Programs the app's own installers put there. */
 const INSTALLED_BY_THE_APP = ["npm"];
 /** Programs the package never asks for, named or not: the update dialog's, one per desktop. */
