@@ -57,18 +57,13 @@ impl Needs {
     }
 }
 
-/// What the helper's log says of the roots a start narrows for others ([`Needs::narrows_a_root`]). Input: the
-/// roots. Output: one line that names the first and how many more there are, none without any.
-pub fn narrowed(roots: &[&str]) -> Option<String> {
-    let (first, more) = roots.split_first()?;
-    let more = match more.len() {
-        0 => String::new(),
-        more => format!(" and {more} more"),
-    };
-    Some(format!(
-        "other packaged programs can do no more than change files in {first}{more} from now on, since this agent \
-         protects something in there; that stays so when the agent has ended"
-    ))
+/// What the helper's log says of a root a start narrowed for others ([`Needs::narrows_a_root`]). Input: the root.
+/// Output: one line that names it.
+pub fn narrowed(root: &str) -> String {
+    format!(
+        "other packaged programs can do no more than change files in {root} from now on, since this agent protects \
+         something in there; that stays so when the agent has ended"
+    )
 }
 
 /// What withdrawing a container from a path did: what the shared record keeps for the path (None removes
@@ -658,14 +653,8 @@ mod tests {
         for access in [Access::Modify, Access::ReadOnly, Access::Anchor] {
             assert!(!narrows(&found(FULL), access), "{access:?}");
         }
-        assert_eq!(narrowed(&[]), None);
-        let one = narrowed(&[r"C:\mira\shop"]).unwrap();
-        assert!(
-            one.contains(r"change files in C:\mira\shop from now on"),
-            "{one}"
-        );
-        let three = narrowed(&[r"C:\mira\shop", r"D:\a", r"D:\b"]).unwrap();
-        assert!(three.contains(r"C:\mira\shop and 2 more from") && !three.contains('\n'));
+        let told = narrowed(r"C:\mira\shop");
+        assert!(told.contains(r"change files in C:\mira\shop from now on") && !told.contains('\n'));
     }
 
     /// Others change a path while an agent is given it: what a try noted counts for the next one and stays saved

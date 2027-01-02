@@ -310,13 +310,6 @@ impl Record {
         let marked = giving.iter().filter(|(.., follows)| *follows);
         let marked: Vec<&str> = marked.map(|(ace, ..)| ace.path.as_str()).collect();
         self.save(grants::begun(&self.saved.entries, &marked), away.clone())?;
-        let narrows = giving
-            .iter()
-            .filter(|(ace, needs, ..)| needs.narrows_a_root(ace.access));
-        let narrows: Vec<&str> = narrows.map(|(ace, ..)| ace.path.as_str()).collect();
-        if let Some(line) = narrowed(&narrows) {
-            say(format_args!("crazyagent-win-boundary: {line}"));
-        }
         let mut locked = Vec::new();
         for (ace, needs, at, _) in &giving {
             let spot = &handed[*at].spot;
@@ -337,8 +330,12 @@ impl Record {
                     }
                     Err(error) => return Err(error),
                 }
-            } else if needs.change {
-                shared.give(container, ace, spot, &others)?;
+            } else if needs.change
+                && shared.give(container, ace, spot, &others)?
+                && needs.narrows_a_root(ace.access)
+            {
+                let line = narrowed(&ace.path);
+                say(format_args!("crazyagent-win-boundary: {line}"));
             }
             if ace.access.writes_below() && failing("stopped") {
                 std::process::exit(STOPPED_EXIT);
@@ -774,17 +771,18 @@ impl Shared {
         Ok(wrote)
     }
 
-    /// Gives one root its entries ([`acl::give`]), saving the snapshot of one that others guard first.
+    /// Gives one root its entries ([`acl::give`]), saving the snapshot of one that others guard first. Output:
+    /// whether the list was written.
     fn give(
         &mut self,
         container: &Words,
         ace: &Ace,
         spot: &Spot,
         others: &Others,
-    ) -> Result<(), BoundaryError> {
+    ) -> Result<bool, BoundaryError> {
         let saved = self.find(&ace.path).cloned();
         let (leaving, leave) = (others.leaving(&ace.path), self.turn.leave());
-        acl::give(
+        let wrote = acl::give(
             container,
             ace,
             spot,
@@ -794,7 +792,7 @@ impl Shared {
             |snapshot| self.keep(&ace.path, Some(snapshot)),
         )?;
         self.written.push(ace.path.clone());
-        Ok(())
+        Ok(wrote)
     }
 
     /// Takes the container off the list of one path and nothing below it, saving the snapshot of one that is

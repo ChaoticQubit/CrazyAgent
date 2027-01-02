@@ -1327,6 +1327,53 @@ fn a_start_says_once_that_it_narrows_the_project_for_others() {
     release(&case.profile, GUARDS).unwrap();
 }
 
+/// The list of a protected folder is too long to keep: the agent is refused, every list stays as it is, and nothing
+/// is said to be narrowed. With a shorter list the project is narrowed, which is said, and a file the start cannot
+/// finish with refuses it all the same. The next start has nothing more to say.
+#[test]
+fn a_start_that_is_refused_tells_only_what_it_narrowed() {
+    const GUARDS: &str = "crazyagent.test.guarded.refused";
+    const OTHER: &str = "crazyagent.test.guarded.refused.other";
+    let case = case(GUARDS);
+    let context = case.project.join("context");
+    let other = format!("*{}:(OI)(CI)F", sid_of(OTHER));
+    icacls(&case.project, &["/grant", &other]);
+    guards(&case, &[(&context, Guard::ReadOnly)]);
+    let line = format!("change files in {} from now on", plain(&case.project));
+    let start = || {
+        let done = output(starting(&case.profile, &case.project, None), &ENDS);
+        let said = String::from_utf8_lossy(&done.stderr);
+        (done.status.code(), said.matches(&line).count(), ran(&done))
+    };
+    let refused = |why: &str| {
+        let (code, narrows, told) = start();
+        assert_eq!(code, Some(i32::from(REFUSED_EXIT)), "{told}");
+        assert!(names(&told, why), "{told}");
+        narrows
+    };
+
+    let short = read_sddl(&context).replacen("D:AI", "D:ARAI", 1);
+    let many = (0..300).map(|one| format!("(A;OICI;0x1200a9;;;S-1-15-2-99-{one})"));
+    let at = short.find('(').unwrap();
+    let many = many.collect::<String>();
+    write_raw(&context, &format!("{}{many}{}", &short[..at], &short[at..]));
+    let paths = [context.clone(), case.project.clone()];
+    let before = lists(&paths);
+    let said = refused("too long to keep");
+    assert_eq!(lists(&paths), before, "a refused start changes a list");
+    assert_eq!(said, 0, "it tells what it did not do");
+
+    write_raw(&context, &short);
+    let brief = context.join("brief.md");
+    let deleting = Deleting::of(&brief);
+    assert_eq!(refused(&plain(&brief)), 1, "it narrowed the project");
+    deleting.taken_back();
+    assert_ne!(read_sddl(&case.project), before[1]);
+    let (code, narrows, told) = start();
+    assert_eq!((code, narrows), (Some(0), 0), "{told}");
+    release(&case.profile, GUARDS).unwrap();
+}
+
 /// What the owner let other packaged programs do on a folder, there or above it, before an agent guarded it is all
 /// there after the owner changed the folder meanwhile and the last guard ended, and so is that change.
 #[test]
