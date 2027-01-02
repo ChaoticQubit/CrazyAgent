@@ -1109,7 +1109,7 @@ impl ProjectSandbox {
 
     /// The folders the Linux sandbox reads file by file: those of [`Self::allow_extra_reads`] that
     /// no whole folder it reads already holds.
-    #[cfg(any(target_os = "linux", all(test, unix)))]
+    #[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
     pub(crate) fn read_by_file(&self) -> Vec<PathBuf> {
         let held = |path: &Path| {
             let system = system_read_roots().iter().map(Path::new);
