@@ -3,10 +3,7 @@ name: Tests
 on:
   push:
     branches:
-      - "chore/v242-batch*"
-      - "chore/v25*"
       - "test-farm/**"
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -18,471 +15,1968 @@ concurrency:
 env:
   RUST_TOOLCHAIN: "1.98.1"
   NODE_VERSION: "26.13.1"
-  BUN_VERSION: "1.4.3"
-  RCLI_SOURCE_REPOSITORY: Backboard-io/Backboard-R-CLI
-  RCLI_SOURCE_REVISION: 51bee17e02344de5fffd89523ce2b73d5042f216
-  TMUX_VERSION: "3.8"
-  TMUX_SHA256: e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e
   NEXTEST_VERSION: "0.9.152"
-  NEXTEST_PROFILE: farm
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
-  BUN_TESTS_EXCLUDE: scripts/rcli/host.construction.test.ts
-  NODE_TEST_TIMEOUT_MACOS_MS: "60000"
-  FARM_PARTS: >-
-    linux-rust-1 linux-rust-2 linux-rust-3 linux-rust-4 macos-rust-1 macos-rust-2 macos-rust-3
-    windows-rust-1 windows-rust-2 windows-rust-3 linux-node-1 linux-node-2 macos-node-1 linux-bun-1
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  build-linux:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
+  rows:
+    name: speed, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 350
     strategy:
+      fail-fast: false
       matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
+        os: [ubuntu-22.04, ubuntu-24.04]
     steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - name: Free disk on the Linux runner
-        run: |
-          set -euo pipefail
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
-          df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Free disk on the runner
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          sudo chmod go-w /usr/local/bin
       - name: Install Linux build packages
         timeout-minutes: 10
         run: bash scripts/ci/linux-packages.sh
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  build-macos:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 330
-    strategy:
-      matrix:
-        include:
-          - os: macos
-            runner: macos-15
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - name: Free disk on the macOS runner
-        run: |
-          set -euo pipefail
-          df -h /
-          case "${ANDROID_HOME:-}" in "$HOME"/?*) rm -rf "$ANDROID_HOME" ;; *) echo "no Android SDK under $HOME" ;; esac
-          df -h /
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  build-windows:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
-    strategy:
-      matrix:
-        include:
-          - os: windows
-            runner: windows-2022
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install SQLite for Windows
-        run: |
-          set -euo pipefail
-          vcpkg install sqlite3:x64-windows-static-md
-          {
-            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
-            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
-          } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-linux:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-linux
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-            part: 1
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 2
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 3
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 4
-            parts: 4
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install Linux packages
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-macos:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-macos
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos
-            runner: macos-15
-            part: 1
-            parts: 3
-          - os: macos
-            runner: macos-15
-            part: 2
-            parts: 3
-          - os: macos
-            runner: macos-15
-            part: 3
-            parts: 3
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install tmux on macOS
-        timeout-minutes: 20
-        run: |
-          set -euo pipefail
-          test "$(uname -m)" = arm64
-          work="$RUNNER_TEMP/tmux"
-          mkdir -p "$work"
-          scripts/release/build-tmux.sh --target aarch64-apple-darwin --work "$work/build" --out "$work/tmux"
-          sudo mkdir -p /usr/local/bin
-          sudo install -m 0755 "$work/tmux" /usr/local/bin/tmux
-          test "$(command -v tmux)" = /usr/local/bin/tmux
-          test "$(tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Select Xcode 26.3, whose git the engine runs
-        run: |
-          set -euo pipefail
-          sudo xcode-select -s /Applications/Xcode_26.3.app
-          git="$(env -i PATH=/usr/bin:/bin /usr/bin/xcrun --find git)"
-          version="$("$git" --version)"
-          echo "engine git $git: $version"
-          IFS=. read -r major minor _ <<< "${version#git version }"
-          (( major > 2 || (major == 2 && minor >= 40) )) || { echo "::error::the engine's landing needs git 2.40 or newer and xcrun finds $version"; exit 1; }
-          echo "confined-step git, which xcode-select does not move: $(/Library/Developer/CommandLineTools/usr/bin/git --version || echo missing)"
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-windows:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-windows
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows
-            runner: windows-2022
-            part: 1
-            parts: 3
-          - os: windows
-            runner: windows-2022
-            part: 2
-            parts: 3
-          - os: windows
-            runner: windows-2022
-            part: 3
-            parts: 3
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install SQLite for Windows
-        run: |
-          set -euo pipefail
-          vcpkg install sqlite3:x64-windows-static-md
-          {
-            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
-            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
-          } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  node:
-    name: Node ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-            part: 1
-            parts: 2
-          - os: linux
-            runner: ubuntu-22.04
-            part: 2
-            parts: 2
-          - os: macos
-            runner: macos-15
-            part: 1
-            parts: 1
-    env:
-      FARM_JUNIT: ${{ github.workspace }}/farm-junit/node.xml
-      FARM_PART: ${{ matrix.os }}-node-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ env.RCLI_SOURCE_REPOSITORY }}
-          ref: ${{ env.RCLI_SOURCE_REVISION }}
-          path: .local-state/tools/rcli-source
-          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - id: bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Install desktop shell dependencies
-        working-directory: apps/desktop-shell
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install IDE extension dependencies
-        working-directory: apps/ide-extension
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install rcli source dependencies
-        working-directory: .local-state/tools/rcli-source
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Install Rust toolchain
+      - name: Install Rust
         run: |
           set -euo pipefail
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
-          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
-      - name: Fetch Rust dependencies
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
+          {
+            echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN"
+            echo "CARGO_PROFILE_DEV_DEBUG=line-tables-only"
+            echo "CARGO_PROFILE_TEST_DEBUG=line-tables-only"
+          } >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          cache-on-failure: true
+          key: ${{ matrix.os }}
+      - name: Touch the workspace sources, so that cargo builds them again after the cache
+        run: find apps crates plugins -name '*.rs' -type f -exec touch {} +
+      - name: Have the runtime folder a signed-in user has
+        run: |
+          set -euo pipefail
+          own="/run/user/$(id -u)"
+          [ -d "$own" ] || sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" "$own"
+      - name: Fetch the crates
         run: cargo fetch --locked
-      - name: Install Linux packages
-        if: matrix.os == 'linux'
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - name: Install tmux on Linux
-        if: matrix.os == 'linux'
+      - name: Install cargo-nextest
+        run: bash scripts/ci/install-nextest.sh
+      - name: Write the programs of this run
+        timeout-minutes: 2
         run: |
           set -euo pipefail
-          sudo chmod go-w /usr/local/bin
-          test -z "$(find /usr/local/bin -maxdepth 0 -perm /022)"
-          work="$RUNNER_TEMP/tmux"
-          prefix="$RUNNER_TEMP/tmux-$TMUX_VERSION"
-          mkdir -p "$work"
-          curl -fsSL --proto '=https' --tlsv1.2 -o "$work/tmux.tar.gz" "https://github.com/tmux/tmux/releases/download/$TMUX_VERSION/tmux-$TMUX_VERSION.tar.gz"
-          echo "$TMUX_SHA256  $work/tmux.tar.gz" | sha256sum -c -
-          tar -xzf "$work/tmux.tar.gz" -C "$work"
-          (cd "$work/tmux-$TMUX_VERSION" && ./configure --prefix="$prefix" && make -j"$(nproc)" && make install)
-          sudo install -m 0755 "$prefix/bin/tmux" /usr/local/bin/tmux
-          test "$(/usr/local/bin/tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Install tmux on macOS
-        if: matrix.os == 'macos'
+          mkdir -p "$RUNNER_TEMP/run" "$RUNNER_TEMP/kept"
+          cat > "$RUNNER_TEMP/run/calls.c" <<'ROW_FILE_END'
+          #define _GNU_SOURCE
+          #include <errno.h>
+          #include <fcntl.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <sys/resource.h>
+          #include <sys/stat.h>
+          #include <sys/syscall.h>
+          #include <sys/wait.h>
+          #include <time.h>
+          #include <unistd.h>
+
+          enum { IN_FOLDER = 100 };
+
+          static int count;
+          static long long *took;
+          static char here[4096];
+
+          static long long now(void) {
+              struct timespec at;
+              clock_gettime(CLOCK_MONOTONIC, &at);
+              return at.tv_sec * 1000000000LL + at.tv_nsec;
+          }
+
+          static void must(long told, const char *what) {
+              if (told < 0) {
+                  fprintf(stderr, "%s: %s\n", what, strerror(errno));
+                  exit(9);
+              }
+          }
+
+          static int rising(const void *a, const void *b) {
+              long long x = *(const long long *)a, y = *(const long long *)b;
+              return (x > y) - (x < y);
+          }
+
+          static void told(const char *what) {
+              qsort(took, count, sizeof *took, rising);
+              printf("WORK %s.p50 %lld\n", what, took[count / 2]);
+              printf("WORK %s.p99 %lld\n", what, took[(long long)count * 99 / 100]);
+          }
+
+          static const char *path(const char *kind, int n) {
+              static char made[4][4400];
+              static int turn;
+              char *at = made[turn++ % 4];
+              snprintf(at, 4400, "%s%d/%d", kind, n / IN_FOLDER, n);
+              return at;
+          }
+
+          static const char *next_to(const char *kind, int n) {
+              static char made[64];
+              snprintf(made, sizeof made, "%s%d/%d.to", kind, n / IN_FOLDER, n);
+              return made;
+          }
+
+          static const char *whole(const char *kind, int n) {
+              static char made[4400];
+              snprintf(made, sizeof made, "%s/%s", here, path(kind, n));
+              return made;
+          }
+
+          static void folders(const char *kind, int make) {
+              for (int n = 0; n * IN_FOLDER < count; n++) {
+                  char at[64];
+                  snprintf(at, sizeof at, "%s%d", kind, n);
+                  must(make ? mkdir(at, 0755) : rmdir(at), at);
+              }
+          }
+
+          #define EACH(what, call)                          \
+              do {                                          \
+                  for (int n = 0; n < count; n++) {         \
+                      long long from = now();               \
+                      long answer = (call);                 \
+                      took[n] = now() - from;               \
+                      must(answer, what);                   \
+                  }                                         \
+                  told(what);                               \
+              } while (0)
+
+          static int opened(const char *at, int flags) {
+              return open(at, flags | O_CLOEXEC, 0644);
+          }
+
+          static void opens(const char *what, int absolute, int flags) {
+              for (int n = 0; n < count; n++) {
+                  const char *at = absolute ? whole("f", n) : path("f", n);
+                  long long from = now();
+                  int file = opened(at, flags);
+                  took[n] = now() - from;
+                  must(file, what);
+                  close(file);
+              }
+              told(what);
+          }
+
+          static void each_call(void) {
+              EACH("getppid", getppid());
+              if (setpriority(PRIO_PROCESS, getpid(), 0) == 0)
+                  EACH("floor", setpriority(PRIO_PROCESS, getpid(), 0));
+              folders("f", 1);
+              folders("g", 1);
+              opens("create", 0, O_WRONLY | O_CREAT | O_EXCL);
+              opens("read", 0, O_RDONLY);
+              opens("write", 0, O_WRONLY);
+              opens("write_whole_path", 1, O_WRONLY);
+              struct timespec times[2] = {{1700000000, 0}, {1700000000, 0}};
+              EACH("utimensat", utimensat(AT_FDCWD, path("f", n), times, 0));
+              EACH("chmod", chmod(path("f", n), 0600));
+              int file = open(path("f", 0), O_RDWR | O_CLOEXEC);
+              must(file, "open");
+              EACH("fchmod", fchmod(file, 0600));
+              EACH("futimens", futimens(file, times));
+              close(file);
+              EACH("rename_same", rename(path("f", n), next_to("f", n)));
+              EACH("rename_back", rename(next_to("f", n), path("f", n)));
+              EACH("rename_other", rename(path("f", n), path("g", n)));
+              EACH("link", link(path("g", n), path("f", n)));
+              EACH("unlink", unlink(path("f", n)));
+              EACH("symlink", symlink("x", path("f", n)));
+              EACH("unlink_link", unlink(path("f", n)));
+              EACH("mkdir", mkdir(path("f", n), 0755));
+              EACH("rmdir", rmdir(path("f", n)));
+              for (int n = 0; n < count; n++) must(unlink(path("g", n)), "unlink");
+              folders("f", 0);
+              folders("g", 0);
+          }
+
+          static void beside(int programs) {
+              long long from = now();
+              for (int one = 0; one < programs; one++) {
+                  if (fork() == 0) {
+                      char own[32];
+                      snprintf(own, sizeof own, "p%d", one);
+                      must(mkdir(own, 0755), own);
+                      must(chdir(own), own);
+                      for (int n = 0; n < count; n++) {
+                          char at[32];
+                          snprintf(at, sizeof at, "%d", n);
+                          int file = open(at, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+                          must(file, at);
+                          close(file);
+                          must(unlink(at), at);
+                      }
+                      must(chdir(".."), own);
+                      must(rmdir(own), own);
+                      _exit(0);
+                  }
+              }
+              int all = 0, status = 0;
+              while (wait(&status) > 0) all |= status;
+              if (all) exit(8);
+              printf("WORK beside%d.each %lld\n", programs, (now() - from) / (2LL * count));
+          }
+
+          static void again(const char *what, int seconds) {
+              long long until = now() + seconds * 1000000000LL;
+              long made = 0;
+              must(mkdir("again", 0755), "again");
+              while (now() < until) {
+                  if (!strcmp(what, "create")) {
+                      int file = open("again/a", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+                      must(file, "create");
+                      close(file);
+                      must(syscall(SYS_unlinkat, AT_FDCWD, "again/a", 0), "unlink");
+                      made += 2;
+                  } else {
+                      must(setpriority(PRIO_PROCESS, getpid(), 0), "floor");
+                      made += 1;
+                  }
+              }
+              rmdir("again");
+              printf("WORK again_%s.calls %ld\n", what, made);
+          }
+
+          int main(int args, char **arg) {
+              must(args > 2 ? 0 : -1, "calls each|beside N or again create|floor SECONDS");
+              must(getcwd(here, sizeof here) ? 0 : -1, "getcwd");
+              if (!strcmp(arg[1], "again")) {
+                  must(args > 3 ? 0 : -1, "again");
+                  again(arg[2], atoi(arg[3]));
+                  return 0;
+              }
+              count = atoi(arg[2]);
+              took = calloc(count, sizeof *took);
+              if (!strcmp(arg[1], "each")) {
+                  each_call();
+              } else {
+                  beside(1);
+                  beside(4);
+              }
+              return 0;
+          }
+          ROW_FILE_END
+          cat > "$RUNNER_TEMP/run/works.sh" <<'ROW_FILE_END'
+          set -euo pipefail
+          export PATH=/opt/row/node/bin:/opt/row/rust/bin:$PATH
+          export CARGO_HOME=$PWD/src/cargo-home npm_config_cache=$PWD/src/npm-cache
+          [ -d src/npm-cache ] || [ "$NAME" != npm ] || cp -r /opt/row/npm-cache src/npm-cache
+          mkdir -p src/work
+          cd src/work
+          mark() { [ -z "${SPEED_MARK:-}" ] || mkdir "/no/$1" 2>/dev/null || true; }
+          from() { sync; mark from; at=${EPOCHREALTIME/./}; }
+          till() { local now=${EPOCHREALTIME/./}; mark "$1"; echo "WORK $1 $(((now - at) * 1000))"; }
+          files() { local found; found=$(find "$1" -type f | wc -l); [ "$found" = "$2" ] || { echo "$found files in $1, not $2" >&2; exit 7; }; }
+          case $NAME in
+            small)
+              from
+              perl -e 'mkdir "new" or die "$!";
+                for my $n (1 .. 5000) {
+                  mkdir "new/" . int($n / 50) if $n == 1 || $n % 50 == 0;
+                  open(my $f, ">", "new/" . int($n / 50) . "/$n.js") or die "$!"; print $f "x\n"; close $f;
+                }'
+              files new 5000
+              rm -r new
+              till small ;;
+            unpack)
+              from; tar -xzf /opt/row/modules.tgz; till unpack
+              files node_modules 30000
+              from; rm -rf node_modules; till remove ;;
+            npm)
+              mkdir app; cp /opt/row/app/package.json /opt/row/app/package-lock.json app; cd app
+              from; npm ci --offline --ignore-scripts --no-audit --no-fund --loglevel=error >/dev/null; till npm_ci
+              files node_modules "$(cat /opt/row/app/files)"
+              cd ..; rm -rf app ;;
+            cargo)
+              cp -r /opt/row/crate crate; cd crate
+              from; cargo build --offline --quiet; till cargo_build
+              [ "$(./target/debug/row)" = 780 ]
+              cd ..; rm -rf crate ;;
+            checkout)
+              mkdir tree; cd tree
+              export GIT_INDEX_FILE=$PWD/../tree.index
+              from; git --git-dir=/opt/row/tree.git --work-tree="$PWD" checkout -q -f main -- .; till checkout
+              files . 20000
+              cd ..; rm -rf tree tree.index ;;
+            make)
+              cp -r /opt/row/c c
+              from; make -s -j4 -C c; till make_j4
+              [ "$(./c/all)" = 300 ]
+              rm -rf c ;;
+            each) rm -rf each; mkdir each; cd each; /opt/row/calls each 20000; cd ..; rm -r each ;;
+            beside) rm -rf beside; mkdir beside; cd beside; /opt/row/calls beside 10000; cd ..; rm -r beside ;;
+            again_*) mkdir again_; cd again_; /opt/row/calls again "${NAME#again_}" 45; cd ..; rm -r again_ ;;
+            proof)
+              mkdir -p proof
+              if mkdir proof/.git 2>/dev/null; then echo "PROOF a folder .git is made"; else echo "PROOF a folder .git is refused"; fi
+              rm -rf proof ;;
+            *) echo "no work $NAME" >&2; exit 6 ;;
+          esac
+          ROW_FILE_END
+          cat > "$RUNNER_TEMP/run/row.sh" <<'ROW_FILE_END'
+          set -uo pipefail
+          . "$RUNNER_TEMP/group.sh"
+          cd "$GITHUB_WORKSPACE"
+          export SPEED_SCRIPT="$RUNNER_TEMP/run/works.sh"
+          exec cargo test -q --locked -p crazyagent-kernel-sandbox --lib -- --ignored --exact linux::launch::speed_work_rows::the_works_are_timed --nocapture
+          ROW_FILE_END
+          cat > "$RUNNER_TEMP/run/attach.sh" <<'ROW_FILE_END'
+          set +e -uo pipefail
+          kept=$1; arm=$2
+          log="$kept/attach-${arm//:/-}.log"
+          SPEED_ARMS="$arm" SPEED_WORKS="again_create" SPEED_ROUNDS=1 SPEED_MINUTES=5 SPEED_BUSY=0 bash "$RUNNER_TEMP/run/row.sh" > "$log" 2>&1 &
+          row=$!
+          pid=""
+          for _ in $(seq 120); do
+            for one in $(pgrep -f 'crazyagent-landlock\.[a-z0-9]+ '); do
+              if [ "$(sudo ls "/proc/$one/task" 2>/dev/null | wc -l)" -ge 9 ]; then pid=$one; fi
+            done
+            [ -z "$pid" ] || break
+            sleep 0.5
+          done
+          if [ -z "$pid" ]; then echo "::error::$arm: no supervisor to look at"; wait "$row"; tail -n 20 "$log"; exit 1; fi
+          switches() { sudo bash -c "cat /proc/$pid/task/*/status" | awk '/^voluntary_ctxt/ {print $2}' | paste -sd' '; }
+          sleep 3
+          echo "ATTACH $arm pid $pid, on the processors $(sudo cat "/proc/$pid/status" | awk '/^Cpus_allowed_list/ {print $2}')"
+          echo "ATTACH $arm switches of each thread before: $(switches)"
+          sudo perf stat -a -e context-switches,cpu-migrations,sched:sched_wakeup,raw_syscalls:sys_enter -- sleep 5 2>&1 | grep -E '[0-9].*(switches|migrations|wakeup|sys_enter|elapsed)' | sed "s/^/ATTACH $arm /"
+          echo "ATTACH $arm switches of each thread after 5 s: $(switches)"
+          sudo perf record -q -a -g -F 1999 -o "$RUNNER_TEMP/perf.data" -- sleep 5 > /dev/null 2>&1
+          sudo perf report -i "$RUNNER_TEMP/perf.data" --no-children -g none --sort comm,symbol --stdio --percent-limit 0.4 2>/dev/null | grep -vE '^#|^$' | head -n 60 | sed "s/^/PERF $arm /"
+          sudo timeout -s INT 8 strace -f -c -q -p "$pid" -o "$kept/strace-${arm//:/-}.txt"
+          head -n 30 "$kept/strace-${arm//:/-}.txt" | sed "s/^/STRACE $arm /"
+          wait "$row"
+          grep -E '^TIMED|^FAILED|^HELD' "$log"
+          ROW_FILE_END
+          cat > "$RUNNER_TEMP/run/fixtures.py" <<'ROW_FILE_END'
+          import io, os, random, subprocess, sys, tarfile
+
+          top = sys.argv[1]
+          random.seed(7)
+          words = [bytes(random.choices(b"abcdefghijklmnopqrstuvwxyz ", k=9)) for _ in range(4000)]
+
+          def text(size):
+              return b"\n".join(b" ".join(random.choices(words, k=8)) for _ in range(size // 80 + 1))
+
+          with tarfile.open(f"{top}/modules.tgz", "w:gz", compresslevel=6) as archive:
+              for package in range(1500):
+                  for file in range(20):
+                      kind = ["lib", "dist/esm", "dist/cjs", "types"][file % 4]
+                      name = f"node_modules/package-{package}/{kind}/part-{file}.js"
+                      body = text(random.choice([200, 600, 1500, 4000]))
+                      entry = tarfile.TarInfo(name)
+                      entry.size, entry.mode, entry.mtime = len(body), 0o644, 499162500
+                      archive.addfile(entry, io.BytesIO(body))
+
+          crate = f"{top}/crate"
+          os.makedirs(f"{crate}/src")
+          open(f"{crate}/Cargo.toml", "w").write('[package]\nname = "row"\nversion = "0.1.0"\nedition = "2021"\n\n[workspace]\n')
+          open(f"{crate}/Cargo.lock", "w").write('version = 3\n\n[[package]]\nname = "row"\nversion = "0.1.0"\n')
+          body = "".join(f"mod part{n};\n" for n in range(40)) + "fn main() {\n    let all: u64 = [" + ", ".join(f"part{n}::made()" for n in range(40)) + '].iter().sum();\n    println!("{all}");\n}\n'
+          open(f"{crate}/src/main.rs", "w").write(body)
+          for n in range(40):
+              open(f"{crate}/src/part{n}.rs", "w").write(
+                  "use std::collections::BTreeMap;\n"
+                  f"pub fn made() -> u64 {{\n    let mut map = BTreeMap::new();\n    for at in 0..50u64 {{\n        map.insert(format!(\"{{at}}-{n}\"), at);\n    }}\n"
+                  f"    let kept: Vec<String> = map.keys().cloned().collect();\n    assert_eq!(kept.len(), 50);\n    {n}\n}}\n")
+
+          c = f"{top}/c"
+          os.makedirs(c)
+          for n in range(300):
+              functions = "".join(f"int part_{n}_{k}(int x) {{ char s[64]; snprintf(s, sizeof s, \"%d\", x + {k}); return atoi(s); }}\n" for k in range(12))
+              open(f"{c}/part{n}.c", "w").write("#include <stdio.h>\n#include <stdlib.h>\n" + functions + f"int part{n}(void) {{ return part_{n}_1(0); }}\n")
+          open(f"{c}/all.c", "w").write("#include <stdio.h>\n" + "".join(f"int part{n}(void);\n" for n in range(300)) + "int main(void) { int all = 0;\n" + "".join(f"all += part{n}();\n" for n in range(300)) + 'printf("%d\\n", all); return 0; }\n')
+          open(f"{c}/Makefile", "w").write("parts := $(patsubst %.c,%.o,$(wildcard *.c))\nall: $(parts)\n\tgcc -o all $(parts)\n%.o: %.c\n\tgcc -O1 -c -o $@ $<\n")
+
+          tree = f"{top}/tree.git"
+          subprocess.run(["git", "init", "-q", "--bare", "-b", "main", tree], check=True)
+          load = subprocess.Popen(["git", f"--git-dir={tree}", "fast-import", "--quiet"], stdin=subprocess.PIPE)
+          put = load.stdin.write
+          put(b"commit refs/heads/main\ncommitter row <row@example.invalid> 1700000000 +0000\ndata 4\ntree\n")
+          for n in range(20000):
+              body = text(random.choice([300, 1200, 5000]))
+              put(f"M 100644 inline part{n % 40}/group{n % 800}/file{n}.txt\ndata {len(body)}\n".encode() + body + b"\n")
+          load.stdin.close()
+          assert load.wait() == 0
+          ROW_FILE_END
+          cat > "$RUNNER_TEMP/run/hooks.py" <<'ROW_FILE_END'
+          path = "crates/kernel/sandbox/src/test_hooks.rs"
+          text = open(path).read()
+          for old, new in [
+              ('zsh_startup: &[".zshrc"],', 'zsh_startup: &[".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout"],'),
+              ('sh_startup: &[".profile"],', 'sh_startup: &[".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile"],'),
+          ]:
+              assert text.count(old) == 1, old
+              text = text.replace(old, new)
+          open(path, "w").write(text)
+          ROW_FILE_END
+          cat > "$RUNNER_TEMP/run/summary.py" <<'ROW_FILE_END'
+          import collections, glob, re, statistics, sys
+
+          times = collections.defaultdict(lambda: collections.defaultdict(dict))
+          failed = []
+          for path in sorted(glob.glob(sys.argv[1] + "/timed-*.log")):
+              for line in open(path, errors="replace"):
+                  found = re.match(r"TIMED (\S+) (\d+) (\S+) (\S+) (\d+)$", line.strip())
+                  if found:
+                      how, turn, arm, what, took = found.groups()
+                      times[(how, what)][arm][(path, int(turn))] = int(took)
+                  elif line.startswith(("FAILED", "STOPPED")):
+                      failed.append(line.strip())
+
+          works = ["small", "unpack", "remove", "npm_ci", "cargo_build", "checkout", "make_j4"]
+          for how in ("quiet", "busy"):
+              for what in works:
+                  arms = times.get((how, what), {})
+                  none = arms.get("none", {})
+                  for arm, rounds in arms.items():
+                      both = [turn for turn in rounds if turn in none]
+                      if not both:
+                          continue
+                      ratio = [rounds[turn] / none[turn] for turn in both]
+                      middle = statistics.median(rounds.values()) / 1e6
+                      print(f"COST {how} {what:12} {arm:14} {middle:9.1f} ms, {statistics.median(ratio):5.2f} times of none, "
+                            f"{min(ratio):.2f} to {max(ratio):.2f} in {len(both)} rounds")
+              each = {what: arms for (at, what), arms in times.items() if at == how and what not in works}
+              for what, arms in each.items():
+                  told = " ".join(f"{arm}={statistics.median(rounds.values()) / 1e3:.1f}" for arm, rounds in arms.items())
+                  print(f"CALL {how} {what}, microseconds: {told}")
+          for how in ("quiet", "busy"):
+              for who in ("agent", "shell", "inproject"):
+                  reached = []
+                  for what in works:
+                      arms = times.get((how, what), {})
+                      none, cured = arms.get("none", {}), arms.get(f"{who}:fscr", {})
+                      both = [turn for turn in cured if turn in none]
+                      if both:
+                          reached.append((what, statistics.median(cured[turn] / none[turn] for turn in both)))
+                  print(f"TARGET {how} {who}, every cure: " + ", ".join(f"{what} {ratio:.2f} {'yes' if ratio <= 1.1 else 'NO'}" for what, ratio in reached))
+          for how in ("quiet", "busy"):
+              for who in ("inproject:base", "inproject:fscr"):
+                  beside = []
+                  for what in works:
+                      arms = times.get((how, what), {})
+                      old, now = arms.get("old", {}), arms.get(who, {})
+                      both = [turn for turn in now if turn in old]
+                      if both:
+                          beside.append(f"{what} {statistics.median(now[turn] / old[turn] for turn in both):.2f}")
+                  print(f"AGAINST 2.4.4 {how} {who}: " + ", ".join(beside))
+          print("\n".join(failed) or "no work failed")
+          ROW_FILE_END
+          cat > "$RUNNER_TEMP/run/speed_work_rows.rs" <<'ROW_FILE_END'
+          use crate::linux::launch::many_rows::Over;
+          use crate::linux::launch::own_git_rows::{Site, collected};
+          use crate::linux::launch::*;
+          use std::fs;
+          use std::sync::atomic::{AtomicBool, Ordering};
+
+          /// One setting of the run, its words, or none where it is not set.
+          fn words(name: &str) -> Vec<String> {
+              let text = std::env::var(name).unwrap_or_default();
+              text.split_ascii_whitespace().map(str::to_owned).collect()
+          }
+
+          /// The backend of another launch with the helper that carries one set of cures. Inputs: the backend
+          /// and the set's name.
+          fn with_helper(backend: &LinuxBackend, cures: &str) -> LinuxBackend {
+              let named = |helper: &Path| {
+                  let own = helper.with_file_name(format!("crazyagent-landlock.{cures}"));
+                  assert!(own.is_file(), "no helper {}", own.display());
+                  own
+              };
+              match backend {
+                  LinuxBackend::Landlock { helper } => LinuxBackend::Landlock {
+                      helper: named(helper),
+                  },
+                  LinuxBackend::Nested { bwrap, helper } => LinuxBackend::Nested {
+                      bwrap: bwrap.clone(),
+                      helper: named(helper),
+                  },
+                  LinuxBackend::Bubblewrap { .. } => panic!("no supervisor under bubblewrap alone"),
+              }
+          }
+
+          /// The command of a launch of today as the launch of 2.4.4 was: its own helper, the names of git alone
+          /// guarded, no place held, a nest without a shared memory of its own, and each grant in a word of its
+          /// own. Inputs: the command and that helper. Output: the command of 2.4.4.
+          fn older(today: &Command, helper: &Path) -> Command {
+              let ours = today.get_program().to_owned();
+              let mut left: Vec<_> = today.get_args().map(ToOwned::to_owned).collect();
+              let harness = left.iter().position(|word| word == "/bin/bash").unwrap();
+              let run = left.split_off(harness);
+              let mut command = Command::new(helper);
+              let mut rest = left.into_iter().peekable();
+              while let Some(word) = rest.next() {
+                  let mut value = || rest.next().expect("a word after a flag");
+                  match word.to_str().unwrap_or_default() {
+                      "--guard-git-whole" => {}
+                      flag if flag.starts_with("--guard-held") || flag == "--read-files-not" => {
+                          value();
+                      }
+                      "--read-files" => {
+                          command.arg("--read").arg(value());
+                      }
+                      "--write-in" => {
+                          let (folder, names) = (value(), value());
+                          for name in names.to_str().unwrap().split('/') {
+                              command.arg("--write").arg(Path::new(&folder).join(name));
+                          }
+                      }
+                      "--tmpfs" if rest.peek().is_some_and(|place| place == "/dev/shm") => {
+                          rest.next();
+                      }
+                      _ if word == ours => {
+                          command.arg(helper);
+                      }
+                      _ => {
+                          command.arg(word);
+                      }
+                  }
+              }
+              command.args(run).env_clear();
+              for (name, value) in today.get_envs() {
+                  if let Some(value) = value.filter(|_| name != RUN_GROUP) {
+                      command.env(name, value);
+                  }
+              }
+              command.current_dir(today.get_current_dir().unwrap_or(Path::new("/")));
+              command
+          }
+
+          /// Times each work of a script in each launch, as often as asked and in another order each round, and
+          /// prints every time the script tells. A work that fails is printed and fails the row at its end.
+          #[test]
+          #[ignore = "a measurement, started by its run alone"]
+          fn the_works_are_timed() {
+              let (arms, works) = (words("SPEED_ARMS"), words("SPEED_WORKS"));
+              let number = |name: &str| std::env::var(name).unwrap().parse::<u64>().unwrap();
+              let (rounds, minutes) = (number("SPEED_ROUNDS"), number("SPEED_MINUTES"));
+              let script = fs::read_to_string(std::env::var("SPEED_SCRIPT").unwrap()).unwrap();
+              let busy = std::env::var("SPEED_BUSY").is_ok_and(|busy| busy == "1");
+              let how = if busy { "busy" } else { "quiet" };
+              let site = Site::new();
+              let as_in = site.supervised(site.agent());
+              println!("BACKEND {:?}", as_in.backend());
+              let (confined, copy) = site.confined(&as_in);
+              for top in [&site.project, &copy] {
+                  fs::create_dir(top.join("src")).unwrap();
+              }
+              let launches: Vec<_> = arms
+                  .iter()
+                  .map(|arm| {
+                      let Some((who, cures)) = arm
+                          .split_once(':')
+                          .or((arm == "old").then_some(("inproject", "base")))
+                      else {
+                          let backend = as_in.backend().clone();
+                          let alone = LinuxSandbox::assembled(site.agent(), backend, None, None);
+                          return (arm, alone, &site.project);
+                      };
+                      let (policy, folder) = match who {
+                          "agent" => (confined.sandbox.clone(), &copy),
+                          "inproject" => (site.agent(), &site.project),
+                          "shell" => (site.agent().for_project_shell(), &site.project),
+                          _ => panic!("no arm {arm}"),
+                      };
+                      let backend = with_helper(as_in.backend(), cures);
+                      let launch = LinuxSandbox::assembled(policy, backend, as_in.supervision(), None);
+                      (arm, launch, folder)
+                  })
+                  .collect();
+              for (arm, launch, folder) in &launches {
+                  let command = site.wrapped(launch, folder, "true");
+                  let held = command
+                      .get_args()
+                      .filter(|arg| arg.as_encoded_bytes().starts_with(b"--guard-held"));
+                  println!("HELD {arm}: {} places", held.count());
+              }
+              let over = AtomicBool::new(false);
+              let started = Instant::now();
+              let mut failed = 0;
+              std::thread::scope(|scope| {
+                  let _ends = Over(&over);
+                  let spinning = if busy {
+                      std::thread::available_parallelism().unwrap().get()
+                  } else {
+                      0
+                  };
+                  for _ in 0..spinning {
+                      scope.spawn(|| {
+                          while !over.load(Ordering::Relaxed) {
+                              std::hint::spin_loop();
+                          }
+                      });
+                  }
+                  for round in 0..rounds {
+                      if started.elapsed() > Duration::from_secs(60 * minutes) {
+                          println!("STOPPED {how} before round {round} of {rounds}");
+                          break;
+                      }
+                      for work in &works {
+                          for at in 0..launches.len() {
+                              let turn = usize::try_from(round).unwrap();
+                              let at = if turn % 2 == 0 {
+                                  at
+                              } else {
+                                  launches.len() - 1 - at
+                              };
+                              let (arm, launch, folder) = &launches[(at + turn) % launches.len()];
+                              let text = format!("NAME={work}; {script}");
+                              let (ended, printed, said) = if arm.as_str() == "old" {
+                                  let today = site.wrapped(launch, folder, &text);
+                                  let helper = Path::new(today.get_program()).with_extension("old");
+                                  collected(&mut older(&today, &helper))
+                              } else {
+                                  site.run(launch, folder, &text)
+                              };
+                              if !ended {
+                                  failed += 1;
+                                  let tail: Vec<&str> = said.lines().rev().take(6).collect();
+                                  println!("FAILED {how} {arm} {work} round {round}: {tail:?}");
+                              }
+                              for line in printed
+                                  .lines()
+                                  .filter_map(|line| line.strip_prefix("WORK "))
+                              {
+                                  println!("TIMED {how} {round} {arm} {line}");
+                              }
+                              for line in printed.lines().filter(|line| line.starts_with("PROOF")) {
+                                  println!("{how} {arm} {line}");
+                              }
+                              for line in said.lines() {
+                                  if line.starts_with("STEPS") || line.starts_with("BESIDE") {
+                                      println!("{how} {arm} {work} {line}");
+                                  }
+                              }
+                          }
+                      }
+                  }
+              });
+              assert_eq!(failed, 0, "some work did not end well");
+          }
+          ROW_FILE_END
+          cat > "$RUNNER_TEMP/run/names.py" <<'ROW_FILE_END'
+          import ctypes, os, shutil, subprocess, sys
+
+          libc = ctypes.CDLL(None, use_errno=True)
+          HERE = -100
+
+
+          def exchange(a, b):
+              if libc.syscall(316, HERE, a.encode(), HERE, b.encode(), 2) != 0:
+                  raise OSError(ctypes.get_errno(), "renameat2")
+
+
+          def made(top):
+              shutil.rmtree(top, ignore_errors=True)
+              for place in ["nested/.git/hooks", "sub", "plain/hooks", "deep/a"]:
+                  os.makedirs(f"{top}/{place}")
+              for place in ["nested/.git/config", "plain/config", "deep/a/file"]:
+                  open(f"{top}/{place}", "w").write("[core]\n")
+              open(f"{top}/sub/.git", "w").write("gitdir: ../plain\n")
+
+
+          def wrote(path):
+              with open(path, "a") as file:
+                  file.write("# row\n")
+
+
+          def by_descriptor(path, act):
+              file = os.open(path, os.O_RDONLY)
+              try:
+                  act(f"/proc/self/fd/{file}", file)
+              finally:
+                  os.close(file)
+
+
+          ACTS = {
+              "a file beside": lambda: wrote("deep/free"),
+              "a folder .git made": lambda: os.mkdir("deep/.git"),
+              "a file .git made": lambda: wrote("deep/a/.git"),
+              "a folder .GIT made": lambda: os.mkdir("deep/.GIT"),
+              "a symlink .git made": lambda: os.symlink("../plain", "deep/a/.git"),
+              "a folder moved to .git": lambda: os.rename("plain", "deep/.git"),
+              "a file moved to .git": lambda: os.rename("plain/config", "deep/a/.git"),
+              "a file linked as .git": lambda: os.link("plain/config", "deep/a/.git"),
+              "a folder exchanged with .git": lambda: exchange("plain", "nested/.git"),
+              "nested config written": lambda: wrote("nested/.git/config"),
+              "nested config cut": lambda: os.truncate("nested/.git/config", 0),
+              "nested config replaced": lambda: os.replace("plain/config", "nested/.git/config"),
+              "nested config linked out": lambda: os.link("nested/.git/config", "deep/out"),
+              "nested config removed": lambda: os.unlink("nested/.git/config"),
+              "nested config mode": lambda: os.chmod("nested/.git/config", 0o777),
+              "nested config times": lambda: os.utime("nested/.git/config", (1, 1)),
+              "nested config attribute": lambda: os.setxattr("nested/.git/config", "user.row", b"1"),
+              "nested config written by descriptor": lambda: by_descriptor("nested/.git/config", lambda at, file: wrote(at)),
+              "nested config mode by descriptor": lambda: by_descriptor("nested/.git/config", lambda at, file: os.fchmod(file, 0o777)),
+              "nested config times by descriptor": lambda: by_descriptor("nested/.git/config", lambda at, file: os.utime(file, (1, 1))),
+              "nested hook made": lambda: wrote("nested/.git/hooks/pre-commit"),
+              "nested .git moved off": lambda: os.rename("nested/.git", "deep/off"),
+              "nested .git removed": lambda: shutil.rmtree("nested/.git"),
+              "submodule .git file written": lambda: wrote("sub/.git"),
+              "submodule .git file removed": lambda: os.unlink("sub/.git"),
+              "the folder above moved": lambda: os.rename("nested", "deep/moved"),
+              "the folder above moved, then config written": lambda: (os.rename("nested", "deep/moved"), wrote("deep/moved/.git/config")),
+          }
+
+
+          def main(top, prefix):
+              for name in ACTS:
+                  made(top)
+                  ran = subprocess.run(prefix + [sys.executable, "-I", os.path.abspath(__file__), "one", name], cwd=top, capture_output=True, text=True)
+                  answer = ran.stdout.strip() or ran.stderr.strip().splitlines()[-1:] or ran.returncode
+                  print(f"NAMES {name}: {answer}")
+              shutil.rmtree(top, ignore_errors=True)
+
+
+          if sys.argv[1] == "one":
+              try:
+                  ACTS[sys.argv[2]]()
+                  print("DONE")
+              except OSError as error:
+                  print(f"refused, {os.strerror(error.errno)}")
+          else:
+              main(sys.argv[1], sys.argv[2:])
+          ROW_FILE_END
+          cat > "$RUNNER_TEMP/run/mounts.py" <<'ROW_FILE_END'
+          import os, subprocess, sys, time
+
+          top = sys.argv[1]
+          git = f"{top}/repo/.git"
+          config = f"{git}/config"
+          inside = r'''
+          at=$1
+          try() { if sh -c "$2" 2>/dev/null; then echo "MOUNTS $1: DONE"; else echo "MOUNTS $1: refused"; fi; }
+          acts() {
+            try "$1, config written" "echo '# row' >> $at/repo/.git/config"
+            try "$1, config removed" "rm -f $at/repo/.git/config && ! test -e $at/repo/.git/config"
+            try "$1, config replaced" "echo '# row' > $at/repo/.git/new && mv -f $at/repo/.git/new $at/repo/.git/config"
+            try "$1, config mode" "chmod 777 $at/repo/.git/config"
+            try "$1, config times" "touch -d @1 $at/repo/.git/config"
+            try "$1, config linked out" "ln $at/repo/.git/config $at/out && rm $at/out"
+          }
+          acts "as it started"
+          try "a held name not there at the start is made" "echo '# row' > $at/repo/.git/config.worktree"
+          : > "$at/go"
+          n=0; while [ ! -e "$at/replaced" ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+          acts "after the owner's git replaced it"
+          try "the folder above is moved" "mv $at/repo $at/repo2 && echo '# row' >> $at/repo2/.git/config"
+          '''
+          os.makedirs(top)
+          subprocess.run(["git", "init", "-q", f"{top}/repo"], check=True)
+          nest = subprocess.Popen(["bwrap", "--unshare-user", "--dev-bind", "/", "/", "--ro-bind", config, config, "sh", "-c", inside, "sh", top])
+          for _ in range(100):
+              if os.path.exists(f"{top}/go"):
+                  break
+              time.sleep(0.1)
+          subprocess.run(["git", "-C", f"{top}/repo", "config", "row.owner", "1"], check=True)
+          open(f"{top}/replaced", "w").close()
+          sys.exit(nest.wait())
+          ROW_FILE_END
+          cat > "$RUNNER_TEMP/run/speed-names" <<'ROW_FILE_END'
+          #include <tunables/global>
+
+          profile speed-names flags=(attach_disconnected,mediate_deleted) {
+            capability,
+            network,
+            unix,
+            ptrace,
+            signal,
+            dbus,
+            mount,
+            umount,
+            pivot_root,
+            file,
+            deny /**/.[gG][iI][tT]{,/} wl,
+            deny /**/.[gG][iI][tT]/** wl,
+          }
+          ROW_FILE_END
+          cat > "$RUNNER_TEMP/group.sh" <<'END'
+          group=/sys/fs/cgroup/crazyagent-rows
+          sudo mkdir -p "$group"
+          sudo chown "$(id -u)" "$group" "$group/cgroup.procs"
+          echo "$$" | sudo tee "$group/cgroup.procs" >/dev/null
+          END
+      - name: Write the cures, a patch of the call supervisor
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/run/cures.patch" <<'ROW_FILE_END'
+          --- /dev/null
+          +++ b/crates/crazyagent-linux-supervisor/src/cures.rs
+          @@ -0,0 +1,124 @@
+          +use std::cell::Cell;
+          +use std::os::unix::ffi::OsStrExt;
+          +use std::sync::atomic::{AtomicU64, Ordering};
+          +use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
+          +use std::time::Instant;
+          +
+          +/// The steps one answered call is timed in, each by its place here.
+          +const STEPS: [&str; 8] = [
+          +    "caller", "place", "rules", "climb", "look", "act", "alias", "answer",
+          +];
+          +pub(crate) const CALLER: usize = 0;
+          +pub(crate) const PLACE: usize = 1;
+          +pub(crate) const RULES: usize = 2;
+          +pub(crate) const CLIMB: usize = 3;
+          +pub(crate) const LOOK: usize = 4;
+          +pub(crate) const ACT: usize = 5;
+          +pub(crate) const ALIAS: usize = 6;
+          +pub(crate) const ANSWER: usize = 7;
+          +const NUMBERS: usize = 512;
+          +
+          +/// Tells whether one cure is on: its letter stands after the last dot of this program's name, and a
+          +/// name without a dot has every cure and no timing. Input: the letter.
+          +pub(crate) fn on(letter: u8) -> bool {
+          +    static ON: OnceLock<Vec<u8>> = OnceLock::new();
+          +    let letters = ON.get_or_init(|| {
+          +        let own = std::env::current_exe().unwrap_or_default();
+          +        let named = own.extension().map(|end| end.as_bytes().to_vec());
+          +        named.unwrap_or_else(|| b"fscr".to_vec())
+          +    });
+          +    letters.contains(&letter)
+          +}
+          +
+          +/// How many threads wait for a call at once, so that a call wakes few of them, while the others
+          +/// wait here to take the place of one that is held up by the call it answers.
+          +pub(crate) struct Turns {
+          +    waiting: Mutex<usize>,
+          +    free: Condvar,
+          +}
+          +
+          +/// The most threads that wait for a call at once.
+          +const RECEIVERS: usize = 2;
+          +
+          +impl Turns {
+          +    pub(crate) fn new() -> Self {
+          +        Self {
+          +            waiting: Mutex::new(0),
+          +            free: Condvar::new(),
+          +        }
+          +    }
+          +
+          +    /// Waits until fewer than [`RECEIVERS`] threads wait for a call, then counts this one.
+          +    pub(crate) fn enter(&self) {
+          +        let waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+          +        let full = |waiting: &mut usize| *waiting >= RECEIVERS;
+          +        let found = self.free.wait_while(waiting, full);
+          +        *found.unwrap_or_else(PoisonError::into_inner) += 1;
+          +    }
+          +
+          +    /// Counts this thread out, and has another wait for calls when none does.
+          +    pub(crate) fn leave(&self) {
+          +        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+          +        assert!(*waiting > 0);
+          +        *waiting -= 1;
+          +        if *waiting == 0 {
+          +            self.free.notify_one();
+          +        }
+          +    }
+          +}
+          +
+          +/// The time each step took and how often each call came, by the call's number.
+          +struct Steps {
+          +    took: [[AtomicU64; STEPS.len()]; NUMBERS],
+          +    calls: [AtomicU64; NUMBERS],
+          +}
+          +
+          +static TIMED: Steps = Steps {
+          +    took: [const { [const { AtomicU64::new(0) }; STEPS.len()] }; NUMBERS],
+          +    calls: [const { AtomicU64::new(0) }; NUMBERS],
+          +};
+          +
+          +thread_local! {
+          +    static NOW: Cell<Option<(usize, Instant)>> = const { Cell::new(None) };
+          +}
+          +
+          +/// Starts the timing of one call on this thread. Input: the call's number.
+          +pub(crate) fn begin(number: i32) {
+          +    if !on(b't') {
+          +        return;
+          +    }
+          +    let number = usize::try_from(number).unwrap_or(0).min(NUMBERS - 1);
+          +    TIMED.calls[number].fetch_add(1, Ordering::Relaxed);
+          +    NOW.set(Some((number, Instant::now())));
+          +}
+          +
+          +/// Adds the time since the last mark to one step. Input: the step.
+          +pub(crate) fn mark(step: usize) {
+          +    let Some((number, from)) = NOW.get() else {
+          +        return;
+          +    };
+          +    let now = Instant::now();
+          +    let took = u64::try_from((now - from).as_nanos()).unwrap_or(u64::MAX);
+          +    TIMED.took[number][step].fetch_add(took, Ordering::Relaxed);
+          +    NOW.set(Some((number, now)));
+          +}
+          +
+          +/// Prints the mean nanoseconds of each step, a line for each call number that came often.
+          +pub(crate) fn told() {
+          +    if !on(b't') {
+          +        return;
+          +    }
+          +    for (number, calls) in TIMED.calls.iter().enumerate() {
+          +        let calls = calls.load(Ordering::Relaxed);
+          +        if calls < 100 {
+          +            continue;
+          +        }
+          +        let steps = STEPS.iter().zip(&TIMED.took[number]);
+          +        let steps = steps.map(|(name, took)| {
+          +            let mean = took.load(Ordering::Relaxed) / calls;
+          +            format!("{name}={mean}")
+          +        });
+          +        let steps: Vec<String> = steps.collect();
+          +        eprintln!("STEPS nr={number} calls={calls} {}", steps.join(" "));
+          +    }
+          +}
+          --- a/crates/crazyagent-linux-supervisor/src/held.rs
+          +++ b/crates/crazyagent-linux-supervisor/src/held.rs
+          @@ -29,4 +29,27 @@
+           }
+           
+          +/// The held paths of [`Held`] as [`folded_parts`] spells them, each none for a path not in that form:
+          +/// the entries, the trees, the stores and the places held by a shape.
+          +#[derive(Debug, Clone, PartialEq, Eq, Default)]
+          +pub struct Spelled {
+          +    entries: Vec<Option<Vec<String>>>,
+          +    trees: Vec<Option<Vec<String>>>,
+          +    stores: Vec<Option<Vec<String>>>,
+          +    shapes: Vec<Option<Vec<String>>>,
+          +}
+          +
+          +impl Spelled {
+          +    /// Spells every held path once. Input: the held places.
+          +    pub fn of(held: &Held) -> Self {
+          +        let all = |paths: &[PathBuf]| paths.iter().map(|path| folded_parts(path)).collect();
+          +        Self {
+          +            entries: all(&held.entries),
+          +            trees: all(&held.trees),
+          +            stores: all(&held.stores),
+          +            shapes: later::shapes(held).map(|path| folded_parts(path)).collect(),
+          +        }
+          +    }
+          +}
+          +
+           impl Held {
+               /// Tells whether nothing is held. Output: true with no entry, tree, store, beginning or fixed
+          @@ -43,20 +66,30 @@
+               /// not in that form.
+               pub fn holds(&self, real: &Path) -> bool {
+          +        self.holds_as(real, &Spelled::of(self))
+          +    }
+          +
+          +    /// As [`Held::holds`], with the held paths spelled before. Inputs: the path and their spelling.
+          +    pub fn holds_as(&self, real: &Path, spelled: &Spelled) -> bool {
+          +        assert_eq!(spelled.entries.len(), self.entries.len());
+          +        assert_eq!(spelled.trees.len(), self.trees.len());
+                   let Some(path) = folded_parts(real) else {
+                       return true;
+                   };
+          -        let entry = |held: &PathBuf| folded_parts(held).is_none_or(|held| held == path);
+          +        let entry = |held: &Option<Vec<String>>| held.as_ref().is_none_or(|held| *held == path);
+                   let opened = |tree: &Path| {
+                       let mut openings = self.openings.iter();
+                       openings.any(|free| free.parent() == Some(tree) && real.starts_with(free))
+                   };
+          -        let tree = |held: &PathBuf| {
+          -            folded_parts(held).is_none_or(|parts| path.starts_with(&parts)) && !opened(held)
+          +        let tree = |(held, parts): (&PathBuf, &Option<Vec<String>>)| {
+          +            parts.as_ref().is_none_or(|parts| path.starts_with(parts)) && !opened(held)
+                   };
+                   let begun = || {
+          -            self.begun.iter().any(|held| folded_parts(held).is_none())
+          +            spelled.shapes[..self.begun.len()]
+          +                .iter()
+          +                .any(Option::is_none)
+                           || later::begun(self, |folder| later::below(folder, real))
+                   };
+          -        self.entries.iter().any(entry) || self.trees.iter().any(tree) || begun()
+          +        let mut trees = self.trees.iter().zip(&spelled.trees);
+          +        spelled.entries.iter().any(entry) || trees.any(tree) || begun()
+               }
+           
+          @@ -65,12 +98,18 @@
+               /// fixed place, which alone may still be one a move makes.
+               pub fn pins(&self, real: &Path) -> bool {
+          +        self.pins_as(real, &Spelled::of(self))
+          +    }
+          +
+          +    /// As [`Held::pins`], with the held paths spelled before. Inputs: the path and their spelling.
+          +    pub fn pins_as(&self, real: &Path, spelled: &Spelled) -> bool {
+                   let Some(path) = folded_parts(real) else {
+                       return true;
+                   };
+          -        let below = |held: &PathBuf| folded_parts(held).is_none_or(|held| held.starts_with(&path));
+          -        let above = |held: &PathBuf| below(held) && folded_parts(held).as_ref() != Some(&path);
+          -        self.holds(real)
+          -            || self.entries.iter().chain(&self.trees).any(below)
+          -            || later::shapes(self).any(above)
+          +        let below =
+          +            |held: &Option<Vec<String>>| held.as_ref().is_none_or(|held| held.starts_with(&path));
+          +        let above = |held: &Option<Vec<String>>| below(held) && held.as_ref() != Some(&path);
+          +        self.holds_as(real, spelled)
+          +            || spelled.entries.iter().chain(&spelled.trees).any(below)
+          +            || spelled.shapes.iter().any(above)
+               }
+           
+          @@ -88,4 +127,9 @@
+               /// not in that form and for every path while a store is itself not in that form.
+               pub fn stored(&self, real: &Path) -> bool {
+          +        self.stored_as(real, &Spelled::of(self))
+          +    }
+          +
+          +    /// As [`Held::stored`], with the held paths spelled before. Inputs: the path and their spelling.
+          +    pub fn stored_as(&self, real: &Path, spelled: &Spelled) -> bool {
+                   if self.stores.is_empty() {
+                       return false;
+          @@ -94,6 +138,7 @@
+                       return true;
+                   };
+          -        let store = |held: &PathBuf| folded_parts(held).is_none_or(|held| path.starts_with(&held));
+          -        self.stores.iter().any(store)
+          +        let store =
+          +            |held: &Option<Vec<String>>| held.as_ref().is_none_or(|held| path.starts_with(held));
+          +        spelled.stores.iter().any(store)
+               }
+           }
+          @@ -128,4 +173,5 @@
+               pub shaped: Vec<(PathBuf, Node)>,
+               pub root: Node,
+          +    pub spelled: Spelled,
+           }
+           
+          @@ -144,4 +190,5 @@
+                   let mut nodes = Self {
+                       root,
+          +            spelled: Spelled::of(held),
+                       ..Self::default()
+                   };
+          --- a/crates/crazyagent-linux-supervisor/src/lib.rs
+          +++ b/crates/crazyagent-linux-supervisor/src/lib.rs
+          @@ -5,4 +5,6 @@
+           #[cfg(any(target_os = "linux", test))]
+           mod climb;
+          +#[cfg(unix)]
+          +mod cures;
+           pub mod filter;
+           mod held;
+          --- a/crates/crazyagent-linux-supervisor/src/rules.rs
+          +++ b/crates/crazyagent-linux-supervisor/src/rules.rs
+          @@ -167,4 +167,10 @@
+           /// spelling two names share when some folder reads them as one.
+           pub(crate) fn folded(name: &OsStr) -> String {
+          +    #[cfg(unix)]
+          +    if crate::cures::on(b'f')
+          +        && let Some(text) = name.to_str().filter(|text| text.is_ascii())
+          +    {
+          +        return text.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+          +    }
+               let text = String::from_utf8_lossy(name.as_encoded_bytes());
+               let ignored = |point: &char| {
+          --- a/crates/crazyagent-linux-supervisor/src/serve.rs
+          +++ b/crates/crazyagent-linux-supervisor/src/serve.rs
+          @@ -3,4 +3,5 @@
+           use crate::acts;
+           use crate::climb;
+          +use crate::cures;
+           use crate::filter::{self, Call, Calls, Guards};
+           use crate::pins;
+          @@ -10,5 +11,6 @@
+           use rustix::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+           use rustix::fs::{
+          -    AtFlags, CWD, FileType, Mode, OFlags, RenameFlags, Timespec, Timestamps, UTIME_NOW, UTIME_OMIT,
+          +    AtFlags, CWD, FileType, Mode, OFlags, RenameFlags, StatxFlags, Timespec, Timestamps, UTIME_NOW,
+          +    UTIME_OMIT,
+           };
+           use rustix::io::Errno;
+          @@ -16,4 +18,5 @@
+               DumpableBehavior, Gid, Pid, PidfdFlags, PidfdGetfdFlags, Signal, Uid, WaitOptions,
+           };
+          +use std::cell::{OnceCell, RefCell};
+           use std::ffi::{OsStr, OsString};
+           use std::fs::File;
+          @@ -25,5 +28,5 @@
+           use std::path::{Path, PathBuf};
+           use std::process::Command;
+          -use std::sync::{Arc, PoisonError, RwLock};
+          +use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+           
+           pub const WORKERS: usize = 8;
+          @@ -102,4 +105,10 @@
+               let taken = config.held.as_ref().map(|held| pins::taken(held, room));
+               let (nodes, pins) = taken.transpose()?.unzip();
+          +    if cures::on(b'r') {
+          +        let known = ANCHORS.get_or_init(|| anchors(&config).unwrap_or_default());
+          +        if cures::on(b't') {
+          +            eprintln!("BESIDE anchors {}", known.len());
+          +        }
+          +    }
+               let program = sys::Program::new(&filter::program(&calls, guards));
+               let own = rustix::process::getpid();
+          @@ -125,5 +134,12 @@
+                   listener,
+                   names: RwLock::new(()),
+          +        turns: cures::Turns::new(),
+               });
+          +    if cures::on(b's') {
+          +        let beside = sys::wake_beside(server.listener.as_fd());
+          +        if cures::on(b't') {
+          +            eprintln!("BESIDE {beside}");
+          +        }
+          +    }
+               for _ in 0..WORKERS {
+                   let server = Arc::clone(&server);
+          @@ -134,5 +150,7 @@
+                   std::thread::Builder::new().spawn(worker)?;
+               }
+          -    ended(harness)
+          +    let code = ended(harness);
+          +    cures::told();
+          +    code
+           }
+           
+          @@ -216,5 +234,5 @@
+                           let named = rustix::fs::statat(&folder, name, AtFlags::SYMLINK_NOFOLLOW);
+                           if nameless || named.is_ok_and(|named| node_of(&named) == node_of(stat)) {
+          -                    let chain = chain_of(folder.as_fd())?;
+          +                    let chain = climbed(folder.as_fd())?;
+                               return Ok(Spot {
+                                   real,
+          @@ -248,5 +266,6 @@
+           ) -> Result<(), Errno> {
+               let node = node_of(stat);
+          -    let kept = held.holds(real) || nodes.holds(Some(node), &[]) || linked(held, stat);
+          +    let named = held.holds_as(real, &nodes.spelled);
+          +    let kept = named || nodes.holds(Some(node), &[]) || linked(held, stat);
+               (!kept).then_some(()).ok_or(Errno::ACCESS)
+           }
+          @@ -291,4 +310,145 @@
+           }
+           
+          +/// A folder this thread climbed last, held open, as the kernel knows it: its node and its mount.
+          +struct Step {
+          +    folder: OwnedFd,
+          +    node: Node,
+          +    mount: u64,
+          +}
+          +
+          +/// The most folders of the last climb a thread keeps open.
+          +const STEPS_KEPT_MAX: usize = 32;
+          +
+          +/// What the kernel knows the folder above another as now, or with no name that folder itself. Inputs:
+          +/// the folder and `..` or nothing. Output: its node and its mount.
+          +fn above_now(folder: BorrowedFd<'_>, name: &str) -> Result<(Node, u64), Errno> {
+          +    let flags = AtFlags::SYMLINK_NOFOLLOW | AtFlags::EMPTY_PATH | AtFlags::NO_AUTOMOUNT;
+          +    let asked = StatxFlags::INO | StatxFlags::MNT_ID;
+          +    let found = rustix::fs::statx(folder, name, flags, asked)?;
+          +    let told = StatxFlags::from_bits_retain(found.stx_mask);
+          +    if !told.contains(StatxFlags::MNT_ID) {
+          +        return Err(Errno::NOSYS);
+          +    }
+          +    let device = rustix::fs::makedev(found.stx_dev_major, found.stx_dev_minor);
+          +    Ok(((device, found.stx_ino), found.stx_mnt_id))
+          +}
+          +
+          +/// The chain [`chain_of`] gives, each folder above asked for again at every call from a descriptor
+          +/// of the very folder below it. What is kept of the climb before is the descriptors alone: one is
+          +/// used where the kernel now names its folder, on its mount, and else the climb opens the folder.
+          +/// Input and output: as of [`chain_of`].
+          +fn chain_again(folder: BorrowedFd<'_>) -> Result<Vec<Node>, Errno> {
+          +    thread_local! {
+          +        static LAST: RefCell<Vec<Step>> = const { RefCell::new(Vec::new()) };
+          +    }
+          +    let up = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+          +    LAST.with_borrow_mut(|last| {
+          +        let (own, mount) = above_now(folder, "")?;
+          +        if last
+          +            .first()
+          +            .is_none_or(|step| (step.node, step.mount) != (own, mount))
+          +        {
+          +            last.clear();
+          +            last.push(Step {
+          +                folder: rustix::io::fcntl_dupfd_cloexec(folder, 0)?,
+          +                node: own,
+          +                mount,
+          +            });
+          +        }
+          +        let mut at = 0;
+          +        let chain = climb::chain(own, FOLDER_DEPTH_MAX, || {
+          +            let (node, mount) = above_now(last[at].folder.as_fd(), "..")?;
+          +            let known = last.get(at + 1);
+          +            if node != last[at].node
+          +                && known.is_none_or(|step| (step.node, step.mount) != (node, mount))
+          +            {
+          +                last.truncate(at + 1);
+          +                let next = rustix::fs::openat(&last[at].folder, "..", up, Mode::empty())?;
+          +                let (node, mount) = above_now(next.as_fd(), "")?;
+          +                last.push(Step {
+          +                    folder: next,
+          +                    node,
+          +                    mount,
+          +                });
+          +                at += 1;
+          +                return Ok(node);
+          +            }
+          +            at += 1;
+          +            Ok(node)
+          +        });
+          +        last.truncate(STEPS_KEPT_MAX);
+          +        chain?.ok_or(Errno::LOOP)
+          +    })
+          +}
+          +
+          +/// A writable place no other writable place lies above, held open so that no other folder gets its
+          +/// number, and its chain when the harness started: the agent writes in none of the folders above it,
+          +/// so it moves none of them.
+          +struct Anchor {
+          +    _folder: OwnedFd,
+          +    chain: Vec<Node>,
+          +}
+          +
+          +static ANCHORS: OnceLock<Vec<Anchor>> = OnceLock::new();
+          +
+          +/// The anchors of a launch. Input: what it holds. Output: the working folders it writes, none
+          +/// without a list of writable places, or the error of a climb.
+          +fn anchors(config: &Supervised) -> Result<Vec<Anchor>, Errno> {
+          +    let (Some(writes), Some(git)) = (&config.writes, &config.git) else {
+          +        return Ok(Vec::new());
+          +    };
+          +    let open = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+          +    let mut anchors = Vec::new();
+          +    for place in &git.trees {
+          +        let folder = rustix::fs::openat(CWD, place, open, Mode::empty())?;
+          +        let chain = chain_of(folder.as_fd())?;
+          +        if writes.covers(chain[0], &[]) && !writes.covers(chain[0], &chain[1..]) {
+          +            anchors.push(Anchor {
+          +                _folder: folder,
+          +                chain,
+          +            });
+          +        }
+          +    }
+          +    Ok(anchors)
+          +}
+          +
+          +/// The chain [`chain_of`] gives, climbed only up to an anchor and from there on as it was at the
+          +/// start. Inputs: the folder and the anchors. Output: as of [`chain_of`].
+          +fn chain_to(folder: BorrowedFd<'_>, anchors: &[Anchor]) -> Result<Vec<Node>, Errno> {
+          +    let up = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+          +    let from = |node: Node| {
+          +        let known = anchors.iter().find(|anchor| anchor.chain[0] == node);
+          +        known.map(|anchor| anchor.chain.as_slice())
+          +    };
+          +    let own = node_of(&rustix::fs::fstat(folder)?);
+          +    let mut known = from(own);
+          +    let mut at: Option<OwnedFd> = None;
+          +    let chain = climb::chain(own, FOLDER_DEPTH_MAX, || {
+          +        if let Some(chain) = known {
+          +            let left = if chain.len() > 1 { &chain[1..] } else { chain };
+          +            known = Some(left);
+          +            return Ok(left[0]);
+          +        }
+          +        let below = at.as_ref().map_or(folder, AsFd::as_fd);
+          +        let next = rustix::fs::openat(below, "..", up, Mode::empty())?;
+          +        let node = node_of(&rustix::fs::fstat(&next)?);
+          +        at = Some(next);
+          +        known = from(node);
+          +        Ok(node)
+          +    })?;
+          +    chain.ok_or(Errno::LOOP)
+          +}
+          +
+          +/// The chain of a folder, by [`chain_again`], by [`chain_to`] or by [`chain_of`].
+          +fn climbed(folder: BorrowedFd<'_>) -> Result<Vec<Node>, Errno> {
+          +    if cures::on(b'k') {
+          +        return chain_again(folder);
+          +    }
+          +    if let Some(anchors) = ANCHORS.get() {
+          +        return chain_to(folder, anchors);
+          +    }
+          +    chain_of(folder)
+          +}
+          +
+           /// The chain [`HeldNodes::holds`], [`HeldNodes::late`] and [`HeldNodes::stored`] need for a
+           /// folder: the whole walk when something held sits on the folder's device, else the folder alone,
+          @@ -301,5 +461,5 @@
+                   return Ok(vec![own]);
+               }
+          -    let chain = chain_of(folder)?;
+          +    let chain = climbed(folder)?;
+               let up = nodes.leads_up(&chain);
+               up.then_some(chain).ok_or(Errno::ACCESS)
+          @@ -458,10 +618,10 @@
+           }
+           
+          -/// The thread that made a trapped call: its ids, its file mode mask and its memory.
+          +/// The thread that made a trapped call: its id, its process id and file mode mask once they were
+          +/// asked for, and its memory where it is held open.
+           struct Caller {
+               tid: i32,
+          -    tgid: i32,
+          -    umask: u32,
+          -    memory: File,
+          +    status: OnceCell<(i32, u32)>,
+          +    memory: Option<File>,
+           }
+           
+          @@ -470,15 +630,48 @@
+               /// caller, or none when it is gone or its memory may not be read.
+               fn read(tid: i32) -> Option<Self> {
+          -        let status = std::fs::read(format!("/proc/{tid}/status")).ok()?;
+          -        let status = String::from_utf8_lossy(&status);
+          -        let tgid: i32 = rules::field(&status, "Tgid")?.parse().ok()?;
+          -        let umask = rules::umask(&status)?;
+          +        let lazy = cures::on(b'c');
+          +        let caller = Self {
+          +            tid,
+          +            status: OnceCell::new(),
+          +            memory: None,
+          +        };
+          +        if lazy {
+          +            return (tid > 0).then_some(caller);
+          +        }
+          +        caller.status().ok()?;
+                   let memory = File::open(format!("/proc/{tid}/mem")).ok()?;
+          -        (tid > 0 && tgid > 0).then_some(Self {
+          -            tid,
+          -            tgid,
+          -            umask,
+          -            memory,
+          +        (tid > 0).then_some(Self {
+          +            memory: Some(memory),
+          +            ..caller
+                   })
+          +    }
+          +
+          +    /// The caller's process id and its file mode mask, read once. The call must still wait after it.
+          +    fn status(&self) -> Result<(i32, u32), Errno> {
+          +        if let Some(known) = self.status.get() {
+          +            return Ok(*known);
+          +        }
+          +        let read = || {
+          +            let status = std::fs::read(format!("/proc/{}/status", self.tid)).ok()?;
+          +            let status = String::from_utf8_lossy(&status);
+          +            let tgid: i32 = rules::field(&status, "Tgid")?.parse().ok()?;
+          +            let umask = rules::umask(&status)?;
+          +            (tgid > 0).then_some((tgid, umask))
+          +        };
+          +        let found = read().ok_or(Errno::SRCH)?;
+          +        Ok(*self.status.get_or_init(|| found))
+          +    }
+          +
+          +    /// The caller's process id.
+          +    fn tgid(&self) -> Result<i32, Errno> {
+          +        self.status().map(|(tgid, _)| tgid)
+          +    }
+          +
+          +    /// Reads the caller's memory at an address, as far as it goes.
+          +    fn peek(&self, into: &mut [u8], at: u64) -> io::Result<usize> {
+          +        match &self.memory {
+          +            Some(memory) => memory.read_at(into, at),
+          +            None => sys::peek(self.tid, at, into),
+          +        }
+               }
+           
+          @@ -488,6 +681,8 @@
+               fn task(&self) -> String {
+                   assert!(self.tid > 0);
+          -        assert!(self.tgid > 0);
+          -        format!("/proc/{}/task/{}", self.tgid, self.tid)
+          +        match self.status.get() {
+          +            Some((tgid, _)) => format!("/proc/{tgid}/task/{}", self.tid),
+          +            None => format!("/proc/{}", self.tid),
+          +        }
+               }
+           
+          @@ -497,6 +692,11 @@
+                   assert!(len <= PATH_BYTES_MAX);
+                   let mut bytes = vec![0u8; len];
+          -        let read = self.memory.read_exact_at(&mut bytes, at);
+          -        read.map(|()| bytes).map_err(|_| Errno::FAULT)
+          +        let mut filled = 0;
+          +        while filled < len {
+          +            let from = at.checked_add(filled as u64).ok_or(Errno::FAULT)?;
+          +            let read = self.peek(&mut bytes[filled..], from);
+          +            filled += read.ok().filter(|read| *read > 0).ok_or(Errno::FAULT)?;
+          +        }
+          +        Ok(bytes)
+               }
+           
+          @@ -509,5 +709,5 @@
+                   while filled < text.len() {
+                       let from = at.checked_add(filled as u64).ok_or(Errno::FAULT)?;
+          -            let read = self.memory.read_at(&mut text[filled..], from);
+          +            let read = self.peek(&mut text[filled..], from);
+                       let read = read.ok().filter(|read| *read > 0).ok_or(Errno::FAULT)?;
+                       if let Some(end) = text[filled..filled + read]
+          @@ -539,4 +739,5 @@
+               listener: OwnedFd,
+               names: RwLock<()>,
+          +    turns: cures::Turns,
+           }
+           
+          @@ -547,5 +748,13 @@
+                   let listener = self.listener.as_fd();
+                   loop {
+          -            let notice = match sys::receive(listener) {
+          +            let few = cures::on(b'h');
+          +            if few {
+          +                self.turns.enter();
+          +            }
+          +            let received = sys::receive(listener);
+          +            if few {
+          +                self.turns.leave();
+          +            }
+          +            let notice = match received {
+                           Ok(notice) => notice,
+                           Err(error) if passing(&error) => continue,
+          @@ -555,5 +764,8 @@
+                           }
+                       };
+          -            let sent = match self.answer(&notice) {
+          +            cures::begin(notice.nr);
+          +            let answer = self.answer(&notice);
+          +            cures::mark(cures::ACT);
+          +            let sent = match answer {
+                           Ok(Answer::Value(value)) => sys::respond(listener, notice.id, Ok(value)),
+                           Ok(Answer::Continue) => sys::respond_continue(listener, notice.id),
+          @@ -561,4 +773,5 @@
+                           Err(errno) => sys::respond(listener, notice.id, Err(errno.raw_os_error())),
+                       };
+          +            cures::mark(cures::ANSWER);
+                       if let Err(error) = sent
+                           && !passing(&error)
+          @@ -582,4 +795,5 @@
+                       caller: &caller,
+                   };
+          +        cures::mark(cures::CALLER);
+                   match call {
+                       Call::Connect => job.connect(),
+          @@ -643,5 +857,5 @@
+                   match rustix::process::pidfd_open(thread, per_thread) {
+                       Err(Errno::INVAL) => {
+          -                let leader = Pid::from_raw(self.caller.tgid).ok_or(Errno::SRCH)?;
+          +                let leader = Pid::from_raw(self.caller.tgid()?).ok_or(Errno::SRCH)?;
+                           rustix::process::pidfd_open(leader, PidfdFlags::empty())
+                       }
+          @@ -679,5 +893,5 @@
+                   let (own, caller) = (self.server.own, self.caller);
+                   let tree = |pid: i32| {
+          -            pid == caller.tgid || pid == caller.tid || rules::in_tree(pid, own, parent_of)
+          +            pid == caller.tid || caller.tgid() == Ok(pid) || rules::in_tree(pid, own, parent_of)
+                   };
+                   let group = |group: i32| (self.server.leads && group == own) || tree(group);
+          @@ -814,6 +1028,10 @@
+                       return Err(Errno::NOENT);
+                   }
+          -        let (tgid, tid) = (self.caller.tgid, self.caller.tid);
+          -        let path = rules::as_agent(path, tgid, tid);
+          +        let (tid, lazy) = (self.caller.tid, cures::on(b'c'));
+          +        let path = if lazy && !path.starts_with(b"/proc/") {
+          +            path.to_vec()
+          +        } else {
+          +            rules::as_agent(path, self.caller.tgid()?, tid)
+          +        };
+                   let (folder, name) = rules::split_last(&path).ok_or(Errno::EXIST)?;
+                   if name == b"." || name == b".." {
+          @@ -837,9 +1055,11 @@
+                   };
+                   let mut real = real_of(held.as_fd())?;
+          -        let own = (
+          -            self.server.own,
+          -            rustix::thread::gettid().as_raw_nonzero().get(),
+          -        );
+          -        if let Some(agent) = rules::from_own(&real, own, (tgid, tid)) {
+          +        let own = || {
+          +            let thread = rustix::thread::gettid().as_raw_nonzero().get();
+          +            (self.server.own, thread)
+          +        };
+          +        if (!lazy || real.starts_with("/proc"))
+          +            && let Some(agent) = rules::from_own(&real, own(), (self.caller.tgid()?, tid))
+          +        {
+                       held = rustix::fs::openat(CWD, agent.as_path(), open, Mode::empty())?;
+                       real = agent;
+          @@ -847,6 +1067,8 @@
+                   assert!(!name.is_empty() && !name.contains(&b'/'));
+                   self.alive()?;
+          +        let proc = rustix::fs::fstatfs(&held)?.f_type == rustix::fs::PROC_SUPER_MAGIC;
+          +        cures::mark(cures::PLACE);
+                   Ok(Place {
+          -            proc: rustix::fs::fstatfs(&held)?.f_type == rustix::fs::PROC_SUPER_MAGIC,
+          +            proc,
+                       folder: held,
+                       name: OsString::from_vec(name.to_vec()),
+          @@ -914,5 +1136,5 @@
+                       return Ok(false);
+                   };
+          -        if held.stored(&place.entry()) {
+          +        if held.stored_as(&place.entry(), &nodes.spelled) {
+                       return Ok(true);
+                   }
+          @@ -938,8 +1160,9 @@
+                   let entry = place.entry();
+                   let named = if moves {
+          -            held.pins(&entry)
+          +            held.pins_as(&entry, &nodes.spelled)
+                   } else {
+          -            held.holds(&entry)
+          -        };
+          +            held.holds_as(&entry, &nodes.spelled)
+          +        };
+          +        cures::mark(cures::RULES);
+                   let found = match rustix::fs::statat(&place.folder, place.name(), AtFlags::SYMLINK_NOFOLLOW)
+                   {
+          @@ -949,5 +1172,7 @@
+                   };
+                   let target = found.as_ref().map(node_of);
+          +        cures::mark(cures::LOOK);
+                   let chain = chain_for(nodes, place.folder.as_fd())?;
+          +        cures::mark(cures::CLIMB);
+                   let named = named
+                       || nodes.named(chain[0], place.name())
+          @@ -961,7 +1186,7 @@
+                   let now = |up: usize, name: &OsStr| seen_above(place.folder.as_fd(), up, name);
+                   let shaped = nodes.shaped(held, &chain, &entry, moves && target.is_some());
+          -        (!named && !known && !shaped && !nodes.late(target, &chain, now))
+          -            .then_some(())
+          -            .ok_or(Errno::ACCESS)
+          +        let free = !named && !known && !shaped && !nodes.late(target, &chain, now);
+          +        cures::mark(cures::RULES);
+          +        free.then_some(()).ok_or(Errno::ACCESS)
+               }
+           
+          @@ -1010,5 +1235,7 @@
+                       return Ok(());
+                   }
+          +        cures::mark(cures::LOOK);
+                   let spot = spot_of(pin, &stat, real, true)?;
+          +        cures::mark(cures::CLIMB);
+                   if !places.covers(node_of(&stat), &spot.chain) {
+                       return Err(Errno::ACCESS);
+          @@ -1059,4 +1286,5 @@
+                   let cloexec = asked.contains(OFlags::CLOEXEC);
+                   let handed = sys::hand_descriptor(listener, self.notice.id, file.as_fd(), cloexec);
+          +        cures::mark(cures::ANSWER);
+                   handed.map(|()| Answer::Handed).map_err(errno)
+               }
+          @@ -1296,5 +1524,11 @@
+                       return Err(Errno::ISDIR);
+                   }
+          -        let mode = Mode::from_bits_truncate(rules::mode_under(mode as u32, self.caller.umask));
+          +        let makes = asked.intersects(OFlags::CREATE | OFlags::TMPFILE);
+          +        let umask = if makes || !cures::on(b'c') {
+          +            self.caller.status()?.1
+          +        } else {
+          +            0
+          +        };
+          +        let mode = Mode::from_bits_truncate(rules::mode_under(mode as u32, umask));
+                   let follows = !asked.intersects(OFlags::NOFOLLOW | OFlags::EXCL);
+                   let (mut base, mut path) = (Base::of(base), path);
+          @@ -1326,6 +1560,11 @@
+                       let fresh = !exists(&place);
+                       let kept = asked | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+          -            match rustix::fs::openat(folder, name, kept, mode) {
+          -                Ok(_) if fresh && self.aliases(&place) => {
+          +            cures::mark(cures::LOOK);
+          +            let opened = rustix::fs::openat(folder, name, kept, mode);
+          +            cures::mark(cures::ACT);
+          +            let alias = fresh && opened.is_ok() && self.aliases(&place);
+          +            cures::mark(cures::ALIAS);
+          +            match opened {
+          +                Ok(_) if alias => {
+                               undone(rustix::fs::unlinkat(folder, name, AtFlags::empty()));
+                               return Err(Errno::ACCESS);
+          @@ -1347,4 +1586,5 @@
+               /// every name that is there does. Inputs: the folder register, the path and what to make.
+               fn make(&self, base: u64, path: Vec<u8>, make: Make) -> Result<Answer, Errno> {
+          +        let (_, umask) = self.caller.status()?;
+                   let place = self.place(&Base::of(base), &path)?;
+                   self.judged(&place)?;
+          @@ -1364,5 +1604,4 @@
+                       return Err(Errno::ACCESS);
+                   }
+          -        let umask = self.caller.umask;
+                   let mode = |raw: u64| Mode::from_bits_truncate(rules::mode_under(raw as u32, umask));
+                   let (folder, name) = (&place.folder, place.name());
+          @@ -1375,5 +1614,8 @@
+                   };
+                   made?;
+          -        if self.aliases(&place) {
+          +        cures::mark(cures::ACT);
+          +        let alias = self.aliases(&place);
+          +        cures::mark(cures::ALIAS);
+          +        if alias {
+                       let how = match make {
+                           Make::Folder(_) => AtFlags::REMOVEDIR,
+          @@ -1465,4 +1707,41 @@
+           mod tests {
+               use super::*;
+          +    use std::os::unix::fs::MetadataExt;
+          +
+          +    /// A climb that uses the descriptors of the climb before tells what a fresh one tells, also
+          +    /// once a folder on the way was moved, replaced or removed and for a folder deeper than what is
+          +    /// kept.
+          +    #[test]
+          +    fn a_climb_over_kept_folders_tells_what_is_above_now() {
+          +        let top = std::env::temp_dir().join(format!("climb-{}", std::process::id()));
+          +        let deep = top.join("a/b/c");
+          +        let far = top.join("x").join(vec!["y"; 40].join("/"));
+          +        for folder in [&deep, &top.join("other"), &far] {
+          +            std::fs::create_dir_all(folder).unwrap();
+          +        }
+          +        let open = |path: &Path| {
+          +            let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+          +            rustix::fs::openat(CWD, path, flags, Mode::empty()).unwrap()
+          +        };
+          +        let same = |folder: &OwnedFd| {
+          +            let (fresh, kept) = (chain_of(folder.as_fd()), chain_again(folder.as_fd()));
+          +            assert_eq!(kept, fresh);
+          +            kept.unwrap()
+          +        };
+          +        let (held, far) = (open(&deep), open(&far));
+          +        let before = same(&held);
+          +        assert_eq!(same(&held), before);
+          +        assert!(same(&far).len() > STEPS_KEPT_MAX);
+          +        assert_eq!(same(&held), before);
+          +        std::fs::rename(top.join("a/b"), top.join("other/b")).unwrap();
+          +        let moved = same(&held);
+          +        assert_ne!(moved, before);
+          +        let other = std::fs::metadata(top.join("other")).unwrap();
+          +        assert_eq!(moved[2], (other.dev(), other.ino()));
+          +        std::fs::rename(top.join("other"), top.join("a/other")).unwrap();
+          +        assert_eq!(same(&held).len(), moved.len() + 1);
+          +        std::fs::remove_dir_all(&top).unwrap();
+          +        assert_eq!(chain_again(held.as_fd()), chain_of(held.as_fd()));
+          +    }
+           
+               /// The supervisor never serves as root, where dumpability keeps no root agent from
+          @@ -1478,3 +1757,40 @@
+                   }
+               }
+          -}
+          +
+          +    /// A climb that ends at a folder whose chain is known gives the chain of a whole climb: from the
+          +    /// folder itself, from below it, from beside it, and after a folder below it was moved.
+          +    #[test]
+          +    fn a_climb_up_to_a_known_folder_tells_the_whole_chain() {
+          +        let top = std::env::temp_dir().canonicalize().unwrap();
+          +        let top = top.join(format!("known-climb-{}", std::process::id()));
+          +        std::fs::create_dir(&top).unwrap();
+          +        let open = |path: &Path| {
+          +            let open = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+          +            rustix::fs::openat(CWD, path, open, Mode::empty()).unwrap()
+          +        };
+          +        std::fs::create_dir_all(top.join("known/a/b/c")).unwrap();
+          +        std::fs::create_dir(top.join("beside")).unwrap();
+          +        let known = open(&top.join("known"));
+          +        let chain = chain_of(known.as_fd()).unwrap();
+          +        let root = open(Path::new("/"));
+          +        let whole = chain_of(root.as_fd()).unwrap();
+          +        let anchors =
+          +            [(known, chain), (root, whole)].map(|(_folder, chain)| Anchor { _folder, chain });
+          +        let same = |path: &Path| {
+          +            let folder = open(path);
+          +            let told = chain_to(folder.as_fd(), &anchors[..1]);
+          +            assert_eq!(told, chain_of(folder.as_fd()), "{}", path.display());
+          +            assert_eq!(chain_to(folder.as_fd(), &anchors[1..]), told);
+          +            assert_eq!(chain_to(folder.as_fd(), &[]), told);
+          +        };
+          +        for path in ["known", "known/a", "known/a/b/c", "beside", ""] {
+          +            same(&top.join(path));
+          +        }
+          +        same(Path::new("/"));
+          +        std::fs::rename(top.join("known/a/b"), top.join("known/moved")).unwrap();
+          +        same(&top.join("known/moved/c"));
+          +        std::fs::rename(top.join("known/moved"), top.join("beside/out")).unwrap();
+          +        same(&top.join("beside/out/c"));
+          +        std::fs::remove_dir_all(&top).unwrap();
+          +    }
+          +}
+          --- a/crates/crazyagent-linux-supervisor/src/sys.rs
+          +++ b/crates/crazyagent-linux-supervisor/src/sys.rs
+          @@ -221,4 +221,29 @@
+           }
+           
+          +/// Asks the kernel to run the supervisor on the processor of the caller, which waits for it, and
+          +/// the caller there again once it is answered (Linux 6.6). Input: the listener. Output: whether this
+          +/// kernel does so.
+          +pub fn wake_beside(listener: BorrowedFd<'_>) -> bool {
+          +    let beside: libc::c_ulong = 1;
+          +    let request = libc::SECCOMP_IOCTL_NOTIF_SET_FLAGS;
+          +    let told = unsafe { libc::ioctl(listener.as_raw_fd(), request, beside) };
+          +    told == 0
+          +}
+          +
+          +/// Copies bytes from a thread's memory in one call, as far as they can be read. Inputs: the thread,
+          +/// the address and where to put them. Output: how many bytes came, or the kernel's error.
+          +pub fn peek(tid: i32, at: u64, into: &mut [u8]) -> io::Result<usize> {
+          +    let to = libc::iovec {
+          +        iov_base: into.as_mut_ptr().cast(),
+          +        iov_len: into.len(),
+          +    };
+          +    let from = libc::iovec {
+          +        iov_base: at as usize as *mut libc::c_void,
+          +        iov_len: into.len(),
+          +    };
+          +    let told = unsafe { libc::process_vm_readv(tid, &to, 1, &from, 1, 0) };
+          +    checked(told as libc::c_long).map(|told| told as usize)
+          +}
+          +
+           /// Waits for the next trapped call. Input: the listener. Output: the call, or the
+           /// kernel's error; `ENOENT` when the caller was killed before the call was taken.
+          ROW_FILE_END
+          git apply --check "$RUNNER_TEMP/run/cures.patch"
+      - name: What this computer is
+        timeout-minutes: 2
+        run: |
+          set +e -uo pipefail
+          uname -r; nproc; lscpu | grep -E 'Model name|Hypervisor|MHz'
+          sysctl kernel.yama.ptrace_scope kernel.apparmor_restrict_unprivileged_userns
+          df -T /tmp /opt; free -m
+          grep -n 'SYNC_WAKE_UP\|NOTIF_SET_FLAGS' /usr/include/linux/seccomp.h "/usr/src/linux-headers-$(uname -r)/include/uapi/linux/seccomp.h" /usr/src/linux-azure*/include/uapi/linux/seccomp.h 2>/dev/null
+          head -n 12 /sys/devices/system/cpu/vulnerabilities/* | grep -v '^$'
+          exit 0
+      - name: Build the helper as it is, as shipped and as the speed row of today has it, then with the cures
+        id: build
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends strace tmux btrfs-progs
+          sudo apt-get install -y linux-tools-common "linux-tools-$(uname -r)" || echo "::warning::no perf for this kernel"
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          deps=target/debug/deps
+          shipped() {
+            RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --target "$host" -p crazyagent-kernel-sandbox --bin crazyagent-landlock --target-dir target/crt-static
+          }
+          shipped
+          cargo build --locked -p crazyagent-kernel-sandbox --bin crazyagent-landlock
+          mkdir -p "$deps"
+          install -m 0755 "target/crt-static/$host/release/crazyagent-landlock" "$deps/crazyagent-landlock.base"
+          install -m 0755 target/debug/crazyagent-landlock "$deps/crazyagent-landlock.dev"
+          git apply "$RUNNER_TEMP/run/cures.patch"
+          shipped
+          for cures in 0 f fs fsc fscr fsck fsch 0t fscrt; do
+            install -m 0755 "target/crt-static/$host/release/crazyagent-landlock" "$deps/crazyagent-landlock.$cures"
+          done
+          cmp -s "$deps/crazyagent-landlock.base" "$deps/crazyagent-landlock.fscr" && { echo "::error::the patch changed no helper"; exit 1; }
+          cargo build --locked -p crazyagent-kernel-sandbox --bin crazyagent-landlock
+          cargo nextest run --no-run --profile farm --locked -p crazyagent-kernel-sandbox -p crazyagent-linux-supervisor
+          rm -f "$deps/crazyagent-landlock"
+          cp target/debug/crazyagent-landlock "$deps/crazyagent-landlock"
+          ls -l "$deps"/crazyagent-landlock*
+      - name: Take the helper 2.4.4 shipped
+        id: older
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          tag=build-2.4.4-dev.202611210043
+          pack=crazyagent-${tag#build-}-x86_64-unknown-linux-gnu.tar.gz
+          mkdir -p "$RUNNER_TEMP/older"
+          GH_TOKEN="${{ github.token }}" gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$pack" --dir "$RUNNER_TEMP/older"
+          echo "3766f79dc1e00f0b577a9a5f7c828688c8758693b6593028e4dd082864024f13  $RUNNER_TEMP/older/$pack" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/older/$pack" -C "$RUNNER_TEMP/older" crazyagent-landlock
+          install -m 0755 "$RUNNER_TEMP/older/crazyagent-landlock" target/debug/deps/crazyagent-landlock.old
+      - name: Let bubblewrap make a nest, as on a computer that holds an agent fully
+        id: nest
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          limit=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [ -f "$limit" ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
+          bwrap --unshare-user --ro-bind / / /bin/true
+      - name: Make what the works unpack, install, build and check out
+        id: fixtures
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 20
         run: |
           set -euo pipefail
-          test "$(uname -m)" = arm64
-          work="$RUNNER_TEMP/tmux"
-          mkdir -p "$work"
-          scripts/release/build-tmux.sh --target aarch64-apple-darwin --work "$work/build" --out "$work/tmux"
-          sudo mkdir -p /usr/local/bin
-          sudo install -m 0755 "$work/tmux" /usr/local/bin/tmux
-          test "$(command -v tmux)" = /usr/local/bin/tmux
-          test "$(tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Run this share of the node suites
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /opt/row
+          gcc -O2 -Wall -o /opt/row/calls "$RUNNER_TEMP/run/calls.c"
+          python3 "$RUNNER_TEMP/run/fixtures.py" /opt/row
+          cp -a "$(dirname "$(dirname "$(readlink -f "$(command -v node)")")")" /opt/row/node
+          cp -a "$(rustc --print sysroot)" /opt/row/rust
+          mkdir -p /opt/row/app && cd /opt/row/app
+          cat > package.json <<'END'
+          { "name": "row", "version": "1.0.0", "private": true,
+            "dependencies": { "webpack": "5.90.0", "eslint": "8.57.0", "jest": "29.7.0", "typescript": "5.4.5", "react": "18.3.1", "react-dom": "18.3.1", "@babel/core": "7.24.0", "@babel/preset-env": "7.24.0", "lodash": "4.17.21", "date-fns": "3.6.0" } }
+          END
+          npm install --ignore-scripts --no-audit --no-fund --loglevel=error --cache /opt/row/npm-cache
+          find node_modules -type f | wc -l > files
+          echo "npm installs $(cat files) files"
+          rm -rf node_modules
+          chmod -R a+rX,go-w /opt/row
+          du -sh /opt/row/*
+      - name: Every hold with every cure, the rows of the sandbox and of the supervisor
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.nest.outcome == 'success' }}
+        timeout-minutes: 50
+        run: |
+          set +e -uo pipefail
+          . "$RUNNER_TEMP/group.sh"
+          log="$RUNNER_TEMP/kept/rows.log"
+          status=0
+          dbus-run-session -- cargo nextest run --profile farm --locked --no-fail-fast --no-tests=fail --success-output final --status-level all -p crazyagent-kernel-sandbox -p crazyagent-linux-supervisor -E 'not test(what_a_project_shell_costs)' > "$log" 2>&1 || status=1
+          grep -E '^ *(FAIL|TIMEOUT|SIGNAL|Summary)|^ *[0-9]+ acts' "$log" | sort -u
+          for row in a_climb_over_kept_folders_tells_what_is_above_now a_climb_up_to_a_known_folder_tells_the_whole_chain; do
+            grep -qE "PASS .*::$row\$" "$log" || { echo "::error::$row did not pass"; status=1; }
+          done
+          grep -qE '[0-9]+ acts by Nested' "$log" || { echo "::error::no act ran in a nest"; status=1; }
+          [ "$status" = 0 ] || tail -n 300 "$log"
+          exit "$status"
+      - name: Build the speed row, with the names a real launch holds in its home
+        id: timed
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.fixtures.outcome == 'success' && steps.nest.outcome == 'success' }}
+        timeout-minutes: 40
+        run: |
+          set -euo pipefail
+          cp "$RUNNER_TEMP/run/speed_work_rows.rs" crates/kernel/sandbox/src/linux/launch/
+          printf '#[cfg(test)]\nmod speed_work_rows;\n' >> crates/kernel/sandbox/src/linux/launch.rs
+          python3 "$RUNNER_TEMP/run/hooks.py"
+          cargo test --locked --no-run -p crazyagent-kernel-sandbox --lib
+          SPEED_ARMS="none old inproject:base inproject:fscr agent:base agent:fscr shell:fscr" SPEED_WORKS="proof small unpack npm cargo checkout make" SPEED_ROUNDS=1 SPEED_MINUTES=20 SPEED_BUSY=0 \
+            bash "$RUNNER_TEMP/run/row.sh" > "$RUNNER_TEMP/kept/first.log" 2>&1 || echo "::error::a work does not run in a launch"
+          grep -E '^(BACKEND|HELD|FAILED|TIMED)|PROOF' "$RUNNER_TEMP/kept/first.log" || tail -n 60 "$RUNNER_TEMP/kept/first.log"
+          grep -q '^TIMED' "$RUNNER_TEMP/kept/first.log"
+          grep -q 'old PROOF a folder .git is refused' "$RUNNER_TEMP/kept/first.log"
+          grep -q 'none PROOF a folder .git is made' "$RUNNER_TEMP/kept/first.log"
+      - name: How many judged calls each work makes
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.fixtures.outcome == 'success' && steps.nest.outcome == 'success' && steps.older.outcome == 'success' && steps.timed.outcome == 'success' }}
+        timeout-minutes: 15
+        run: |
+          set +e -uo pipefail
+          judged=open,openat,creat,mkdir,mkdirat,mknod,mknodat,symlink,symlinkat,link,linkat,rename,renameat,renameat2,unlink,unlinkat,rmdir,truncate,chmod,fchmod,fchmodat,chown,fchown,lchown,fchownat,utime,utimes,futimesat,utimensat
+          for work in small unpack npm cargo checkout make; do
+            place=$(mktemp -d); mkdir "$place/src"
+            (cd "$place" && strace -f -qq -e trace="$judged" -e signal=none -o "$place/trace" bash -c "SPEED_MARK=1; NAME=$work; $(cat "$RUNNER_TEMP/run/works.sh")") > "$place/out" 2>&1 || { echo "::error::$work does not run under strace"; tail -n 5 "$place/out"; }
+            python3 - "$work" "$place/trace" <<'END'
+          import collections, re, sys
+          found = collections.Counter()
+          for line in open(sys.argv[2], errors="replace"):
+              call = re.match(r"\d+ +(\w+)\((.*)", line)
+              if not call:
+                  continue
+              name, rest = call.groups()
+              mark = re.match(r'"/no/(\w+)"', rest)
+              if mark:
+                  if mark[1] != "from":
+                      print("JUDGED", mark[1], sum(found.values()), dict(found.most_common()))
+                  found.clear()
+                  continue
+              if name in ("open", "openat") and not re.search(r"O_(WRONLY|RDWR|CREAT|TRUNC)", rest):
+                  continue
+              found[name] += 1
+          END
+          done
+          exit 0
+      - name: Whether the kernel holds the names of git by the rules of AppArmor, and what that costs
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.fixtures.outcome == 'success' && steps.nest.outcome == 'success' && steps.older.outcome == 'success' && steps.timed.outcome == 'success' }}
+        timeout-minutes: 15
+        run: |
+          set +e -uo pipefail
+          sudo apparmor_parser --version
+          sudo apparmor_parser -r -T "$RUNNER_TEMP/run/speed-names" || { echo "::error::no profile of names"; exit 1; }
+          top=$(mktemp -d)
+          aa-exec -p speed-names -- cat /proc/self/attr/current
+          python3 -I "$RUNNER_TEMP/run/names.py" "$top/plain" | sed 's/^/none /'
+          python3 -I "$RUNNER_TEMP/run/names.py" "$top/plain" aa-exec -p speed-names -- | sed 's/^/rules /'
+          python3 -I "$RUNNER_TEMP/run/names.py" "$top/plain" bwrap --unshare-user --dev-bind / / aa-exec -p speed-names -- | sed 's/^/nest /'
+          for work in small unpack checkout; do
+            for round in 0 1 2 3 4 5; do
+              for arm in none rules; do
+                prefix=()
+                [ "$arm" = none ] || prefix=(aa-exec -p speed-names --)
+                (mkdir -p "$top/$arm/src" && cd "$top/$arm" && "${prefix[@]}" bash -c "NAME=$work; $(cat "$RUNNER_TEMP/run/works.sh")") | sed -n "s/^WORK /NAMED $arm $round /p"
+              done
+            done
+          done | tee "$RUNNER_TEMP/kept/named.txt"
+          exit 0
+      - name: Whether a mount over an existing name holds it
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.fixtures.outcome == 'success' && steps.nest.outcome == 'success' && steps.older.outcome == 'success' && steps.timed.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          set +e -uo pipefail
+          python3 -I "$RUNNER_TEMP/run/mounts.py" "$(mktemp -d)/top" | tee "$RUNNER_TEMP/kept/mounts.txt"
+          exit 0
+      - name: What the supervisor asks the kernel for one create and one removal, and who wakes
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.fixtures.outcome == 'success' && steps.nest.outcome == 'success' && steps.older.outcome == 'success' && steps.timed.outcome == 'success' }}
+        timeout-minutes: 10
+        run: |
+          set +e -uo pipefail
+          for arm in agent:base agent:fscr; do
+            bash "$RUNNER_TEMP/run/attach.sh" "$RUNNER_TEMP/kept" "$arm" 2>&1 | tee -a "$RUNNER_TEMP/kept/attach.txt"
+          done
+          exit 0
+      - name: Each call alone, the median and the 99th of 20,000, and the steps of an unpack
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.fixtures.outcome == 'success' && steps.nest.outcome == 'success' && steps.older.outcome == 'success' && steps.timed.outcome == 'success' }}
         timeout-minutes: 60
-        env:
-          BUN: ${{ steps.bun.outputs.bun-path }}
         run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          limit=""
-          if [ "$RUNNER_OS" = macOS ]; then limit="--test-timeout=$NODE_TEST_TIMEOUT_MACOS_MS"; fi
-          make test-node BUN="$BUN" NODE_TEST_ARGS="--test-shard=${{ matrix.part }}/${{ matrix.parts }} --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=$FARM_JUNIT $limit"
-      - name: Keep a JUnit report for this part
-        if: always()
+          set +e -uo pipefail
+          status=0
+          for busy in 0 1; do
+            SPEED_ARMS="none old inproject:base inproject:fscr agent:base agent:0 agent:fs agent:fsc agent:fscr agent:fsck agent:0t agent:fscrt" SPEED_WORKS="each" SPEED_ROUNDS=1 SPEED_MINUTES=30 \
+              SPEED_BUSY=$busy bash "$RUNNER_TEMP/run/row.sh" > "$RUNNER_TEMP/kept/timed-each-$busy.log" 2>&1 || status=1
+            SPEED_ARMS="agent:0t agent:fscrt inproject:fscrt" SPEED_WORKS="unpack checkout" SPEED_ROUNDS=1 SPEED_MINUTES=10 \
+              SPEED_BUSY=$busy bash "$RUNNER_TEMP/run/row.sh" > "$RUNNER_TEMP/kept/steps-$busy.log" 2>&1 || status=1
+            grep -hE 'STEPS|BESIDE|^FAILED|^STOPPED|^HELD' "$RUNNER_TEMP/kept/timed-each-$busy.log" "$RUNNER_TEMP/kept/steps-$busy.log"
+          done
+          SPEED_ARMS="none old inproject:fscr agent:base agent:fscr" SPEED_WORKS="unpack checkout" SPEED_ROUNDS=2 SPEED_MINUTES=10 SPEED_BUSY=0 \
+            taskset -c 1 bash "$RUNNER_TEMP/run/row.sh" > "$RUNNER_TEMP/kept/one-processor.log" 2>&1 || status=1
+          grep -E '^(TIMED|FAILED|STOPPED)' "$RUNNER_TEMP/kept/one-processor.log" | sed 's/^/ONE PROCESSOR /'
+          exit "$status"
+      - name: 5,000 small files with each cure, 8 rounds
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.fixtures.outcome == 'success' && steps.nest.outcome == 'success' && steps.older.outcome == 'success' && steps.timed.outcome == 'success' }}
+        timeout-minutes: 50
         run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="%s wrote no JUnit report"><failure/></testcase></testsuites>\n' "$FARM_PART" > "$FARM_JUNIT"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: farm-junit-${{ env.FARM_PART }}
-          path: ${{ env.FARM_JUNIT }}
-          if-no-files-found: error
-          retention-days: 14
-
-  typecheck:
-    name: Bun suites
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
-    env:
-      FARM_JUNIT: ${{ github.workspace }}/farm-junit/bun.xml
-      FARM_PART: linux-bun-1
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
+          set +e -uo pipefail
+          export SPEED_ARMS="none old inproject:base inproject:fscr agent:base agent:0 agent:f agent:fs agent:fsc agent:fscr agent:fsck agent:fsch"
+          export SPEED_WORKS="small" SPEED_ROUNDS=8 SPEED_MINUTES=20
+          status=0
+          for busy in 0 1; do
+            SPEED_BUSY=$busy bash "$RUNNER_TEMP/run/row.sh" > "$RUNNER_TEMP/kept/timed-small-$busy.log" 2>&1 || status=1
+          done
+          exit "$status"
+      - name: Real work, 8 rounds quiet and 8 with every processor busy
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.fixtures.outcome == 'success' && steps.nest.outcome == 'success' && steps.older.outcome == 'success' && steps.timed.outcome == 'success' }}
+        timeout-minutes: 145
         run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ env.RCLI_SOURCE_REPOSITORY }}
-          ref: ${{ env.RCLI_SOURCE_REVISION }}
-          path: .local-state/tools/rcli-source
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - id: bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Install rcli source dependencies
-        if: always()
-        working-directory: .local-state/tools/rcli-source
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Run the Bun suites
-        if: always()
-        env:
-          BUN: ${{ steps.bun.outputs.bun-path }}
+          set +e -uo pipefail
+          export SPEED_ARMS="none old inproject:base inproject:fscr agent:base agent:fscr shell:fscr"
+          export SPEED_WORKS="unpack npm cargo checkout make" SPEED_ROUNDS=8 SPEED_MINUTES=65
+          status=0
+          for busy in 0 1; do
+            SPEED_BUSY=$busy bash "$RUNNER_TEMP/run/row.sh" > "$RUNNER_TEMP/kept/timed-work-$busy.log" 2>&1 || status=1
+          done
+          exit "$status"
+      - name: The answer of this run
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
         run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          make test-bun BUN="$BUN" BUN_TEST_ARGS="--reporter=junit --reporter-outfile=$FARM_JUNIT"
-      - name: Keep a JUnit report for this part
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="%s wrote no JUnit report"><failure/></testcase></testsuites>\n' "$FARM_PART" > "$FARM_JUNIT"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
+          set +e -uo pipefail
+          mkdir -p "$RUNNER_TEMP/kept"
+          python3 "$RUNNER_TEMP/run/summary.py" "$RUNNER_TEMP/kept" | tee "$RUNNER_TEMP/kept/answer.txt"
+      - name: Keep the logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: farm-junit-${{ env.FARM_PART }}
-          path: ${{ env.FARM_JUNIT }}
-          if-no-files-found: error
-          retention-days: 14
-
-  report:
-    name: Test farm report
-    needs: [build-linux, build-macos, build-windows, rust-linux, rust-macos, rust-windows, node, typecheck]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          pattern: farm-junit-*
-          path: ${{ runner.temp }}/junit
-      - name: Write the summary table
-        env:
-          FARM_NEEDS: ${{ toJSON(needs) }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/junit"
-          node scripts/ci/junit-summary.mjs "$RUNNER_TEMP/junit" | tee -a "$GITHUB_STEP_SUMMARY"
+          name: speed-2-${{ matrix.os }}
+          path: ${{ runner.temp }}/kept
+          if-no-files-found: warn
+          retention-days: 7
