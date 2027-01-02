@@ -38,6 +38,8 @@ pub mod agents;
 mod agents;
 /// Opening an address in the owner's browser.
 mod browser;
+#[cfg(any(unix, windows_agents))]
+mod confined;
 /// The `context_rows` provider over the context plugin's own records.
 pub mod context_rows;
 #[cfg(test)]

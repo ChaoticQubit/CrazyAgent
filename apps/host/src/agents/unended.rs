@@ -5,8 +5,7 @@ use std::path::{Path, PathBuf};
 use kernel_storage::private_files;
 use serde::{Deserialize, Serialize};
 
-#[cfg(target_os = "macos")]
-const ASK_TIME: std::time::Duration = std::time::Duration::from_secs(2);
+use crate::confined;
 
 /// Ends what still runs in the sandbox of a project's terminals, none of which may be open. Inputs:
 /// the host's state folder and the project.
@@ -15,18 +14,8 @@ const ASK_TIME: std::time::Duration = std::time::Duration::from_secs(2);
 ///
 /// The name and number of each program that still runs, or none when it cannot be told at this
 /// moment whether one does.
-#[cfg(target_os = "macos")]
 pub(super) fn end_left(state_root: &Path, project: &str) -> Result<(), Vec<String>> {
-    let home =
-        kernel_sandbox::ide_shell::confined_home(state_root, project).ok_or_else(Vec::new)?;
-    private_files::make_folder(&home).map_err(|_| Vec::new())?;
-    crazyagent_macos_fs::end_boxed(&home, ASK_TIME)
-}
-
-/// Where no project has a terminal, nothing tells of one that ended.
-#[cfg(not(target_os = "macos"))]
-pub(super) fn end_left(_: &Path, _: &str) -> Result<(), Vec<String>> {
-    Err(Vec::new())
+    confined::ended(&[confined::of_terminals(state_root, project)]).remove(0)
 }
 
 /// Every project that may have had a sandboxed terminal. Input: the host's state folder. Output:

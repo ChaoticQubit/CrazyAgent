@@ -5,9 +5,6 @@ use std::path::{Path, PathBuf};
 use kernel_processes::exec::Containment;
 use rustix::process::Pid;
 
-#[cfg(target_os = "macos")]
-const ASK_TIME: std::time::Duration = std::time::Duration::from_secs(2);
-
 /// What tells whether anything an editor started still runs.
 pub(super) enum Ask {
     /// The folder only its sandbox may write into.
@@ -71,13 +68,6 @@ pub(super) fn group_there(group: Pid) -> bool {
 /// # Errors
 ///
 /// As [`Left::asked`].
-#[cfg(target_os = "macos")]
 pub(super) fn end_sandboxed(home: &Path) -> Result<(), Vec<String>> {
-    crazyagent_macos_fs::end_boxed(home, ASK_TIME)
-}
-
-/// Where no editor runs confined, nothing tells of one.
-#[cfg(not(target_os = "macos"))]
-pub(super) fn end_sandboxed(_: &Path) -> Result<(), Vec<String>> {
-    Err(Vec::new())
+    crate::confined::ended(&[Some(home.to_path_buf())]).remove(0)
 }

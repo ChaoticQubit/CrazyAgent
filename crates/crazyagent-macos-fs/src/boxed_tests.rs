@@ -1,4 +1,4 @@
-use super::{end_boxed, named};
+use super::{check, ended, look, named};
 use crate::birth;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -6,6 +6,13 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const WAIT: Duration = Duration::from_secs(2);
+
+/// [`super::end_boxed`] for one sandbox.
+fn end_boxed(own: &Path, wait: Duration) -> Result<(), Vec<String>> {
+    let mut answers = super::end_boxed(&[own.to_path_buf()], wait);
+    assert_eq!(answers.len(), 1);
+    answers.remove(0)
+}
 
 /// A process of the row's own, told by its number and its unique id and killed on drop.
 struct Own {
@@ -94,6 +101,53 @@ fn what_runs_in_a_sandbox_ends_and_every_other_process_goes_on() {
     assert!(!inside.iter().any(Own::runs), "one lives on");
     assert!(outside.iter().all(Own::runs), "another program was ended");
     assert_eq!(end_boxed(&one, WAIT), Ok(()));
+}
+
+#[test]
+fn each_of_some_sandboxes_is_answered_for_in_one_call() {
+    let (held, one, two) = place();
+    let inside = [detached(Some(&only(&one))), detached(Some(&only(&two)))];
+    let gone = held.path().join("gone/home");
+    let asked = [one, gone, two];
+    let told = super::end_boxed(&asked, WAIT);
+    assert_eq!(told, [Ok(()), Err(Vec::new()), Ok(())]);
+    assert!(!inside.iter().any(Own::runs), "one lives on");
+    assert_eq!(super::end_boxed(&[], WAIT), []);
+}
+
+#[test]
+fn a_folder_that_leaves_its_place_during_a_look_is_looked_at_again() {
+    for around in [false, true] {
+        for back in [true, false] {
+            let (held, one, _) = place();
+            let inside = detached(Some(&only(&one)));
+            let moves = match around {
+                true => one.parent().expect("its folder").to_path_buf(),
+                false => one.clone(),
+            };
+            let aside = held.path().join("aside");
+            let mut looks = 0;
+            let looking = |check, asked: &[_], settled: &mut _| {
+                looks += 1;
+                if looks > 1 {
+                    return look(check, asked, settled);
+                }
+                fs::rename(&moves, &aside).expect("aside");
+                let found = look(check, asked, settled).expect("the processes");
+                assert!(found.found.is_empty(), "nothing is there to tell it by");
+                match back {
+                    true => fs::rename(&aside, &moves).expect("back"),
+                    false => fs::create_dir_all(&one).expect("another"),
+                }
+                Some(found)
+            };
+            let check = check().expect("the system's check");
+            let told = ended(check, std::slice::from_ref(&one), WAIT, looking);
+            assert_eq!(told, [Ok(())], "around {around}, back {back}");
+            assert!(!inside.runs(), "around {around}, back {back}: it lives on");
+            assert!(looks > 1);
+        }
+    }
 }
 
 /// A process in a sandbox that ended and waits to be reaped by this one.
