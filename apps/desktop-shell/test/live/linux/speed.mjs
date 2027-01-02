@@ -10,7 +10,7 @@ import { settled, until } from "../steps.mjs";
 import { coloured, picture, screen, sway, type } from "./desk.mjs";
 import { close, installStandIn, keepMessages, kept, logged, processes, start } from "./harness.mjs";
 import { account, answered, clear, project as projectOf } from "./help.mjs";
-import { addAccount, addProject, agreeIfAsked, bandAt, box, connected, firstQuestions, folders, intoTerminal, openAgent, shell, startAgent } from "./way.mjs";
+import { addAccount, addProject, agreeIfAsked, bandAt, box, closesFront, connected, firstQuestions, folders, intoTerminal, openAgent, shell, startAgent } from "./way.mjs";
 
 /** How long the installed app takes, on the runner as it is and with every processor kept busy:
  * from its start to a connected page, from Start agent to the first line drawn in the agent's
@@ -226,23 +226,24 @@ await both("agent", async (load) => {
 }).finally(() => box(app).then((at) => console.log(`the terminal is ${at.slice(2).map(Math.round).join("x")} points`)).catch(() => {}));
 
 await both("shell", async (load) => {
+  await app.go("#/home");
   await shell(app, project);
   await intoTerminal(app);
   type("clear\r");
   await until("no band of the first shell", async () => coloured(screen(), await box(app), RED) === null);
   await app.tap("New shell", ".frame-main");
   const { at: [x, y] } = await bandAt(app);
-  await app.tap("Close terminal", ".frame-main");
+  await closesFront(app);
   const readings = [];
   for (let each = 0; each < SHELLS; each += 1) {
     await until("no band of the shell before", async () => coloured(screen(), await box(app), RED) === null);
     const [ax, ay] = await buttonAt("New shell");
     readings.push(await saw(`click ${ax} ${ay} ${x} ${y} ${RED.join(" ")} ${LONGEST_MS}`));
     await app.terminalSays("$");
-    await app.tap("Close terminal", ".frame-main");
+    await closesFront(app);
   }
   keep("New shell to its first line drawn", load, readings, "ms");
-  await app.tap("Close terminal", ".frame-main");
+  await closesFront(app);
 });
 
 writeFileSync(join(kept, "speed.json"), JSON.stringify({ numbers, failed }, null, 1));

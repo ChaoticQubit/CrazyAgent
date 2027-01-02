@@ -7,7 +7,7 @@ import { click, copy, differs, inside, key, move, picture, plug, screen, smaller
 import { close, installStandIn, keepMessages, kept, logged, processes, start } from "./harness.mjs";
 import { SESSION, account, agent, answered, ask, clear, front, project as projectOf, supervisor } from "./help.mjs";
 import { holding } from "./record.mjs";
-import { LEAST, addAccount, addProject, agreeIfAsked, answers, band, box, connected, firstQuestions, folders, intoTerminal, openAgent, pressOn, repository, shell, staged, startAgent } from "./way.mjs";
+import { LEAST, addAccount, addProject, agreeIfAsked, answers, band, box, closesFront, connected, firstQuestions, folders, intoTerminal, openAgent, pressOn, repository, shell, staged, startAgent } from "./way.mjs";
 
 /** The whole way of a person through the installed app on Linux, from the first start to the last
  * process gone, with a stand-in for the harness and for its model. Each step is tried even when
@@ -323,7 +323,7 @@ await step("a hidden folder is closed to a shell, which the tab tells", [...read
   await app.shows("This terminal has ended. It ends when the project's access settings change");
   await app.terminalSays("this terminal has ended");
   await app.picture("shell-ended-by-a-change-of-settings");
-  await app.tap("Close terminal", ".frame-main");
+  await closesFront(app);
   await app.shows("No terminal is open.");
   await app.tap("New shell", ".frame-main");
   await shell(app, id);
@@ -334,7 +334,7 @@ await step("a hidden folder is closed to a shell, which the tab tells", [...read
   assert.ok(!(await app.terminal()).text.includes("hidden-value"));
   assert.ok(!existsSync(join(closes, "beside.txt")));
   await app.picture("shell-beside-a-hidden-folder");
-  await app.tap("Close terminal", ".frame-main");
+  await closesFront(app);
 });
 await step("a closed terminal ends what it started", withShell, async () => {
   await shell(app, project);
@@ -343,7 +343,7 @@ await step("a closed terminal ends what it started", withShell, async () => {
   await until("a new shell in front", async () => /^(?![^]*older-2)[^]*\$/u.test((await app.terminal())?.text ?? ""));
   await intoTerminal(app);
   await leavePrograms();
-  await app.tap("Close terminal", ".frame-main");
+  await closesFront(app);
   await until("its programs ended", () => sleeping() === 0);
   await shell(app, project);
   await answers(app, "clear; echo first-$MINE", /first-mine/u);
@@ -421,7 +421,7 @@ if (sway) await step("the menu's place under a title bar the app draws", withAcc
 });
 await step("the shell closes from the page", withShell, async () => {
   await shell(app, project);
-  await app.tap("Close terminal", ".frame-main");
+  await closesFront(app);
   await app.shows("No terminal is open.");
 });
 await step("the agents stop from the page", withAgent, async () => {

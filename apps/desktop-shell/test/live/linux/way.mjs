@@ -143,3 +143,11 @@ export async function intoTerminal(app) {
   await click([left + width / 2, top + height - 30]);
   await until("the keyboard in the terminal", async () => (await app.terminal())?.focused);
 }
+
+/** Presses Close on the terminal in front. A press within a second of the one before, or of the
+ * terminal's taking the front from another, ends nothing, so it waits that long first. Input: the app. */
+export async function closesFront(app) {
+  const from = performance.now();
+  await until("the second in which Close rests", async () => performance.now() - from > 1_100);
+  await app.tap("Close terminal", ".frame-main");
+}
