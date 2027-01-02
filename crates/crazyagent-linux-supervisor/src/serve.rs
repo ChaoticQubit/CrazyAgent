@@ -247,7 +247,8 @@ fn free_itself(
     real: &Path,
 ) -> Result<(), Errno> {
     let node = node_of(stat);
-    let kept = held.holds(real) || nodes.holds(Some(node), &[]) || linked(held, stat);
+    let named = held.holds_as(real, &nodes.spelled);
+    let kept = named || nodes.holds(Some(node), &[]) || linked(held, stat);
     (!kept).then_some(()).ok_or(Errno::ACCESS)
 }
 
@@ -913,7 +914,7 @@ impl Job<'_> {
         let (Some(held), Some(nodes)) = (&self.server.config.held, &self.server.nodes) else {
             return Ok(false);
         };
-        if held.stored(&place.entry()) {
+        if held.stored_as(&place.entry(), &nodes.spelled) {
             return Ok(true);
         }
         if nodes.stores.is_empty() {
@@ -937,9 +938,9 @@ impl Job<'_> {
         };
         let entry = place.entry();
         let named = if moves {
-            held.pins(&entry)
+            held.pins_as(&entry, &nodes.spelled)
         } else {
-            held.holds(&entry)
+            held.holds_as(&entry, &nodes.spelled)
         };
         let found = match rustix::fs::statat(&place.folder, place.name(), AtFlags::SYMLINK_NOFOLLOW)
         {

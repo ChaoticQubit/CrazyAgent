@@ -28,6 +28,38 @@ pub struct Held {
     pub fixed_in: Vec<PathBuf>,
 }
 
+/// The held paths of [`Held`] as [`folded_parts`] spells them, one for one, each none for a path not
+/// in that form: the entries, the trees, the stores and the places held by a shape, beginnings first.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Spelled {
+    entries: Vec<Option<Vec<String>>>,
+    trees: Vec<Option<Vec<String>>>,
+    stores: Vec<Option<Vec<String>>>,
+    shapes: Vec<Option<Vec<String>>>,
+}
+
+impl Spelled {
+    /// Spells every held path once. Input: the held places.
+    pub fn of(held: &Held) -> Self {
+        let all = |paths: &[PathBuf]| paths.iter().map(|path| folded_parts(path)).collect();
+        Self {
+            entries: all(&held.entries),
+            trees: all(&held.trees),
+            stores: all(&held.stores),
+            shapes: later::shapes(held).map(|path| folded_parts(path)).collect(),
+        }
+    }
+
+    /// Stops a question about held places this is not the spelling of, whose paths would be passed
+    /// over. Input: the held places.
+    fn fits(&self, held: &Held) {
+        assert_eq!(self.entries.len(), held.entries.len());
+        assert_eq!(self.trees.len(), held.trees.len());
+        assert_eq!(self.stores.len(), held.stores.len());
+        assert_eq!(self.shapes.len(), later::shapes(held).count());
+    }
+}
+
 impl Held {
     /// Tells whether nothing is held. Output: true with no entry, tree, store, beginning or fixed
     /// place, whatever the openings.
@@ -42,36 +74,51 @@ impl Held {
     /// below it, and any path not in that form, and for every path while a held path is itself
     /// not in that form.
     pub fn holds(&self, real: &Path) -> bool {
+        self.holds_as(real, &Spelled::of(self))
+    }
+
+    /// As [`Held::holds`], with the held paths spelled before. Inputs: the path and their spelling.
+    pub fn holds_as(&self, real: &Path, spelled: &Spelled) -> bool {
+        spelled.fits(self);
         let Some(path) = folded_parts(real) else {
             return true;
         };
-        let entry = |held: &PathBuf| folded_parts(held).is_none_or(|held| held == path);
+        let entry = |held: &Option<Vec<String>>| held.as_ref().is_none_or(|held| *held == path);
         let opened = |tree: &Path| {
             let mut openings = self.openings.iter();
             openings.any(|free| free.parent() == Some(tree) && real.starts_with(free))
         };
-        let tree = |held: &PathBuf| {
-            folded_parts(held).is_none_or(|parts| path.starts_with(&parts)) && !opened(held)
+        let tree = |(held, parts): (&PathBuf, &Option<Vec<String>>)| {
+            parts.as_ref().is_none_or(|parts| path.starts_with(parts)) && !opened(held)
         };
         let begun = || {
-            self.begun.iter().any(|held| folded_parts(held).is_none())
+            let mut beginnings = spelled.shapes[..self.begun.len()].iter();
+            beginnings.any(Option::is_none)
                 || later::begun(self, |folder| later::below(folder, real))
         };
-        self.entries.iter().any(entry) || self.trees.iter().any(tree) || begun()
+        let mut trees = self.trees.iter().zip(&spelled.trees);
+        spelled.entries.iter().any(entry) || trees.any(tree) || begun()
     }
 
     /// Tells whether moving a path away would carry a held entry with it. Input: the real,
     /// absolute source path. Output: true when it is held or a folder above a held entry or a
     /// fixed place, which alone may still be one a move makes.
     pub fn pins(&self, real: &Path) -> bool {
+        self.pins_as(real, &Spelled::of(self))
+    }
+
+    /// As [`Held::pins`], with the held paths spelled before. Inputs: the path and their spelling.
+    pub fn pins_as(&self, real: &Path, spelled: &Spelled) -> bool {
+        spelled.fits(self);
         let Some(path) = folded_parts(real) else {
             return true;
         };
-        let below = |held: &PathBuf| folded_parts(held).is_none_or(|held| held.starts_with(&path));
-        let above = |held: &PathBuf| below(held) && folded_parts(held).as_ref() != Some(&path);
-        self.holds(real)
-            || self.entries.iter().chain(&self.trees).any(below)
-            || later::shapes(self).any(above)
+        let below =
+            |held: &Option<Vec<String>>| held.as_ref().is_none_or(|held| held.starts_with(&path));
+        let above = |held: &Option<Vec<String>>| below(held) && held.as_ref() != Some(&path);
+        self.holds_as(real, spelled)
+            || spelled.entries.iter().chain(&spelled.trees).any(below)
+            || spelled.shapes.iter().any(above)
     }
 
     /// Tells whether an entry is what a held path names now, for an entry reached by another of its
@@ -87,14 +134,21 @@ impl Held {
     /// an entry. Output: true for a path in a store, and with any store held, for a path
     /// not in that form and for every path while a store is itself not in that form.
     pub fn stored(&self, real: &Path) -> bool {
+        self.stored_as(real, &Spelled::of(self))
+    }
+
+    /// As [`Held::stored`], with the held paths spelled before. Inputs: the path and their spelling.
+    pub fn stored_as(&self, real: &Path, spelled: &Spelled) -> bool {
+        spelled.fits(self);
         if self.stores.is_empty() {
             return false;
         }
         let Some(path) = folded_parts(real) else {
             return true;
         };
-        let store = |held: &PathBuf| folded_parts(held).is_none_or(|held| path.starts_with(&held));
-        self.stores.iter().any(store)
+        let store =
+            |held: &Option<Vec<String>>| held.as_ref().is_none_or(|held| path.starts_with(held));
+        spelled.stores.iter().any(store)
     }
 }
 
@@ -114,8 +168,8 @@ pub type Node = (u64, u64);
 /// tree, the node of every folder above a held path, each held path's folder node with its
 /// last name, for a name that does not exist yet, those of the trees alone in `grown`, the node
 /// of each held store that exists (S2b), for each opening the node of its tree with its name, in
-/// `shaped` the folder of each held beginning and fixed place, and the node of the root every
-/// folder is reached from.
+/// `shaped` the folder of each held beginning and fixed place, the node of the root every folder is
+/// reached from, and the held paths as they are compared.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HeldNodes {
     pub nodes: Vec<Node>,
@@ -127,6 +181,7 @@ pub struct HeldNodes {
     pub openings: Vec<(Node, OsString)>,
     pub shaped: Vec<(PathBuf, Node)>,
     pub root: Node,
+    pub spelled: Spelled,
 }
 
 impl HeldNodes {
@@ -143,6 +198,7 @@ impl HeldNodes {
         let root = stat(Path::new("/"))?.ok_or(io::ErrorKind::NotFound)?;
         let mut nodes = Self {
             root,
+            spelled: Spelled::of(held),
             ..Self::default()
         };
         let entries = held.entries.iter().map(|path| (path, false));

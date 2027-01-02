@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-pub use crate::held::{Held, HeldNodes, Node, store_takes};
+pub use crate::held::{Held, HeldNodes, Node, Spelled, store_takes};
 use std::ffi::OsStr;
 use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::path::{Component, Path, PathBuf};
@@ -166,6 +166,9 @@ pub fn is_git(name: &OsStr) -> bool {
 /// letter of [`SPELLED`] as the text it is read as. Input: one path component. Output: the
 /// spelling two names share when some folder reads them as one.
 pub(crate) fn folded(name: &OsStr) -> String {
+    if let Some(text) = name.to_str().filter(|text| text.is_ascii()) {
+        return text.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    }
     let text = String::from_utf8_lossy(name.as_encoded_bytes());
     let ignored = |point: &char| {
         let point = u32::from(*point);
