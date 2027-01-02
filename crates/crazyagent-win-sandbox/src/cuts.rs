@@ -49,6 +49,28 @@ pub struct Needs {
     pub others: bool,
 }
 
+impl Needs {
+    /// Whether a root that holds a guard is to lose, for others, what goes beyond its role. Nothing brings that
+    /// back: a root takes from the folder above and keeps no snapshot. Input: the role.
+    pub fn narrows_a_root(self, access: Access) -> bool {
+        self.change && self.others && access.narrows_others() && !access.cuts()
+    }
+}
+
+/// What the helper's log says of the roots a start narrows for others ([`Needs::narrows_a_root`]). Input: the
+/// roots. Output: one line that names the first and how many more there are, none without any.
+pub fn narrowed(roots: &[&str]) -> Option<String> {
+    let (first, more) = roots.split_first()?;
+    let more = match more.len() {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    Some(format!(
+        "other packaged programs can do no more than change files in {first}{more} from now on, since this agent \
+         protects something in there; that stays so when the agent has ended"
+    ))
+}
+
 /// What withdrawing a container from a path did: what the shared record keeps for the path (None removes
 /// it), and whether the owner's own list was kept because it changed while guarded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -575,6 +597,37 @@ mod tests {
         let words = beside_a_guard("");
         assert!(words.len() <= KEPT / 2 && words.chars().all(|c| c.is_ascii() && !c.is_control()));
         assert!(!words.contains('-') && !words.contains("  "));
+    }
+
+    /// A root that holds a guard is told once: at the start that takes something from others there, and not where
+    /// they have no more than its role, for a root without a guard, or for a path that is guarded itself.
+    #[test]
+    fn a_root_is_told_where_it_is_narrowed_for_others() {
+        let found = |mask| list(&[allow(3, FULL, &OWNER), allow(3, mask, &OTHER)]);
+        let narrows = |list: &[u8], access| {
+            let role = Role {
+                sid: &GUARD,
+                access,
+            };
+            needs(role, at(list, false)).unwrap().narrows_a_root(access)
+        };
+        for access in [Access::RootAnchor, Access::RootKeep] {
+            assert!(narrows(&found(FULL), access), "{access:?}");
+            assert!(!narrows(&found(READ_EXECUTE), access), "{access:?}");
+            let given = converge(&found(FULL), &GUARD, access, true);
+            assert!(!narrows(&given.unwrap().unwrap(), access), "the next start");
+        }
+        for access in [Access::Modify, Access::ReadOnly, Access::Anchor] {
+            assert!(!narrows(&found(FULL), access), "{access:?}");
+        }
+        assert_eq!(narrowed(&[]), None);
+        let one = narrowed(&[r"C:\mira\shop"]).unwrap();
+        assert!(
+            one.contains(r"change files in C:\mira\shop from now on"),
+            "{one}"
+        );
+        let three = narrowed(&[r"C:\mira\shop", r"D:\a", r"D:\b"]).unwrap();
+        assert!(three.contains(r"C:\mira\shop and 2 more from") && !three.contains('\n'));
     }
 
     /// An entry that gives no more than a root's role leaves, on the root and below it, stays one entry.

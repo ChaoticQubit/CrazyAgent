@@ -7,7 +7,7 @@ use super::walk::{Stopped, limit};
 use super::ways::Walk;
 use super::{BoundaryError, Words, acl, container, failing, given};
 use crate::back::{Reach, Root, walks};
-use crate::cuts::Snapshots;
+use crate::cuts::{Snapshots, narrowed};
 use crate::grants::{self, RECORD_BYTES_MAX, granting};
 use crate::order::{Step, steps};
 use crate::others::{Others, Standing};
@@ -308,6 +308,13 @@ impl Record {
         let marked = giving.iter().filter(|(.., follows)| *follows);
         let marked: Vec<&str> = marked.map(|(ace, ..)| ace.path.as_str()).collect();
         self.save(grants::begun(&self.saved.entries, &marked), away.clone())?;
+        let narrows = giving
+            .iter()
+            .filter(|(ace, needs, ..)| needs.narrows_a_root(ace.access));
+        let narrows: Vec<&str> = narrows.map(|(ace, ..)| ace.path.as_str()).collect();
+        if let Some(line) = narrowed(&narrows) {
+            say(format_args!("crazyagent-win-boundary: {line}"));
+        }
         let mut locked = Vec::new();
         for (ace, needs, at, _) in &giving {
             let spot = &handed[*at].spot;

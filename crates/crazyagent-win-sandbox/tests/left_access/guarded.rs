@@ -1201,6 +1201,27 @@ fn a_hidden_folder_lets_nobody_in_by_an_entry_for_every_program() {
     assert_eq!(lists(&paths), before);
 }
 
+/// Another packaged program has all rights on the project. An agent that guards a folder in it takes some of them
+/// for good: its first start says that in one line that names the project, and its second one has nothing to say.
+#[test]
+fn a_start_says_once_that_it_narrows_the_project_for_others() {
+    const GUARDS: &str = "crazyagent.test.guarded.narrows";
+    const OTHER: &str = "crazyagent.test.guarded.narrows.other";
+    let case = case(GUARDS);
+    let context = case.project.join("context");
+    let other = format!("*{}:(OI)(CI)F", sid_of(OTHER));
+    icacls(&case.project, &["/grant", &other]);
+    guards(&case, &[(&context, Guard::ReadOnly)]);
+    let line = format!("change files in {} from now on", plain(&case.project));
+    for times in [1, 0] {
+        let started = output(starting(&case.profile, &case.project, None), &ENDS);
+        let told = ran(&started);
+        assert!(started.status.success(), "{told}");
+        assert_eq!(told.matches(&line).count(), times, "{told}");
+    }
+    release(&case.profile, GUARDS).unwrap();
+}
+
 /// What the owner let other packaged programs do on a folder, there or above it, before an agent guarded it is all
 /// there after the owner changed the folder meanwhile and the last guard ended, and so is that change.
 #[test]
