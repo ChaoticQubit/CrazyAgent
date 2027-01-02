@@ -221,7 +221,13 @@ fn a_save_is_checked_versioned_and_read_back() {
         assert_eq!((stored.hidden_paths, stored.version), (kept.clone(), 1));
         assert_eq!(stored.hidden_unheld, HIDDEN_UNHELD);
         let shell = policies.shell("project-ui", PROJECT.to_owned()).unwrap();
-        assert_eq!(shell.as_deref(), crate::layout::shell_unserved());
+        assert_eq!(shell.unserved.as_deref(), crate::layout::shell_unserved());
+        let shuts = cfg!(target_os = "linux") && !kept.is_empty();
+        assert_eq!(shell.hidden_shuts_folder, shuts);
+        assert_eq!(save(None, &[], &[], 1), Ok(2));
+        let shell = policies.shell("project-ui", PROJECT.to_owned()).unwrap();
+        assert!(!shell.hidden_shuts_folder, "nothing is hidden");
+        assert_eq!(save(None, &[], hidden, 2), Ok(3));
         let launched = launch_paths(storage, PROJECT);
         match AgentAccess::Sandboxed.refusal() {
             None => assert_eq!(launched.unwrap().hidden, kept),

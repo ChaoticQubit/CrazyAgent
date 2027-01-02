@@ -1039,7 +1039,7 @@ impl project_policy::Provide for Unprovided {
         &self,
         _caller: &'static str,
         _project: alloc::string::String,
-    ) -> Result<core::option::Option<alloc::string::String>, Refusal> {
+    ) -> Result<sdk::generated::project_policy::ProjectShell, Refusal> {
         Err(unprovided())
     }
 

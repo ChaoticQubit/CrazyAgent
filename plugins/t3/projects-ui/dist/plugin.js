@@ -4398,8 +4398,8 @@ const SHELL             = {
   needs: "project_policy.read",
 };
 
-function shell(host      , project        )                                 {
-  return call(host, SHELL, { project }, (value) => value                 );
+function shell(host      , project        )                                {
+  return call(host, SHELL, { project }, (value) => value                );
 }
 
 const PLACED_OUTSIDE             = {

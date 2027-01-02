@@ -9,7 +9,8 @@ const { isCovered, screenHeight } = await import("../frontend/terminal-box.js");
 
 const project = { page: "terminals", target: { kind: "project", id: "p1" } };
 
-const served = { "project_policy.shell": ok(null) };
+const answers = (unserved, hidden_shuts_folder = false) => ({ "project_policy.shell": ok({ unserved, hidden_shuts_folder }) });
+const served = answers(null);
 const shellNode = (page) => page.nodes.some((node) => node.component.kind === "desktop_only" && node.component.feature === "terminal");
 
 test("the Terminals tab offers a shell and a terminal node, and asks only whether shells run here", async () => {
@@ -21,20 +22,23 @@ test("the Terminals tab offers a shell and a terminal node, and asks only whethe
   assert.ok(plugin.calls.length > 0 && plugin.calls.every(([capability]) => capability === "project_policy.shell"));
 });
 
-test("where no project shell runs the tab says so, says what does and offers nothing that cannot work", async () => {
-  const plugin = await loadPlugin("terminals-ui", { "project_policy.shell": ok("terminal_shell_unserved") });
+test("a project that hides a folder is told what a terminal cannot do beside it, where that is so", async () => {
+  const told = (page) => texts(page).filter((words) => /hides a folder/u.test(words));
+  const plugin = await loadPlugin("terminals-ui", answers(null, true));
   const { desktop } = await plugin.renderBoth(project);
-  assert.deepEqual(actions(desktop.page), ["go:project:agents:p1"]);
-  assert.ok(!shellNode(desktop.page), "no box that opens a shell by itself");
-  assert.ok(texts(desktop.page).some((words) => /runs? only on macOS/u.test(words) && /start an agent/iu.test(words)));
+  assert.deepEqual(actions(desktop.page), ["term:shell:p1"]);
+  assert.ok(shellNode(desktop.page));
+  assert.deepEqual(told(desktop.page), ["This project hides a folder, so a terminal can't make, rename or delete anything right beside that folder or directly in the folders above it. What is already there can still be edited."]);
+  const plain = await loadPlugin("terminals-ui", served);
+  assert.deepEqual(told((await plain.renderBoth(project)).desktop.page), []);
 });
 
-test("where no agents are served either the tab says only that terminals are not there", async () => {
-  const plugin = await loadPlugin("terminals-ui", { "project_policy.shell": ok("terminal_unserved") });
+test("where no project shell runs the tab says so and offers nothing that cannot work", async () => {
+  const plugin = await loadPlugin("terminals-ui", answers("terminal_unserved"));
   const { desktop } = await plugin.renderBoth(project);
   assert.deepEqual(actions(desktop.page), []);
-  assert.ok(!shellNode(desktop.page));
-  assert.ok(texts(desktop.page).includes("Terminals are not available on this system yet."));
+  assert.ok(!shellNode(desktop.page), "no box that opens a shell by itself");
+  assert.ok(texts(desktop.page).includes("Project terminals are not available on this system yet."));
   assert.ok(!texts(desktop.page).some((words) => /agent|macOS/iu.test(words)));
 });
 

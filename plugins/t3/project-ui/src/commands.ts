@@ -35,7 +35,6 @@ const CHANGED: ReadonlySet<CommandProblem | null> = new Set<CommandProblem | nul
 const UNSEEN = /(?!\t)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 const OFF = "Running commands is turned off for this project.";
 const ELSEWHERE = "To run a command, use the desktop app.";
-const NOT_ON_THIS_SYSTEM = "Run is not offered: project shells run only on macOS in this version.";
 const NO_SHELL = "Run is not offered: a project shell cannot open on this computer.";
 
 /** Whether the rows get a Run button, and what is said once above them when they do not.
@@ -48,8 +47,7 @@ async function offer(host: Host, project: string, desktop: boolean): Promise<{ r
   if (!read.ok) {
     return no(el({ kind: "load_error", text: "Couldn't tell whether commands can run here." }), button("Try again", "retry"));
   }
-  if (read.value === null) return { run: true, why: [] };
-  return no(text(read.value === "terminal_shell_unserved" ? NOT_ON_THIS_SYSTEM : NO_SHELL, "muted"));
+  return read.value.unserved === null ? { run: true, why: [] } : no(text(NO_SHELL, "muted"));
 }
 
 /** The Install & use tab's command lines, each on its own row with Copy, then why it is not

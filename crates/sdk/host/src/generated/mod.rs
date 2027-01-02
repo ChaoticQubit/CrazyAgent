@@ -9297,7 +9297,7 @@ impl sdk::Host for Bound<'_, '_> {
     fn project_policy_shell(
         &self,
         project: alloc::string::String,
-    ) -> Result<core::option::Option<alloc::string::String>, Refusal> {
+    ) -> Result<sdk::generated::project_policy::ProjectShell, Refusal> {
         self.caller.call(
             &project_policy::SHELL,
             project,

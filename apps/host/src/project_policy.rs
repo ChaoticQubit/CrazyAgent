@@ -51,6 +51,10 @@ mod tests;
 pub use self::files::{NAME_REFUSED, PROJECT_FILES};
 pub(crate) use self::shared::{Reader, led_to, refusal, tracked, untracked};
 
+/// Whether nothing new can be made beside a folder hidden from a project's shell, nor in any
+/// folder above it, as on Linux, whose sandbox opens those folders entry by entry.
+const HIDDEN_SHUTS_ITS_FOLDER: bool = cfg!(target_os = "linux");
+
 /// The namespace of the saved policies. A plugin id cannot hold `_`, so no plugin's
 /// `storage.*` calls reach it.
 const OWNER: &str = "host_policy";
@@ -236,7 +240,7 @@ impl LaunchPaths {
 
     /// Test helper: paths that carry one policy, one read folder and one hidden folder, each
     /// left out when empty. Inputs: the policy and the folders.
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, unix))]
     pub(crate) fn under_folders(policy: AgentPolicy, read: &str, hidden: &str) -> Self {
         let listed = |folder: &str| match folder {
             "" => Vec::new(),
@@ -847,9 +851,17 @@ impl project_policy::Provide for PolicyCaps<'_> {
             .map_err(|_| failed("fs_home_unreadable"))
     }
 
-    fn shell(&self, _: &'static str, project: String) -> Result<Option<String>, Refusal> {
+    fn shell(
+        &self,
+        _: &'static str,
+        project: String,
+    ) -> Result<project_policy::ProjectShell, Refusal> {
         project_folder(self.storage, self.state, &project)?;
-        Ok(crate::layout::shell_unserved().map(str::to_owned))
+        let hides = !record(self.storage, &project)?.hidden_paths.is_empty();
+        Ok(project_policy::ProjectShell {
+            unserved: crate::layout::shell_unserved().map(str::to_owned),
+            hidden_shuts_folder: hides && HIDDEN_SHUTS_ITS_FOLDER,
+        })
     }
 
     fn get(

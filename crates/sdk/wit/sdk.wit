@@ -2822,6 +2822,11 @@ interface project-policy-types {
     refused: option<string>,
   }
 
+  record project-shell {
+    unserved: option<string>,
+    hidden-shuts-folder: bool,
+  }
+
   record readme {
     name: string,
     text: list<u8>,
@@ -2846,6 +2851,7 @@ interface project-policy {
     file-list,
     instruction-file as project-policy-instruction-file,
     policy-choices,
+    project-shell,
     read-folder,
     readme as project-policy-readme,
     stored-policy,
@@ -2877,7 +2883,7 @@ interface project-policy {
     name: string,
   ) -> result<project-policy-instruction-file, refusal>;
 
-  shell: func(project: string) -> result<option<string>, refusal>;
+  shell: func(project: string) -> result<project-shell, refusal>;
 
   placed-outside: func(project: string) -> result<bool, refusal>;
 

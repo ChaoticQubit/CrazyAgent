@@ -23,6 +23,7 @@ use crate::store;
 use crate::switches::HostSwitches;
 use crate::workflow_host;
 
+#[cfg(target_os = "macos")]
 mod editor;
 
 struct Saved(
@@ -198,15 +199,16 @@ fn the_confirmed_line_is_typed_into_a_new_shell_of_the_project_and_run() {
     assert_eq!(plan["mode"], "type_and_run");
     assert_eq!(fixture.shells(), 0, "a plan opens nothing");
     let input = json!({ "project": fixture.project }).to_string();
-    let unserved = fixture.dispatch.call(
+    let served = fixture.dispatch.call(
         "project-ui",
         Phase::Render,
         "project_policy.shell",
         input.as_bytes(),
         None,
     );
-    let unserved: Value = serde_json::from_slice(&unserved).expect("a reply");
-    assert_eq!(unserved, json!({ "output": null }));
+    let served: Value = serde_json::from_slice(&served).expect("a reply");
+    let told = json!({ "unserved": null, "hidden_shuts_folder": false });
+    assert_eq!(served, json!({ "output": told }));
     let opened = fixture.run(version, 0, &plan["digest"]);
     let id = opened["terminal"].as_str().expect("a terminal").to_owned();
     assert_eq!(fixture.shells(), 1);
@@ -258,6 +260,7 @@ fn shows(fixture: &Fixture, id: &str, text: &str) -> String {
 
 /// Opens a shell of the fixture, types a line, waits for a text and closes the shell.
 /// Output: everything the shell showed.
+#[cfg(target_os = "macos")]
 fn told(fixture: &Fixture, line: &str, text: &str) -> String {
     let shell = Action::Shell {
         project: fixture.project.clone(),
@@ -281,6 +284,7 @@ fn told(fixture: &Fixture, line: &str, text: &str) -> String {
     all
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn a_full_access_terminal_starts_with_nothing_a_sandboxed_one_left() {
     let fixture = Fixture::new();

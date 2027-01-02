@@ -295,8 +295,8 @@ const SHELL             = {
   needs: "project_policy.read",
 };
 
-function shell(host      , project        )                                 {
-  return call(host, SHELL, { project }, (value) => value                 );
+function shell(host      , project        )                                {
+  return call(host, SHELL, { project }, (value) => value                );
 }
 
 const PLACED_OUTSIDE             = {
@@ -412,29 +412,23 @@ return { el, stack, row, list, listRow, icon, heading, text, button, clean, acti
 const { shell } = __m1;
 const { actionable, button, el, heading, reply, row, stack, text } = __m2;
 
-const NOT_ON_THIS_SYSTEM = "Project terminals run only on macOS in this version. To work here, start an agent: it opens in a terminal of its own.";
+const NO_TERMINALS = "Project terminals are not available on this system yet.";
 
-const NO_TERMINALS = "Terminals are not available on this system yet.";
-
-function unserved(project               )       {
-  return stack(
-    project === null ? heading("Terminals") : row(heading("Terminals"), button("Open Agents", `go:project:agents:${project}`)),
-    text(NOT_ON_THIS_SYSTEM, "muted"),
-  );
-}
+const BESIDE_HIDDEN = "This project hides a folder, so a terminal can't make, rename or delete anything right beside that folder or directly in the folders above it. What is already there can still be edited.";
 
 async function render(host      , input             )                       {
   const target = input.target;
   const project = target.kind === "project" && actionable(target.id) ? target.id : null;
   const read = project === null ? null : await shell(host, project);
-  if (read !== null && read.ok && read.value === "terminal_shell_unserved") return reply(unserved(project));
-  if (read !== null && read.ok && read.value === "terminal_unserved") {
+  const told = read !== null && read.ok ? read.value : null;
+  if (told !== null && told.unserved !== null) {
     return reply(stack(heading("Terminals"), text(NO_TERMINALS, "muted")));
   }
   return reply(stack(
     project === null ? heading("Terminals")
       : row(heading("Terminals"), button("New shell", `term:shell:${project}`, [], { icon: "plus" })),
     text("A login shell confined to the project. It keeps running while you look elsewhere.", "muted"),
+    ...(told?.hidden_shuts_folder ? [text(BESIDE_HIDDEN, "muted")] : []),
     el({ kind: "desktop_only", feature: "terminal", title: "Terminal", handle: "shell" }),
   ));
 }

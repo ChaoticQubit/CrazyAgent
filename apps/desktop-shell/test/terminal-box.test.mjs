@@ -260,7 +260,7 @@ test("Jump to latest shows only while the view is behind", async () => {
 });
 
 test("the Terminals tab names its shell, so it opens by itself", async () => {
-  const plugin = await loadPlugin("terminals-ui", { "project_policy.shell": { ok: null } });
+  const plugin = await loadPlugin("terminals-ui", { "project_policy.shell": { ok: { unserved: null, hidden_shuts_folder: false } } });
   const { desktop } = await plugin.renderBoth({ page: "terminals", target: { kind: "project", id: "p1" } });
   const box = desktop.page.nodes.find((node) => node.component.feature === "terminal");
   assert.equal(box.component.handle, "shell");

@@ -1724,8 +1724,8 @@ const SHELL             = {
   needs: "project_policy.read",
 };
 
-function shell(host      , project        )                                 {
-  return call(host, SHELL, { project }, (value) => value                 );
+function shell(host      , project        )                                {
+  return call(host, SHELL, { project }, (value) => value                );
 }
 
 const PLACED_OUTSIDE             = {
@@ -3122,7 +3122,6 @@ const CHANGED                                     = new Set                     
 const UNSEEN = /(?!\t)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 const OFF = "Running commands is turned off for this project.";
 const ELSEWHERE = "To run a command, use the desktop app.";
-const NOT_ON_THIS_SYSTEM = "Run is not offered: project shells run only on macOS in this version.";
 const NO_SHELL = "Run is not offered: a project shell cannot open on this computer.";
 
 async function offer(host      , project        , desktop         )                                                           {
@@ -3133,8 +3132,7 @@ async function offer(host      , project        , desktop         )             
   if (!read.ok) {
     return no(el({ kind: "load_error", text: "Couldn't tell whether commands can run here." }), button("Try again", "retry"));
   }
-  if (read.value === null) return { run: true, why: [] };
-  return no(text(read.value === "terminal_shell_unserved" ? NOT_ON_THIS_SYSTEM : NO_SHELL, "muted"));
+  return read.value.unserved === null ? { run: true, why: [] } : no(text(NO_SHELL, "muted"));
 }
 
 async function commandsSection(host      , project        , selected        , desktop         )                  {
