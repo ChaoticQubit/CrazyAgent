@@ -311,8 +311,11 @@ impl Orders<'_> {
     /// Output: what they get to then and how far it is.
     fn turns(&self, state: &State) -> Option<(Way, Shut)> {
         let way = self.case.shut?;
-        let works = |actor: &Actor| !self.known.nodes[actor.node as usize].told.is_empty();
-        if way == Way::Away && state.actors.iter().any(works) {
+        let works = |(me, actor): (usize, &Actor)| {
+            let over = usize::from(actor.act) >= self.case.scripts[me].len();
+            !over && !self.known.nodes[actor.node as usize].told.is_empty()
+        };
+        if way == Way::Away && state.actors.iter().enumerate().any(works) {
             return None;
         }
         match state.shut {
