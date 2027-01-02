@@ -305,9 +305,11 @@ fn a_project_shell_shows_a_name_with_accents_as_it_is() {
 
 /// What the owner sets up for git in a shell works there, also git's own advice for a folder of
 /// another owner, and neither it nor a program left first on the search path is there for the next.
+/// The project names no one of its own, as git takes that over what the owner sets for all projects.
 #[test]
 fn what_a_shell_sets_up_for_its_tools_ends_with_it() {
     let case = Case::new();
+    git(&case.project, &["config", "--unset", "user.name"]);
     let id = opened(&case, shell());
     for (line, text) in [
         (

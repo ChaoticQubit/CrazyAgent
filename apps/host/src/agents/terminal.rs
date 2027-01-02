@@ -434,21 +434,14 @@ impl AgentCaps {
                 .inspect_err(|refusal| start_refused("shell", refusal)),
             Action::Shells {} => Ok(Answer::Shells(self.running_shells())),
             Action::Read { id, from } => {
-                let (owner, run) = {
+                let run = {
                     let mut held = self.held.look();
                     if let Some(live) = held.live.get_mut(&id) {
                         live.read_at = Instant::now();
                     }
                     self.opened(&held, &id)?
                 };
-                let read = self.runs.follow(owner, run, from).map_err(failed)?;
-                Ok(Answer::Output {
-                    data: read.data,
-                    next: read.next,
-                    ended: read.ended,
-                    dropped: read.dropped,
-                    exit_code: read.exit_code,
-                })
+                self.read_on(&id, run, from)
             }
             Action::Input { id, data_hex } => self.type_in(&id, &data_hex, true),
             Action::Message { id, text } => {
@@ -512,6 +505,30 @@ impl AgentCaps {
         running
             .map(|(id, shell)| (id.clone(), shell.project.clone()))
             .collect()
+    }
+
+    /// Reads a terminal from a position on. One the host took off since its run was looked up is
+    /// unknown once all it printed is read, and never one that ended by itself: that is how its
+    /// owner is told why. Inputs: the id, the run behind it and the position.
+    pub(super) fn read_on(
+        &self,
+        id: &str,
+        run: (Owner, RunId),
+        from: u64,
+    ) -> Result<Answer, Refusal> {
+        let read = self.runs.follow(run.0, run.1, from);
+        let gone = self.opened(&self.held.look(), id) != Ok(run);
+        if gone && read.as_ref().map_or(true, |read| read.data.is_empty()) {
+            return Err(rejected("terminal_unknown"));
+        }
+        let read = read.map_err(failed)?;
+        Ok(Answer::Output {
+            data: read.data,
+            next: read.next,
+            ended: read.ended && !gone,
+            dropped: read.dropped,
+            exit_code: read.exit_code,
+        })
     }
 
     /// The run behind a terminal id. A headless agent's run is no terminal: its input is its
@@ -719,6 +736,26 @@ impl AgentCaps {
         })
     }
 
+    /// Takes the oldest shell that ended and was not closed off, so that no new one waits for
+    /// it. Input: the turn.
+    ///
+    /// # Errors
+    ///
+    /// `terminal_shells_full` while every shell runs.
+    fn ended_shell_off(&self, held: &mut super::turn::Turn<'_>) -> Result<(), Refusal> {
+        let ended = held
+            .shells
+            .iter()
+            .filter(|(_, shell)| !self.shell_runs(shell))
+            .min_by_key(|(_, shell)| shell.run.0.0)
+            .map(|(id, _)| id.clone())
+            .ok_or_else(|| rejected("terminal_shells_full"))?;
+        if let Err(refusal) = self.end_shell(held, &ended) {
+            eprintln!("terminal_unclosed id={ended} {refusal:?}");
+        }
+        Ok(())
+    }
+
     fn shell_at(
         &self,
         project: &str,
@@ -741,7 +778,7 @@ impl AgentCaps {
             return Err(rejected("terminal_command_changed"));
         }
         if held.shells.len() >= SHELLS_MAX {
-            return Err(rejected("terminal_shells_full"));
+            self.ended_shell_off(&mut held)?;
         }
         held.owners += 1;
         let owner = Owner(held.owners);

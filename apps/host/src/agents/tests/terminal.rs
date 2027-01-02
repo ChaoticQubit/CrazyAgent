@@ -19,6 +19,7 @@ use crate::poll_support::poll_until;
 use crate::project_policy::LaunchPaths;
 use crate::store;
 use crazyagent_plugin_harnesses::launch::Account;
+use kernel_processes::exec::End;
 
 /// A fake harness on a terminal: it shows its words, terminal type and home, then echoes one
 /// typed line with the terminal's size.
@@ -528,6 +529,64 @@ fn the_open_shells_are_listed_with_their_project_until_they_end() {
         None,
         "the two that ended stay open"
     );
+}
+
+#[test]
+fn a_shell_the_host_ended_is_told_of_as_gone_also_by_a_read_that_was_under_way() {
+    let case = Case::new();
+    let shell = Action::Shell {
+        project: "p1".into(),
+        rows: 24,
+        cols: 80,
+    };
+    let id = opened(&case, shell);
+    typed(&case, &id, "printf 'la%s\\n' st\r");
+    shown(&case, &id, "last");
+    let run = case.caps.held.look().shells[&id].run;
+    let taken = case.caps.held().shells.remove(&id);
+    assert!(taken.is_some());
+    assert_ne!(case.caps.runs.kill(run.0, run.1), Ok(End::Open));
+    let Ok(Answer::Output {
+        data, next, ended, ..
+    }) = case.caps.read_on(&id, run, 0)
+    else {
+        panic!("what it printed is still read");
+    };
+    assert!(said(&data).contains("last") && !ended, "{}", said(&data));
+    refused(case.caps.read_on(&id, run, next), "terminal_unknown");
+    case.caps.runs.stop(run.0, run.1).expect("taken off");
+    refused(case.caps.read_on(&id, run, next), "terminal_unknown");
+}
+
+#[test]
+fn shells_that_ended_and_were_not_closed_keep_no_new_one_from_opening() {
+    let case = Case::new();
+    let shell = || Action::Shell {
+        project: "p1".into(),
+        rows: 24,
+        cols: 80,
+    };
+    let first: Vec<String> = (0..4).map(|_| opened(&case, shell())).collect();
+    refused(case.caps.terminal(shell()), "terminal_shells_full");
+    for ended in &first[1..3] {
+        typed(&case, ended, "exit\r");
+    }
+    assert!(poll_until(
+        Instant::now() + Duration::from_secs(20),
+        || matches!(case.caps.terminal(Action::Shells {}), Ok(Answer::Shells(open)) if open.len() == 2)
+    ));
+    opened(&case, shell());
+    let read = |id: &String| {
+        case.caps.terminal(Action::Read {
+            id: id.clone(),
+            from: 0,
+        })
+    };
+    refused(read(&first[1]), "terminal_unknown");
+    assert!(read(&first[2]).is_ok(), "only the oldest made room");
+    opened(&case, shell());
+    refused(case.caps.terminal(shell()), "terminal_shells_full");
+    assert!(read(&first[0]).is_ok() && read(&first[3]).is_ok());
 }
 
 #[cfg(target_os = "macos")]
