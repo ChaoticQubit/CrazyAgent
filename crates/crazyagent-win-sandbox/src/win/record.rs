@@ -240,6 +240,7 @@ impl Record {
         }
         if !back.roots.is_empty() {
             drop(shared);
+            super::held_up("walks");
             let through: Vec<&str> = back.roots.iter().map(|root| root.path).collect();
             let files = queue.files(self.saved.declares(&through))?;
             let mut limit = limit();
@@ -251,6 +252,7 @@ impl Record {
             if failing("walked") {
                 std::process::exit(STOPPED_EXIT);
             }
+            super::held_up("walked");
             shared = Shared::open(&self.folder, &queue.afterwards())?;
             walk = Walk::new(container, shared.turn.leave());
             others = records::others(&self.folder, &self.path);

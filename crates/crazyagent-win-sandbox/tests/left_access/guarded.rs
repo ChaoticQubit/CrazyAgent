@@ -731,79 +731,117 @@ fn a_guard_that_never_came_keeps_no_agent_from_ending() {
     assert_eq!(lists(&paths), before);
 }
 
-/// Three agents that wrote in a project start again together: one may only read there, one only read a folder
-/// of it, one has that folder hidden. A fourth one guards the folder and ends, over and over, while the first one
-/// still goes through the files that come before the folder. Whoever ends
-/// first, the one that stays reads the folder, and its owner's list is there again at the end.
+/// A start that stops at the points it is held up at until it is let go on.
+struct HeldUp<'a> {
+    points: PathBuf,
+    ended: std::thread::ScopedJoinHandle<'a, ()>,
+}
+
+impl<'a> HeldUp<'a> {
+    /// Begins the start. Inputs: where its thread belongs, the profile and the case, which hold one such start at
+    /// a time.
+    fn starting<'e>(scope: &'a std::thread::Scope<'a, 'e>, profile: &Path, case: &Case) -> Self {
+        let points = case.grants.with_file_name("points");
+        fs::create_dir(&points).unwrap();
+        let mut helper = starting(profile, &case.project, None);
+        helper.env("CRAZYAGENT_TEST_HELD_UP", &points);
+        let ended = scope.spawn(move || succeeds(helper));
+        Self { points, ended }
+    }
+
+    /// Waits until the start is at a point.
+    fn is_at(&self, point: &str) {
+        let here = self.points.join(format!("{point}.here"));
+        until(point, || here.exists() || self.ended.is_finished());
+        assert!(here.exists(), "the situation is made: the start is {point}");
+    }
+
+    fn goes_on(&self, point: &str) {
+        fs::write(self.points.join(format!("{point}.go")), "").unwrap();
+    }
+}
+
+impl Drop for HeldUp<'_> {
+    /// Lets the start go on everywhere, so that a row that fails ends.
+    fn drop(&mut self) {
+        for point in ["walks", "walked"] {
+            let _ = fs::write(self.points.join(format!("{point}.go")), "");
+        }
+    }
+}
+
+/// An agent that wrote in a project may only read there from now on and starts again. Another one guards a folder
+/// there after that start gave the turn back and before it comes to the folder. The start takes its agent off the
+/// folder, and before it has the turn again a third agent starts that guards the folder, too, or the guard
+/// starts again or ends, or it ends and the third one starts. None of them takes the missing entry for the
+/// owner's change: once the guards are gone the first agent reads the folder, and once it is released, too, the
+/// folder has its owner's list.
 #[test]
 fn agents_that_start_again_together_leave_a_guarded_folder_to_its_owner() {
-    const ONES: [&str; 3] = [
-        "crazyagent.test.guarded.again.reads",
-        "crazyagent.test.guarded.again.guards",
-        "crazyagent.test.guarded.again.hides",
-    ];
-    const GOES: &str = "crazyagent.test.guarded.again.goes";
-    const ROUNDS: usize = 20;
-    let case = case(ONES[0]);
-    guards(&case, &[]);
-    let context = case.project.join("context");
-    let ahead = case.project.join("ahead");
-    fs::create_dir(&ahead).unwrap();
-    let files = many(&ahead, 300);
-    let paths = [&files[..1], &[context.join("brief.md"), context.clone()]].concat();
-    let before = lists(&paths);
-    let writes = [
-        case.profile.clone(),
-        mate(&case, ONES[1], &[]),
-        mate(&case, ONES[2], &[]),
-    ];
-    let goes = mate(&case, GOES, &[(&context, Guard::ReadOnly)]);
-    let project = plain(&case.project);
-    let changed = |at: usize| {
-        let mut profile = BoundaryProfile::load(&writes[at]).unwrap();
-        match at {
-            0 => {
-                profile.write_roots.retain(|root| *root != project);
-                profile.read_roots.push(project.clone());
-            }
-            1 => profile.guarded = named(&[(&context, Guard::ReadOnly)]),
-            _ => profile.guarded = named(&[(&context, Guard::Hidden)]),
-        }
-        let path = writes[at].with_extension("again");
-        fs::write(&path, profile.encode().unwrap()).unwrap();
-        path
-    };
-    let again = [0, 1, 2].map(changed);
-    let sid = sid_of(ONES[0]);
-    let together = |profiles: &[PathBuf; 3], beside: &(dyn Fn() + Sync)| {
+    const READS: &str = "crazyagent.test.guarded.again.reads";
+    const GUARDS: &str = "crazyagent.test.guarded.again.guards";
+    const COMES: &str = "crazyagent.test.guarded.again.comes";
+    let sid = sid_of(READS);
+    let mut wrong = Vec::new();
+    for (what, guard_ends, starts) in [
+        ("a third one starts", false, Some(COMES)),
+        ("the guard starts again", false, Some(GUARDS)),
+        ("the guard ends", true, None),
+        ("the guard ends and a third one starts", true, Some(COMES)),
+    ] {
+        let case = case(READS);
+        guards(&case, &[]);
+        let context = case.project.join("context");
+        let paths = [context.join("brief.md"), context.clone()];
+        let before = lists(&paths);
+        let [guard, comes] =
+            [GUARDS, COMES].map(|one| mate(&case, one, &[(&context, Guard::ReadOnly)]));
+        let profile = |one: &str| if one == GUARDS { &guard } else { &comes };
+        succeeds(starting(&case.profile, &case.project, None));
+
+        let mut reads = case.base.clone();
+        reads.guarded.clear();
+        let project = plain(&case.project);
+        reads.write_roots.retain(|root| *root != project);
+        reads.read_roots.push(project);
+        install(&case, &reads);
+        let guarded_and_named = || {
+            let list = read_sddl(&context);
+            (list.starts_with("D:P"), list.contains(&sid))
+        };
+        let made = |named: bool, how: &str| {
+            let now = guarded_and_named();
+            assert_eq!(now, (true, named), "the situation is made: {what}: {how}");
+        };
+        let mut guarding = vec![GUARDS];
         std::thread::scope(|scope| {
-            for profile in profiles {
-                scope.spawn(|| succeeds(starting(profile, &case.project, None)));
+            let again = HeldUp::starting(scope, &case.profile, &case);
+            again.is_at("walks");
+            succeeds(starting(&guard, &case.project, None));
+            made(true, "the guard came before the walk");
+            again.goes_on("walks");
+            again.is_at("walked");
+            made(false, "the walk was there");
+            if guard_ends {
+                release(&guard, GUARDS).unwrap();
+                guarding.clear();
             }
-            scope.spawn(beside);
-        });
-    };
-    for round in 0..ROUNDS {
-        together(&writes, &|| {});
-        together(&again, &|| {
-            for _ in 0..2 {
-                succeeds(starting(&goes, &case.project, None));
-                release(&goes, GOES).unwrap();
+            if let Some(one) = starts {
+                succeeds(starting(profile(one), &case.project, None));
+                guarding.push(one);
             }
         });
-        for at in [1 + round % 2, 2 - round % 2] {
-            release(&again[at], ONES[at]).unwrap();
+        guarding.dedup();
+        for one in guarding {
+            release(profile(one), one).unwrap();
         }
-        let now = lists(&paths);
-        let named = now.iter().all(|list| list.contains(&sid));
-        assert!(named, "round {round}: the agent is locked out: {now:?}");
-        release(&again[0], ONES[0]).unwrap();
-        let now = lists(&paths);
-        assert_eq!(
-            now, before,
-            "round {round}: the folder is its owner's again"
-        );
+        let now = guarded_and_named();
+        release(&case.profile, READS).unwrap();
+        if now != (false, true) || lists(&paths) != before {
+            wrong.push(what);
+        }
     }
+    assert!(wrong.is_empty(), "the agent is locked out when {wrong:?}");
 }
 
 /// An agent may only read a folder, another one guards a folder in there, and then the first one has the whole
