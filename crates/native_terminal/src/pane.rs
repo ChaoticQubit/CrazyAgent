@@ -211,6 +211,17 @@ pub struct Pane {
     replies: Replies,
 }
 
+/// What a terminal says on screen when the host gives no more of it, and what to do. Input: the
+/// host's code, which is not shown.
+fn stopped(code: &str) -> &'static str {
+    match code {
+        "terminal_unknown" | "exec_run_unknown" => {
+            "this terminal has ended. Close it and open a new one to go on"
+        }
+        _ => "this terminal stopped working. Close it and open it again",
+    }
+}
+
 impl Pane {
     /// A mirror with no terminal until its attach comes, its keys on or off from the start,
     /// so no input before a later keys call can type. Input: whether its keys go through.
@@ -370,7 +381,10 @@ impl Pane {
                 "terminal_connection_lost".to_owned(),
                 "the connection to the app's service was lost".to_owned(),
             ),
-            Ending::Refused(code) => (code.clone(), format!("the terminal stopped: {code}")),
+            Ending::Refused(code) => {
+                eprintln!("native_terminal_stopped code={code}");
+                (code.clone(), stopped(code).to_owned())
+            }
         };
         self.break_off();
         self.on_output(format!("\x1b[0m\r\n[{words}]\r\n").as_bytes());

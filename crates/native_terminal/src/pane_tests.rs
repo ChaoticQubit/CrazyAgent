@@ -519,6 +519,31 @@ fn an_ended_program_shows_as_such_and_takes_no_more_typing() {
     assert_eq!(pane.on_ended(&Ending::Lost), "terminal_connection_lost");
 }
 
+/// A terminal the host gives no more of says so and what to do, in words without the code, which
+/// the page is told.
+#[test]
+fn a_stopped_terminal_says_what_to_do_and_shows_no_code() {
+    for (code, words) in [
+        ("terminal_unknown", "[this terminal has ended. Close it"),
+        ("exec_run_unknown", "[this terminal has ended. Close it"),
+        (
+            "exec_output_moved",
+            "[this terminal stopped working. Close it",
+        ),
+        (
+            "host_reply_malformed",
+            "[this terminal stopped working. Close it",
+        ),
+    ] {
+        let mut pane = Pane::new(true);
+        assert!(pane.on_attached(90, 6));
+        assert_eq!(pane.on_ended(&Ending::Refused(code.to_owned())), code);
+        let shown = pane.copy(true).expect("output");
+        assert!(shown.contains(words), "{shown}");
+        assert!(!shown.contains('_'), "{shown}");
+    }
+}
+
 #[test]
 fn dropped_output_is_named_and_the_next_output_reads_cleanly() {
     let mut pane = Pane::new(true);
