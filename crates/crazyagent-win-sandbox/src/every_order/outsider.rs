@@ -1,0 +1,49 @@
+//! A program beside the agents copies the entry by which a guard tells its list, or moves a folder that has one.
+use super::wider::{Edits, LETS_IN, LETS_IN_ABOVE, PLAIN, does, run};
+use super::*;
+
+const R: &[u8] = &AGENTS[0];
+const Q: &[u8] = &AGENTS[1];
+/// An agent that comes to none of the folders.
+const NEVER: &[u8] = &AGENTS[2];
+
+fn then(first: Kind, second: Kind) -> Edits {
+    [first, second].map(|kind| does(kind)[0])
+}
+
+/// Walks the stories of two agents, one of them stopped, in projects that let others in or do not.
+fn walks(name: &str, edits: &[Edits]) {
+    for own in [PLAIN, LETS_IN, LETS_IN_ABOVE] {
+        run(name, &two(), own, edits, (1, 0));
+    }
+}
+
+/// The copied entry may be one of an agent that guards the folder. The folder then lets in some of those its owner
+/// lets in or did before the agents came, and never anybody else nor an agent that ended.
+#[test]
+fn a_copied_entry_lets_nobody_in_whom_the_owner_never_did() {
+    let (off, close) = (Kind::TakeOffSeen(&OTHER), Kind::Close);
+    let copies = [
+        does(Kind::Copies(R)),
+        does(Kind::Copies(Q)),
+        then(Kind::Copies(R), off),
+        then(Kind::Copies(Q), off),
+        then(Kind::Copies(R), close),
+        then(Kind::Copies(Q), close),
+    ];
+    walks("copied", &copies);
+}
+
+/// A folder guarded elsewhere is put in the place of one that is guarded there.
+#[test]
+fn a_guarded_folder_that_is_moved_lets_nobody_in_whom_the_owner_never_did() {
+    walks("moved", &[R, Q].map(|sid| does(Kind::Brings(sid))));
+}
+
+/// Where no guard of that agent comes to the folder, its entry means nothing there: the folder is as its owner has it
+/// in the end, that entry with it. The order in which guards' entries stand means nothing either.
+#[test]
+fn an_entry_no_guard_here_wrote_means_nothing() {
+    let all = [Kind::Copies(NEVER), Kind::Brings(NEVER), Kind::Reorders];
+    walks("no guard's", &all.map(does));
+}

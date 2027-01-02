@@ -3,13 +3,15 @@ mod closed;
 mod disk;
 mod helper;
 mod nested;
+mod outsider;
 mod wider;
 
 use crate::dacl::{ALL_APPLICATION_PACKAGES, entries, reaches, specific};
+use crate::marks;
 use crate::plan::{same, within};
 use disk::{
-    AGENTS, Ask, CHILD, Disk, FULL, GUARDED, Map, NOBODY, NONE, PATHS, Told, Values, Way, entry,
-    parts, passed, rights,
+    AGENTS, Ask, CHILD, Disk, FULL, GUARDED, Map, NOBODY, NONE, OWNER, PATHS, Told, Values, Way,
+    entry, parts, passed, rights,
 };
 use helper::{Act, Ended, Helper, Plan};
 
@@ -44,6 +46,12 @@ enum Kind {
     Open,
     /// It has the folder take from above and nothing else.
     Reset,
+    /// It copies the entry by which an agent's guard tells its list ([`crate::marks`]) onto the folder's.
+    Copies(&'static [u8]),
+    /// It puts another folder in the place of this one, which an agent guarded where it was, with the list it had.
+    Brings(&'static [u8]),
+    /// It writes the list again with its first two entries the other way round, where those are such entries.
+    Reorders,
 }
 
 /// A change of the owner's and the place of its folder among [`PATHS`].
@@ -535,7 +543,8 @@ impl Orders<'_> {
         let guarded = running.iter().flatten().any(|(named, _)| named.guards);
         let done = self.case.edits[..usize::from(state.owner.done)].iter();
         let done: Vec<Edit> = done.copied().flatten().collect();
-        let closed = done.iter().any(|edit| edit.kind == Kind::Close);
+        let closes = |edit: &Edit| matches!(edit.kind, Kind::Close | Kind::Brings(_));
+        let closed = done.iter().any(closes);
         let whole = state.fails == self.case.fails && state.owner.cut == 0 && !self.case.own.cut;
         for (me, runs) in running.iter().enumerate() {
             let Some((named, began)) = runs else { continue };
@@ -608,7 +617,9 @@ impl Orders<'_> {
 
     /// Ends every agent that is left and looks at what the owner has then. While a program holds the guarded
     /// folder or deletes the one in there, all but that one is the owner's again already, whoever else it waits for.
-    /// The log says that a list is the owner's only where the owner changed one.
+    /// The log says that a list is the owner's only where the owner changed one. Where another program copied the
+    /// entry of an agent that guards a folder onto it, or put one with that entry in its place, the folder lets nobody
+    /// in but whom its owner did, now or before the agents came.
     fn end(&mut self, state: State) {
         let mut disk = state.disk;
         if self.ends.insert((disk, state.owner), ()).is_some() {
@@ -638,9 +649,17 @@ impl Orders<'_> {
         assert_eq!(disk.records, [NONE; 3]);
         let done = usize::from(state.owner.done);
         let edits = self.case.edits;
-        let held = disk
-            .folders
-            .map(|(list, _)| parts(&self.known.values.lists.get(list)));
+        let bare = |(at, list): (usize, u32)| {
+            let mut all = parts(&self.known.values.lists.get(list));
+            all.retain(|entry| {
+                !edits[..done]
+                    .iter()
+                    .flatten()
+                    .any(|edit| edit.at == at && edit.copies(entry))
+            });
+            all
+        };
+        let held = [0, 1, 2].map(|at| bare((at, disk.folders[at].0)));
         for (path, held) in PATHS.iter().zip(&held) {
             let ended = held
                 .iter()
@@ -648,12 +667,30 @@ impl Orders<'_> {
             assert!(!ended, "{path} names an ended agent: {held:02x?}");
         }
         let owners = self.owners[done];
-        let lists = owners.map(|(list, _)| parts(&self.known.values.lists.get(list)));
+        let lists = [0, 1, 2].map(|at| bare((at, owners[at].0)));
         let while_cut = (0..done).filter(|edit| state.owner.cut >> edit & 1 == 1);
         let loose = while_cut.filter_map(|edit| Some(edits[edit]?.at));
         let loose = loose.min();
-        assert!(!disk.told || done > 0, "nobody changed a list");
+        let mut changes = edits[..done].iter().flatten();
+        let changed = changes.any(|edit| edit.kind != Kind::Reorders);
+        assert!(!disk.told || changed, "nobody changed a list");
+        let copied = edits[..done].iter().flatten();
+        let copied = copied.filter(|edit| self.copies_a_guards(edit));
+        let copied = copied.map(|edit| edit.at).min();
         for (at, path) in PATHS.iter().enumerate() {
+            if copied.is_some_and(|copied| at >= copied) {
+                let before = parts(&self.known.values.lists.get(self.owners[0][at].0));
+                let mut owners = held[at].iter().filter(|entry| entry[0] == 0);
+                let owners = owners.all(|entry| {
+                    let mut known = lists[at].iter().chain(&before);
+                    known.any(|known| no_more(entry, known))
+                });
+                assert!(
+                    owners,
+                    "{path} lets in whom its owner never did: {held:02x?}"
+                );
+                continue;
+            }
             if loose.is_none_or(|loose| at < loose) {
                 assert_eq!(disk.folders[at].1, owners[at].1, "{path} stays cut or open");
                 assert_eq!(held[at], lists[at], "{path} is not as its owner left it");
@@ -702,12 +739,32 @@ impl Orders<'_> {
             assert_eq!(*text, disk::snapshots(&[]), "nothing is kept");
         }
     }
+
+    /// Whether a change puts the entry of an agent that comes to the folder there.
+    fn copies_a_guards(&self, edit: &Edit) -> bool {
+        let before = self.case.before.iter().map(|(me, _)| usize::from(*me));
+        let scripts = self.case.scripts.iter().enumerate();
+        let acts = scripts.filter(|(_, script)| !script.is_empty());
+        let mut all = before.chain(acts.map(|(me, _)| me));
+        all.any(|me| edit.copies(&marks::of(&AGENTS[me])))
+    }
+}
+
+/// Whether an entry allows one that another entry allows no more than that.
+fn no_more(entry: &[u8], other: &[u8]) -> bool {
+    let rights = |entry: &[u8]| u32::from_le_bytes(entry[4..8].try_into().unwrap());
+    other[0] == 0 && entry[8..] == other[8..] && rights(entry) & !rights(other) == 0
 }
 
 impl Edit {
     /// Whether it has its folder take from above, where that lets an agent do more.
     const fn opens(&self) -> bool {
         matches!(self.kind, Kind::Open | Kind::Reset)
+    }
+
+    /// Whether an entry is the one it copied onto its folder, where it may stay or go with the guard of that agent.
+    fn copies(&self, entry: &[u8]) -> bool {
+        matches!(self.kind, Kind::Copies(sid) | Kind::Brings(sid) if *entry == marks::of(sid))
     }
 
     /// Whose entries it takes off.
@@ -795,6 +852,21 @@ fn edited(disk: &mut Disk, values: &mut Values, edit: Edit) {
             all.extend(parts(&passed(&above)));
             cut = false;
         }
+        Kind::Copies(sid) => {
+            if !all.contains(&marks::of(sid)) {
+                all.insert(0, marks::of(sid));
+            }
+        }
+        Kind::Brings(sid) => {
+            all = vec![
+                marks::of(sid),
+                entry(0, 3, FULL, &OWNER),
+                entry(0, 3, READ, &ACCOUNT),
+            ];
+            cut = true;
+        }
+        Kind::Reorders if all.len() > 1 && marks::is(&all[1]) => all.swap(0, 1),
+        Kind::Reorders => {}
         Kind::Reset => all.retain(|entry| entry[1] & INHERITED != 0),
         Kind::Open => {}
     }
