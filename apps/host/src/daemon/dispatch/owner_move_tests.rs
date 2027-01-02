@@ -432,27 +432,53 @@ fn a_move_is_refused_with_nothing_changed() {
         rig.pick(Picking::MoveProject, &other)["refused"],
         "projects_move_changed"
     );
-
-    let asked = |action: Value| -> Value {
-        serde_json::from_slice(&rig.dispatch.terminal(action)).unwrap()
-    };
-    let mut opened = asked(json!({ "do": "shell", "project": "p1", "rows": 24, "cols": 80 }));
-    while let Some(id) = opened["opening"].as_str() {
-        opened = asked(json!({ "do": "opening", "id": id }));
-    }
-    if cfg!(target_os = "macos") {
-        assert!(opened["terminal"].is_string(), "{opened}");
-        assert_eq!(rig.plan()["refused"], "projects_move_terminals");
-        rig.dispatch
-            .terminal(json!({ "do": "close", "id": opened["terminal"] }));
-    } else {
-        assert_eq!(opened["refused"], "terminal_shell_refused", "{opened}");
-    }
     assert_eq!(rig.plan()["can_move"], true);
 
     assert_eq!(files(&rig.kept), before);
     assert_eq!(rig.folder(), Ok(rig.kept.clone()));
     assert!(!rig.pending());
+}
+
+/// While a shell of a project is open neither a move nor the Trash takes its folder, and the shell
+/// works on in it.
+#[test]
+fn a_project_with_an_open_shell_is_neither_moved_nor_put_in_the_trash() {
+    let rig = rig();
+    let asked = |action: Value| -> Value {
+        serde_json::from_slice(&rig.dispatch.terminal(action)).unwrap()
+    };
+    let trash = || rig.pick(Picking::PlanTrash, "p1")["refused"].clone();
+    let free = trash();
+    assert_ne!(free, "projects_trash_terminals");
+    let shown = json!(["p1", rig.kept, rig.home.join("project"), "move"]).to_string();
+    let mut opened = asked(json!({ "do": "shell", "project": "p1", "rows": 24, "cols": 80 }));
+    while let Some(id) = opened["opening"].as_str() {
+        opened = asked(json!({ "do": "opening", "id": id }));
+    }
+    assert!(opened["terminal"].is_string(), "{opened}");
+    let moved = rig.pick(Picking::MoveProject, &shown);
+    for refused in [&moved, &rig.plan()] {
+        assert_eq!(refused["refused"], "projects_move_terminals");
+    }
+    if free != "projects_trash_unsupported" {
+        let value = json!(["p1", rig.kept]).to_string();
+        let put = rig.pick(Picking::Trash, &value);
+        assert_eq!(put["refused"], "projects_trash_terminals");
+        assert_eq!(trash(), "projects_trash_terminals");
+    }
+    let keys: String = "echo on > after\r"
+        .bytes()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let typed = asked(json!({ "do": "input", "id": opened["terminal"], "data_hex": keys }));
+    assert_eq!(typed["done"], true, "{typed}");
+    let after = rig.kept.join("after");
+    let works = poll_until(Instant::now() + Duration::from_secs(60), || after.is_file());
+    assert!(works, "the shell does not work on");
+    asked(json!({ "do": "close", "id": opened["terminal"] }));
+    assert_eq!(trash(), free);
+    assert_eq!(rig.plan()["can_move"], true);
+    assert_eq!(rig.folder(), Ok(rig.kept.clone()));
 }
 
 #[test]

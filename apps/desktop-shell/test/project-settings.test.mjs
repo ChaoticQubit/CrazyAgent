@@ -591,6 +591,11 @@ test("moving the folder to the Trash removes the project only after the move", a
   await plugin.act("trash");
   assert.ok(!plugin.calls.some(([name]) => name === "projects.remove"));
   assert.ok(texts((await plugin.render(REMOVE)).page).includes("An agent works in this project, or its work isn't accepted yet. Accept or discard it first."));
+  const open = await settings({ "owner.trash_project": refused("projects_trash_terminals") });
+  await open.render(REMOVE);
+  await open.act("trash");
+  assert.ok(!open.calls.some(([name]) => name === "projects.remove"));
+  assert.ok(texts((await open.render(REMOVE)).page).includes("Close this project's terminals first, those in its editor too."));
   const moved = await settings({ "owner.trash_project": ok({}), "projects.remove": ok(true) });
   await moved.render(REMOVE);
   await moved.act("trash");

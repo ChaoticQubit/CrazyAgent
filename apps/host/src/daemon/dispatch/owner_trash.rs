@@ -38,11 +38,15 @@ fn succeeds_on(mut command: Command, folder: &Path) -> bool {
 }
 
 /// A project's folder that may go to the Trash: a real folder of this user directly inside
-/// the projects folder, with no agent's work waiting. Inputs: the projects folder, the
-/// project's folder and whether an agent holds work there.
-fn trashable(home: &Path, folder: &Path, busy: bool) -> Result<PathBuf, &'static str> {
-    if busy {
-        return Err("projects_trash_agents");
+/// the projects folder, with nothing at work there. Inputs: the projects folder, the
+/// project's folder and the refusal for what is at work there, if anything is.
+fn trashable(
+    home: &Path,
+    folder: &Path,
+    busy: Option<&'static str>,
+) -> Result<PathBuf, &'static str> {
+    if let Some(code) = busy {
+        return Err(code);
     }
     let found = std::fs::symlink_metadata(folder).map_err(|_| "projects_trash_missing")?;
     if !found.is_dir() {
@@ -69,21 +73,26 @@ fn moved(folder: &Path, run: impl FnOnce(&Path) -> bool) -> Result<(), &'static 
 }
 
 impl Dispatch {
-    /// Whether an agent holds work in the project. Refused with
-    /// `projects_trash_agents_unknown` when the agents cannot be asked.
+    /// The refusal for what is at work in the project: an agent's work that waits, then an open
+    /// shell, or none. Refused with `projects_trash_agents_unknown` when the agents cannot be
+    /// asked.
     #[cfg(unix)]
-    fn agents_hold(&self, project: &str) -> Result<bool, &'static str> {
+    fn at_work(&self, project: &str) -> Result<Option<&'static str>, &'static str> {
         let agents = self
             .agents
             .as_ref()
             .ok_or("projects_trash_agents_unknown")?;
-        Ok(agents.holds(project))
+        if agents.holds(project) {
+            return Ok(Some("projects_trash_agents"));
+        }
+        let shell = agents.has_shell(project);
+        Ok(shell.then_some("projects_trash_terminals"))
     }
 
     /// Refused with `projects_trash_unsupported`: this system runs no agents and has no
     /// Trash command.
     #[cfg(not(unix))]
-    fn agents_hold(&self, _: &str) -> Result<bool, &'static str> {
+    fn at_work(&self, _: &str) -> Result<Option<&'static str>, &'static str> {
         Err("projects_trash_unsupported")
     }
 
@@ -91,7 +100,7 @@ impl Dispatch {
         if trasher().is_none() {
             return Err("projects_trash_unsupported");
         }
-        let busy = self.agents_hold(project)?;
+        let busy = self.at_work(project)?;
         let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let tx = db.transaction().map_err(|_| crate::session::STORE_FAILED)?;
         let log = HostLog::reading(&tx);
@@ -147,15 +156,15 @@ mod tests {
             fs::create_dir_all(base.join(folder)).unwrap();
         }
         assert_eq!(
-            trashable(&home, &home.join("app"), false),
+            trashable(&home, &home.join("app"), None),
             Ok(home.join("app"))
         );
         for (folder, busy, code) in [
-            (home.join("app"), true, "projects_trash_agents"),
-            (home.join("gone"), false, "projects_trash_missing"),
-            (home.clone(), false, "projects_trash_outside"),
-            (home.join("app/inner"), false, "projects_trash_outside"),
-            (base.join("outside"), false, "projects_trash_outside"),
+            (home.join("app"), Some("busy"), "busy"),
+            (home.join("gone"), None, "projects_trash_missing"),
+            (home.clone(), None, "projects_trash_outside"),
+            (home.join("app/inner"), None, "projects_trash_outside"),
+            (base.join("outside"), None, "projects_trash_outside"),
         ] {
             assert_eq!(trashable(&home, &folder, busy), Err(code), "{folder:?}");
         }
@@ -163,7 +172,7 @@ mod tests {
         {
             std::os::unix::fs::symlink(base.join("outside"), home.join("link")).unwrap();
             assert_eq!(
-                trashable(&home, &home.join("link"), false),
+                trashable(&home, &home.join("link"), None),
                 Err("projects_trash_not_folder")
             );
         }

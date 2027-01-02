@@ -6,6 +6,7 @@ import { codeOf } from "./common.ts";
 
 const TRASH: Readonly<Record<string, string>> = {
   projects_trash_agents: "An agent works in this project, or its work isn't accepted yet. Accept or discard it first.",
+  projects_trash_terminals: "Close this project's terminals first, those in its editor too.",
   projects_trash_outside: "This folder is outside your projects folder, so CrazyAgent leaves it where it is.",
   projects_trash_not_folder: "The project's folder is a link or a file, so it stays where it is.",
   projects_trash_missing: "The project's folder isn't there anymore.",

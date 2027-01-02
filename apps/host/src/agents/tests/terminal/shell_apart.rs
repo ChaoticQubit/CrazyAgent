@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kernel_processes::exec::{Containment, Runs};
 use sdk::Refusal;
@@ -20,6 +20,7 @@ use crate::agents::Projects;
 use crate::agents::terminal::{Action, Answer};
 use crate::layout::LayoutScope;
 use crate::plain_file::unfollowed;
+use crate::poll_support::poll_until;
 use crate::project_policy::LaunchPaths;
 
 /// The longest a row waits before it counts an event as never coming.
@@ -221,11 +222,25 @@ fn a_shell_whose_host_stops_during_its_start_is_ended() {
     assert!(held.shells.is_empty(), "no shell is kept");
 }
 
+/// A program that leaves its session and writes a rising count into `beat`.
+const LEFT: &str = r#"use POSIX;
+exit 0 if fork();
+POSIX::setsid() > 0 or POSIX::_exit(1);
+POSIX::_exit(0) if fork();
+close STDIN; close STDOUT; close STDERR;
+for (my $count = 1; ; $count++) {
+    open(my $file, ">", "beat.part") or POSIX::_exit(1);
+    print $file "$count\n"; close $file;
+    rename "beat.part", "beat";
+    select(undef, undef, undef, 0.05);
+}
+"#;
+
 struct Removable(PathBuf, Arc<AtomicBool>);
 
 impl Projects for Removable {
     fn root(&self, _: &str) -> Option<PathBuf> {
-        Some(self.0.clone())
+        (!self.removed("")).then(|| self.0.clone())
     }
 
     fn removed(&self, _: &str) -> bool {
@@ -258,6 +273,33 @@ fn a_shell_that_comes_up_after_its_project_went_is_ended() {
     });
     assert!(case.caps.held().shells.is_empty(), "no shell is kept");
     case.caps.close(true).expect("closed");
+}
+
+/// What a shell left running in a session of its own ends with its project, and writes nothing into
+/// the folder after that.
+#[test]
+fn a_removed_project_ends_what_its_shell_left_behind() {
+    let mut case = Case::new();
+    let gone = Arc::new(AtomicBool::new(false));
+    case.caps.projects = Box::new(Removable(case.project.clone(), Arc::clone(&gone)));
+    std::fs::write(case.project.join("left.pl"), LEFT).expect("a script");
+    let Ok(Answer::Opened(id)) = shell_of(&case.caps) else {
+        panic!("no shell opens");
+    };
+    super::typed(&case, &id, "/usr/bin/perl left.pl\r");
+    let beat = case.project.join("beat");
+    let count = || std::fs::read_to_string(&beat).unwrap_or_default();
+    let changes = |from: &str, within| poll_until(Instant::now() + within, || count() != from);
+    assert!(changes("", NEVER), "nothing is left behind");
+    let first = count();
+    assert!(changes(&first, NEVER), "it does not write on");
+    case.caps.enforce_access();
+    assert_eq!(case.caps.running().expect("counted"), 1);
+    gone.store(true, Ordering::SeqCst);
+    case.caps.enforce_access();
+    assert_eq!(case.caps.running().expect("counted"), 0);
+    let last = count();
+    assert!(!changes(&last, Duration::from_secs(1)), "it writes on");
 }
 
 #[test]
