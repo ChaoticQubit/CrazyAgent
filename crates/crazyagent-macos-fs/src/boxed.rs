@@ -65,18 +65,29 @@ impl Folders {
     }
 }
 
+/// Where a process is, as the system tells it.
+#[derive(Debug, PartialEq)]
+enum Inside {
+    /// In none of the sandboxes looked for. A process that is ending, or gone, reads so too.
+    Outside,
+    /// In the sandbox with this place among those looked for.
+    In(usize),
+    /// The system gave no plain answer.
+    Untold,
+}
+
 /// What one look found.
 #[derive(Default)]
 struct Look {
     /// The processes found in a sandbox, by its place among those looked for and their number.
     found: Vec<(usize, i32)>,
-    /// Whether a process was there that may have been in one of the sandboxes, or may have started
-    /// one in it since the list was made.
+    /// Whether a process was there that may be in one of the sandboxes, or may have started one in it
+    /// since the list was made.
     unsure: bool,
 }
 
-/// Each process, by its number and unique id, that an earlier look found outside every sandbox it
-/// looked for, or ended.
+/// Each process, by its number and unique id, that the look before found outside every sandbox it
+/// looked for, or ended. Its end holds nothing up.
 type Settled = HashMap<i32, u64>;
 
 /// Ends every process in each of some sandboxes, also those that lost the process that started them,
@@ -87,7 +98,9 @@ type Settled = HashMap<i32, u64>;
 /// or no name when it cannot be told whether one does.
 pub fn end_boxed(owns: &[PathBuf], wait: Duration) -> Vec<Result<(), Vec<String>>> {
     match check() {
-        Some(check) => ended(check, owns, wait, look),
+        Some(check) => ended(check, owns, wait, |asked, settled| {
+            look(|pid| inside(check, pid, asked), settled)
+        }),
         None => vec![Err(Vec::new()); owns.len()],
     }
 }
@@ -97,7 +110,7 @@ fn ended(
     check: Check,
     owns: &[PathBuf],
     wait: Duration,
-    mut look: impl FnMut(Check, &[(usize, Folders)], &mut Settled) -> Option<Look>,
+    mut look: impl FnMut(&[(usize, Folders)], &mut Settled) -> Option<Look>,
 ) -> Vec<Result<(), Vec<String>>> {
     let until = Instant::now() + wait;
     let mut settled = Settled::new();
@@ -116,7 +129,7 @@ fn ended(
         if asked.is_empty() {
             break;
         }
-        let looked = look(check, &asked, &mut settled);
+        let looked = look(&asked, &mut settled);
         let whole = looked.as_ref().is_some_and(|look| !look.unsure);
         let found = looked.unwrap_or_default().found;
         for (place, folders) in &asked {
@@ -141,39 +154,42 @@ fn ended(
         .collect()
 }
 
-/// Looks at every process once and kills those of the sandboxes. Inputs: the system's check, the
-/// folders of each sandbox with its place, and what is settled, which is brought up to date. Output:
-/// what it found, none when the processes cannot be listed.
-fn look(check: Check, asked: &[(usize, Folders)], settled: &mut Settled) -> Option<Look> {
+/// Looks at every process once and kills those of the sandboxes. Inputs: what tells where a process
+/// is, and what is settled, which is brought up to date. A settled process that still runs is asked
+/// about again, since it may have entered a sandbox. Output: what it found, none when the processes
+/// cannot be listed.
+fn look(inside: impl Fn(i32) -> Inside, settled: &mut Settled) -> Option<Look> {
     let mut pids = all_pids().ok()?;
     pids.retain(|pid| *pid > 0);
     pids.sort_unstable_by_key(|pid| settled.contains_key(pid));
     let mut look = Look::default();
     let mut now = HashMap::with_capacity(pids.len());
     for pid in pids {
-        let known = settled.get(&pid);
+        let before = settled.get(&pid);
         let Some(born) = birth(pid) else {
-            look.unsure |= known.is_none();
+            look.unsure |= before.is_none();
             continue;
         };
         let unique = born.ids.unique;
-        if known == Some(&unique) {
+        let known = before == Some(&unique);
+        if born.ended {
+            look.unsure |= !known;
             now.insert(pid, unique);
-        } else if born.ended {
-            look.unsure = true;
-            now.insert(pid, unique);
-        } else {
-            let inside = inside(check, pid, asked);
-            let same = birth(pid).is_some_and(|after| after.ids.unique == unique && !after.ended);
-            match inside {
-                _ if !same => look.unsure = true,
-                None => {
-                    now.insert(pid, unique);
-                }
-                Some(place) => {
-                    look.found.push((place, pid));
-                    let _ = signal_born(pid, &born, libc::SIGKILL);
-                }
+            continue;
+        }
+        let same = || birth(pid).is_some_and(|after| after.ids.unique == unique && !after.ended);
+        match inside(pid) {
+            Inside::Outside if known => {
+                now.insert(pid, unique);
+            }
+            _ if !same() => look.unsure = true,
+            Inside::Outside => {
+                now.insert(pid, unique);
+            }
+            Inside::Untold => look.unsure = true,
+            Inside::In(place) => {
+                look.found.push((place, pid));
+                let _ = signal_born(pid, &born, libc::SIGKILL);
             }
         }
     }
@@ -200,6 +216,10 @@ fn check() -> Option<Check> {
 const MAY: libc::c_int = 0;
 const MAY_NOT: libc::c_int = 1;
 
+/// What the system says of a process and no operation: whether it is in any sandbox.
+const IN_NONE: libc::c_int = 0;
+const IN_ONE: libc::c_int = 1;
+
 /// Asks whether a process may write into the sandbox's own folder and into the one around it.
 /// Output: both answers, [`MAY`], [`MAY_NOT`] or an error's.
 #[allow(unsafe_code)]
@@ -216,17 +236,39 @@ fn is_told(check: Check, folders: &Folders) -> bool {
     asked(check, std::process::id().cast_signed(), folders) == [MAY, MAY]
 }
 
-/// The place of the sandbox a process is in, none for one in none of them. One that is gone, and one
-/// the system gives no plain answer for, reads as in none.
+/// Where a process is among the sandboxes looked for. Inputs: the system's check, its number and the
+/// folders of each sandbox with its place.
 #[allow(unsafe_code)]
-fn inside(check: Check, pid: i32, asked: &[(usize, Folders)]) -> Option<usize> {
+fn inside(check: Check, pid: i32, asked: &[(usize, Folders)]) -> Inside {
     // SAFETY: with no operation the call reads no further argument.
-    let boxed = unsafe { check(pid, std::ptr::null(), 0) } == 1;
-    let of = |(_, folders): &&(usize, Folders)| self::asked(check, pid, folders) == [MAY, MAY_NOT];
-    asked
-        .iter()
-        .find(|each| boxed && of(each))
-        .map(|(place, _)| *place)
+    let boxed = unsafe { check(pid, std::ptr::null(), 0) };
+    let each = asked.iter();
+    judged(
+        boxed,
+        each.map(|(place, folders)| (*place, self::asked(check, pid, folders))),
+    )
+}
+
+/// Where the system's answers put a process. Inputs: whether it is in any sandbox, and for each of
+/// those looked for its place and the answers of [`asked`], read only for a process that is in one.
+fn judged(boxed: libc::c_int, answers: impl Iterator<Item = (usize, [libc::c_int; 2])>) -> Inside {
+    match boxed {
+        IN_NONE => return Inside::Outside,
+        IN_ONE => {}
+        _ => return Inside::Untold,
+    }
+    let mut untold = false;
+    for (place, answer) in answers {
+        match answer {
+            [MAY, MAY_NOT] => return Inside::In(place),
+            [MAY | MAY_NOT, MAY | MAY_NOT] => {}
+            _ => untold = true,
+        }
+    }
+    match untold {
+        true => Inside::Untold,
+        false => Inside::Outside,
+    }
 }
 
 /// A running process as the owner can find it: its program's name and its number. Output: none once

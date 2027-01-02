@@ -1,4 +1,4 @@
-use super::{check, ended, look, named};
+use super::{Inside, check, ended, inside, judged, look, named};
 use crate::birth;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -120,20 +120,22 @@ fn a_folder_that_leaves_its_place_during_a_look_is_looked_at_again() {
     for around in [false, true] {
         for back in [true, false] {
             let (held, one, _) = place();
-            let inside = detached(Some(&only(&one)));
+            let runs = detached(Some(&only(&one)));
             let moves = match around {
                 true => one.parent().expect("its folder").to_path_buf(),
                 false => one.clone(),
             };
             let aside = held.path().join("aside");
             let mut looks = 0;
-            let looking = |check, asked: &[_], settled: &mut _| {
+            let check = check().expect("the system's check");
+            let looking = |asked: &[_], settled: &mut _| {
+                let look = |settled: &mut _| look(|pid| inside(check, pid, asked), settled);
                 looks += 1;
                 if looks > 1 {
-                    return look(check, asked, settled);
+                    return look(settled);
                 }
                 fs::rename(&moves, &aside).expect("aside");
-                let found = look(check, asked, settled).expect("the processes");
+                let found = look(settled).expect("the processes");
                 assert!(found.found.is_empty(), "nothing is there to tell it by");
                 match back {
                     true => fs::rename(&aside, &moves).expect("back"),
@@ -141,13 +143,103 @@ fn a_folder_that_leaves_its_place_during_a_look_is_looked_at_again() {
                 }
                 Some(found)
             };
-            let check = check().expect("the system's check");
             let told = ended(check, std::slice::from_ref(&one), WAIT, looking);
             assert_eq!(told, [Ok(())], "around {around}, back {back}");
-            assert!(!inside.runs(), "around {around}, back {back}: it lives on");
+            assert!(!runs.runs(), "around {around}, back {back}: it lives on");
             assert!(looks > 1);
         }
     }
+}
+
+#[test]
+fn a_process_the_system_gives_no_plain_answer_for_is_not_told_to_have_ended() {
+    let check = check().expect("the system's check");
+    for looks_untold in [1, usize::MAX] {
+        let (_held, one, _) = place();
+        let runs = detached(Some(&only(&one)));
+        let mut looks = 0;
+        let looking = |asked: &[_], settled: &mut _| {
+            looks += 1;
+            let untold = looks <= looks_untold;
+            let told = |pid| match pid == runs.pid && untold {
+                true => Inside::Untold,
+                false => inside(check, pid, asked),
+            };
+            look(told, settled)
+        };
+        let wait = if looks_untold == 1 { WAIT } else { WAIT / 10 };
+        let told = ended(check, std::slice::from_ref(&one), wait, looking);
+        match looks_untold {
+            1 => assert_eq!(told, [Ok(())]),
+            _ => assert_eq!(told, [Err(Vec::new())]),
+        }
+        assert_eq!(runs.runs(), looks_untold > 1, "{looks_untold}");
+    }
+}
+
+#[test]
+fn only_plain_answers_tell_where_a_process_is() {
+    let judged = |boxed, answers: &[[i32; 2]]| judged(boxed, answers.iter().copied().enumerate());
+    let (out, own, other, odd) = ([0, 0], [0, 1], [1, 1], [-1, 1]);
+    assert_eq!(judged(0, &[odd]), Inside::Outside);
+    assert_eq!(judged(-1, &[own]), Inside::Untold);
+    assert_eq!(judged(2, &[own]), Inside::Untold);
+    assert_eq!(judged(1, &[out, other]), Inside::Outside);
+    assert_eq!(judged(1, &[other, own]), Inside::In(1));
+    assert_eq!(judged(1, &[odd, own]), Inside::In(1));
+    for odd in [odd, [0, -1], [1, 2]] {
+        assert_eq!(judged(1, &[other, odd]), Inside::Untold, "{odd:?}");
+    }
+}
+
+#[test]
+fn every_running_process_gets_a_plain_answer() {
+    let (_held, one, _) = place();
+    let check = check().expect("the system's check");
+    let asked = [(0, super::Folders::of(&one).expect("its folders"))];
+    let pids = crate::all_pids().expect("the processes");
+    let untold = |pid: &i32| *pid > 0 && inside(check, *pid, &asked) == Inside::Untold;
+    let untold: Vec<_> = pids.into_iter().filter(untold).collect();
+    assert_eq!(untold, [0; 0]);
+    assert_eq!(inside(check, 1, &asked), Inside::Outside);
+}
+
+#[test]
+fn a_process_that_enters_the_sandbox_after_a_look_found_it_outside_ends() {
+    const ENTER: &str =
+        r#"my ($go, @next) = @ARGV; select(undef, undef, undef, 0.005) until -e $go; exec @next"#;
+    let check = check().expect("the system's check");
+    let (held, one, _) = place();
+    let go = held.path().join("go");
+    let mut command = Command::new("/usr/bin/perl");
+    command.args(["-e", ENTER]).arg(&go);
+    command.args([
+        "/usr/bin/sandbox-exec",
+        "-p",
+        &only(&one),
+        "/bin/sleep",
+        "60",
+    ]);
+    let mut child = command.spawn().expect("a child");
+    let pid = child.id().cast_signed();
+    let unique = birth(pid).expect("it runs").ids.unique;
+    let enters = Own { pid, unique };
+    let mut looks = 0;
+    let looking = |asked: &[_], settled: &mut _| {
+        looks += 1;
+        let mut found = look(|pid| inside(check, pid, asked), settled)?;
+        if looks == 1 {
+            assert!(found.found.is_empty(), "it is outside still");
+            fs::write(&go, "").expect("the word to enter");
+            until(|| inside(check, pid, asked) == Inside::In(0));
+            found.unsure = true;
+        }
+        Some(found)
+    };
+    let told = ended(check, std::slice::from_ref(&one), WAIT, looking);
+    assert_eq!(told, [Ok(())]);
+    assert!(!enters.runs(), "it lives on");
+    child.wait().expect("reaped");
 }
 
 /// A process in a sandbox that ended and waits to be reaped by this one.
