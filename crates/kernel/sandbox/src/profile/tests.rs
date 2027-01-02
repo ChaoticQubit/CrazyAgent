@@ -847,6 +847,31 @@ fn an_extra_folder_saved_then_swapped_for_a_link_to_the_owner_home_is_skipped_at
     assert_eq!(skipped, 1);
 }
 
+/// An extra read-only folder is gone through file by file only where no folder that is read whole
+/// holds it, in whichever order both were given.
+#[test]
+fn an_extra_folder_inside_one_that_is_read_whole_is_not_gone_through_by_file() {
+    let (scratch, [project, home, tmp]) = folders();
+    let root = canonical(scratch.path()).unwrap();
+    let [whole, inside, beside] =
+        ["whole", "whole/inside", "whole beside"].map(|name| root.join(name));
+    for folder in [&whole, &inside, &beside] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let extra = [inside, beside.clone()];
+    let sandbox =
+        || ProjectSandbox::new(&STAND_IN, &project, &home, &tmp, SandboxNetwork::Open).unwrap();
+    let first = sandbox().allow_read(&whole).unwrap();
+    let (first, skipped) = first.allow_extra_reads(&extra).unwrap();
+    assert_eq!(skipped, 0);
+    let (last, skipped) = sandbox().allow_extra_reads(&extra).unwrap();
+    assert_eq!(skipped, 0);
+    for sandbox in [first, last.allow_read(&whole).unwrap()] {
+        assert_eq!(sandbox.read_by_file(), [beside.as_path()]);
+        assert!(sandbox.reads(&extra[0]));
+    }
+}
+
 mod unread_tests {
     use super::*;
     use std::process::Command;

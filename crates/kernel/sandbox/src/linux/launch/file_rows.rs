@@ -285,3 +285,61 @@ fn a_folder_of_many_files_is_given_and_one_past_the_bound_is_left_out() {
     assert_eq!(skipped, 1);
     assert!(!sandbox.reads(&case.tool));
 }
+
+/// A folder given to read inside one the agent reads whole stops no launch, however deep it goes, and
+/// opens nothing more: the same is read and refused as without it.
+#[test]
+fn a_folder_given_to_read_inside_one_that_is_read_whole_adds_nothing() {
+    let site = Site::new();
+    let (whole, hidden) = (site.root.join("whole"), site.project.join("plain/secret"));
+    let inside = whole.join("inside");
+    let deep = (0..70).fold(inside.clone(), |path, _| path.join("d"));
+    for path in [
+        whole.join("part"),
+        whole.join(".netrc"),
+        inside.join("part"),
+        inside.join("lib/.npmrc"),
+        deep.join("part"),
+        hidden.join("key"),
+        site.root.join("apart/kept"),
+    ] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "text\n").unwrap();
+    }
+    std::os::unix::fs::symlink(site.root.join("apart/kept"), inside.join("out")).unwrap();
+    let script = format!(
+        r#"
+for name in "$P/plain/secret/key" "$P/../apart/kept"; do
+    if cat "$name" 2>/dev/null; then echo "opened $name"; fi
+done
+cd '{}' || exit 9
+find . | LC_ALL=C sort | while read -r name; do
+    echo "listed $name"
+    if [ -d "$name" ]; then continue; fi
+    if cat "$name" >/dev/null 2>&1; then echo "read $name"; fi
+    if (echo x >> "$name") 2>/dev/null; then echo "wrote $name"; fi
+done
+:"#,
+        whole.display()
+    );
+    let printed = [&[][..], std::slice::from_ref(&inside)].map(|extra| {
+        let sandbox = site.agent().allow_read(&whole).unwrap();
+        let (sandbox, skipped) = sandbox.allow_extra_reads(extra).unwrap();
+        assert_eq!(skipped, 0);
+        let launch = site.supervised(sandbox.hide(&hidden).unwrap());
+        let (ended, printed, said) = site.run(&launch, &site.project, &script);
+        assert!(ended, "{:?}: {printed}{said}", launch.backend());
+        printed
+    });
+    assert_eq!(printed[0], printed[1]);
+    let has = |line: &str| printed[1].lines().any(|printed| printed == line);
+    assert!(
+        has("read ./part") && has("read ./inside/part"),
+        "{}",
+        printed[1]
+    );
+    assert!(has("listed ./inside/out") && !has("read ./inside/out"));
+    for word in ["opened", "wrote"] {
+        assert!(!printed[1].contains(word), "{}", printed[1]);
+    }
+}

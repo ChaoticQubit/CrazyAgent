@@ -1109,13 +1109,13 @@ impl ProjectSandbox {
 
     /// The folders the Linux sandbox reads file by file: those of [`Self::allow_extra_reads`] that
     /// no whole folder it reads already holds.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", all(test, unix)))]
     pub(crate) fn read_by_file(&self) -> Vec<PathBuf> {
         let held = |path: &Path| {
-            path.starts_with(&self.project_root)
-                || crate::linux::launch::SYSTEM_READ_ROOTS
-                    .iter()
-                    .any(|root| path.starts_with(root))
+            let system = system_read_roots().iter().map(Path::new);
+            let given = self.read_roots.iter().map(PathBuf::as_path);
+            let mut whole = system.chain(given).chain([self.project_root.as_path()]);
+            whole.any(|root| path.starts_with(root))
         };
         let folders = self.extra_reads.iter().filter(|path| !held(path));
         folders.cloned().collect()
