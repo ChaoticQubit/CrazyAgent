@@ -11,6 +11,7 @@ const open = (fixtures = {}) => loadPlugin("project-ui", {
   "project_policy.move_state": ok(null),
   "owner.move_project": ok({}),
   "owner.copy_project": ok({}),
+  "projects.overview": ok({ tabs: [], refresh: { overview: "off", apply: "always_ask", roadmap: "off" } }),
   ...fixtures,
 });
 const moving = refused("projects_moving");
@@ -214,4 +215,13 @@ test("no reason a chosen folder may be refused for is shown as a code", async ()
     assert.ok(!/wasn't chosen|Nothing was (moved|copied)/u.test(seen), `${code}: ${seen}`);
     assert.ok(actions(drawn).includes("find-folder"), code);
   }
+});
+
+test("a project with an open terminal stays when its folder should go to the Trash", async () => {
+  const at = { page: "settings-remove", target: AT.target };
+  const busy = await open({ "owner.trash_project": refused("projects_trash_terminals") });
+  await busy.render(at);
+  await busy.act("trash");
+  assert.ok(!busy.calls.some(([name]) => name === "projects.remove"));
+  assert.ok(texts((await busy.render(at)).page).includes("Close this project's terminals first, those in its editor too."));
 });

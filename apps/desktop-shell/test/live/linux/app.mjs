@@ -22,7 +22,7 @@ const PASTE = 2;
 const TASK = "count the files";
 const TYPED = "hello from the keys";
 const PASTED = "a word from the clipboard";
-const SHELL_SAYS = "shell-42";
+const SHELL_SAYS = "42-is-said";
 const LESS = [240, 200];
 const said = (words) => [...words].reverse().join("").toUpperCase();
 
@@ -259,7 +259,7 @@ await step("the Terminals tab opens by itself with a shell", [...withProject, ()
 });
 await step("a command typed in the shell is answered", withShell, async () => {
   await shell(app, project);
-  await answers(app, "MINE=mine; echo shell-$((6*7))", new RegExp(SHELL_SAYS, "u"));
+  await answers(app, "MINE=mine; echo $((6*7))-is-said", new RegExp(SHELL_SAYS, "u"));
   await answers(app, `[ "$PWD" = '${folder}' ] && echo here-$((1+1)) $TERM`, /here-2 xterm-256color/u);
   assert.ok(!(await app.terminal()).text.includes("no job control"), "the shell stops and resumes programs");
 });
@@ -319,6 +319,13 @@ await step("a hidden folder is closed to a shell, which the tab tells", [...read
   await app.go("#/home");
   const { policy, read_paths, version } = ask("project-ui", "project_policy.get", { project: id });
   ask("project-ui", "project_policy.save", { project: id, policy, read_paths, hidden_paths: [join(closes, "private")], version });
+  await app.go(`#/project/${id}/terminals`);
+  await app.shows("This terminal has ended. It ends when the project's access settings change");
+  await app.terminalSays("this terminal has ended");
+  await app.picture("shell-ended-by-a-change-of-settings");
+  await app.tap("Close terminal", ".frame-main");
+  await app.shows("No terminal is open.");
+  await app.tap("New shell", ".frame-main");
   await shell(app, id);
   await app.shows("This project hides a folder, so a terminal can't make, rename or delete anything right beside that folder");
   await answers(app, "clear; cat private/note.txt || echo unread-$((1+1))", /unread-2/u);

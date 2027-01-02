@@ -221,10 +221,13 @@ await both("agent", async (load) => {
 
 await both("shell", async (load) => {
   await shell(app, project);
-  const [ax, ay] = await buttonAt("New shell");
-  const { at: [x, y] } = await bandAt(app);
   await intoTerminal(app);
   type("clear\r");
+  await until("no band of the first shell", async () => coloured(screen(), await box(app), RED) === null);
+  await app.tap("New shell", ".frame-main");
+  const { at: [x, y] } = await bandAt(app);
+  const [ax, ay] = await buttonAt("New shell");
+  await app.tap("Close terminal", ".frame-main");
   const readings = [];
   for (let each = 0; each < SHELLS; each += 1) {
     await until("no band of the shell before", async () => coloured(screen(), await box(app), RED) === null);
