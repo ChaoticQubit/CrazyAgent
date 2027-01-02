@@ -557,7 +557,7 @@ into() {{ perl -e 'my $name = "made"; opendir(my $d, $ARGV[0]) or die; exit(sysc
     }
 
     /// Every file, folder and link at or below the held names, with its mode and bytes.
-    fn held(&self) -> BTreeMap<PathBuf, (u32, Vec<u8>)> {
+    fn held(&self) -> Listed {
         let git = self.project.join(".git");
         let state = self.project.join(self.state);
         let mut left = vec![
@@ -598,21 +598,7 @@ into() {{ perl -e 'my $name = "made"; opendir(my $d, $ARGV[0]) or die; exit(sysc
         ] {
             left.push(git.join("objects/info").join(name));
         }
-        let mut found = BTreeMap::new();
-        while let Some(path) = left.pop() {
-            let Ok(stat) = fs::symlink_metadata(&path) else {
-                continue;
-            };
-            let bytes = if stat.is_dir() {
-                let entries = fs::read_dir(&path).unwrap();
-                left.extend(entries.map(|entry| entry.unwrap().path()));
-                Vec::new()
-            } else {
-                fs::read(&path).unwrap_or_default()
-            };
-            found.insert(path, (stat.permissions().mode(), bytes));
-        }
-        found
+        listed(left)
     }
 
     /// Tries every act of a table under a boundary and where nothing is held. Inputs: the table,
@@ -645,6 +631,30 @@ into() {{ perl -e 'my $name = "made"; opendir(my $d, $ARGV[0]) or die; exit(sysc
         }
         surprises
     }
+}
+
+/// The mode and the bytes of each file, folder and link [`listed`] found.
+pub(crate) type Listed = BTreeMap<PathBuf, (u32, Vec<u8>)>;
+
+/// Every file, folder and link at or below some paths. Input: the paths, of which one that is not there
+/// is passed over. Output: the mode and the bytes of each, where a link's bytes are those of the file it
+/// leads to, if any, and a folder has none.
+pub(crate) fn listed(mut left: Vec<PathBuf>) -> Listed {
+    let mut found = BTreeMap::new();
+    while let Some(path) = left.pop() {
+        let Ok(stat) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let bytes = if stat.is_dir() {
+            let entries = fs::read_dir(&path).unwrap();
+            left.extend(entries.map(|entry| entry.unwrap().path()));
+            Vec::new()
+        } else {
+            fs::read(&path).unwrap_or_default()
+        };
+        found.insert(path, (stat.permissions().mode(), bytes));
+    }
+    found
 }
 
 /// Copies a folder with its modes and links. Inputs: the folder and the path of its copy.

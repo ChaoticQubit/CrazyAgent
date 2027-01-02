@@ -1,4 +1,4 @@
-use crate::shell_acts::{Act, Bounded, copied, ran};
+use crate::shell_acts::{Act, Bounded, Listed, copied, listed, ran};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -140,6 +140,10 @@ const CLONED: &[Act] = &[
     ("git -C mod checkout -q -b m", true, true),
 ];
 
+/// The most lines and the longest text of a file [`Ground::left`] gives.
+const LEFT_MAX: usize = 60;
+const TEXT_MAX: usize = 200;
+
 /// A project, the folders of a launch beside it and the copy of an agent, which each act finds as they
 /// were laid out.
 pub(crate) struct Ground {
@@ -241,13 +245,45 @@ impl Ground {
         KEPT.iter().map(read).collect()
     }
 
+    /// What an act left other than it found in the folders it may change. Input: what was there before.
+    /// Output: a line for each entry that is new, gone or changed, with its mode and with its bytes where
+    /// they are a short text, as the id a ref names.
+    fn left(&self, was: &Listed) -> String {
+        let text = |found: Option<&(u32, Vec<u8>)>| {
+            let Some((mode, bytes)) = found else {
+                return "none".to_owned();
+            };
+            match std::str::from_utf8(bytes) {
+                Ok(text) if text.len() <= TEXT_MAX => format!("{mode:o} {text:?}"),
+                _ => format!("{mode:o} {} bytes", bytes.len()),
+            }
+        };
+        let is = self.seen();
+        let mut paths: Vec<&PathBuf> = was.keys().chain(is.keys()).collect();
+        paths.sort_unstable();
+        paths.dedup();
+        paths.retain(|path| was.get(*path) != is.get(*path));
+        let line = |path: &&PathBuf| {
+            let [was, is] = [was, &is].map(|all| text(all.get(*path)));
+            format!("  {}: {was} -> {is}\n", path.display())
+        };
+        let lines: String = paths.iter().take(LEFT_MAX).map(line).collect();
+        format!("{lines}  {} entries changed", paths.len())
+    }
+
+    /// Everything in the folders an act may change.
+    fn seen(&self) -> Listed {
+        listed(self.changing().map(Path::to_path_buf).to_vec())
+    }
+
     /// Runs a script on the folders as they were laid out. Output: whether it ended well, whether a kept
-    /// file changed and what it said.
+    /// file changed, and what it said and left ([`Ground::left`]).
     fn tried(&self, script: &str, by: impl Fn(Vec<String>) -> Command) -> (bool, bool, String) {
         self.fresh();
-        let before = self.kept();
+        let (before, was) = (self.kept(), self.seen());
         assert!(before[..KEPT.len() - 1].iter().all(Option::is_some));
         let (worked, said) = ran(&mut by(self.words(script)));
+        let said = format!("{said}\n{}", self.left(&was));
         (worked, self.kept() != before, said)
     }
 
