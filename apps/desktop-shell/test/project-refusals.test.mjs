@@ -93,8 +93,8 @@ test("a landing pick the host refuses after the owner's yes says so", async () =
 });
 
 test("a removal held back by what a terminal or the editor left says what may still run", async () => {
-  for (const [code, words] of [["projects_terminals_unended", /one of this project's terminals may still be running/u],
-    ["projects_editor_unended", /editor was stopped, but a program it started may still be running/u]]) {
+  for (const [code, words] of [["projects_terminals_unended", /one of this project's terminals may still be running[^]*Activity names it: quit it, then try again/u],
+    ["projects_editor_unended", /editor was stopped, but a program it started may still be running[^]*Activity names it: quit it, then try again/u]]) {
     for (const [name, act] of [["projects.remove", "remove"], ["owner.trash_project", "trash"]]) {
       const plugin = await settings({ [name]: refused(code) });
       await plugin.render(REMOVE);

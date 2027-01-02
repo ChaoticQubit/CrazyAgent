@@ -2553,8 +2553,8 @@ const PLATFORMS                                                                 
 ];
 
 const LEFT_RUNNING                                   = {
-  projects_terminals_unended: "A program started in one of this project's terminals may still be running, so the project stays as it is. Restart this computer to end it for sure, then try again.",
-  projects_editor_unended: "This project's editor was stopped, but a program it started may still be running, so the project stays as it is. Restart this computer to end it for sure, then try again.",
+  projects_terminals_unended: "A program started in one of this project's terminals may still be running, so the project stays as it is. If CrazyAgent can tell which one, the project's Activity names it: quit it, then try again. If none is named, try again in a moment. If this stays, restart this computer.",
+  projects_editor_unended: "This project's editor was stopped, but a program it started may still be running, so the project stays as it is. If CrazyAgent can tell which one, the project's Activity names it: quit it, then try again. If none is named, try again in a moment. If this stays, restart CrazyAgent.",
 };
 
 async function projectName(host      , project        )                         {
@@ -4129,7 +4129,7 @@ const WORDS                                      = {
   agents_target_checked_out_elsewhere: "That branch is checked out in another folder, so it wasn't moved.",
   agents_own_branch_failed: "The agent's own branch couldn't be set up.",
   agents_stop_unconfirmed:
-    "The app stopped this but can't tell whether everything it started has ended, so a program it started may still be running. Restart this computer to end it for sure.",
+    "The app stopped this but can't tell whether everything it started has ended, so a program it started may still be running. If you see it, quit it, or restart this computer to end it for sure.",
   agents_start_unconfirmed:
     "This didn't start, and the app can't tell whether everything it started on the way has ended, so a program it started may still be running. Restart this computer to end it for sure, then try again.",
   agents_graph_copy_stays:
@@ -4145,7 +4145,7 @@ const WORDS                                      = {
   agents_copy_terminal_open:
     "A terminal of this project, in the app or in the project's editor, runs below Full access, so the agent didn't start at Full access. Close the project's terminals and the editor's, then try again.",
   agents_copy_terminal_unended:
-    "The app can't tell whether everything a closed terminal of this project started has ended, so the agent didn't start at Full access. Restart this computer, then try again.",
+    "A program that a closed terminal of this project started may still be running, so the agent didn't start at Full access. If CrazyAgent can tell which one, the project's Activity names it: quit it, then try again. If none is named, try again in a moment. If this stays, restart this computer.",
   agents_start_took_long: "Checking this agent's copy took too long, so the agent didn't start and the copy is as it was. Close other programs that are using the disk, then start it again. If this keeps happening, set the project back to its earlier access level, or start a new agent.",
   agents_copy_unsafe:
     "This agent's copy has Git files the app can't make safe for Full access, so the agent didn't start. Set the project back to its earlier access level, or start a new agent.",

@@ -2949,8 +2949,8 @@ const PLATFORMS                                                                 
 ];
 
 const LEFT_RUNNING                                   = {
-  projects_terminals_unended: "A program started in one of this project's terminals may still be running, so the project stays as it is. Restart this computer to end it for sure, then try again.",
-  projects_editor_unended: "This project's editor was stopped, but a program it started may still be running, so the project stays as it is. Restart this computer to end it for sure, then try again.",
+  projects_terminals_unended: "A program started in one of this project's terminals may still be running, so the project stays as it is. If CrazyAgent can tell which one, the project's Activity names it: quit it, then try again. If none is named, try again in a moment. If this stays, restart this computer.",
+  projects_editor_unended: "This project's editor was stopped, but a program it started may still be running, so the project stays as it is. If CrazyAgent can tell which one, the project's Activity names it: quit it, then try again. If none is named, try again in a moment. If this stays, restart CrazyAgent.",
 };
 
 async function projectName(host      , project        )                         {
