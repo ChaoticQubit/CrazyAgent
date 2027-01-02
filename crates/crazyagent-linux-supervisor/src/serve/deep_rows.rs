@@ -4,14 +4,14 @@ const FOLDER: OFlags = OFlags::PATH.union(OFlags::DIRECTORY).union(OFlags::CLOEX
 
 /// A folder of this row's own and the last of the folders made in it, one in the other, which are
 /// removed again when it drops.
-struct Deep {
-    top: PathBuf,
-    last: OwnedFd,
+pub(super) struct Deep {
+    pub(super) top: PathBuf,
+    pub(super) last: OwnedFd,
 }
 
 impl Deep {
     /// Inputs: a name for the folder and how many folders below the root the last one is to lie.
-    fn new(name: &str, depth: usize) -> Self {
+    pub(super) fn new(name: &str, depth: usize) -> Self {
         let made = format!("crazyagent-{name}-{}", std::process::id());
         let top = std::env::temp_dir().canonicalize().unwrap().join(made);
         std::fs::create_dir(&top).unwrap();

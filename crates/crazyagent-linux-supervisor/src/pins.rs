@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 const OPEN_MAX: u64 = 64 * 1024;
 
 /// The descriptors kept free for the calls being answered and for all else this process opens.
-const ROOM: u64 = 512;
+pub(crate) const ROOM: u64 = 512;
 
 /// Raises how many descriptors this process may hold, as far as its hard limit and [`OPEN_MAX`] go.
 /// Output: the limit it had, which the harness is given back, and how many files may be pinned.

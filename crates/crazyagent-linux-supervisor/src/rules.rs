@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-pub use crate::held::{Held, HeldNodes, Node, store_takes};
+pub use crate::held::{Held, HeldNodes, Node, Spelled, store_takes};
 use std::ffi::OsStr;
 use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::path::{Component, Path, PathBuf};
@@ -166,6 +166,9 @@ pub fn is_git(name: &OsStr) -> bool {
 /// letter of [`SPELLED`] as the text it is read as. Input: one path component. Output: the
 /// spelling two names share when some folder reads them as one.
 pub(crate) fn folded(name: &OsStr) -> String {
+    if let Some(text) = name.to_str().filter(|text| text.is_ascii()) {
+        return text.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    }
     let text = String::from_utf8_lossy(name.as_encoded_bytes());
     let ignored = |point: &char| {
         let point = u32::from(*point);
@@ -463,6 +466,29 @@ pub fn from_own(real: &Path, own: (i32, i32), agent: (i32, i32)) -> Option<PathB
 pub fn umask(status: &str) -> Option<u32> {
     let mask = u32::from_str_radix(field(status, "Umask")?, 8).ok()?;
     (mask <= 0o777).then_some(mask)
+}
+
+/// What signals wait for a thread that is in a call and does not hold them off: none, one it is sure
+/// to take itself, or one sent to its process, which another thread may take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pending {
+    Nothing,
+    Own,
+    Shared,
+}
+
+/// Reads from the text of `/proc/<pid>/status` what signals wait for that thread. Input: the text.
+/// Output: what waits, or none when a line is missing or not in its form.
+pub fn pending(status: &str) -> Option<Pending> {
+    let signals = |name| u64::from_str_radix(field(status, name)?, 16).ok();
+    let taken = !signals("SigBlk")?;
+    let (own, shared) = (signals("SigPnd")? & taken, signals("ShdPnd")? & taken);
+    let alone = field(status, "Threads")?.parse::<u32>().ok()? == 1;
+    Some(match (own, shared) {
+        (0, 0) => Pending::Nothing,
+        (0, _) if !alone => Pending::Shared,
+        _ => Pending::Own,
+    })
 }
 
 /// The mode a new entry gets when the supervisor makes it for an agent: the asked mode
@@ -1277,6 +1303,31 @@ mod tests {
         assert_eq!(mode_under(0o777, 0o022), 0o755);
         assert_eq!(mode_under(0o2775, 0), 0o2775);
         assert_eq!(mode_under(0o100644, 0o077), 0o600, "only mode bits");
+    }
+
+    #[test]
+    fn a_signal_waits_for_a_thread_alone_or_for_its_whole_process_and_not_when_held_off() {
+        let status = |threads: &str, own: &str, shared: &str, held: &str| {
+            format!("Threads:\t{threads}\nSigPnd:\t{own}\nShdPnd:\t{shared}\nSigBlk:\t{held}\n")
+        };
+        let none = "0000000000000000";
+        let alarm = "0000000000002000";
+        let last = "8000000000000000";
+        for (threads, own, shared, held, told) in [
+            ("1", none, none, none, Pending::Nothing),
+            ("1", alarm, none, none, Pending::Own),
+            ("1", none, last, alarm, Pending::Own),
+            ("1", alarm, alarm, alarm, Pending::Nothing),
+            ("7", none, alarm, none, Pending::Shared),
+            ("7", alarm, alarm, none, Pending::Own),
+            ("7", alarm, last, alarm, Pending::Shared),
+            ("7", none, last, last, Pending::Nothing),
+        ] {
+            let text = status(threads, own, shared, held);
+            assert_eq!(pending(&text), Some(told), "{text}");
+        }
+        assert_eq!(pending("Threads:\t1\nSigPnd:\t0\nShdPnd:\t0\n"), None);
+        assert_eq!(pending(&status("1", "x", none, none)), None);
     }
 
     #[test]

@@ -16,6 +16,8 @@ mod pins;
 pub mod rules;
 #[cfg(target_os = "linux")]
 pub mod serve;
+#[cfg(all(test, unix))]
+mod spelled_rows;
 #[cfg(target_os = "linux")]
 mod sys;
 #[cfg(unix)]

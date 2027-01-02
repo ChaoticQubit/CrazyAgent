@@ -7,24 +7,30 @@ use crate::pins;
 use crate::rules::{self, Dest, GitOwn, Held, HeldNodes, Node, Reach, Stamps, Target};
 use crate::sys::{self, Notice};
 use crate::writes::{self, Writes};
+use caller::Caller;
+use opens::Opened;
 use rustix::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use rustix::fs::{
     AtFlags, CWD, FileType, Mode, OFlags, RenameFlags, Timespec, Timestamps, UTIME_NOW, UTIME_OMIT,
 };
 use rustix::io::Errno;
+use rustix::net::SocketType;
 use rustix::process::{
     DumpableBehavior, Gid, Pid, PidfdFlags, PidfdGetfdFlags, Signal, Uid, WaitOptions,
 };
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, PoisonError, RwLock};
+use waits::{Waits, Work};
+
+mod caller;
+mod opens;
+mod waits;
 
 pub const WORKERS: usize = 8;
 pub const STOPPED_EXIT: i32 = 125;
@@ -112,6 +118,8 @@ pub fn run(config: Supervised, command: &mut Command) -> io::Result<i32> {
     let (ours, theirs) = UnixStream::pair()?;
     let harness = sys::spawn_trapped(command, program, theirs.into(), limit)?.id();
     let listener = sys::take_listener(ours.as_fd())?;
+    sys::wake_beside(listener.as_fd());
+    sys::take_wakes()?;
     rustix::process::umask(Mode::empty());
     let own = own.as_raw_nonzero().get();
     assert_eq!(nodes.is_some(), config.held.is_some());
@@ -124,11 +132,20 @@ pub fn run(config: Supervised, command: &mut Command) -> io::Result<i32> {
         leads: place_of(own).is_some_and(|stat| stat.group == own),
         listener,
         names: RwLock::new(()),
+        waits: Waits::default(),
     });
-    for _ in 0..WORKERS {
+    for at in 0..=WORKERS {
         let server = Arc::clone(&server);
         let worker = move || {
-            std::panic::catch_unwind(AssertUnwindSafe(|| server.serve())).ok();
+            sys::hold_wakes();
+            let work = || {
+                if at < WORKERS {
+                    server.serve()
+                } else {
+                    server.watch()
+                }
+            };
+            std::panic::catch_unwind(AssertUnwindSafe(work)).ok();
             std::process::exit(STOPPED_EXIT)
         };
         std::thread::Builder::new().spawn(worker)?;
@@ -231,10 +248,14 @@ fn spot_of(
     Err(Errno::ACCESS)
 }
 
+/// What kind of file a stat is of.
+fn kind_of(stat: &rustix::fs::Stat) -> FileType {
+    FileType::from_raw_mode(stat.st_mode)
+}
+
 /// Tells whether the held rules judge a pinned file: a regular file or a folder.
 fn holdable(stat: &rustix::fs::Stat) -> bool {
-    let kind = FileType::from_raw_mode(stat.st_mode);
-    matches!(kind, FileType::RegularFile | FileType::Directory)
+    matches!(kind_of(stat), FileType::RegularFile | FileType::Directory)
 }
 
 /// Refuses a pinned file that is held itself, by its real path, its node or another of its names
@@ -247,7 +268,8 @@ fn free_itself(
     real: &Path,
 ) -> Result<(), Errno> {
     let node = node_of(stat);
-    let kept = held.holds(real) || nodes.holds(Some(node), &[]) || linked(held, stat);
+    let named = held.holds_as(real, &nodes.spelled);
+    let kept = named || nodes.holds(Some(node), &[]) || linked(held, stat);
     (!kept).then_some(()).ok_or(Errno::ACCESS)
 }
 
@@ -389,11 +411,13 @@ fn undone(taken_back: Result<(), Errno>) {
 }
 
 /// What a trapped call is answered with: a return value, leave to run as the caller made
-/// it, or nothing more because the answer went out with a descriptor.
+/// it, nothing more because the answer went out with a descriptor, or what a thread of its own does
+/// and then answers ([`Server::apart`]).
 enum Answer {
     Value(i64),
     Continue,
     Handed,
+    Apart(Work),
 }
 
 /// Where a relative path starts: the caller's working folder, one of its descriptors by
@@ -457,78 +481,13 @@ enum Pair {
     Rename(u64),
 }
 
-/// The thread that made a trapped call: its ids, its file mode mask and its memory.
-struct Caller {
-    tid: i32,
-    tgid: i32,
-    umask: u32,
-    memory: File,
-}
-
-impl Caller {
-    /// Reads who made a call. Input: the thread id from the notification. Output: the
-    /// caller, or none when it is gone or its memory may not be read.
-    fn read(tid: i32) -> Option<Self> {
-        let status = std::fs::read(format!("/proc/{tid}/status")).ok()?;
-        let status = String::from_utf8_lossy(&status);
-        let tgid: i32 = rules::field(&status, "Tgid")?.parse().ok()?;
-        let umask = rules::umask(&status)?;
-        let memory = File::open(format!("/proc/{tid}/mem")).ok()?;
-        (tid > 0 && tgid > 0).then_some(Self {
-            tid,
-            tgid,
-            umask,
-            memory,
-        })
-    }
-
-    /// The caller's own thread in procfs, whose `cwd`, `root` and `fd` are that thread's
-    /// even when it unshared them or its first thread ended (rv-sec2 linux-t4b F1). Output:
-    /// the folder path.
-    fn task(&self) -> String {
-        assert!(self.tid > 0);
-        assert!(self.tgid > 0);
-        format!("/proc/{}/task/{}", self.tgid, self.tid)
-    }
-
-    /// Copies bytes from the caller's memory. Inputs: the address and the count. Output:
-    /// exactly that many bytes, or `EFAULT`.
-    fn bytes(&self, at: u64, len: usize) -> Result<Vec<u8>, Errno> {
-        assert!(len <= PATH_BYTES_MAX);
-        let mut bytes = vec![0u8; len];
-        let read = self.memory.read_exact_at(&mut bytes, at);
-        read.map(|()| bytes).map_err(|_| Errno::FAULT)
-    }
-
-    /// Copies a zero-ended text from the caller's memory. Input: the address. Output: the
-    /// bytes before the zero; `EFAULT` when it cannot be read, `ENAMETOOLONG` when no
-    /// zero comes within a path's length.
-    fn text(&self, at: u64) -> Result<Vec<u8>, Errno> {
-        let mut text = vec![0u8; PATH_BYTES_MAX];
-        let mut filled = 0;
-        while filled < text.len() {
-            let from = at.checked_add(filled as u64).ok_or(Errno::FAULT)?;
-            let read = self.memory.read_at(&mut text[filled..], from);
-            let read = read.ok().filter(|read| *read > 0).ok_or(Errno::FAULT)?;
-            if let Some(end) = text[filled..filled + read]
-                .iter()
-                .position(|byte| *byte == 0)
-            {
-                text.truncate(filled + end);
-                return Ok(text);
-            }
-            filled += read;
-        }
-        Err(Errno::NAMETOOLONG)
-    }
-}
-
 /// One agent's supervisor: what it holds, the nodes of its held entries with the descriptors
 /// that keep them theirs, the
 /// architecture's call numbers, its own process id, whether it leads its process group,
 /// the listener its workers share, and the names lock, which a move into a held store
 /// takes alone and every other symlink, folder, node or link it makes shares; an open
-/// makes only a plain file, which a store takes, so it never waits on it (DEC-185 S2b).
+/// makes only a plain file, which a store takes, so it never waits on it (DEC-185 S2b), and the
+/// calls that wait for what another program does, which hold no worker.
 struct Server {
     config: Supervised,
     nodes: Option<HeldNodes>,
@@ -538,12 +497,13 @@ struct Server {
     leads: bool,
     listener: OwnedFd,
     names: RwLock<()>,
+    waits: Waits,
 }
 
 impl Server {
     /// Answers trapped calls one after another for as long as the process lives. A
     /// listener that fails ends the whole supervisor, and with it the harness.
-    fn serve(&self) {
+    fn serve(self: &Arc<Self>) {
         let listener = self.listener.as_fd();
         loop {
             let notice = match sys::receive(listener) {
@@ -554,28 +514,52 @@ impl Server {
                     std::process::exit(STOPPED_EXIT);
                 }
             };
-            let sent = match self.answer(&notice) {
-                Ok(Answer::Value(value)) => sys::respond(listener, notice.id, Ok(value)),
-                Ok(Answer::Continue) => sys::respond_continue(listener, notice.id),
-                Ok(Answer::Handed) => Ok(()),
-                Err(errno) => sys::respond(listener, notice.id, Err(errno.raw_os_error())),
-            };
-            if let Err(error) = sent
-                && !passing(&error)
-            {
-                eprintln!("crazyagent-landlock: a trapped call got no answer: {error}");
-            }
+            self.serve_one(notice);
+        }
+    }
+
+    /// Answers one trapped call, or has a thread of its own do so where the call may wait.
+    fn serve_one(self: &Arc<Self>, notice: Notice) {
+        let answer = match self.answer(&notice) {
+            Ok(Answer::Apart(work)) => match self.apart(notice, work) {
+                Ok(()) => return,
+                Err(errno) => Err(errno),
+            },
+            answer => answer,
+        };
+        self.tell(notice.id, answer);
+    }
+
+    /// Sends the answer of a trapped call. Inputs: the call's id and the answer.
+    fn tell(&self, id: u64, answer: Result<Answer, Errno>) {
+        let listener = self.listener.as_fd();
+        let sent = match answer {
+            Ok(Answer::Value(value)) => sys::respond(listener, id, Ok(value)),
+            Ok(Answer::Continue) => sys::respond_continue(listener, id),
+            Ok(Answer::Handed | Answer::Apart(_)) => Ok(()),
+            Err(errno) => sys::respond(listener, id, Err(errno.raw_os_error())),
+        };
+        if let Err(error) = sent
+            && !passing(&error)
+        {
+            eprintln!("crazyagent-landlock: a trapped call got no answer: {error}");
         }
     }
 
     /// Decides one trapped call. Input: the call. Output: the answer, or the error number
-    /// the caller gets; a call the filter never traps is answered as missing.
+    /// the caller gets; a call the filter never traps is answered as missing, and one judged by
+    /// its registers with `ESRCH` where the caller's memory may not be read, as every other is.
     fn answer(&self, notice: &Notice) -> Result<Answer, Errno> {
         let number = u32::try_from(notice.nr).map_err(|_| Errno::NOSYS)?;
         let known = self.calls.call(number);
         let call = known.filter(|_| notice.arch == self.calls.arch);
         let call = call.ok_or(Errno::NOSYS)?;
-        let caller = Caller::read(notice.tid).ok_or(Errno::SRCH)?;
+        let caller = Caller::of(notice.tid).ok_or(Errno::SRCH)?;
+        let signals = filter::SIGNALLING.contains(&call);
+        if signals || matches!(call, Call::Fcntl | Call::Ioctl) || filter::STEERING.contains(&call)
+        {
+            caller.memory()?;
+        }
         let job = Job {
             server: self,
             notice,
@@ -642,7 +626,7 @@ impl Job<'_> {
         let per_thread = PidfdFlags::from_bits_retain(OFlags::EXCL.bits());
         match rustix::process::pidfd_open(thread, per_thread) {
             Err(Errno::INVAL) => {
-                let leader = Pid::from_raw(self.caller.tgid).ok_or(Errno::SRCH)?;
+                let leader = Pid::from_raw(self.caller.status()?.0).ok_or(Errno::SRCH)?;
                 rustix::process::pidfd_open(leader, PidfdFlags::empty())
             }
             opened => opened,
@@ -651,7 +635,8 @@ impl Job<'_> {
 
     /// Connects for the caller: the address is copied, judged against the ports the agent
     /// may reach, and used on a copy of the caller's socket, so neither can change after
-    /// the check. Output: zero, or the connect's own error; `EACCES` for a port the agent may not
+    /// the check. A connect of a stream socket may wait for the other side, whatever flags the
+    /// socket has now, and goes to a thread of its own. Output: zero, or the connect's own error; `EACCES` for a port the agent may not
     /// reach and for every Unix-domain address, as the agent's own `socket` call gives for one.
     fn connect(&self) -> Result<Answer, Errno> {
         let reach = self.server.config.reach.as_ref().ok_or(Errno::NOSYS)?;
@@ -664,7 +649,10 @@ impl Job<'_> {
         let socket = self.taken(socket)?;
         let connected = match rules::dest(&bytes) {
             Dest::Ip(_) if !reach.allows(&rules::address(&bytes)) => Err(Errno::ACCESS),
-            Dest::Ip(to) => rustix::net::connect(&socket, &to),
+            Dest::Ip(to) => match rustix::net::sockopt::socket_type(&socket)? {
+                SocketType::DGRAM | SocketType::RAW => rustix::net::connect(&socket, &to),
+                _ => return Ok(Answer::Apart(Work::Connect { socket, to })),
+            },
             Dest::Unspec => rustix::net::connect_unspec(&socket),
             Dest::Unix => Err(Errno::ACCESS),
             Dest::Other => Err(Errno::AFNOSUPPORT),
@@ -674,17 +662,19 @@ impl Job<'_> {
 
     /// Tells whether a signal's target is inside the agent: a program it started, the
     /// caller itself, or a process group led by one of them or by the supervisor when it
-    /// leads the agent's own group. Input: the target. Output: true to let it through.
+    /// leads the agent's own group. The call must still wait once the caller's process is read.
+    /// Input: the target. Output: true to let it through.
     fn inside(&self, target: Target) -> bool {
-        let (own, caller) = (self.server.own, self.caller);
-        let tree = |pid: i32| {
-            pid == caller.tgid || pid == caller.tid || rules::in_tree(pid, own, parent_of)
+        let (own, tid) = (self.server.own, self.caller.tid);
+        let (Ok((tgid, _)), Ok(())) = (self.caller.status(), self.alive()) else {
+            return false;
         };
+        let tree = |pid: i32| pid == tgid || pid == tid || rules::in_tree(pid, own, parent_of);
         let group = |group: i32| (self.server.leads && group == own) || tree(group);
         match target {
             Target::One(pid) => tree(pid),
             Target::Group(id) => group(id),
-            Target::OwnGroup => place_of(caller.tid).is_some_and(|stat| group(stat.group)),
+            Target::OwnGroup => place_of(tid).is_some_and(|stat| group(stat.group)),
             Target::Everyone => false,
         }
     }
@@ -813,8 +803,11 @@ impl Job<'_> {
         if path.is_empty() {
             return Err(Errno::NOENT);
         }
-        let (tgid, tid) = (self.caller.tgid, self.caller.tid);
-        let path = rules::as_agent(path, tgid, tid);
+        let tid = self.caller.tid;
+        let path = match path.starts_with(b"/proc/") {
+            true => rules::as_agent(path, self.caller.status()?.0, tid),
+            false => path.to_vec(),
+        };
         let (folder, name) = rules::split_last(&path).ok_or(Errno::EXIST)?;
         if name == b"." || name == b".." {
             return Err(Errno::EXIST);
@@ -840,7 +833,9 @@ impl Job<'_> {
             self.server.own,
             rustix::thread::gettid().as_raw_nonzero().get(),
         );
-        if let Some(agent) = rules::from_own(&real, own, (tgid, tid)) {
+        if real.starts_with("/proc")
+            && let Some(agent) = rules::from_own(&real, own, (self.caller.status()?.0, tid))
+        {
             held = rustix::fs::openat(CWD, agent.as_path(), open, Mode::empty())?;
             real = agent;
         }
@@ -913,7 +908,7 @@ impl Job<'_> {
         let (Some(held), Some(nodes)) = (&self.server.config.held, &self.server.nodes) else {
             return Ok(false);
         };
-        if held.stored(&place.entry()) {
+        if held.stored_as(&place.entry(), &nodes.spelled) {
             return Ok(true);
         }
         if nodes.stores.is_empty() {
@@ -937,9 +932,9 @@ impl Job<'_> {
         };
         let entry = place.entry();
         let named = if moves {
-            held.pins(&entry)
+            held.pins_as(&entry, &nodes.spelled)
         } else {
-            held.holds(&entry)
+            held.holds_as(&entry, &nodes.spelled)
         };
         let found = match rustix::fs::statat(&place.folder, place.name(), AtFlags::SYMLINK_NOFOLLOW)
         {
@@ -1061,17 +1056,19 @@ impl Job<'_> {
         handed.map(|()| Answer::Handed).map_err(errno)
     }
 
-    /// Opens a file for the caller and answers with it as a descriptor of its own. Inputs:
-    /// the folder register, the path, flags and mode.
+    /// Opens a file for the caller and answers with it as a descriptor of its own, from a thread
+    /// of its own where the open may wait. Inputs: the folder register, the path, flags and mode.
     fn open(&self, base: u64, path: Vec<u8>, flags: u64, mode: u64) -> Result<Answer, Errno> {
         let asked = OFlags::from_bits_retain(flags as u32);
-        let file = self.opened(base, path, asked, mode)?;
-        self.hand(file, asked)
+        match self.opened(base, path, asked, mode)? {
+            Opened::File(file) => self.hand(file, asked),
+            Opened::Waits(pin) => Ok(Answer::Apart(Work::Open { pin, asked })),
+        }
     }
 
     /// Cuts a file to a length for the caller: the file is opened for writing as an open
-    /// would open it, every link hop judged, and cut through that descriptor. Output: zero,
-    /// or the error.
+    /// would open it, every link hop judged, and cut through that descriptor. Nothing waits: a file
+    /// another program holds a lease on answers `EAGAIN`. Output: zero, or the error.
     fn truncate(&self) -> Result<Answer, Errno> {
         let [path, length, ..] = self.notice.args;
         if (length as i64) < 0 {
@@ -1079,7 +1076,10 @@ impl Job<'_> {
         }
         let path = self.caller.text(path)?;
         let here = AT_FDCWD as u32 as u64;
-        let file = self.opened(here, path, OFlags::WRONLY | OFlags::NONBLOCK, 0)?;
+        let asked = OFlags::WRONLY | OFlags::NONBLOCK;
+        let Opened::File(file) = self.opened(here, path, asked, 0)? else {
+            return Err(Errno::AGAIN);
+        };
         rustix::fs::ftruncate(&file, length)?;
         Ok(Answer::Value(0))
     }
@@ -1275,77 +1275,15 @@ impl Job<'_> {
         Err(Errno::LOOP)
     }
 
-    /// Reopens a file this process pinned with `O_PATH`, through its own procfs entry, so
-    /// the file opened is the pinned one. Inputs: the pin and the asked flags, without
-    /// create. Output: the file.
-    fn reopened(pin: &OwnedFd, asked: OFlags) -> Result<OwnedFd, Errno> {
-        let plain = (asked - OFlags::CREATE - OFlags::EXCL) | OFlags::CLOEXEC;
-        let own = format!("/proc/self/fd/{}", pin.as_raw_fd());
-        rustix::fs::openat(CWD, own.as_str(), plain, Mode::empty())
-    }
-
-    /// Opens a file that may be new for the caller: the last name is opened in its
-    /// resolved folder without following a link, and a link there is followed by hand so
-    /// every hop is judged. Under the held guard an open that may write is judged first
-    /// ([`Job::kept`]). On procfs, and for a path-only open, nothing new can be made, so
-    /// the open runs as asked, but a procfs open that may write under the held guard pins
-    /// the file the kernel's link names and judges it first ([`Job::kept_pin`]). Inputs:
-    /// the folder register, the path, flags and mode. Output: the file.
-    fn opened(&self, base: u64, path: Vec<u8>, asked: OFlags, mode: u64) -> Result<OwnedFd, Errno> {
-        if path.ends_with(b"/") && !asked.contains(OFlags::PATH) {
-            return Err(Errno::ISDIR);
-        }
-        let mode = Mode::from_bits_truncate(rules::mode_under(mode as u32, self.caller.umask));
-        let follows = !asked.intersects(OFlags::NOFOLLOW | OFlags::EXCL);
-        let (mut base, mut path) = (Base::of(base), path);
-        for _ in 0..=LINK_HOPS_MAX {
-            let found = self.place(&base, &path);
-            let place = found.map_err(|errno| match errno {
-                Errno::EXIST => Errno::ISDIR,
-                errno => errno,
-            })?;
-            let (folder, name) = (&place.folder, place.name());
-            let held = self.pins() && writes(asked);
-            if place.proc && held && !asked.contains(OFlags::PATH) {
-                if asked.contains(OFlags::CREATE | OFlags::EXCL) {
-                    return Err(Errno::EXIST);
-                }
-                let pin = OFlags::PATH | OFlags::CLOEXEC;
-                let pin = rustix::fs::openat(folder, name, pin, Mode::empty())?;
-                self.kept_pin(pin.as_fd())?;
-                return Self::reopened(&pin, asked);
-            }
-            if place.proc || asked.contains(OFlags::PATH) {
-                let plain = asked | OFlags::CLOEXEC;
-                return rustix::fs::openat(folder, name, plain, mode);
-            }
-            self.judged(&place)?;
-            if held {
-                self.kept(&place, false)?;
-            }
-            let fresh = !exists(&place);
-            let kept = asked | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-            match rustix::fs::openat(folder, name, kept, mode) {
-                Ok(_) if fresh && self.aliases(&place) => {
-                    undone(rustix::fs::unlinkat(folder, name, AtFlags::empty()));
-                    return Err(Errno::ACCESS);
-                }
-                Ok(file) => return Ok(file),
-                Err(Errno::LOOP) if follows => {
-                    path = rustix::fs::readlinkat(folder, name, Vec::new())?.into_bytes();
-                    base = Base::Held(place.folder);
-                }
-                Err(errno) => return Err(errno),
-            }
-        }
-        Err(Errno::LOOP)
-    }
-
     /// Makes a folder, a node or a link for the caller in the resolved folder, with the
     /// caller's file mode mask, sharing the names lock; a symlink in a held store is
     /// refused (DEC-185 S2b), and a held name that is there already answers `EEXIST`, as
     /// every name that is there does. Inputs: the folder register, the path and what to make.
     fn make(&self, base: u64, path: Vec<u8>, make: Make) -> Result<Answer, Errno> {
+        let umask = match make {
+            Make::Link(_) => 0o777,
+            Make::Folder(_) | Make::Node(..) => self.caller.status()?.1,
+        };
         let place = self.place(&Base::of(base), &path)?;
         self.judged(&place)?;
         if let Err(refused) = self.kept(&place, false) {
@@ -1363,7 +1301,6 @@ impl Job<'_> {
         if matches!(make, Make::Link(_)) && self.stored(&place)? {
             return Err(Errno::ACCESS);
         }
-        let umask = self.caller.umask;
         let mode = |raw: u64| Mode::from_bits_truncate(rules::mode_under(raw as u32, umask));
         let (folder, name) = (&place.folder, place.name());
         let made = match &make {
@@ -1460,7 +1397,11 @@ impl Job<'_> {
 }
 
 #[cfg(test)]
+mod caller_rows;
+#[cfg(test)]
 mod deep_rows;
+#[cfg(test)]
+mod waits_rows;
 #[cfg(test)]
 mod tests {
     use super::*;
