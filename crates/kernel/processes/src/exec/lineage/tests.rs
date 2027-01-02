@@ -373,7 +373,8 @@ fn a_stop_is_never_confirmed_while_unsure_processes_that_each_start_one_and_end_
 }
 
 /// Starts two runs, of which a look took what the second one detached for a process the first one
-/// may have started, before the second one was followed. Output: both and the detached process.
+/// may have started, before the second one was followed. Runs of other rows in this process may be
+/// among those that may have started it. Output: both and the detached process.
 fn mistaken() -> ([(Child, u64); 2], Detached) {
     let lineages = shared();
     let first = led("read -r go", &[]);
@@ -387,7 +388,9 @@ fn mistaken() -> ([(Child, u64); 2], Detached) {
     seen.runs.get_mut(&first.1).expect("a run").stirred = true;
     seen.look(&lineages.forks).expect("seen");
     drop(seen);
-    assert_eq!(kin_of(&detached), Some(Kin::Perhaps(vec![first.1])));
+    let kin = kin_of(&detached);
+    let mistaken = matches!(&kin, Some(Kin::Perhaps(of)) if of.contains(&first.1));
+    assert!(mistaken, "{kin:?} of {first:?}");
     let run = lineages.begin(&second).expect("a run");
     ([first, (second, run)], detached)
 }
