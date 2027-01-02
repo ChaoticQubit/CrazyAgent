@@ -162,6 +162,35 @@ pub(super) fn build(
     )
 }
 
+/// A program runs in the sandbox where the agent may read its folder or write it, and the host gives
+/// a run the servers whose folders it opens by the same answer.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_folder_an_agent_writes_counts_as_one_its_programs_run_in() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let folders = folders();
+    let installed = build(&folders, &LaunchPaths::default()).unwrap();
+    let worktree = folders.project.join(".crazyagent/worktrees/w");
+    for (folder, runs) in [
+        (folders.layout.agents().join("run/tmp/tools"), true),
+        (folders.root.join("elsewhere"), false),
+    ] {
+        fs::create_dir(&folder).unwrap();
+        let program = folder.join("server");
+        fs::write(&program, "#!/bin/sh\necho served\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut server = std::process::Command::new(&program);
+        server.current_dir(&worktree);
+        let mut server = installed.wrap(&server).unwrap();
+        let ran = kernel_processes::spawn_gate::collected(&mut server).unwrap();
+        assert_eq!(ran.stdout == b"served\n", runs, "{folder:?}: {ran:?}");
+        let opened =
+            super::caches::opens(installed.sandbox(), [&folders.project, &worktree], &folder);
+        assert_eq!(opened, runs, "{folder:?}");
+    }
+}
+
 #[cfg(unix)]
 fn invalid_code(result: Result<InstalledSandbox, SandboxError>) -> String {
     match result {

@@ -106,14 +106,15 @@ impl LaunchPaths {
 }
 
 /// Whether a sandboxed launch reads a folder: one that resolves to a place under a system folder,
-/// a folder its sandbox was given or the project. Inputs: the sandbox, the project's folder and
-/// the agent's, and the folder.
+/// a folder its sandbox was given to read or to write, or the project. Inputs: the sandbox, the
+/// project's folder and the agent's, and the folder.
 #[cfg(any(unix, windows_agents))]
 pub(crate) fn opens(sandbox: &ProjectSandbox, project: [&Path; 2], folder: &Path) -> bool {
     let Ok(real) = kernel_sandbox::paths::canonical(folder) else {
         return false;
     };
-    project.iter().any(|root| real.starts_with(root)) || sandbox.reads(&real)
+    let own = project.iter().any(|root| real.starts_with(root));
+    own || sandbox.reads(&real) || sandbox.writes(&real)
 }
 
 /// The starts preparing a tool cache: each one's flag to give up, under the agent it starts
