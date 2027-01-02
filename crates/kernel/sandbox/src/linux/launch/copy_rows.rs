@@ -1,4 +1,4 @@
-use crate::copy_acts::Ground;
+use crate::copy_acts::{CLONE, Ground};
 use crate::error::SandboxError;
 use crate::linux::launch::*;
 use crate::net::SandboxNetwork;
@@ -79,9 +79,8 @@ fn an_agent_in_a_linked_worktree_changes_no_git_folder_of_another_repository() {
 /// refusal changes no git folder of another repository that lies in the clone.
 #[test]
 fn an_agent_in_a_clone_of_its_own_changes_no_git_folder_of_another_repository() {
-    let made = "git clone -q . \"$W\"";
     let confined = |sandbox: ProjectSandbox, copy: &Path| sandbox.confine_to_clone(copy).unwrap();
-    holds(made, confined, Some(CLONE_UNAVAILABLE));
+    holds(CLONE, confined, Some(CLONE_UNAVAILABLE));
 }
 
 /// The guard of every `.git` that is not the launch's own goes to a launch that stands in a copy or in
