@@ -1,5 +1,6 @@
+use super::record::STOPPED_EXIT;
 use super::spot::{self, Spot};
-use super::{BoundaryError, Words, owner, windows};
+use super::{BoundaryError, Words, access_list, failing, owner, windows};
 use crate::cuts::{self, Edit, Found, Needs, Role, Tries, Wanted, Withdrawal};
 use crate::dacl::{ALL_APPLICATION_PACKAGES, converge, reads_root, without};
 use crate::handed::beyond;
@@ -9,7 +10,7 @@ use crate::places::same_entries;
 use crate::plan::{ANCHOR, Ace, KEEP_ENTRIES, MODIFY, READ_EXECUTE};
 use crate::say::say;
 use crate::snapshot::{self, Gone, Snapshot};
-use windows_sys::Win32::Foundation::{HLOCAL, LocalFree};
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, HLOCAL, LocalFree};
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE,
     FILE_GENERIC_READ, FILE_GENERIC_WRITE, WRITE_DAC, WRITE_OWNER,
@@ -111,6 +112,12 @@ fn noted(
         tells(path, edit.unclear);
         if let Some(noted) = tries.note(edit.noted) {
             keep(Some(noted))?;
+        }
+        if failing("noted") {
+            std::process::exit(STOPPED_EXIT);
+        }
+        if failing("unwritten") {
+            return Err(access_list(spot::CHANGES, path)(ERROR_ACCESS_DENIED));
         }
         Ok(edit.wanted)
     });

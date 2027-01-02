@@ -27,7 +27,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 const READS: &str = "read an access list";
-const CHANGES: &str = "change an access list";
+pub(super) const CHANGES: &str = "change an access list";
 const TRIES: u32 = 3;
 const KEPT_CHANGING: BoundaryError = BoundaryError::Refused(
     "the access list of a granted folder kept changing while CrazyAgent wrote it",

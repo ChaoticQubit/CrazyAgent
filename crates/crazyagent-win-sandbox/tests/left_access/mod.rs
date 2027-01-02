@@ -1,4 +1,6 @@
 #[cfg(feature = "test-watch")]
+mod changed;
+#[cfg(feature = "test-watch")]
 mod guarded;
 #[cfg(feature = "test-watch")]
 mod linked;

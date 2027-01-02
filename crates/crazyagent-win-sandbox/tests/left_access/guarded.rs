@@ -149,7 +149,7 @@ fn in_time(mut helper: Command) -> Result<Duration, Option<String>> {
     Err(None)
 }
 
-fn guards(case: &Case, guarded: &[(&Path, Guard)]) {
+pub(super) fn guards(case: &Case, guarded: &[(&Path, Guard)]) {
     let mut profile = case.base.clone();
     profile.guarded = named(guarded);
     install(case, &profile);
@@ -636,7 +636,7 @@ fn a_folder_whose_guard_ended_in_a_stopped_start_is_the_agents_again() {
 }
 
 /// A start that is stopped in the way `how` names, after it changed something.
-fn stops(profile: &Path, case: &Case, how: &str) {
+pub(super) fn stops(profile: &Path, case: &Case, how: &str) {
     let stopped = output(starting(profile, &case.project, Some(how)), &ENDS);
     assert_eq!(
         stopped.status.code(),
