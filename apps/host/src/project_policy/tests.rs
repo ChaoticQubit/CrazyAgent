@@ -168,6 +168,7 @@ pub(super) fn build(
 #[test]
 fn a_folder_an_agent_writes_counts_as_one_its_programs_run_in() {
     use std::os::unix::fs::PermissionsExt as _;
+    use std::process::Stdio;
 
     let folders = folders();
     let installed = build(&folders, &LaunchPaths::default()).unwrap();
@@ -183,7 +184,12 @@ fn a_folder_an_agent_writes_counts_as_one_its_programs_run_in() {
         let mut server = std::process::Command::new(&program);
         server.current_dir(&worktree);
         let mut server = installed.wrap(&server).unwrap();
-        let ran = kernel_processes::spawn_gate::collected(&mut server).unwrap();
+        server.stdin(Stdio::null());
+        server.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let (child, held) = kernel_sandbox::profile::warden::contained(&mut server).unwrap();
+        let ran = child.wait_with_output().unwrap();
+        let held = held.expect("what ends the run");
+        assert_eq!(held.end(), Ok(()), "{folder:?}: {ran:?}");
         assert_eq!(ran.stdout == b"served\n", runs, "{folder:?}: {ran:?}");
         let opened =
             super::caches::opens(installed.sandbox(), [&folders.project, &worktree], &folder);
