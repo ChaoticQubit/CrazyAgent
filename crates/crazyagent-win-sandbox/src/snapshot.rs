@@ -1,5 +1,8 @@
 use crate::back::Reach;
-use crate::dacl::{INHERITED, converge, entries, explicit, package, spans, without, without_any};
+use crate::dacl::{
+    ACL_HEADER_BYTES, INHERITED, converge, entries, explicit, list_from, package, spans, without,
+    without_any,
+};
 use crate::others::Standing;
 use crate::owned::{self, Entries, holding, with_packages};
 use crate::plan::{Access, same};
@@ -48,6 +51,15 @@ fn naming(list: &[u8], sid: &[u8]) -> Result<Entries, &'static str> {
     Ok(all)
 }
 
+/// A list as it is once its path takes nothing from above any more: what the folder above passed on is its own.
+fn closed(list: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let mut own = written(list)?;
+    for entry in &mut own {
+        entry[1] &= !INHERITED;
+    }
+    list_from(&list[..ACL_HEADER_BYTES], &own)
+}
+
 impl Snapshot {
     /// Whether a list is the boundary's own ([`Snapshot`]). Inputs: the list without ways and the containers
     /// whose access is being taken back. Output: the answer, or why a list is malformed.
@@ -89,12 +101,16 @@ impl Snapshot {
         if back && !owned::tells(&self.set, &self.original, list)? {
             return owned::packages(&self.original, &[&self.original], list);
         }
-        let mut written = vec![&self.set[..]];
-        written.extend(self.before.as_deref());
+        let mut known = vec![&self.set[..]];
+        known.extend(self.before.as_deref());
         if !cut {
-            written.push(&self.original);
+            known.push(&self.original);
+            return owned::packages(&self.original, &known, list);
         }
-        owned::packages(&self.original, &written, list)
+        let closed: Result<Vec<_>, _> = known.into_iter().map(closed).collect();
+        let closed = closed?;
+        let known: Vec<&[u8]> = closed.iter().map(|list| &list[..]).collect();
+        owned::packages(&self.original, &known, list)
     }
 
     /// The snapshot once the owner's change is seen. Inputs: as [`Self::packages`]. Output: it marked as changed,

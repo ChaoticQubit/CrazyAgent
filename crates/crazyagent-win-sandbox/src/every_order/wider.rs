@@ -261,6 +261,15 @@ fn a_folder_its_owner_opens_beside_another_agent_lets_the_same_in() {
     run("opened beside another", &all, LETS_IN, &opens, (1, 0));
 }
 
+/// A folder lets others in from above. Its guard is stopped once the folder has its list back, and another agent
+/// ends. What the owner takes off after cutting the folder stays off: a copy of what came from above is its own.
+#[test]
+fn what_the_owner_takes_off_a_folder_it_cut_stays_off() {
+    let all = [INSIDE, WRITES].map(|act| ends(GUARDS, act));
+    let edits = [Kind::Close, Kind::TakeOffSeen(&OTHER)].map(|kind| does(kind)[0]);
+    run("cut and taken off", &all, LETS_IN_ABOVE, &[edits], (1, 0));
+}
+
 /// A program is deleting the folder in the guarded one, so the agent whose guard ended goes on with its release
 /// later, while another one comes and a helper is stopped. What the owner does to the guarded folder meanwhile
 /// stays: what it cut, whom it let in and whom it took off.
