@@ -9,6 +9,7 @@ use sdk::generated::agents::{Activity, ActivityList};
 use serde::{Deserialize, Serialize};
 
 use super::records::{Record, State};
+use super::writer::since_boot;
 
 const FOLDER: &str = "activity";
 const ACCEPTED: &str = "accepted";
@@ -391,7 +392,7 @@ pub(crate) fn note_run(
         RunStage::Saved => ("run_saved", "finished"),
         RunStage::Failed => ("run_failed", "failed"),
     };
-    if stage == RunStage::Started && holds(&file, &agent, kind, None) {
+    if stage == RunStage::Started && holds(&file, &agent, kind, None, 0) {
         return;
     }
     let row = Row {
@@ -406,12 +407,17 @@ pub(crate) fn note_run(
     }
 }
 
-fn holds(file: &Path, agent: &str, kind: &str, text: Option<&str>) -> bool {
+/// Whether a project's file has a row. Inputs: the file, whom the row is on, its kind, its text, none
+/// for any, and the earliest time it may be of.
+fn holds(file: &Path, agent: &str, kind: &str, text: Option<&str>, since_ms: u64) -> bool {
     tail(file).is_ok_and(|(held, _)| {
         held.split(|byte| *byte == b'\n')
             .filter_map(row)
             .any(|row| {
-                row.agent == agent && row.kind == kind && text.is_none_or(|text| row.text == text)
+                row.agent == agent
+                    && row.kind == kind
+                    && row.at_ms >= since_ms
+                    && text.is_none_or(|text| row.text == text)
             })
     })
 }
@@ -447,7 +453,7 @@ pub(super) fn tell(state_root: &Path, record: &Record, told: Told<'_>, at_ms: u6
             | Told::LeftOut(_)
             | Told::Beside(_)
     );
-    if once && holds(&file, row.agent, row.kind, Some(&row.text)) {
+    if once && holds(&file, row.agent, row.kind, Some(&row.text), 0) {
         return;
     }
     if let Err(error) = append(&file, &row) {
@@ -576,7 +582,8 @@ fn found(from: Leaver, programs: &[String]) -> (String, &'static str, &'static s
 }
 
 /// Adds a row on what a closed terminal or a stopped editor of a project started, which is not known
-/// to have ended though the project allows less now, once for the same words. Inputs: the host's state
+/// to have ended though the project allows less now, once for the same words until this computer starts
+/// again. Inputs: the host's state
 /// folder, the project, what started it, the name and number of each program that still runs, none
 /// when it cannot be told whether one does, and when. A row that cannot be written is reported and
 /// left out.
@@ -617,7 +624,8 @@ pub(super) fn note_closed_terminals(state_root: &Path, project: &str, at_ms: u64
     );
 }
 
-/// [`put`] for a row the project's file does not hold yet.
+/// [`put`] for a row the project's file does not hold yet from since this computer last started, which
+/// ended every program an earlier row is about.
 fn put_once(
     state_root: &Path,
     project: &str,
@@ -626,7 +634,9 @@ fn put_once(
     text: String,
     at_ms: u64,
 ) {
-    let held = |file: PathBuf| holds(&file, agent, kind, Some(&text));
+    let up = u64::try_from(since_boot().as_millis()).unwrap_or(u64::MAX);
+    let started = at_ms.saturating_sub(up);
+    let held = |file: PathBuf| holds(&file, agent, kind, Some(&text), started);
     if !file_of(state_root, project).is_some_and(held) {
         put(state_root, project, agent, kind, text, at_ms);
     }
@@ -657,7 +667,7 @@ fn put(
 }
 
 /// Adds a row that names the programs a closed terminal or a stopped editor of a project left
-/// running, once for the same ones. Inputs: the host's state folder, the project, what left them,
+/// running, once for the same ones until this computer starts again. Inputs: the host's state folder, the project, what left them,
 /// their names and numbers, none adding no row, and when. A row that cannot be written is reported
 /// and left out.
 pub(crate) fn note_left(

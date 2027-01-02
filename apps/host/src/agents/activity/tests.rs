@@ -10,8 +10,10 @@ use serde_json::Value;
 use super::*;
 use crate::agents::Projects;
 use crate::agents::host::HostProjects;
+use crate::agents::now_ms;
 use crate::agents::terminal::{Action, Answer};
 use crate::agents::tests::{Case, PLUGIN};
+use crate::agents::writer::since_boot;
 use crate::poll_support::poll_until;
 
 const DOES: &str =
@@ -386,6 +388,18 @@ fn what_may_keep_the_access_from_before_is_named_or_said_to_be_untold_once() {
         ]
     );
     assert!(rows.iter().all(|row| row.kind == "end_unknown"));
+}
+
+#[test]
+fn what_was_told_before_this_computer_started_is_told_again() {
+    let held = tempfile::tempdir().expect("a folder");
+    let now = now_ms();
+    let started = now - u64::try_from(since_boot().as_millis()).expect("a time");
+    for (at, rows) in [(started - 60_000, 1), (now, 2), (now + 1, 2)] {
+        note_keeps_access(held.path(), "p1", Leaver::Terminal, &[], at);
+        let told = page(held.path(), "p1", 0).expect("rows").items;
+        assert_eq!(told.len(), rows, "{at}");
+    }
 }
 
 #[test]
