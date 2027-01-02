@@ -4,9 +4,10 @@ use super::list::{self, Fault};
 use super::private::{info, user_sid};
 use super::record::STOPPED_EXIT;
 use super::turn::Files;
-use super::walk::{Left, Seen, Stopped, Visited, above, going, opened, to_list, walked};
+use super::walk::{Left, Seen, Stopped, Visited, opened, to_list, unless_gone, walked};
 use super::{Words, failing};
 use crate::back::{Reach, Root, Within, goes_in};
+use crate::held::Leave;
 use crate::limit::Limit;
 use crate::{front, private};
 use std::cell::Cell;
@@ -27,7 +28,8 @@ pub(super) struct Cleared {
 /// roots in it ([`walked`]), whoever wrote the entries and however they came there. Each list is
 /// changed through a handle of its own while no other helper changes it, and nothing above a change is
 /// changed with it: a link or junction loses its own entries and is not gone into. Where the agent
-/// could write, a list that cannot be looked at counts as left, and one that is missing, which lets
+/// could write, a list that cannot be looked at counts as left, also one of a file that a program is
+/// deleting and is not done with at the end of the walk, and one that is missing, which lets
 /// everyone in, is given again in the agent's own folder and counts elsewhere. Inputs: the roots, the
 /// first one around the others, the container SID, the places of single files and what this pass may
 /// still do. Output: what is left in each root, nothing for one that is gone.
@@ -39,9 +41,10 @@ pub(super) fn clear(
 ) -> Cleared {
     let taking = Taking {
         sid: container.bytes(),
-        files: Some(files),
+        by: By::Files(files),
         shared: Cell::new(0),
     };
+    files.covers(roots[0].path);
     let left = walked(roots, limit, &mut |seen| taking.visited(seen));
     Cleared {
         left,
@@ -49,20 +52,20 @@ pub(super) fn clear(
     }
 }
 
-/// Takes the container off one folder alone: what is below keeps what it inherited from it. This
-/// helper has the turn. Inputs: the folder's path, the container SID and whether the agent could write
-/// there, which takes the entry for every agent off, too. Output: Ok, also for a folder that is gone,
-/// or why it may name the container still.
-pub(super) fn alone(path: &str, container: &Words, wrote: bool) -> Result<(), Stopped> {
-    let Some((above, name)) = above(path)? else {
-        return Ok(());
-    };
-    let Some((held, changeable)) = opened(&above, name)? else {
-        return Ok(());
-    };
+/// Takes the container off one open file or folder alone: what is below keeps what it inherited from it. This
+/// helper has the turn. Inputs: the handle, whether its list may be changed through it, leave to write it, the
+/// container SID and whether the agent could write there, which takes the entry for every agent off, too.
+/// Output: Ok, or why it may name the container still.
+pub(super) fn off(
+    held: &File,
+    changeable: bool,
+    leave: &Leave,
+    container: &Words,
+    wrote: bool,
+) -> Result<(), Stopped> {
     let taking = Taking {
         sid: container.bytes(),
-        files: None,
+        by: By::Turn(leave),
         shared: Cell::new(0),
     };
     let reach = Reach {
@@ -70,16 +73,20 @@ pub(super) fn alone(path: &str, container: &Words, wrote: bool) -> Result<(), St
         wrote,
         own: false,
     };
-    taking
-        .taken_off(&held, changeable, true, &reach)
-        .map(|_| ())
+    taking.taken_off(held, changeable, true, &reach).map(|_| ())
 }
 
-/// One container being taken off files and folders. Without the places of single files this helper has
-/// the turn.
+/// What lets this helper write a list.
+enum By<'f> {
+    Turn(&'f Leave),
+    /// The places of single files, one for each file while its list is changed.
+    Files(&'f Files),
+}
+
+/// One container being taken off files and folders.
 struct Taking<'f> {
     sid: Vec<u8>,
-    files: Option<&'f Files>,
+    by: By<'f>,
     shared: Cell<usize>,
 }
 
@@ -113,18 +120,18 @@ impl Taking<'_> {
             }
         }
         let entered = entered.map(|folder| (folder, place));
-        (entered, stopped.filter(|_| !going(&held)))
+        (entered, unless_gone(seen.above, seen.name, &held, stopped))
     }
 
     /// Does a step on the list of one file while no other helper changes it.
     fn step<T>(
         &self,
         held: &File,
-        step: impl FnOnce() -> Result<T, Stopped>,
+        step: impl FnOnce(&Leave) -> Result<T, Stopped>,
     ) -> Result<T, Stopped> {
-        match self.files {
-            Some(files) => files.alone(held, step).map_err(busy)?,
-            None => step(),
+        match self.by {
+            By::Files(files) => files.alone(held, step).map_err(busy)?,
+            By::Turn(leave) => step(leave),
         }
     }
 
@@ -155,7 +162,7 @@ impl Taking<'_> {
                 return Err(BARE);
             }
             let private = private::list(&user_sid()?, folder);
-            self.step(held, || Ok(list::give(held, &private)?))?;
+            self.step(held, |leave| Ok(list::give(held, leave, &private)?))?;
             return Ok(true);
         };
         if reach.leaves(&list, names).map_err(Fault::Unreadable)? {
@@ -172,8 +179,8 @@ impl Taking<'_> {
             return Err(Stopped::Fixed);
         }
         let listed = Cell::new(false);
-        self.step(held, || {
-            Ok(list::change(held, |list| {
+        self.step(held, |leave| {
+            Ok(list::change(held, leave, |list| {
                 listed.set(true);
                 reach.without(list, names)
             })?)
@@ -223,18 +230,18 @@ impl Taking<'_> {
         let user = user_sid()?;
         if named {
             let own = private::list(&user, true);
-            return self.step(held, || {
-                list::change(held, |_| Ok(Some(own.clone())))?;
+            return self.step(held, |leave| {
+                list::change(held, leave, |_| Ok(Some(own.clone())))?;
                 Ok(Some(to_list(held, 0)?))
             });
         }
-        self.step(held, || {
-            list::change(held, |list| front::let_in(list, &user))?;
+        self.step(held, |leave| {
+            list::change(held, leave, |list| front::let_in(list, &user))?;
             let folder = to_list(held, 0);
             if failing("listing") {
                 std::process::exit(STOPPED_EXIT);
             }
-            list::change(held, |list| front::left_out(list, &user))?;
+            list::change(held, leave, |list| front::left_out(list, &user))?;
             Ok(Some(folder?))
         })
     }
@@ -248,6 +255,6 @@ impl Taking<'_> {
         if found.map_err(Fault::Unreadable)?.flatten().is_none() {
             return Ok(());
         }
-        self.step(held, || Ok(list::change(held, left).map(drop)?))
+        self.step(held, |leave| Ok(list::change(held, leave, left).map(drop)?))
     }
 }

@@ -1,5 +1,6 @@
 use super::list::{self, Fault};
 use super::{last_error, wide};
+use crate::held::Leave;
 use crate::places::{Kind, is_volume_root};
 use std::fmt;
 use std::fs::{File, OpenOptions};
@@ -260,7 +261,7 @@ impl Place {
         edit: impl Fn(&[u8]) -> Result<Option<Vec<u8>>, &'static str>,
     ) -> Result<bool, PlaceError> {
         let held = self.hold(READ_CONTROL | WRITE_DAC)?;
-        list::change(&held, edit).map_err(|fault| self.failed(Why::List(fault)))
+        list::change(&held, &Leave::apart(), edit).map_err(|fault| self.failed(Why::List(fault)))
     }
 }
 

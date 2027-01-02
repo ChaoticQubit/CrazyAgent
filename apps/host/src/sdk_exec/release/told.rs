@@ -10,31 +10,54 @@ const TOLD: &str = "releases-told";
 const PATH_CHARS_MAX: usize = 60;
 static FILE: Mutex<()> = Mutex::new(());
 
-/// What a release could not take back: how many files and folders, the first of them, and whether
-/// all of it is on drives that are not there.
+/// What a release could not take back: how many files and folders, the first of them, whether all of it
+/// is on drives that are not there, and the folder that held the most when there were too many to go
+/// through.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Kept {
     pub(crate) count: usize,
     pub(crate) first: String,
     pub(crate) away: bool,
+    pub(crate) fullest: Option<Fullest>,
+}
+
+/// The most files one release goes through and the folder that held the most of them, both numbers as
+/// the owner reads them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Fullest {
+    pub(crate) limit: String,
+    pub(crate) path: String,
+    pub(crate) entries: String,
 }
 
 /// What the owner is told of access that stays. Input: what is left, none when that is not known.
-/// Output: one line, the path last and cut to its end.
+/// Output: one line, the path last and cut to its end. At the limit of files and folders that path is
+/// the folder that holds the most of them.
 fn words(kept: Option<&Kept>) -> String {
     const COULD_NOT: &str = "CrazyAgent could not remove the access of an agent that has ended";
     const AGAIN: &str = "It tries again when it next starts.";
-    let Some(Kept { count, first, away }) = kept else {
+    let Some(Kept {
+        count,
+        first,
+        away,
+        fullest,
+    }) = kept
+    else {
         return format!("{COULD_NOT}. {AGAIN}");
     };
     assert!(*count > 0);
-    let shown: Vec<char> = first
-        .chars()
-        .map(|mark| if mark.is_control() { '?' } else { mark })
-        .collect();
-    let cut = shown.len().saturating_sub(PATH_CHARS_MAX);
-    let dots = if cut > 0 { "..." } else { "" };
-    let path: String = shown[cut..].iter().collect();
+    if let Some(Fullest {
+        limit,
+        path,
+        entries,
+    }) = fullest
+    {
+        let path = shown(path);
+        return format!(
+            "{COULD_NOT}: its folders hold over {limit} files. {AGAIN} The most, {entries}, are in \
+             {path}"
+        );
+    }
     let why = if *away {
         ", because its drive is not connected"
     } else {
@@ -44,7 +67,22 @@ fn words(kept: Option<&Kept>) -> String {
         1 => ("1 file or folder".to_owned(), "It is"),
         count => (format!("{count} files and folders"), "The first is"),
     };
-    format!("{COULD_NOT} from {many}{why}. {AGAIN} {which} {dots}{path}")
+    format!(
+        "{COULD_NOT} from {many}{why}. {AGAIN} {which} {}",
+        shown(first)
+    )
+}
+
+/// A path on one line and cut to its end.
+fn shown(path: &str) -> String {
+    let shown: Vec<char> = path
+        .chars()
+        .map(|mark| if mark.is_control() { '?' } else { mark })
+        .collect();
+    let cut = shown.len().saturating_sub(PATH_CHARS_MAX);
+    let dots = if cut > 0 { "..." } else { "" };
+    let path: String = shown[cut..].iter().collect();
+    format!("{dots}{path}")
 }
 
 /// Tells the owner of a container whose access stays, unless he was told of it before. Inputs: the
@@ -105,6 +143,7 @@ mod tests {
             count,
             first: first.to_owned(),
             away,
+            fullest: None,
         }
     }
 
@@ -128,6 +167,23 @@ mod tests {
         let told = words(Some(&kept(10_000_000, &long, true)));
         assert!(
             told.ends_with("end.txt") && told.contains(" is ..."),
+            "{told}"
+        );
+        assert!(told.chars().count() < 256, "a notification shows it whole");
+
+        let full = Kept {
+            fullest: Some(Fullest {
+                limit: "4,000,000".to_owned(),
+                path: long,
+                entries: "3,999,999".to_owned(),
+            }),
+            ..kept(3, r"C:\work", false)
+        };
+        let told = words(Some(&full));
+        let limit =
+            format!("{begin}: its folders hold over 4,000,000 files. {again} The most, 3,999,999,");
+        assert!(
+            told.starts_with(&limit) && told.ends_with("end.txt"),
             "{told}"
         );
         assert!(told.chars().count() < 256, "a notification shows it whole");

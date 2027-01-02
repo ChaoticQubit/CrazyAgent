@@ -71,9 +71,10 @@ pub struct Guarded {
 
 /// Everything the boundary helper needs to confine one agent: its AppContainer name, the
 /// capabilities it starts with, the folders it may read and write, those of the read ones that
-/// are opened inside a hidden path, the paths kept read-only or hidden, its job's process limit
-/// and the engine folder where it records the access entries it grants each container. Paths are plain drive paths as text, so the
-/// format reads and writes the same on every system.
+/// are opened inside a hidden path, the paths kept read-only or hidden, its job's process limit,
+/// the engine folder where it records the access entries it grants each container, and the project's
+/// folder, in which a start follows no link on the way to a root. Paths are plain drive paths as text, so
+/// the format reads and writes the same on every system.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundaryProfile {
     pub container: String,
@@ -84,6 +85,7 @@ pub struct BoundaryProfile {
     pub guarded: Vec<Guarded>,
     pub active_processes: u32,
     pub grants: String,
+    pub project: Option<String>,
 }
 
 /// Why a boundary profile was refused: the line it failed on (0 for the whole profile) and a
@@ -162,11 +164,16 @@ pub fn check_container(name: &str) -> Result<(), &'static str> {
 }
 
 impl BoundaryProfile {
+    /// Every folder the profile grants, the ones to write in first.
+    pub fn roots(&self) -> Vec<&str> {
+        let roots = self.write_roots.iter().chain(&self.read_roots);
+        roots.map(String::as_str).collect()
+    }
+
     /// Checks every bound and value: a valid container name, no repeated capability, 0 to 32
     /// read roots, each opened folder spelled as one of them, 1 to 16 writable roots, at most 64
-    /// protected paths, every path and the grants folder a plain drive path, and 1 to 4096 active
-    /// processes. Output: Ok, or the
-    /// refusal.
+    /// protected paths, every path, the grants folder and the project's a plain drive path, and 1 to 4096
+    /// active processes. Output: Ok, or the refusal.
     pub fn validate(&self) -> Result<(), ProfileError> {
         check_container(&self.container).map_err(|reason| refused(0, reason))?;
         for (at, capability) in self.capabilities.iter().enumerate() {
@@ -199,6 +206,7 @@ impl BoundaryProfile {
             .chain(&self.write_roots)
             .chain(self.guarded.iter().map(|item| &item.path))
             .chain(std::iter::once(&self.grants))
+            .chain(&self.project)
         {
             check_path(path).map_err(|reason| refused(0, reason))?;
         }
@@ -217,6 +225,9 @@ impl BoundaryProfile {
             "{HEADER}\ncontainer {}\ngrants {}\n",
             self.container, self.grants
         );
+        if let Some(project) = &self.project {
+            text.push_str(&format!("project {project}\n"));
+        }
         for capability in &self.capabilities {
             text.push_str(&format!("capability {}\n", capability.name()));
         }
@@ -242,7 +253,7 @@ impl BoundaryProfile {
 
     /// Reads a profile from text written by [`Self::encode`], treating it as untrusted: the
     /// header first, known keywords only, exactly one container, grants folder and process
-    /// limit, no empty or carriage-return lines, then [`Self::validate`]. Input: the text. Output: the
+    /// limit, one project folder at most, no empty or carriage-return lines, then [`Self::validate`]. Input: the text. Output: the
     /// profile, or the refusal with its line.
     pub fn decode(text: &str) -> Result<Self, ProfileError> {
         if text.len() > PROFILE_BYTES_MAX {
@@ -271,6 +282,7 @@ impl BoundaryProfile {
             guarded: Vec::new(),
             active_processes: 0,
             grants: String::new(),
+            project: None,
         };
         for (number, line) in lines {
             let (keyword, value) = line
@@ -288,6 +300,11 @@ impl BoundaryProfile {
                 "grants" => {
                     if grants.replace(value.to_owned()).is_some() {
                         return Err(refused(number, "the grants folder is named twice"));
+                    }
+                }
+                "project" => {
+                    if profile.project.replace(value.to_owned()).is_some() {
+                        return Err(refused(number, "the project folder is named twice"));
                     }
                 }
                 "capability" => profile.capabilities.push(
@@ -319,7 +336,9 @@ impl BoundaryProfile {
                 _ => return Err(refused(number, "an unknown keyword")),
             }
             if let Some(path) = match keyword {
-                "grants" | "read" | "opened" | "write" | "readonly" | "hidden" => Some(value),
+                "grants" | "project" | "read" | "opened" | "write" | "readonly" | "hidden" => {
+                    Some(value)
+                }
                 _ => None,
             } {
                 check_path(path).map_err(|reason| refused(number, reason))?;
@@ -377,6 +396,7 @@ mod tests {
             ],
             active_processes: 512,
             grants: GRANTS.into(),
+            project: Some(r"C:\Users\mira\Projects\shop".into()),
         }
     }
 
@@ -404,6 +424,7 @@ mod tests {
         closed.capabilities.clear();
         closed.read_roots.clear();
         closed.guarded.clear();
+        closed.project = None;
         std::fs::write(&path, closed.encode().unwrap()).unwrap();
         assert_eq!(BoundaryProfile::load(&path).unwrap(), closed);
     }
@@ -428,6 +449,23 @@ mod tests {
         profile.opened = vec![own.into(); READ_ROOTS_MAX + 1];
         let many = profile.encode().unwrap_err();
         assert_eq!(many.reason, "too many opened folders");
+    }
+
+    #[test]
+    fn a_project_folder_is_named_once_and_checked_like_every_path() {
+        let text = sample().encode().unwrap();
+        let line = "project C:\\Users\\mira\\Projects\\shop\n";
+        assert!(text.contains(&format!("\n{line}")));
+        let without = text.replace(line, "");
+        assert_eq!(BoundaryProfile::decode(&without).unwrap().project, None);
+        let twice = text.replace(line, &format!("{line}{line}"));
+        let reason = "the project folder is named twice";
+        assert_eq!(decode_error(&twice).reason, reason);
+        let drive = text.replace(line, "project C:\\\n");
+        assert!(BoundaryProfile::decode(&drive).is_err());
+        let mut profile = sample();
+        profile.project = Some("shop".into());
+        assert!(profile.encode().is_err());
     }
 
     #[test]
@@ -535,7 +573,7 @@ mod tests {
             "a capability is listed twice"
         );
         let relative = good.replace(r"write C:\Users\mira\Projects\shop", r"write Projects\shop");
-        assert_eq!(decode_error(&relative).line, 7);
+        assert_eq!(decode_error(&relative).line, 8);
         let grants_line = format!("grants {GRANTS}\n");
         assert_eq!(
             decode_error(&good.replace(&grants_line, "")).reason,

@@ -23,11 +23,12 @@ use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJEC
 use windows_sys::Win32::Security::{
     ACL, CreatePrivateObjectSecurityEx, DACL_SECURITY_INFORMATION, DestroyPrivateObjectSecurity,
     GENERIC_MAPPING, GROUP_SECURITY_INFORMATION, GetSecurityDescriptorControl,
-    GetSecurityDescriptorDacl, InitializeSecurityDescriptor, LABEL_SECURITY_INFORMATION,
-    OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-    SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED, SECURITY_DESCRIPTOR,
-    SEF_DACL_AUTO_INHERIT, SetKernelObjectSecurity, SetSecurityDescriptorControl,
-    SetSecurityDescriptorDacl, SetSecurityDescriptorSacl, TOKEN_QUERY,
+    GetSecurityDescriptorDacl, GetSecurityDescriptorGroup, GetSecurityDescriptorOwner,
+    InitializeSecurityDescriptor, LABEL_SECURITY_INFORMATION, OBJECT_SECURITY_INFORMATION,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SE_DACL_AUTO_INHERIT_REQ,
+    SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED, SECURITY_DESCRIPTOR, SEF_AVOID_OWNER_CHECK,
+    SEF_AVOID_PRIVILEGE_CHECK, SEF_DACL_AUTO_INHERIT, SetKernelObjectSecurity,
+    SetSecurityDescriptorGroup, SetSecurityDescriptorOwner, SetSecurityDescriptorSacl, TOKEN_QUERY,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ALL_ACCESS, FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY,
@@ -212,6 +213,12 @@ fn listed_once(folder: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> io::Result<Op
 /// handle, opened as the link itself. Output: the target in UTF-16 units, none for a reparse
 /// point that is neither, or the Windows error.
 pub fn link_of(link: &File) -> io::Result<Option<Vec<u16>>> {
+    Ok(link_target(&reparse_data(link)?))
+}
+
+/// The bytes the reparse point of an open file or folder holds. Input: the handle, opened as the link itself
+/// for synchronous use. Output: the bytes, or the Windows error.
+pub(super) fn reparse_data(link: &File) -> io::Result<Vec<u8>> {
     let mut data = vec![0_u8; REPARSE_BYTES_MAX];
     let mut length = 0_u32;
     // SAFETY: the handle stays open for the call, `data` is writable for the bytes told, and no
@@ -231,7 +238,8 @@ pub fn link_of(link: &File) -> io::Result<Option<Vec<u16>>> {
     if read == 0 {
         return Err(code(last_error()));
     }
-    Ok(link_target(&data[..length as usize]))
+    data.truncate(length as usize);
+    Ok(data)
 }
 
 /// Makes the new file `name` in a held folder with the user as owner and the private list from
@@ -418,10 +426,15 @@ pub fn delete_read_only(object: &File) -> io::Result<()> {
     })
 }
 
+/// How often a file follows its folder's list while that one changes.
+const FOLLOWS_MAX: usize = 16;
+
 /// Gives the file `name` in a held folder the list a new file there gets, and takes its integrity
 /// label off, so what an agent's box could do with it ends. In between it has the private list,
 /// is opened with nobody else able to write, move or remove it, and is written to the disk. Both are
-/// read back. A stop part way leaves a file its owner can use, and the same call finishes it.
+/// read back, and so is the folder's list, which the file follows once more when it changed: a helper
+/// that takes an agent off the folder meanwhile comes to the file after the folder, so either it or this
+/// call sees the other's change. A stop part way leaves a file its owner can use, and the same call finishes it.
 /// A program that already holds a right to change the file's list keeps it. Inputs: the folder,
 /// opened to read its list, one plain name and the file's volume and id. Output: Ok, or the
 /// error: a sharing violation while another program could change the file, `PermissionDenied`
@@ -440,7 +453,6 @@ pub fn list_again(folder: &File, name: &OsStr, id: (u64, [u8; 16])) -> io::Resul
         None,
     )?;
     let attributes = only_file(&rights, id)?;
-    let wanted = passed_on(&descriptor(folder)?, false)?;
     set_list(&rights, &list(&user_sid()?, false), SE_DACL_PROTECTED)?;
     let flushed = if attributes & FILE_ATTRIBUTE_READONLY == 0 {
         FILE_APPEND_DATA
@@ -470,8 +482,22 @@ pub fn list_again(folder: &File, name: &OsStr, id: (u64, [u8; 16])) -> io::Resul
     if flushed != 0 {
         alone.sync_all()?;
     }
+    for _ in 0..FOLLOWS_MAX {
+        let from = security(folder)?.list;
+        follow(folder, &rights, &alone)?;
+        if security(folder)?.list == from {
+            return Ok(());
+        }
+    }
+    Err(refused("a folder's access list kept changing"))
+}
+
+/// Gives a file the list its folder passes on right now. Inputs: the folder, the file as it was opened to
+/// change its list and as it is held alone. Output: Ok once both are read back, or the error.
+fn follow(folder: &File, rights: &File, alone: &File) -> io::Result<()> {
+    let wanted = passed_on(&descriptor(folder)?, false)?;
     set_list(
-        &rights,
+        rights,
         &wanted,
         SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ,
     )?;
@@ -479,7 +505,7 @@ pub fn list_again(folder: &File, name: &OsStr, id: (u64, [u8; 16])) -> io::Resul
         list: Some(held),
         label: left,
         ..
-    } = security(&alone)?
+    } = security(alone)?
     else {
         return Err(refused("a file has no access list after it took one"));
     };
@@ -610,6 +636,38 @@ unsafe fn list_in(descriptor: PSECURITY_DESCRIPTOR) -> io::Result<Option<Vec<u8>
 /// system and not by a path. Inputs: the folder's descriptor and whether the new entry is a folder.
 /// Output: the list, or the error.
 pub(super) fn passed_on(parent: &Local, to_folder: bool) -> io::Result<Vec<u8>> {
+    passed_to(parent, std::ptr::null_mut(), to_folder)
+}
+
+/// The list Windows gives a file or folder that is in a folder already when it passes its own one on:
+/// what the folder has for whoever creates something is for the owner and the group of the file. Inputs:
+/// both descriptors and whether the one below is a folder. Output: the list, or the error.
+pub(super) fn passed_on_to(parent: &Local, object: &Local, is_folder: bool) -> io::Result<Vec<u8>> {
+    let (mut owner, mut group) = (std::ptr::null_mut(), std::ptr::null_mut());
+    let (mut defaulted, mut descriptor) = (0, SECURITY_DESCRIPTOR::default());
+    let named: PSECURITY_DESCRIPTOR = (&raw mut descriptor).cast();
+    // SAFETY: `object` keeps the whole descriptor, and the owner and group in it, for these calls and the
+    // one below, each out place outlives its call and `named` is one descriptor this frame owns.
+    let built = unsafe {
+        GetSecurityDescriptorOwner(object.0, &mut owner, &mut defaulted) != 0
+            && GetSecurityDescriptorGroup(object.0, &mut group, &mut defaulted) != 0
+            && InitializeSecurityDescriptor(named, SECURITY_DESCRIPTOR_REVISION) != 0
+            && SetSecurityDescriptorOwner(named, owner, 0) != 0
+            && SetSecurityDescriptorGroup(named, group, 0) != 0
+    };
+    if !built {
+        return Err(code(last_error()));
+    }
+    passed_to(parent, named, is_folder)
+}
+
+/// The work of [`passed_on`] and [`passed_on_to`], whose `creator` is null or a whole descriptor with an
+/// owner and a group that outlives the call.
+fn passed_to(
+    parent: &Local,
+    creator: PSECURITY_DESCRIPTOR,
+    to_folder: bool,
+) -> io::Result<Vec<u8>> {
     let mut token: HANDLE = std::ptr::null_mut();
     // SAFETY: `token` outlives the call, which writes one handle to it.
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
@@ -623,17 +681,22 @@ pub(super) fn passed_on(parent: &Local, to_folder: bool) -> io::Result<Vec<u8>> 
         GenericExecute: FILE_GENERIC_EXECUTE,
         GenericAll: FILE_ALL_ACCESS,
     };
+    let flags = if creator.is_null() {
+        SEF_DACL_AUTO_INHERIT
+    } else {
+        SEF_DACL_AUTO_INHERIT | SEF_AVOID_OWNER_CHECK | SEF_AVOID_PRIVILEGE_CHECK
+    };
     let mut made: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-    // SAFETY: the parent's descriptor, the token and the mapping outlive the call, a new object
-    // without a descriptor or a type of its own is allowed, and `made` takes one descriptor.
+    // SAFETY: the parent's descriptor, the creator's, the token and the mapping outlive the call, a new
+    // object without a descriptor or a type of its own is allowed, and `made` takes one descriptor.
     let worked_out = unsafe {
         CreatePrivateObjectSecurityEx(
             parent.0,
-            std::ptr::null_mut(),
+            creator,
             &mut made,
             std::ptr::null(),
             i32::from(to_folder),
-            SEF_DACL_AUTO_INHERIT,
+            flags,
             token.as_raw_handle(),
             &mapping,
         )
@@ -657,23 +720,12 @@ impl Drop for Worked {
     }
 }
 
-/// Sets the access list of an open object as it is given, with nothing worked out from the folder
-/// it is in. Inputs: the handle, opened to change its list, the list and the control bits.
-/// Output: Ok, or the Windows error.
+/// Sets the access list of one of the host's own files or folders as it is given, with nothing worked out from
+/// the folder it is in ([`super::list::write`]). Inputs: the handle, opened to change its list, the list and the
+/// control bits. Output: Ok, or the Windows error.
 fn set_list(object: &File, wanted: &[u8], control: u16) -> io::Result<()> {
-    let list = Words::from_bytes(wanted);
-    let mut descriptor = SECURITY_DESCRIPTOR::default();
-    let place: PSECURITY_DESCRIPTOR = (&raw mut descriptor).cast();
-    // SAFETY: `place` is one descriptor this frame owns, and the list it points to outlives it.
-    let built = unsafe {
-        InitializeSecurityDescriptor(place, SECURITY_DESCRIPTOR_REVISION) != 0
-            && SetSecurityDescriptorDacl(place, 1, list.words.as_ptr().cast(), 0) != 0
-            && SetSecurityDescriptorControl(place, control, control) != 0
-    };
-    if !built {
-        return Err(code(last_error()));
-    }
-    set_security(object, DACL_SECURITY_INFORMATION, place)
+    super::list::write(object, &crate::held::Leave::apart(), wanted, control)?;
+    Ok(())
 }
 
 /// Takes the integrity label off an open object, which then has the usual level. Input: the
@@ -694,11 +746,18 @@ fn take_label_off(object: &File) -> io::Result<()> {
     set_security(object, LABEL_SECURITY_INFORMATION, place)
 }
 
+/// Sets the owner, the group or the label of an open object. Inputs: the object, which part and the descriptor
+/// that holds it. Output: Ok, or the Windows error.
+///
+/// # Panics
+///
+/// When the part is the access list, which [`super::list::write`] sets.
 fn set_security(
     object: &File,
     part: OBJECT_SECURITY_INFORMATION,
     descriptor: PSECURITY_DESCRIPTOR,
 ) -> io::Result<()> {
+    assert_eq!(part & DACL_SECURITY_INFORMATION, 0);
     bounded(|| {
         // SAFETY: the handle stays open for the call, and both callers pass a descriptor that is
         // whole and outlives it.

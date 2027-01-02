@@ -105,6 +105,7 @@ fn case_in(container: &str, auto_inherited: bool) -> Case {
         ],
         active_processes: 32,
         grants: plain(&grants),
+        project: Some(plain(&project)),
     };
     let profile_path = profiles.join("agent.profile");
     fs::write(&profile_path, profile.encode().unwrap()).unwrap();
@@ -132,15 +133,6 @@ fn access(sddl: &str) -> String {
         list.replace("AI", ""),
         rewrite_flags(&sddl[start..], |flags| flags.replace("ID", ""))
     )
-}
-
-/// The SDDL line Windows gives a list of explicit copies once it applies inheritance to it:
-/// the AI flag on the list and the inherited flag on every entry. Input: a D: line with no
-/// list flags. Output: the line.
-fn inherited(sddl: &str) -> String {
-    let aces = sddl.strip_prefix("D:").expect(sddl);
-    assert!(aces.starts_with('('), "{sddl}");
-    format!("D:AI{}", rewrite_flags(aces, |flags| format!("{flags}ID")))
 }
 
 /// The entries of an SDDL line, each with its flags field rewritten. Inputs: the entries,
@@ -505,10 +497,8 @@ fn an_agent_writes_and_reads_a_root_made_under_the_data_root() {
     let made = data.join("setup");
     drop(private::dir(&made).unwrap());
     let check = data.join("check");
-    fs::create_dir(&check).unwrap();
-    let grants = temp.path().join("grants");
-    let profiles = temp.path().join("profiles");
-    for folder in [&grants, &profiles] {
+    let [grants, profiles] = ["grants", "profiles"].map(|name| temp.path().join(name));
+    for folder in [&check, &grants, &profiles] {
         fs::create_dir(folder).unwrap();
     }
     let profile = BoundaryProfile {
@@ -520,6 +510,7 @@ fn an_agent_writes_and_reads_a_root_made_under_the_data_root() {
         guarded: Vec::new(),
         active_processes: 32,
         grants: plain(&grants),
+        project: None,
     };
     let path = profiles.join("agent.profile");
     fs::write(&path, profile.encode().unwrap()).unwrap();
@@ -1496,7 +1487,7 @@ fn releasing_keeps_an_access_list_the_owner_changed_and_drops_only_the_agents_en
 }
 
 #[test]
-fn releasing_under_a_parent_without_auto_inheritance_keeps_the_access_with_inherited_entries() {
+fn releasing_under_a_parent_without_auto_inheritance_brings_every_list_back() {
     let case = case_in("crazyagent.test.explicit", false);
     let context = case.project.join("context");
     let written = [
@@ -1557,20 +1548,5 @@ fn releasing_under_a_parent_without_auto_inheritance_keeps_the_access_with_inher
         before.iter().map(|line| access(line)).collect::<Vec<_>>(),
         "each path grants the access it did before\n{report}"
     );
-    let expected: Vec<String> = before
-        .iter()
-        .enumerate()
-        .map(|(at, line)| {
-            if at < written.len() {
-                inherited(line)
-            } else {
-                line.clone()
-            }
-        })
-        .collect();
-    assert_eq!(
-        after, expected,
-        "a path the grant wrote holds its entries as inherited ones under the AI flag, as Windows \
-         leaves it at the next change above it; a path it never wrote stays exact\n{report}"
-    );
+    assert_eq!(after, before, "each path has the list it had\n{report}");
 }

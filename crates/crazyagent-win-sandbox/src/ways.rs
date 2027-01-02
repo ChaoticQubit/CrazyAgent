@@ -3,6 +3,7 @@ use crate::dacl::{
     OWNER_RIGHTS, SYSTEM, TRUSTED_INSTALLER, entries, holds_allow, list_from, package, spans,
     specific, with_allow, without_allow,
 };
+use crate::plan::READ_EXECUTE;
 
 /// The rights a container needs on a folder it only passes through: seeing that the folder is
 /// there and its dates, and waiting on it. No names in it, no contents, no change.
@@ -12,6 +13,38 @@ const APP_CONTAINER: u32 = 2;
 const WELL_KNOWN_PARTS: u8 = 2;
 const APPLIES_BELOW_ONLY: u8 = 0x08;
 const WRITE_DAC: u32 = 0x0004_0000;
+/// The type of an entry that allows under a condition. Its SID is where a plain one has it.
+const CONDITIONAL_ALLOW: u8 = 9;
+/// The types of the entries that allow and that [`spans`] does not read: compound, object, conditional and
+/// conditional object ones.
+const UNREAD_ALLOWS: [u8; 4] = [4, 5, CONDITIONAL_ALLOW, 11];
+/// The bytes of a SID that say whether it is for a package or a capability.
+const SID_KIND_BYTES: usize = 12;
+
+/// Whether an agent may change a file, folder or link, or, in a folder, make, delete and rename what lies in
+/// it, by any entry for a packaged program or a capability. An entry that allows under a condition counts as if
+/// the condition held, and one that allows in another form as if it were for an agent. A list that is missing or
+/// broken lets it. Input: the list, none when it has none.
+pub fn open_to_agents(list: Option<&[u8]>) -> bool {
+    let Some((list, Ok(found))) = list.map(|list| (list, spans(list))) else {
+        return true;
+    };
+    let more = |flags: u8, mask: u32| {
+        flags & APPLIES_BELOW_ONLY == 0 && specific(mask) & !READ_EXECUTE != 0
+    };
+    found.iter().any(|span| match span.entry {
+        Some(entry) => entry.allows && package(entry.sid) && more(entry.flags, entry.mask),
+        None => {
+            let entry = &list[span.range.clone()];
+            let (kind, flags) = (entry[0], entry[1]);
+            let Some((mask, sid)) = entry[4..].split_first_chunk() else {
+                return UNREAD_ALLOWS.contains(&kind);
+            };
+            let others = kind == CONDITIONAL_ALLOW && sid.len() >= SID_KIND_BYTES && !package(sid);
+            UNREAD_ALLOWS.contains(&kind) && !others && more(flags, u32::from_le_bytes(*mask))
+        }
+    })
+}
 
 /// Whether every packaged program passes a folder already, so no container needs an entry of its own
 /// there. Input: the folder's list.
@@ -193,5 +226,66 @@ mod tests {
         let below = list(&[(&USER, 0x0B, FULL)]);
         assert_eq!(left_to_administrators(&SYSTEM, &below), Ok(true));
         assert!(left_to_administrators(&SYSTEM, &[0; 4]).is_err());
+    }
+
+    /// A link counts as an agent's own where one may make it, and not in folders agents only read or pass.
+    #[test]
+    fn what_an_agent_may_change_is_told_from_what_it_reads() {
+        const MODIFY: u32 = 0x0013_01bf;
+        const GENERIC_WRITE: u32 = 0x4000_0000;
+        const INTERNET: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 15, 3, 0, 0, 0, 1, 0, 0, 0];
+        for (sid, flags, mask, open) in [
+            (&USER[..], 0x03, FULL, false),
+            (&AGENT[..], 0x03, READ, false),
+            (&AGENT[..], 0, WAY_RIGHTS, false),
+            (&ALL_APPLICATION_PACKAGES[..], INHERITED, READ, false),
+            (&AGENT[..], 0x0b, MODIFY, false),
+            (&AGENT[..], INHERITED, MODIFY, true),
+            (&AGENT[..], 0, 0x2, true),
+            (&ALL_APPLICATION_PACKAGES[..], 0, GENERIC_WRITE, true),
+            (&INTERNET[..], 0, MODIFY, true),
+        ] {
+            let list = list(&[(&USER, 0, FULL), (sid, flags, mask)]);
+            assert_eq!(open_to_agents(Some(&list)), open, "{sid:?} {mask:x}");
+        }
+        assert!(open_to_agents(None));
+        assert!(open_to_agents(Some(&folder()[..9])));
+    }
+
+    /// An entry that allows under a condition, or in another form that is not read here, counts as if it held.
+    #[test]
+    fn an_entry_that_may_let_an_agent_change_something_counts() {
+        const CONDITION: [u8; 8] = *b"artx\xfb\0\0\0";
+        let with = |entry: Vec<u8>| list_from(&[2, 0, 0, 0, 0, 0, 0, 0], &[entry]).unwrap();
+        for (kind, sid, flags, mask, open) in [
+            (9, &AGENT[..], 0, FULL, true),
+            (9, &AGENT[..], INHERITED, 0x2, true),
+            (9, &ALL_APPLICATION_PACKAGES[..], 0, 0x1000_0000, true),
+            (9, &crate::places::CAPABILITY[..], 0, FULL, true),
+            (9, &AGENT[..], 0, READ, false),
+            (9, &AGENT[..], 0x0b, FULL, false),
+            (9, &USER[..], 0, FULL, false),
+            (4, &AGENT[..], 0, FULL, true),
+            (5, &AGENT[..], 0, FULL, true),
+            (11, &AGENT[..], 0, FULL, true),
+            (11, &AGENT[..], 0, READ, false),
+            (6, &AGENT[..], 0, FULL, false),
+            (10, &AGENT[..], 0, FULL, false),
+            (0x12, &AGENT[..], 0, FULL, false),
+        ] {
+            let mut entry = allowing(&[sid], flags, mask)[ACL_HEADER_BYTES..].to_vec();
+            entry.extend(CONDITION);
+            entry[0] = kind;
+            entry[2] = u8::try_from(entry.len()).unwrap();
+            let list = with(entry);
+            assert_eq!(
+                open_to_agents(Some(&list)),
+                open,
+                "an entry of type {kind} for {sid:?} with {mask:x}"
+            );
+        }
+        for (kind, open) in [(9, true), (11, true), (10, false)] {
+            assert_eq!(open_to_agents(Some(&with(vec![kind, 0, 4, 0]))), open);
+        }
     }
 }

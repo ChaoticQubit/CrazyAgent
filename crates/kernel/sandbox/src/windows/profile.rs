@@ -351,6 +351,7 @@ pub fn boundary_profile(
         guarded,
         active_processes: ACTIVE_PROCESSES,
         grants: drive_path(grants)?,
+        project: Some(drive_path(root)?),
     };
     profile
         .validate()

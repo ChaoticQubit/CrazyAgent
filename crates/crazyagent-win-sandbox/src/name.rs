@@ -59,3 +59,93 @@ pub fn link_target(data: &[u8]) -> Option<Vec<u16>> {
     let whole = !units.is_empty() && odd.is_empty();
     whole.then(|| units.iter().copied().map(u16::from_le_bytes).collect())
 }
+
+/// Where a link or junction leads, in parts that can be opened one in the other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Leads {
+    /// To a place by its whole path: the top of its volume or share as a program opens it, without the last
+    /// backslash, the names from there on, and whether what stands there is a junction, which keeps the name it
+    /// was reached by.
+    Whole {
+        top: String,
+        names: Vec<Vec<u16>>,
+        junction: bool,
+    },
+    /// From the folder the link is in, or from the top of its volume. A name may be `..`.
+    Beside {
+        from_top: bool,
+        names: Vec<Vec<u16>>,
+    },
+}
+
+/// Where a link or junction leads ([`Leads`]), from the bytes its reparse point holds. Input: the bytes as
+/// Windows gives them. Output: the place, none for any other reparse point, for bytes that are not whole and for
+/// a target that is no drive, volume or share or has a part that is no plain name.
+pub fn leads(data: &[u8]) -> Option<Leads> {
+    const LINK: u32 = 0xa000_000c;
+    const FLAGS_AT: usize = 16;
+    const RELATIVE: u32 = 1;
+    let word = |at: usize| Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?));
+    let target = link_target(data)?;
+    let link = word(0)? == LINK;
+    if link && word(FLAGS_AT)? & RELATIVE != 0 {
+        let from_top = target[0] == SEPARATOR;
+        let names = parts(&target[usize::from(from_top)..], !from_top)?;
+        return Some(Leads::Beside { from_top, names });
+    }
+    let (tops, rest) = target.split_at_checked(WHOLE.len())?;
+    if !same_in_any_case(tops, &units(WHOLE)) {
+        return None;
+    }
+    let begins = |text: &str| {
+        let head = rest.get(..text.len())?;
+        same_in_any_case(head, &units(text)).then_some(())
+    };
+    let depth = if begins(r"UNC\").is_some() { 3 } else { 1 };
+    let ends = rest
+        .iter()
+        .enumerate()
+        .filter(|(_, unit)| **unit == SEPARATOR);
+    let end = ends.map(|(at, _)| at).nth(depth - 1).unwrap_or(rest.len());
+    let top = String::from_utf16(&rest[..end]).ok()?;
+    let drive = top.len() == 2 && top.as_bytes()[0].is_ascii_alphabetic() && top.ends_with(':');
+    let volume = begins("Volume{").is_some() && top.ends_with('}') && !top.contains(':');
+    let share = depth == 3 && parts(&rest[..end], false)?.len() == 3;
+    if !(drive || volume || share) || (end == rest.len() && !share) {
+        return None;
+    }
+    Some(Leads::Whole {
+        top: if drive { top } else { format!(r"\\?\{top}") },
+        names: parts(rest.get(end + 1..).unwrap_or_default(), false)?,
+        junction: !link,
+    })
+}
+
+const SEPARATOR: u16 = b'\\' as u16;
+/// What a whole path begins with where the system keeps it.
+const WHOLE: &str = r"\??\";
+
+fn units(text: &str) -> Vec<u16> {
+    text.encode_utf16().collect()
+}
+
+/// The names of a path, which may end in one separator. Inputs: the path and whether `.` and `..` may be in it;
+/// a `.` is left out. Output: the names, none when one is empty or could be read as more than a name.
+fn parts(path: &[u16], dots: bool) -> Option<Vec<Vec<u16>>> {
+    let path = path.strip_suffix(&[SEPARATOR]).unwrap_or(path);
+    if path.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut names = Vec::new();
+    for name in path.split(|unit| *unit == SEPARATOR) {
+        let plain = |unit: &u16| *unit >= 32 && !units("/:*?\"<>|").contains(unit);
+        let (here, up) = (name == units("."), name == units(".."));
+        if name.is_empty() || !name.iter().all(plain) || ((here || up) && !dots) {
+            return None;
+        }
+        if !here {
+            names.push(name.to_vec());
+        }
+    }
+    Some(names)
+}

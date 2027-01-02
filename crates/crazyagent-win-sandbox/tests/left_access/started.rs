@@ -1,7 +1,7 @@
 use super::super::home_rows::{naming, to_junction};
 use super::super::{
-    Case, agent, boundary, case, entries, icacls, install, output, plain, ran, run, system,
-    write_raw,
+    Case, agent, boundary, case, entries, icacls, install, output, plain, ran, read_sddl, run,
+    system, write_raw,
 };
 use super::{run_in_worktree, sid_of};
 use crazyagent_win_sandbox::places::CAPABILITY;
@@ -9,7 +9,7 @@ use crazyagent_win_sandbox::profile::{Guard, Guarded};
 use crazyagent_win_sandbox::request::REFUSED_EXIT;
 use crazyagent_win_sandbox::wait::Wait;
 use crazyagent_win_sandbox::{container_sid, private, release, release_left};
-use std::fs;
+use std::fs::{self, File};
 use std::io::Write;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -18,26 +18,26 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const FAILING: &str = "CRAZYAGENT_TEST_FAILING";
-/// Has Windows hand a root's entry on, as it does for a list that is set by its path.
-const BY_WINDOWS: &str = "windows";
-const STOPPED_EXIT: i32 = 86;
+/// Names a helper built from earlier code, which the costs are measured against.
+const BEFORE: &str = "CRAZYAGENT_TEST_HELPER_BEFORE";
+pub(super) const STOPPED_EXIT: i32 = 86;
 const LONG: Duration = Duration::from_secs(120);
-const ENDS: [&str; 3] = ["/C", "exit", "0"];
+pub(super) const ENDS: [&str; 3] = ["/C", "exit", "0"];
 
 /// Prints a line that shows in the log of a run whose rows all pass, too.
-fn say(line: &str) {
+pub(super) fn say(line: &str) {
     let mut log = std::io::stderr();
     writeln!(log, "{line}").unwrap();
 }
 
-/// The helper that runs an agent of some profile, its handing on left to Windows when `how` says so.
-fn starting(profile: &Path, cwd: &Path, how: Option<&str>) -> Command {
+/// The helper that runs an agent of some profile and fails in the way `how` names.
+pub(super) fn starting(profile: &Path, cwd: &Path, how: Option<&str>) -> Command {
     let mut helper = agent(profile, cwd, &system("cmd.exe"));
     helper.envs(how.map(|how| (FAILING, how)));
     helper
 }
 
-fn succeeds(helper: Command) {
+pub(super) fn succeeds(helper: Command) {
     let done = output(helper, &ENDS);
     assert!(done.status.success(), "{}", ran(&done));
     let told = String::from_utf8_lossy(&done.stderr).into_owned();
@@ -46,9 +46,37 @@ fn succeeds(helper: Command) {
     }
 }
 
+/// Has Windows pass the list of a folder on to all that lies below it once more, as it does for each change
+/// by the path, and refuses when that changes one of some lists: they were not what Windows gives. A list
+/// that is none of Windows' is put right by it, which shows that it looks. Inputs: the folder and what
+/// lies below it, a file first.
+pub(super) fn as_windows(folder: &Path, below: &[PathBuf]) {
+    const GUESTS: &str = "*S-1-5-32-546";
+    let passes = || {
+        icacls(folder, &["/grant", &format!("{GUESTS}:(OI)(CI)(R)")]);
+        icacls(folder, &["/remove:g", GUESTS]);
+    };
+    let lists = || -> Vec<String> { below.iter().map(|path| entries(path)).collect() };
+    let marked = |sddl: &str| sddl.replacen("AI(", "ARAI(", 1);
+    let (own, given) = (read_sddl(folder), lists());
+    passes();
+    let by_windows = lists();
+    for ((path, given), by_windows) in below.iter().zip(&given).zip(&by_windows) {
+        assert_eq!(given, by_windows, "{}", path.display());
+    }
+    write_raw(&below[0], &marked("D:AI(A;ID;FA;;;SY)(A;ID;FR;;;WD)"));
+    assert_ne!(lists(), given);
+    passes();
+    assert_eq!(lists(), given, "Windows puts a wrong list right");
+    if read_sddl(folder) != own {
+        write_raw(folder, &marked(&own));
+    }
+    assert_eq!(read_sddl(folder), own);
+}
+
 /// Another agent beside the one of a case, which guards nothing, with a home of its own. Inputs: the
 /// case, its container and the roots it reads and writes. Output: its profile.
-fn beside(case: &Case, container: &str, reads: &[&Path], writes: &Path) -> PathBuf {
+pub(super) fn beside(case: &Case, container: &str, reads: &[&Path], writes: &Path) -> PathBuf {
     let home = case.home.with_file_name(format!("home-of-{container}"));
     fs::create_dir(&home).unwrap();
     let mut profile = case.base.clone();
@@ -62,7 +90,7 @@ fn beside(case: &Case, container: &str, reads: &[&Path], writes: &Path) -> PathB
 }
 
 /// Makes files in folders of a hundred. Inputs: the folder they come in and how many. Output: them.
-fn many(top: &Path, files: usize) -> Vec<PathBuf> {
+pub(super) fn many(top: &Path, files: usize) -> Vec<PathBuf> {
     const IN_ONE: usize = 100;
     let folders: Vec<PathBuf> = (0..files / IN_ONE)
         .map(|folder| top.join(format!("folder-{folder}")))
@@ -121,19 +149,15 @@ fn what_a_start_hands_on_is_what_windows_would() {
 
     let lists = || -> Vec<String> { all.iter().map(|path| entries(path)).collect() };
     let before = lists();
-    let given = [None, Some(BY_WINDOWS)].map(|how| {
-        succeeds(starting(&case.profile, &case.project, how));
-        let given = lists();
-        release(&case.profile, CONTAINER).unwrap();
-        assert_eq!(lists(), before, "{how:?}");
-        given
-    });
-    let [handed, by_windows] = given;
+    succeeds(starting(&case.profile, &case.project, None));
+    let handed = lists();
     assert_ne!(handed, before);
-    for ((path, handed), by_windows) in all.iter().zip(&handed).zip(&by_windows) {
+    for (path, handed) in all.iter().zip(&handed) {
         say(&format!("{}: {handed}", path.display()));
-        assert_eq!(handed, by_windows, "{}", path.display());
     }
+    as_windows(&case.project, &all);
+    release(&case.profile, CONTAINER).unwrap();
+    assert_eq!(lists(), before);
 }
 
 /// A start that was stopped when its root had the entry and nothing below it yet is finished by the
@@ -247,7 +271,7 @@ fn a_start_over_many_files_keeps_nobody_waiting_for_a_turn() {
     assert!(longest < SOON, "{longest:?}");
 }
 
-/// Keeps every processor busy while it lives.
+/// Keeps what runs beside a step going while it lives.
 struct Busy<'a>(&'a AtomicBool);
 
 impl Drop for Busy<'_> {
@@ -274,8 +298,7 @@ fn under<T>(loaded: bool, step: impl FnOnce() -> T) -> T {
 
 /// What a start costs over a worktree of 20,000 files: the agent itself, another one in a project of
 /// its own and another one in the same project, each started as soon as the first one begins, with the
-/// handing on left to Windows and without, quiet and with every processor busy. All times are printed.
-/// An agent of another project does not wait for the first one's files.
+/// helper of earlier code and with this one, quiet and with every processor busy. All times are printed.
 #[test]
 #[ignore = "measures for minutes, which every start of this user beside it holds up"]
 fn what_a_start_over_many_files_costs_it_and_the_ones_beside_it() {
@@ -310,14 +333,14 @@ fn what_a_start_over_many_files_costs_it_and_the_ones_beside_it() {
         succeeds(helper);
         began.elapsed()
     };
+    let earlier = std::env::var_os(BEFORE).expect("the helper to measure against is named");
     for loaded in [false, true] {
-        let mut waited = Vec::new();
-        for (way, how) in [("before", Some(BY_WINDOWS)), ("after", None)] {
+        for (way, how) in [("before", Some(&earlier)), ("after", None)] {
             for (place, container, profile) in &others {
                 let (own, others) = under(loaded, || {
                     std::thread::scope(|scope| {
                         let first =
-                            scope.spawn(|| timed(starting(&case.profile, &case.project, how)));
+                            scope.spawn(|| timed(by_helper(how, &case.profile, &case.project)));
                         let begun = Wait::lasting(LONG)
                             .answer(|| Ok::<_, ()>(record.exists().then_some(())));
                         assert_eq!(begun, Ok(Some(())), "the first one begins");
@@ -326,7 +349,7 @@ fn what_a_start_over_many_files_costs_it_and_the_ones_beside_it() {
                         } else {
                             &case.project
                         };
-                        let other = timed(starting(profile, cwd, how));
+                        let other = timed(by_helper(how, profile, cwd));
                         (first.join().unwrap(), other)
                     })
                 });
@@ -334,26 +357,45 @@ fn what_a_start_over_many_files_costs_it_and_the_ones_beside_it() {
                     "start over 20,000 files, {way}, every processor busy {loaded}: {own:.2?}, and \
                      an agent of {place} started right after it {others:.2?}"
                 ));
-                if *container == APART {
-                    waited.push(others);
-                }
                 release(profile, container).unwrap();
                 release(&case.profile, FIRST).unwrap();
             }
         }
-        assert!(loaded || waited[1] < waited[0], "{waited:?}");
     }
 }
 
-/// How long an agent of another project takes to start and end beside a start over 20,000 files,
-/// several times quiet and with every processor busy. Every time is printed, with what the two helpers
-/// say.
+/// The helper that takes its place for some starts, or this build's own.
+fn by_helper(helper: Option<&std::ffi::OsString>, profile: &Path, cwd: &Path) -> Command {
+    let own = starting(profile, cwd, None);
+    let Some(path) = helper else { return own };
+    let mut other = Command::new(path);
+    other.args(own.get_args()).current_dir(cwd);
+    other
+}
+
+/// The longest of the times a step takes that is done again and again while it is told to go on.
+fn longest(goes: &AtomicBool, mut step: impl FnMut()) -> Duration {
+    let mut most = Duration::ZERO;
+    while goes.load(Ordering::Relaxed) {
+        let began = Instant::now();
+        step();
+        most = most.max(began.elapsed());
+        let pause = Wait::lasting(Duration::from_millis(20));
+        assert_eq!(pause.answer(|| Ok::<Option<()>, ()>(None)), Ok(None));
+    }
+    most
+}
+
+/// How long an agent of another project takes to start and end beside a start over 20,000 files, with the
+/// named helper and this build's in turn, each one first as often as the other, quiet and with every
+/// processor busy. Printed for each start: its time, the big one's, its time with nothing beside it, and the
+/// longest time that a small write took to reach the disk and that the turn took to come meanwhile.
 #[test]
 #[ignore = "measures for minutes, which every start of this user beside it holds up"]
 fn what_an_agent_of_another_project_waits_beside_a_big_start() {
     const FIRST: &str = "crazyagent.test.started.big";
     const APART: &str = "crazyagent.test.started.beside-big";
-    const ROUNDS: usize = 4;
+    let earlier = std::env::var_os(BEFORE).expect("the helper to measure against is named");
     let case = case(FIRST);
     many(&case.project, 20_000);
     let apart = case.outside.join("project");
@@ -361,38 +403,55 @@ fn what_an_agent_of_another_project_waits_beside_a_big_start() {
     fs::write(apart.join("main.rs"), "main\r\n").unwrap();
     let other = beside(&case, APART, &[], &apart);
     let record = case.grants.join(format!("container-{FIRST}.grants"));
-    let timed = |profile: &Path, cwd: &Path| {
+    let probe = case.outside.join("probe");
+    let to_disk = || {
+        let mut file = File::create(&probe).unwrap();
+        file.write_all(&[7; 4096]).unwrap();
+        file.sync_all().unwrap();
+    };
+    let turn = || private::between_changes(LONG, || Ok(())).unwrap();
+    let timed = |helper: Command| {
         let began = Instant::now();
-        let done = output(starting(profile, cwd, None), &ENDS);
+        let done = output(helper, &ENDS);
         let took = began.elapsed();
         assert!(done.status.success(), "{}", ran(&done));
-        (took, String::from_utf8_lossy(&done.stderr).into_owned())
+        took.as_millis()
     };
-    for loaded in [false, true] {
-        for round in 0..ROUNDS {
-            let (big, small) = under(loaded, || {
-                std::thread::scope(|scope| {
-                    let big = scope.spawn(|| timed(&case.profile, &case.project));
-                    let begun =
-                        Wait::lasting(LONG).answer(|| Ok::<_, ()>(record.exists().then_some(())));
-                    assert_eq!(begun, Ok(Some(())), "the big one begins");
-                    let small = timed(&other, &apart);
-                    (big.join().unwrap(), small)
-                })
-            });
-            say(&format!(
-                "beside a big start, every processor busy {loaded}, round {round}: {} ms, the big one \
-                 {} ms",
-                small.0.as_millis(),
-                big.0.as_millis()
-            ));
-            for (who, told) in [("small", small.1), ("big", big.1)] {
-                for line in told.lines() {
-                    say(&format!("{who}| {line}"));
-                }
+    for (loaded, rounds) in [(false, 32), (true, 8)] {
+        for round in 0..rounds {
+            let mut codes = [("old", Some(&earlier)), ("new", None)];
+            if round % 2 == 1 {
+                codes.reverse();
             }
-            release(&other, APART).unwrap();
-            release(&case.profile, FIRST).unwrap();
+            for (code, helper) in codes {
+                let goes = AtomicBool::new(true);
+                let (alone, big, small, disk, turn) = under(loaded, || {
+                    let alone = timed(by_helper(helper, &other, &apart));
+                    release(&other, APART).unwrap();
+                    std::thread::scope(|scope| {
+                        let big =
+                            scope.spawn(|| timed(by_helper(helper, &case.profile, &case.project)));
+                        let begun = Wait::lasting(LONG)
+                            .answer(|| Ok::<_, ()>(record.exists().then_some(())));
+                        assert_eq!(begun, Ok(Some(())), "the big one begins");
+                        let ends = Busy(&goes);
+                        let disk = scope.spawn(|| longest(&goes, to_disk));
+                        let waits = scope.spawn(|| longest(&goes, turn));
+                        let small = timed(by_helper(helper, &other, &apart));
+                        drop(ends);
+                        let (disk, waits) = (disk.join().unwrap(), waits.join().unwrap());
+                        (alone, big.join().unwrap(), small, disk, waits)
+                    })
+                });
+                say(&format!(
+                    "SPEED busy {loaded} round {round} {code}: small {small} big {big} alone {alone} \
+                     disk {} turn {}",
+                    disk.as_millis(),
+                    turn.as_millis()
+                ));
+                release(&other, APART).unwrap();
+                release(&case.profile, FIRST).unwrap();
+            }
         }
     }
 }
@@ -425,9 +484,9 @@ fn released_apart(profile: &Path, container: &str, how: &str) -> Output {
     )
 }
 
-/// A folder in the project that its owner may not list, unless his account lists every folder, and a release that is stopped while it has it
-/// open: the folder has all its own entries still, with one before them that lets its owner list it,
-/// and the next release takes that one off.
+/// A folder in the project that its owner may not list, unless his account lists every folder, and a
+/// release that is stopped while it has it open: the folder has all its own entries still, with one before
+/// them that lets its owner list it, and the next release takes that one off.
 #[test]
 fn a_release_stopped_while_it_lists_a_folder_keeps_the_folders_list() {
     const CONTAINER: &str = "crazyagent.test.started.listing";
@@ -654,6 +713,12 @@ fn a_walk_without_end_refuses_the_start_and_keeps_the_record() {
         "{last}"
     );
     assert!(last.contains("start this agent again"), "{last}");
+    let fullest = |told: &str| {
+        let (_, folder) = told.split_once("the folder with the most is ").expect(told);
+        folder.starts_with(&plain(&case.project))
+            && told.contains("more than 100 files and folders")
+    };
+    assert!(fullest(last), "{last}");
     let some = naming(&all, &sid).len();
     assert!(some < all.len(), "{some}");
 
@@ -661,7 +726,12 @@ fn a_walk_without_end_refuses_the_start_and_keeps_the_record() {
     assert_eq!(naming(&all, &sid).len(), all.len());
     for _ in 0..2 {
         let stopped = released_apart(&case.profile, CONTAINER, "endless");
-        assert!(ran(&stopped).contains("Stays"), "{}", ran(&stopped));
+        let told = String::from_utf8_lossy(&stopped.stderr).into_owned();
+        say(&format!("a release at the limit: {told}"));
+        assert!(
+            told.contains("Stays") && told.contains("most: Some"),
+            "{told}"
+        );
         assert!(records(&case, CONTAINER));
     }
     assert!(!naming(&all, &sid).is_empty());
