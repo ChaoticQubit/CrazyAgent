@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::began::Was;
 use crate::confined::Programs;
+use crate::project_policy::LaunchPaths;
 
 /// Every project that may have had a sandboxed terminal. Input: the host's state folder. Output:
 /// them, or the error of a folder that cannot be read.
@@ -41,10 +42,13 @@ struct Place {
 pub(super) struct Unended {
     folder: PathBuf,
     boot: String,
-    /// The open terminals by id.
-    open: BTreeMap<String, Place>,
+    /// The open terminals by id, each with the project's choices it was opened under.
+    open: BTreeMap<String, (Place, LaunchPaths)>,
     /// Where one that is no longer open may still run.
     lost: Vec<Place>,
+    /// The choices of each project whose [`Self::lost`] was asked of under them, for as long as
+    /// they are its saved ones and nothing is lost that was opened under others.
+    asked: BTreeMap<String, LaunchPaths>,
 }
 
 impl Unended {
@@ -83,6 +87,7 @@ impl Unended {
             boot,
             open: BTreeMap::new(),
             lost,
+            asked: BTreeMap::new(),
         };
         if unended.lost != found {
             unended.saved_or_told();
@@ -91,14 +96,21 @@ impl Unended {
     }
 
     /// Keeps that a terminal of a project is about to start, on disk before it answers. Inputs: its
-    /// id, the project and what it is given. Output: done, or the disk error, with nothing kept.
-    pub(super) fn begun(&mut self, id: &str, project: &str, was: Option<Was>) -> io::Result<()> {
+    /// id, the project, what it is given and the project's choices it is opened under. Output: done,
+    /// or the disk error, with nothing kept.
+    pub(super) fn begun(
+        &mut self,
+        id: &str,
+        project: &str,
+        was: Option<Was>,
+        under: LaunchPaths,
+    ) -> io::Result<()> {
         let place = Place {
             project: Some(project.to_owned()),
             boot: self.boot.clone(),
             was,
         };
-        let before = self.open.insert(id.to_owned(), place);
+        let before = self.open.insert(id.to_owned(), (place, under));
         assert!(before.is_none(), "a terminal's id is given once");
         self.save().inspect_err(|_| {
             self.open.remove(id);
@@ -108,11 +120,16 @@ impl Unended {
     /// Keeps that a terminal is no longer open. Inputs: its id, one never kept changing
     /// nothing, and whether everything it started is known to have ended.
     pub(super) fn ended(&mut self, id: &str, whole: bool) {
-        let Some(place) = self.open.remove(id) else {
+        let Some((place, under)) = self.open.remove(id) else {
             return;
         };
-        if !whole && !self.lost.contains(&place) {
-            self.lost.push(place);
+        if !whole {
+            self.asked.retain(|project, asked| {
+                place.project.as_ref() != Some(project) || *asked == under
+            });
+            if !self.lost.contains(&place) {
+                self.lost.push(place);
+            }
         }
         self.saved_or_told();
     }
@@ -125,7 +142,28 @@ impl Unended {
     /// [`Self::open`] for a project, or for any of them for none.
     pub(super) fn opens(&self, project: Option<&str>) -> bool {
         let of = |place: &Place| project.is_none() || place.project.as_deref() == project;
-        self.open.values().any(of)
+        self.open.values().any(|(place, _)| of(place))
+    }
+
+    /// Keeps the choices a project has as what its closed terminals left is asked of. Inputs: the
+    /// project and the choices, none when they cannot be told.
+    pub(super) fn asks(&mut self, project: &str, now: Option<LaunchPaths>) {
+        match now {
+            Some(now) => self.asked.insert(project.to_owned(), now),
+            None => self.asked.remove(project),
+        };
+    }
+
+    /// The projects of which all that may remain was asked of under the choices they have now, and
+    /// forgets when the others were. Input: what tells a project's choices, none when they cannot be
+    /// told.
+    pub(super) fn asked_under(
+        &mut self,
+        now: impl Fn(&str) -> Option<LaunchPaths>,
+    ) -> BTreeSet<String> {
+        self.asked
+            .retain(|project, asked| now(project).as_ref() == Some(asked));
+        self.asked.keys().cloned().collect()
     }
 
     /// Whether something a terminal of a project, or of any for none, started, and that no closing can
@@ -152,7 +190,8 @@ impl Unended {
                 Some(_) => {}
                 None => {
                     let listed = projects(state_root).unwrap_or_default();
-                    let open = self.open.values().filter_map(|place| place.project.clone());
+                    let open = self.open.values();
+                    let open = open.filter_map(|(place, _)| place.project.clone());
                     found.extend(listed.into_iter().chain(open));
                 }
             }
@@ -226,7 +265,8 @@ impl Unended {
 
     fn save(&self) -> io::Result<()> {
         let mut all: Vec<&Place> = Vec::new();
-        for place in self.open.values().chain(&self.lost) {
+        let open = self.open.values().map(|(place, _)| place);
+        for place in open.chain(&self.lost) {
             if !all.contains(&place) {
                 all.push(place);
             }
@@ -266,7 +306,8 @@ mod tests {
         let held = folder();
         let mut now = Unended::read(held.path(), Some("a"));
         for project in ["p1", "p2"] {
-            now.begun(project, project, None).expect("kept");
+            now.begun(project, project, None, LaunchPaths::default())
+                .expect("kept");
             now.ended(project, false);
         }
         let left = |project: &str, names: &[&str]| {
@@ -296,7 +337,8 @@ mod tests {
             "it is settled"
         );
         assert!(!Unended::read(root, Some("a")).may_remain(Some("p1")));
-        now.begun("open", "p2", None).expect("kept");
+        now.begun("open", "p2", None, LaunchPaths::default())
+            .expect("kept");
         assert_eq!(
             settled(&mut now, root, None, runs),
             Ok(vec![]),
@@ -315,8 +357,10 @@ mod tests {
     fn a_terminal_not_known_ended_remains_until_the_computer_starts_again() {
         let held = folder();
         let mut now = Unended::read(held.path(), Some("a"));
-        now.begun("one", "p1", None).expect("kept");
-        now.begun("two", "p1", None).expect("kept");
+        now.begun("one", "p1", None, LaunchPaths::default())
+            .expect("kept");
+        now.begun("two", "p1", None, LaunchPaths::default())
+            .expect("kept");
         assert!(!now.may_remain(Some("p1")), "both can still be closed");
         assert!(now.open("p1") && !now.open("p2"));
         now.ended("one", true);
@@ -327,7 +371,8 @@ mod tests {
         assert!(Unended::read(held.path(), Some("b")).lost.is_empty());
         now.saved_or_told();
         assert!(!now.may_remain(Some("p2")));
-        now.begun("three", "p1", None).expect("kept");
+        now.begun("three", "p1", None, LaunchPaths::default())
+            .expect("kept");
         now.ended("three", true);
         assert!(
             now.may_remain(Some("p1")),
@@ -342,7 +387,8 @@ mod tests {
     fn a_boot_that_could_not_be_told_is_settled_by_the_next_start_of_the_computer() {
         let held = folder();
         let mut now = Unended::read(held.path(), None);
-        now.begun("one", "p1", None).expect("kept");
+        now.begun("one", "p1", None, LaunchPaths::default())
+            .expect("kept");
         assert!(Unended::read(held.path(), None).may_remain(Some("p1")));
         assert!(Unended::read(held.path(), Some("a")).may_remain(Some("p1")));
         assert!(!Unended::read(held.path(), Some("b")).may_remain(Some("p1")));
@@ -404,7 +450,8 @@ mod tests {
             ("p2", Some(narrow)),
             ("p3", None),
         ] {
-            now.begun(id, id, was).expect("kept");
+            now.begun(id, id, was, LaunchPaths::default())
+                .expect("kept");
             now.ended(id, false);
         }
         let again = Unended::read(held.path(), Some("a"));
@@ -413,10 +460,49 @@ mod tests {
     }
 
     #[test]
+    fn what_was_asked_of_is_so_until_the_choices_change_or_more_is_lost_that_had_others() {
+        let held = folder();
+        let under = |access| {
+            let policy = kernel_sandbox::policy::AgentPolicy {
+                access,
+                ..Default::default()
+            };
+            LaunchPaths::under(policy)
+        };
+        let less = under(kernel_sandbox::policy::AgentAccess::Sandboxed);
+        let more = under(kernel_sandbox::policy::AgentAccess::OwnBranch);
+        let mut now = Unended::read(held.path(), Some("a"));
+        let one = BTreeSet::from(["p1".to_owned()]);
+        let lose = |now: &mut Unended, whole: bool, under: &LaunchPaths| {
+            now.begun("id", "p1", None, under.clone()).expect("kept");
+            now.ended("id", whole);
+        };
+        lose(&mut now, false, &more);
+        assert!(now.asked_under(|_| Some(less.clone())).is_empty());
+        now.asks("p1", Some(less.clone()));
+        lose(&mut now, false, &less);
+        lose(&mut now, true, &more);
+        assert_eq!(now.asked_under(|_| Some(less.clone())), one);
+        lose(&mut now, false, &more);
+        assert!(now.asked_under(|_| Some(less.clone())).is_empty());
+        now.asks("p1", Some(less.clone()));
+        assert!(now.asked_under(|_| Some(more.clone())).is_empty());
+        assert!(now.asked_under(|_| Some(less.clone())).is_empty());
+        for unread in [false, true] {
+            now.asks("p1", Some(less.clone()));
+            if unread {
+                now.asks("p1", None);
+            }
+            assert!(now.asked_under(|_| None).is_empty());
+        }
+    }
+
+    #[test]
     fn a_terminal_that_cannot_be_kept_is_not_begun() {
         let held = folder();
         let mut now = Unended::read(&held.path().join("gone"), Some("a"));
-        now.begun("one", "p1", None).expect_err("no folder");
+        now.begun("one", "p1", None, LaunchPaths::default())
+            .expect_err("no folder");
         now.ended("one", false);
         assert!(!now.may_remain(Some("p1")));
     }

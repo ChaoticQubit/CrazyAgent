@@ -166,6 +166,123 @@ fn a_terminal_opened_since_the_lowering_stays_open_until_the_access_changes_agai
     assert_eq!(living(&place.root), [""; 0]);
 }
 
+/// Saves a project's choices. Inputs: the host, the level, the network, the hidden folders and the
+/// version.
+fn chosen(host: &Host, level: &str, network: &str, hidden: &[&Path], version: u64) {
+    let policy = json!({ "access": level, "toolchains": [], "network": network });
+    let input = json!({
+        "project": host.project, "policy": policy.to_string(),
+        "read_paths": [], "hidden_paths": hidden, "version": version.to_string(),
+    });
+    let saved = act(&host.dispatch, "project-ui", "project_policy.save", &input);
+    assert!(saved["output"].is_string(), "{saved}");
+}
+
+#[test]
+fn a_save_back_to_what_an_open_terminal_has_ends_what_was_left_with_more_meanwhile() {
+    for what in ["level", "network", "hidden folders"] {
+        let held = tempfile::tempdir().expect("a folder");
+        let place = Place::at(held.path(), "kept/alpha");
+        let host = place.host();
+        let shut = place.root.join("shut");
+        fs::create_dir(&shut).expect("a folder to hide");
+        let less = |version| match what {
+            "level" => chosen(&host, "sandboxed", "open", &[], version),
+            "network" => chosen(&host, "sandboxed", "none", &[], version),
+            _ => chosen(&host, "sandboxed", "open", &[&shut], version),
+        };
+        less(1);
+        let earlier = tab(&host);
+        let (level, shown) = match what {
+            "level" => ("own_branch", Shown::Editor),
+            _ => ("sandboxed", Shown::Tab),
+        };
+        chosen(&host, level, "open", &[], 2);
+        let left = Left::shown(&host, &place, level, shown);
+        left.unguards(&place);
+        left.starts(&place);
+        assert!(open(&host, &earlier), "{what}");
+        less(3);
+        let lives = living(&place.root);
+        assert!(lives.is_empty(), "{what}: {lives:?} keeps the old access");
+        assert!(!open(&host, &earlier), "{what}");
+        assert_eq!(rows(&host, "stopped").len(), 1, "{what}");
+        assert_eq!(rows(&host, "end_unknown"), [""; 0], "{what}");
+        let later = tab(&host);
+        less(4);
+        assert!(open(&host, &later), "{what}: nothing was left");
+    }
+}
+
+/// Saves at Sandboxed by a second host process, which has no terminals to look at.
+fn lowered_elsewhere(place: &Place, host: &Host, version: u64) {
+    let state = layout_of(&place.env).state_root().to_path_buf();
+    let writer = store::open(&state).expect("the store");
+    let switches = HostSwitches::load(&writer);
+    let serving = Arc::new(Serving::new());
+    let elsewhere = Dispatch::new(state, bundled_grants(), switches, writer, serving);
+    let input = json!({
+        "project": host.project, "policy": r#"{"access":"sandboxed","toolchains":[]}"#,
+        "read_paths": [], "hidden_paths": [], "version": version.to_string(),
+    });
+    let saved = act(&elsewhere, "project-ui", "project_policy.save", &input);
+    assert!(saved["output"].is_string(), "{saved}");
+}
+
+#[test]
+fn a_terminal_opened_between_a_save_and_its_look_hides_nothing_left_with_more() {
+    let held = tempfile::tempdir().expect("a folder");
+    let place = Place::at(held.path(), "kept/alpha");
+    let host = place.host();
+    let _left = Left::unguarded(&host, &place);
+    lowered_elsewhere(&place, &host, 2);
+    let between = tab(&host);
+    assert_eq!(living(&place.root), WAYS);
+    host.caps.enforce_access();
+    assert_eq!(living(&place.root), [""; 0]);
+    assert!(!open(&host, &between));
+    assert_eq!(rows(&host, "stopped").len(), 1);
+}
+
+#[test]
+fn what_is_not_looked_for_because_a_terminal_is_open_is_told_of() {
+    let held = tempfile::tempdir().expect("a folder");
+    let place = Place::at(held.path(), "kept/alpha");
+    let host = place.host();
+    let _left = Left::unguarded(&host, &place);
+    let hidden = Hidden::of(shell_folder(&place, &host));
+    saved(&host, "sandboxed", 2);
+    hidden.back();
+    let other = tab(&host);
+    let activity = layout_of(&place.env).state_root().join("activity");
+    fs::remove_dir_all(activity).expect("no row is left");
+    saved(&host, "sandboxed", 3);
+    assert!(open(&host, &other));
+    assert_eq!(living(&place.root), DETACHED);
+    assert_eq!(rows(&host, "end_unknown"), [TERMINAL_UNTOLD]);
+}
+
+#[test]
+fn where_the_projects_cannot_be_told_what_may_keep_the_access_is() {
+    let held = tempfile::tempdir().expect("a folder");
+    let place = Place::at(held.path(), "kept/alpha");
+    drop(place.host());
+    let state = layout_of(&place.env).state_root().to_path_buf();
+    fs::create_dir_all(state.join("agent-records")).expect("the records' folder");
+    fs::write(state.join("agent-records/terminals.unended"), "[{").expect("a file");
+    let host = place.host();
+    let listed = state.join("ide-shell");
+    fs::create_dir_all(&listed).expect("the terminals' folder");
+    fs::write(listed.join("another"), "").expect("what nothing can be told by");
+    let _left = Left::unguarded(&host, &place);
+    let hidden = Hidden::of(listed);
+    saved(&host, "sandboxed", 2);
+    assert_eq!(rows(&host, "end_unknown"), [TERMINAL_UNTOLD]);
+    hidden.back();
+    saved(&host, "sandboxed", 3);
+    assert_eq!(living(&place.root), [""; 0]);
+}
+
 #[test]
 fn a_terminal_whose_shell_ended_by_itself_holds_no_move_back() {
     for (root, goes) in [

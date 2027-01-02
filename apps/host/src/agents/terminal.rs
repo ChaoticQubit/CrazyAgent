@@ -171,8 +171,6 @@ pub(super) type Shells = std::collections::BTreeMap<String, Shell>;
 pub(super) struct Shell {
     pub(super) project: String,
     pub(super) was: Was,
-    /// The project's saved choices when it was opened.
-    pub(super) under: LaunchPaths,
     pub(super) run: (Owner, RunId),
     _proxy: Option<ModelProxy>,
 }
@@ -808,7 +806,7 @@ impl AgentCaps {
         let id = format!("shell-{}", SEQ.fetch_add(1, super::Ordering::Relaxed));
         if was.confined() {
             held.unended
-                .begun(&id, project, Some(was.clone()))
+                .begun(&id, project, Some(was.clone()), under)
                 .map_err(|_| failed("agents_record_write_failed"))?;
         }
         let started = held.apart(|| {
@@ -828,7 +826,6 @@ impl AgentCaps {
         let shell = Shell {
             project: project.to_owned(),
             was,
-            under,
             run: (owner, run),
             _proxy: reach.proxy,
         };

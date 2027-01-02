@@ -1,6 +1,7 @@
 //! What the closed sandboxed terminals of the projects left running: asked of, ended and told of, by
 //! one way for every event that has to know.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::activity::{self, Leaver};
@@ -9,7 +10,7 @@ use super::terminal::Shell;
 use super::turn::Turn;
 use super::unended::Left;
 use super::{AgentCaps, now_ms};
-use crate::confined;
+use crate::confined::{self, Programs};
 use kernel_processes::exec::End;
 
 impl AgentCaps {
@@ -30,6 +31,10 @@ impl AgentCaps {
                 eprintln!("terminals_unlisted {}", error.kind());
                 Vec::new()
             })?;
+        for project in &asked {
+            let now = self.projects.launch_paths(project).ok();
+            held.unended.asks(project, now);
+        }
         let homes: Vec<_> = asked
             .iter()
             .map(|project| confined::of_terminals(state_root, project))
@@ -75,27 +80,24 @@ impl AgentCaps {
 
     /// Ends, once the access of a project was lowered, whatever its closed sandboxed terminals left
     /// running. The ones still open where something left has more than the project allows now are
-    /// closed first, since it can only be ended together with them, but not when the project's choices
-    /// are still those each of them was opened under. The project's activity tells of that, and of what
-    /// is not known to have ended.
+    /// closed first, since it can only be ended together with them, unless it was asked of under the
+    /// choices the project still has. The project's activity tells of that, and of what is not known to
+    /// have ended.
     pub(super) fn end_lowered(&self, held: &mut Turn<'_>) {
         let state_root = self.layout.state_root();
+        let choices = |project: &str| self.projects.launch_paths(project).ok();
+        let asked = held.unended.asked_under(choices);
         let wider = held.unended.wider(state_root, |project, was| {
-            let now = self.projects.launch_paths(project).ok();
-            let now = now.zip(self.projects.root(project));
+            let now = choices(project).zip(self.projects.root(project));
             now.zip(was)
                 .is_none_or(|((paths, root), was)| was.wider_than(paths, &root))
         });
-        for project in &wider {
-            let now = self.projects.launch_paths(project).ok();
-            let confined = |shell: &Shell| shell.project == *project && shell.was.confined();
-            let shells = held.shells.iter().filter(|(_, shell)| confined(shell));
-            if shells
-                .clone()
-                .all(|(_, shell)| now.as_ref() == Some(&shell.under))
-            {
+        for project in wider.difference(&asked) {
+            if !held.unended.open(project) {
                 continue;
             }
+            let confined = |shell: &Shell| shell.project == *project && shell.was.confined();
+            let shells = held.shells.iter().filter(|(_, shell)| confined(shell));
             let open: Vec<String> = shells.map(|(id, _)| id.clone()).collect();
             for id in &open {
                 if let Err(refusal) = self.end_shell(held, id) {
@@ -104,10 +106,14 @@ impl AgentCaps {
             }
             activity::note_closed_terminals(state_root, project, now_ms());
         }
-        for (project, programs) in self.terminals_ended(held, None).err().into_iter().flatten() {
-            if wider.contains(&project) {
+        let left = self.terminals_ended(held, None).err();
+        let unasked = left.as_ref().is_some_and(Vec::is_empty);
+        let left: BTreeMap<String, Programs> = left.into_iter().flatten().collect();
+        for project in &wider {
+            let untold = || (unasked || held.unended.open(project)).then(Programs::new);
+            if let Some(programs) = left.get(project).cloned().or_else(untold) {
                 let from = Leaver::Terminal;
-                activity::note_keeps_access(state_root, &project, from, &programs, now_ms());
+                activity::note_keeps_access(state_root, project, from, &programs, now_ms());
             }
         }
     }

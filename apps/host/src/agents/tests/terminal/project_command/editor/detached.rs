@@ -306,6 +306,11 @@ impl<'a> Left<'a> {
     fn open(host: &'a Host, place: &Place, level: &str, shown: Shown) -> Self {
         let saved = host.save(level, 1);
         assert!(saved["output"].is_string(), "{saved}");
+        Self::shown(host, place, level, shown)
+    }
+
+    /// [`Self::open`] under the choices that are saved already.
+    fn shown(host: &'a Host, place: &Place, level: &str, shown: Shown) -> Self {
         fs::write(place.root.join("escape.pl"), ESCAPE).expect("the program");
         let (rows, cols) = (24, 200);
         let (terminal, extension) = match shown {
