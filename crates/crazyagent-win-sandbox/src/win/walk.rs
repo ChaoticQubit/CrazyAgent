@@ -933,11 +933,14 @@ mod tests {
         assert!((20..=70).contains(&entries), "{entries}");
     }
 
-    /// A thousand files that a program is deleting hold a walk up for one wait, not for one each: the ones that
-    /// are gone then are done with, one that is there again is gone through, and the rest count as left.
+    /// A thousand files that a program is deleting hold a walk up for one wait in each round at its end, not for
+    /// one each. A round looks once at each of them, and at the first that stays again every [`BETWEEN`] for as
+    /// long as the wait. Another round comes only when something went in the last one, here a folder that is there
+    /// again and is gone through once; the files that stay count as left.
     #[test]
-    fn what_is_being_deleted_is_waited_for_once_at_the_end() {
+    fn what_is_being_deleted_is_waited_for_once_in_each_round() {
         const FILES: usize = 1_000;
+        const WAITS: usize = (ANSWER_WAIT.as_millis() / BETWEEN.as_millis()) as usize;
         let top = tempfile::tempdir().unwrap();
         for file in 0..FILES {
             fs::write(top.path().join(file.to_string()), "").unwrap();
@@ -947,11 +950,10 @@ mod tests {
         fs::write(back.join("below"), "").unwrap();
         let path = top.path().to_str().unwrap();
         let roots = [Root { path, wrote: true }];
-        for stays in [false, true] {
+        for (stays, rounds, waits) in [(false, 1, 0), (true, 2, WAITS)] {
             let began = Instant::now();
-            let (looks, came) = (Cell::new(0), RefCell::new(Vec::new()));
+            let came = RefCell::new(Vec::new());
             let left = walked(&roots, &mut Limit::default(), &mut |seen| {
-                looks.set(looks.get() + 1);
                 let first = !came.borrow().contains(&seen.name.to_owned());
                 came.borrow_mut().push(seen.name.to_owned());
                 if !seen.may_hold && seen.name != "below" && (first || stays) {
@@ -966,12 +968,30 @@ mod tests {
             });
             let took = began.elapsed();
             let said = format!("{FILES} files in deletion, stay {stays}: {took:?}");
-            writeln!(io::stderr(), "{said}, {} looks", looks.get()).unwrap();
+            let came = came.into_inner();
+            writeln!(io::stderr(), "{said}, {} looks", came.len()).unwrap();
             let wanted = if stays { FILES } else { 0 };
-            assert_eq!((left[0].count, left[0].going), (wanted, stays));
-            let came = came.borrow();
-            assert_eq!(came.iter().filter(|name| *name == "below").count(), 1);
-            assert!(looks.get() <= 2 * FILES + 100, "{}", looks.get());
+            let later = left[0].going;
+            assert_eq!((left[0].count, later), (wanted, stays));
+            let looks = |name: &str| came.iter().filter(|one| *one == name).count();
+            assert_eq!((looks("back"), looks("below")), (2, 1));
+            let once_a_round = 1 + rounds;
+            let files = (0..FILES).map(|file| looks(&file.to_string()));
+            let more: Vec<usize> = files.filter(|looks| *looks != once_a_round).collect();
+            let bound = once_a_round + rounds * waits;
+            assert!(
+                more.len() <= 1
+                    && more
+                        .iter()
+                        .all(|looks| (once_a_round..=bound).contains(looks)),
+                "{more:?} looks at a file, not {once_a_round} or, at one, up to {bound}"
+            );
+            let least = if stays {
+                ANSWER_WAIT * 2
+            } else {
+                Duration::ZERO
+            };
+            assert!(took >= least, "each round waits: {took:?}");
             assert!(took < ANSWER_WAIT * 20, "one wait, not {FILES}: {took:?}");
         }
     }
