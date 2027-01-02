@@ -38,11 +38,15 @@ impl Project {
     }
 
     fn renewed(&self) -> Result<(), &'static str> {
+        self.renewed_until(&|| false)
+    }
+
+    fn renewed_until(&self, over: &dyn Fn() -> bool) -> Result<(), &'static str> {
         Copy {
             root: &self.root,
             id: ID,
             base: COMMIT,
-            over: &|| false,
+            over,
         }
         .renewed(&|folder| {
             let away = self.away();
@@ -305,12 +309,11 @@ fn a_git_folder_with_a_file_no_work_makes_that_large_is_refused_unread() {
         fs::create_dir_all(at.parent().expect("a folder")).expect("a folder");
         let file = fs::File::create(&at).expect("a file");
         file.set_len(files::KEPT_BYTES_MAX + 1).expect("a size");
-        let began = std::time::Instant::now();
-        assert_eq!(case.renewed(), Err(UNSAFE), "{name}");
-        assert!(
-            began.elapsed() < std::time::Duration::from_secs(1),
-            "{name}"
-        );
+        let asked = Cell::new(0);
+        let over = || asked.replace(asked.get() + 1) == u64::MAX;
+        assert_eq!(case.renewed_until(&over), Err(UNSAFE), "{name}");
+        let pieces = files::KEPT_BYTES_MAX / PIECE;
+        assert!(asked.get() < pieces, "{name} was read: {}", asked.get());
         assert_eq!(
             fs::metadata(&at).expect("there").len(),
             files::KEPT_BYTES_MAX + 1
