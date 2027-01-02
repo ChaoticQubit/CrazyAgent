@@ -272,7 +272,10 @@ impl AgentCaps {
             if held.unended.open(&record.project) {
                 return Err(failed("agents_copy_terminal_open"));
             }
-            if !self.terminals_ended_or_told(held, Some(&record.project)) {
+            let ended = self.terminals_ended_or_told(held, Some(&record.project));
+            #[cfg(unix)]
+            let ended = ended && self.editor_ended_or_told(held, &record.project);
+            if !ended {
                 return Err(failed("agents_copy_terminal_unended"));
             }
             if record.writer.may_remain(boot()) {

@@ -547,6 +547,22 @@ fn a_terminal_closed_without_its_end_confirmed_keeps_a_copy_from_starting_until_
 }
 
 #[test]
+fn a_copy_starts_only_once_it_can_be_told_what_the_projects_editor_left() {
+    let (case, saved) = at(AgentAccess::OwnBranch);
+    let agent = worked(&case, "true");
+    raise(&case, &saved);
+    let data = case.state_root().join("ide/project/p1/server-data");
+    fs::create_dir_all(&data).expect("an editor's folder");
+    let back = hidden(&data);
+    let refused = code(case.caps.restart(PLUGIN, agent.id.clone()));
+    assert_eq!(refused, "agents_copy_terminal_unended");
+    back();
+    case.caps
+        .restart(PLUGIN, agent.id.clone())
+        .expect("started");
+}
+
+#[test]
 fn a_terminal_stopped_by_a_narrower_choice_without_its_end_confirmed_is_told_before_a_copy_starts()
 {
     let (mut case, saved) = at(AgentAccess::OwnBranch);

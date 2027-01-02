@@ -302,8 +302,52 @@ pub(crate) fn unconfirm(servers: &Servers, project: &str, ends: Box<dyn Containm
         processes: Vec::new(),
         group: None,
         ask: Some(Ask::Followed(Some(ends))),
+        under: None,
     };
     let _ = servers.ended(project, Err(left));
+}
+
+/// What tells that something is left only once it may, and says when it is asked.
+struct Waiting {
+    asked: std::sync::mpsc::Sender<()>,
+    may: Arc<Mutex<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl Containment for Waiting {
+    fn end(self: Box<Self>) -> Result<(), &'static str> {
+        Err("it runs")
+    }
+
+    fn end_or_keep(self: Box<Self>) -> Result<(), kernel_processes::exec::Unconfirmed> {
+        let _ = self.asked.send(());
+        let _ = locked(&self.may).recv_timeout(Duration::from_secs(60));
+        Err(("it runs", Some(self)))
+    }
+}
+
+#[test]
+fn what_is_being_asked_of_is_not_told_to_have_ended_meanwhile() {
+    let place = place(AgentAccess::Full);
+    let servers = place.servers(Duration::from_secs(60));
+    let (asked, begun) = std::sync::mpsc::channel();
+    let (let_go, may) = std::sync::mpsc::channel();
+    let may = Arc::new(Mutex::new(may));
+    unconfirm(&servers, "p1", Box::new(Waiting { asked, may }));
+    std::thread::scope(|scope| {
+        scope.spawn(|| servers.asked_again());
+        begun.recv().unwrap();
+        let others = [
+            scope.spawn(|| servers.leave(Some("p1")).is_err()),
+            scope.spawn(|| servers.leave(None).is_err()),
+        ];
+        let told =
+            crate::poll_support::poll_until(Instant::now() + Duration::from_millis(300), || {
+                others.iter().any(|other| other.is_finished())
+            });
+        drop(let_go);
+        assert!(!told, "a call answered before the ask was over");
+        assert!(others.into_iter().all(|other| other.join().unwrap()));
+    });
 }
 
 /// Ends the warden of a confined run, which would end everything in its sandbox: the one process

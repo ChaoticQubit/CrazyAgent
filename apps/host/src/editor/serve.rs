@@ -11,7 +11,8 @@ use super::build::{self, Builds, Pin, State};
 use super::git_shim::OwnGit;
 use super::server::{Answer, Launch, Policy, Progress, Servers, Timing, said};
 use super::workspace::Section;
-use crate::agents::AgentCaps;
+use crate::agents::activity::{self, Leaver};
+use crate::agents::{AgentCaps, now_ms};
 use crate::layout::HOST_HOOKS;
 use crate::project_policy::{self, LaunchPaths, PROJECT_UNKNOWN};
 use crate::sdk_storage::{HostLog, StorageCaps};
@@ -250,12 +251,21 @@ impl EditorHost {
 
     /// Stops every running editor whose saved policy or folder changed, or whose project is
     /// gone, after a change to either. One that is starting follows the change by itself, and
-    /// this does not wait for it.
+    /// this does not wait for it. What an editor that ended left running under another policy or
+    /// folder is ended too, and the project's activity tells of what is not known to have ended.
     pub(crate) fn enforce(&self) {
         for project in self.servers.running() {
             if let Err(code) = self.held(&project, false) {
                 eprintln!("{code}");
             }
+        }
+        let now = |project: &str| {
+            let saved = saved(&self.state, project);
+            (saved.as_ref().err().map(String::as_str) != Some(PROJECT_UNKNOWN)).then_some(saved)
+        };
+        for (project, programs) in self.servers.asked_after_a_change(now) {
+            let at = now_ms();
+            activity::note_keeps_access(&self.state, &project, Leaver::Editor, &programs, at);
         }
     }
 
@@ -268,9 +278,10 @@ impl EditorHost {
         self.servers.leave(project)
     }
 
-    /// The host's start: ends what an earlier host left, and fetches the build nobody has
-    /// asked for yet, only for this account's default state root, so a host on any other
-    /// never downloads, and not soon after a failure. Output: true when a fetch started.
+    /// The host's start: ends what an earlier host left, what a confined editor left on a thread of
+    /// its own, and fetches the build nobody has asked for yet, only for this account's default
+    /// state root, so a host on any other never downloads, and not soon after a failure. Output:
+    /// true when a fetch started.
     pub fn at_start(&self) -> bool {
         self.start_of(account_home().as_deref())
     }
@@ -278,12 +289,29 @@ impl EditorHost {
     /// [`Self::at_start`] for the account whose home folder is given.
     fn start_of(&self, home: Option<&Path>) -> bool {
         self.servers.sweep_left();
+        self.end_left();
         let Ok(pin) = self.pin.clone() else {
             return false;
         };
         home.is_some_and(|home| is_default_root(&self.state, home))
             && !self.builds.backing_off()
             && self.builds.ensure(pin)
+    }
+
+    /// Ends, on a thread of its own, what every editor that does not run left, and names in each
+    /// project's activity the programs that could not be ended.
+    fn end_left(&self) {
+        let (servers, state) = (Arc::clone(&self.servers), self.state.clone());
+        let asking = std::thread::Builder::new().name("editors-left".to_owned());
+        let spawned = asking.spawn(move || {
+            for (project, programs) in servers.asked_again() {
+                let at = now_ms();
+                activity::note_left(&state, &project, Leaver::Editor, &programs, at);
+            }
+        });
+        if let Err(error) = spawned {
+            eprintln!("editors_left_unasked {error}");
+        }
     }
 
     /// Ends the running fetch and every editor, and refuses any later one.

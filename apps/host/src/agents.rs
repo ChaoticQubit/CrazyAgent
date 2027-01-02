@@ -1418,7 +1418,7 @@ impl Drop for AgentCaps {
 }
 
 /// The wall clock in milliseconds since the epoch, 0 before it.
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| {

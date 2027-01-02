@@ -26,13 +26,14 @@ use super::bridge::{self, Bridge};
 use super::git_shim::OwnGit;
 use super::workspace::Section;
 use super::{builtin, env, hide, lock, private, proxy, replace, token, workspace};
+use crate::confined::{self, EDITOR_DATA as DATA};
 
 mod left;
 mod seat;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) mod tests;
 
-use left::{Ask, Left, end_sandboxed, group_there, there};
+use left::{Ask, Left, group_there, there};
 use seat::{Found, Holder, Seat};
 
 const LAUNCHER: &str = "bin/codium-server";
@@ -46,8 +47,6 @@ const LOG_BYTES_MAX: usize = 4 * 1024 * 1024;
 const LINE_BYTES_MAX: u64 = 16 * 1024;
 /// The file that names a running Full access server, for the next host to end it.
 const PID_FILE: &str = "server.pid";
-/// The server's data folder, which is the home of a confined one.
-const DATA: &str = "server-data";
 const PORT_FILE: &str = "port";
 
 /// The refusal for a stop that could not confirm every process of the editor ended.
@@ -512,9 +511,12 @@ impl Servers {
         if !editor::qualified() {
             return Err("editor_platform_unqualified");
         }
+        Ok((folder, self.slot(project)))
+    }
+
+    fn slot(&self, project: &str) -> Arc<Slot> {
         let mut slots = locked(&self.slots);
-        let slot = Arc::clone(slots.entry(project.to_owned()).or_default());
-        Ok((folder, slot))
+        Arc::clone(slots.entry(project.to_owned()).or_default())
     }
 
     /// Opens a project's editor: the running one while it honours the saved policy and
@@ -611,7 +613,7 @@ impl Servers {
         };
         let mut stage = locked(&slot.stage);
         match &mut *stage {
-            Stage::Idle if self.asked(project).is_err() => Err(STOP_UNCONFIRMED),
+            Stage::Idle if !self.asked(&[project]).is_empty() => Err(STOP_UNCONFIRMED),
             Stage::Idle | Stage::Ending => Ok(false),
             Stage::Opening(asked) => {
                 if *asked == Asked::Nothing {
@@ -684,26 +686,58 @@ impl Servers {
         Ok(())
     }
 
-    /// [`Self::stop`] for a folder that is about to change. Input: the project, none for every
-    /// one.
+    /// [`Self::stop`] for a folder that is about to change, every editor at the same time. Input: the
+    /// project, none for every one.
     ///
     /// # Errors
     ///
     /// What this stop or an earlier one left that may still run, asked again just now.
     pub(crate) fn leave(&self, project: Option<&str>) -> Result<(), Remaining> {
-        let all = match project {
-            Some(project) => vec![project.to_owned()],
-            None => self.all().into_iter().map(|(project, _)| project).collect(),
-        };
-        let left = all.into_iter().filter_map(|project| {
-            if let Err(code) = self.stop(&project) {
-                eprintln!("{code} project={project}");
+        let named = project.map(|project| vec![project.to_owned()]);
+        std::thread::scope(|scope| {
+            for project in named.clone().unwrap_or_else(|| self.running()) {
+                scope.spawn(move || {
+                    if let Err(code) = self.stop(&project) {
+                        eprintln!("{code} project={project}");
+                    }
+                });
             }
-            let left = self.asked_idle(&project).err()?;
-            Some((project, left))
         });
-        let left: Remaining = left.collect();
+        let left = match named {
+            Some(named) => self.asked_idle(named),
+            None => self.asked_again(),
+        };
         left.is_empty().then_some(()).ok_or(left)
+    }
+
+    /// Asks, where no editor runs, whether anything the editor of each project left still runs, and
+    /// ends what it may end. Output: what is left.
+    pub(crate) fn asked_again(&self) -> Remaining {
+        let mut projects: Vec<String> = locked(&self.left).keys().cloned().collect();
+        projects.extend(self.all().into_iter().map(|(project, _)| project));
+        self.asked_idle(projects)
+    }
+
+    /// [`Self::asked_again`], for what ran under another policy or folder than the project has now.
+    /// Input: both as saved now, none for a project to leave out.
+    pub(crate) fn asked_after_a_change(
+        &self,
+        saved: impl Fn(&str) -> Option<Result<(Policy, PathBuf), String>>,
+    ) -> Remaining {
+        let mut remaining = self.asked_again();
+        remaining.retain(|(project, _)| {
+            saved(project).is_some_and(|now| {
+                let now = now.ok().map(|(policy, root)| (policy.binding(), root));
+                let all = locked(&self.left);
+                let mut left = all.get(project).into_iter().flatten();
+                left.any(|left| {
+                    let under = left.under.as_ref();
+                    let under = under.map(|(policy, root)| (policy.binding(), root.clone()));
+                    under.is_none() || under != now
+                })
+            })
+        });
+        remaining
     }
 
     fn known(&self, project: &str) -> Option<Arc<Slot>> {
@@ -749,50 +783,52 @@ impl Servers {
     /// Whether a stop of this project's editor left a process that may still be there, asked again
     /// just now.
     pub fn unconfirmed(&self, project: &str) -> bool {
-        self.asked_idle(project).is_err()
+        !self.asked_idle(vec![project.to_owned()]).is_empty()
     }
 
-    /// [`Self::asked`] for a project whose editor may run, where nothing is asked and what a stop
-    /// left is not told to have ended.
-    fn asked_idle(&self, project: &str) -> Result<(), Vec<String>> {
-        let Some(slot) = self.known(project) else {
-            return Ok(());
-        };
-        let stage = locked(&slot.stage);
-        match &*stage {
-            Stage::Idle => self.asked(project),
-            _ if locked(&self.left).contains_key(project) => Err(Vec::new()),
-            _ => Ok(()),
-        }
-    }
-
-    /// Asks whether anything the stops of a project's editor left still runs, and ends what it may
-    /// end. Its stage must be held idle, since asking would end an editor that runs. Input: the
-    /// project.
-    ///
-    /// # Errors
-    ///
-    /// The name and number of each program that still runs, or none when it cannot be told.
-    fn asked(&self, project: &str) -> Result<(), Vec<String>> {
-        let stops = locked(&self.left).remove(project);
-        let mut still = Vec::new();
-        let mut named = Vec::new();
-        for mut left in stops.into_iter().flatten() {
-            if let Err(programs) = left.asked() {
-                named.extend(programs);
-                still.push(left);
+    /// [`Self::asked`] for projects whose editors may run. Where one does, nothing is asked and what a
+    /// stop left is not told to have ended. What another call asks of just now is waited for.
+    fn asked_idle(&self, mut projects: Vec<String>) -> Remaining {
+        projects.sort();
+        projects.dedup();
+        let holds = |project: &String| locked(&self.left).contains_key(project);
+        projects.retain(|project| holds(project) || self.known(project).is_some());
+        let slots: Vec<_> = projects.iter().map(|project| self.slot(project)).collect();
+        let mut stages = Vec::new();
+        let mut idle = Vec::new();
+        let mut remaining = Remaining::new();
+        for (project, slot) in projects.iter().zip(&slots) {
+            let stage = locked(&slot.stage);
+            match &*stage {
+                Stage::Idle => {
+                    idle.push(project.as_str());
+                    stages.push(stage);
+                }
+                _ if holds(project) => remaining.push((project.clone(), Vec::new())),
+                _ => {}
             }
         }
-        if still.is_empty() {
-            return Ok(());
+        remaining.extend(self.asked(&idle));
+        remaining.sort();
+        remaining
+    }
+
+    /// Asks whether anything the stops of some projects' editors left still runs, and ends what it may
+    /// end, all at once. Each one's stage must be held idle, or be held by the open that asks, since
+    /// asking would end an editor that runs. Input: the projects. Output: what is left.
+    fn asked(&self, projects: &[&str]) -> Remaining {
+        let mut taken = Vec::new();
+        for project in projects {
+            let stops = locked(&self.left).remove(*project);
+            let named = |left| ((*project).to_owned(), left);
+            taken.extend(stops.into_iter().flatten().map(named));
         }
-        locked(&self.left)
-            .entry(project.to_owned())
-            .or_default()
-            .extend(still);
-        named.sort();
-        named.dedup();
-        Err(named)
+        let (still, named) = left::asked(taken);
+        let mut all = locked(&self.left);
+        for (project, left) in still {
+            all.entry(project).or_default().push(left);
+        }
+        named.into_iter().collect()
     }
 
     /// Records what a stop left. Output: the stop's own answer.
@@ -804,14 +840,19 @@ impl Servers {
         })
     }
 
-    /// Ends the Full access servers an earlier host recorded and left running; a confined
-    /// one ends with its host by itself.
+    /// Ends the Full access servers an earlier host recorded and left running, and keeps of each
+    /// project's confined editor that something of it may run, which the next ask settles.
     pub fn sweep_left(&self) {
         let Ok(entries) = fs::read_dir(self.state.join("ide").join("project")) else {
             return;
         };
-        for entry in entries.flatten().take(256) {
+        for entry in entries.flatten() {
             sweep(&entry.path());
+            let project = entry.file_name().to_string_lossy().into_owned();
+            if let Some(data) = confined::of_editor(&self.state, &project) {
+                let left = Left::by_an_earlier_host(data);
+                locked(&self.left).entry(project).or_default().push(left);
+            }
         }
     }
 
@@ -868,6 +909,9 @@ impl Servers {
         }
         private(folder).map_err(|_| STATE)?;
         sweep(folder);
+        for (_, programs) in self.asked(&[&launch.project]) {
+            eprintln!("editor_earlier_left {}", programs.len());
+        }
         let server_data = folder.join(DATA);
         let extensions = folder.join("extensions");
         private(&extensions).map_err(|_| STATE)?;
@@ -1183,6 +1227,7 @@ impl Running {
             processes: outside.filter(|pid| there(*pid)).collect(),
             group: (self.alive() || present()).then_some(group),
             ask,
+            under: Some((self.policy, self.root.clone())),
         };
         for pid in &left.processes {
             eprintln!("editor_process_left pid={}", pid.as_raw_nonzero());
@@ -1211,7 +1256,7 @@ impl Running {
         };
         eprintln!("editor_not_ended {cause}");
         let home = self.folder.join(DATA);
-        let left = end_sandboxed(&home).is_err();
+        let left = confined::ended(&[Some(home.clone())]).remove(0).is_err();
         left.then_some(Ask::Sandbox(home))
     }
 }

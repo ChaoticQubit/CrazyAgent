@@ -53,6 +53,22 @@ impl AgentCaps {
         ended.is_ok()
     }
 
+    /// Ends what a project's editor left in its sandbox, which must no longer be one the project
+    /// allows, while every agent can be looked at, and tells of it as
+    /// [`Self::terminals_ended_or_told`] does. Output: whether nothing is left.
+    #[cfg(unix)]
+    pub(super) fn editor_ended_or_told(&self, held: &mut Turn<'_>, project: &str) -> bool {
+        let state_root = self.layout.state_root();
+        let Some(home) = confined::of_editor(state_root, project) else {
+            return true;
+        };
+        let ended = held.apart(|| confined::ended(&[Some(home)])).remove(0);
+        if let Err(programs) = &ended {
+            activity::note_left(state_root, project, Leaver::Editor, programs, now_ms());
+        }
+        ended.is_ok()
+    }
+
     /// Ends, once the access of a project was lowered, whatever its closed sandboxed terminals left
     /// running. The ones still open where something left has more than the project allows now are
     /// closed first, since it can only be ended together with them. The project's activity tells of
