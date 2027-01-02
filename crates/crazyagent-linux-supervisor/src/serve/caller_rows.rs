@@ -261,6 +261,6 @@ fn a_waiting_open_is_made_of_the_file_that_was_judged() {
     std::fs::remove_file(deep.top.join("name")).unwrap();
     std::fs::write(deep.top.join("name"), "another").unwrap();
     assert_ne!(node("name"), pipe);
-    let file = opens::reopened(&pin, OFlags::RDWR).unwrap();
+    let file = opens::reopened(&pin, OFlags::RDWR, Mode::empty()).unwrap();
     assert_eq!(node_of(&rustix::fs::fstat(&file).unwrap()), pipe);
 }

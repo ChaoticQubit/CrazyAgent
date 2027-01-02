@@ -5,7 +5,7 @@ use crate::pins;
 use crate::rules::Pending;
 use crate::sys::{self, Notice};
 use rustix::fd::{AsFd, OwnedFd};
-use rustix::fs::{FileType, OFlags};
+use rustix::fs::{FileType, Mode, OFlags};
 use rustix::io::Errno;
 use std::net::SocketAddr;
 use std::panic::AssertUnwindSafe;
@@ -138,7 +138,9 @@ impl Server {
         self.waits.with(notice.id, |wait| wait.thread = Some(own));
         let done = loop {
             let done = sys::wakeable(|| match &work {
-                Work::Open { pin, asked } => reopened(pin, *asked - OFlags::TRUNC).map(Some),
+                Work::Open { pin, asked } => {
+                    reopened(pin, *asked - OFlags::TRUNC, Mode::empty()).map(Some)
+                }
                 Work::Connect { socket, to } => rustix::net::connect(socket, to).map(|()| None),
             });
             if !matches!(done, Err(Errno::INTR)) {
@@ -179,7 +181,7 @@ impl Server {
         let regular = kind_of(&rustix::fs::fstat(&file)?) == FileType::RegularFile;
         if regular && asked.contains(OFlags::TRUNC) {
             job.alive()?;
-            drop(reopened(pin, asked | OFlags::NONBLOCK)?);
+            drop(reopened(pin, asked | OFlags::NONBLOCK, Mode::empty())?);
         }
         job.hand(file, asked)
     }

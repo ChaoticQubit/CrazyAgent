@@ -20,14 +20,21 @@ fn may_wait(stat: &rustix::fs::Stat) -> bool {
     }
 }
 
+/// Tells whether open flags ask for a new file with no name in the folder the path names. `O_TMPFILE`
+/// holds the bit of `O_DIRECTORY`, which alone asks for none, and `O_PATH` has the kernel pass over it.
+fn nameless(asked: OFlags) -> bool {
+    asked.contains(OFlags::TMPFILE) && !asked.contains(OFlags::PATH)
+}
+
 /// Opens a file so that the open never waits, as `O_NONBLOCK` has it, and gives the descriptor the
-/// flags asked. Inputs: the flags asked and what opens the file with flags. Output: the file, none
-/// where the open asked for would wait, or its error.
+/// flags asked. A new file with no name waits for nothing and is opened as asked. Inputs: the flags
+/// asked and what opens the file with flags. Output: the file, none where the open asked for would
+/// wait, or its error.
 fn at_once(
     asked: OFlags,
     open: impl Fn(OFlags) -> Result<OwnedFd, Errno>,
 ) -> Result<Option<OwnedFd>, Errno> {
-    if asked.contains(OFlags::NONBLOCK) {
+    if asked.contains(OFlags::NONBLOCK) || nameless(asked) {
         return open(asked).map(Some);
     }
     let file = match open(asked | OFlags::NONBLOCK) {
@@ -43,23 +50,37 @@ fn at_once(
 }
 
 /// Opens a file this process pinned with `O_PATH`, through its own procfs entry, so the file opened is
-/// the pinned one. Inputs: the pin, which is no link, and the asked flags, of which create and not
-/// following a link have no meaning here, so the file does not report `O_NOFOLLOW`. Output: the file.
-pub(super) fn reopened(pin: &OwnedFd, asked: OFlags) -> Result<OwnedFd, Errno> {
-    let named = OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW;
+/// the pinned one. Inputs: the pin, which is no link, the asked flags, of which create, with the
+/// `O_EXCL` beside it, and not following a link have no meaning here, so the file does not report
+/// `O_NOFOLLOW`, and the mode, which only a new file with no name takes. Output: the file.
+pub(super) fn reopened(pin: &OwnedFd, asked: OFlags, mode: Mode) -> Result<OwnedFd, Errno> {
+    let named = match asked.contains(OFlags::CREATE) {
+        true => OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW,
+        false => OFlags::NOFOLLOW,
+    };
     let plain = (asked - named) | OFlags::CLOEXEC;
     let own = format!("/proc/self/fd/{}", pin.as_raw_fd());
-    rustix::fs::openat(CWD, own.as_str(), plain, Mode::empty())
+    rustix::fs::openat(CWD, own.as_str(), plain, mode)
 }
 
 impl Job<'_> {
     /// Opens a pinned file for the caller, judged where it must be. Inputs: the pin, whether the held
-    /// guard judges it ([`Job::kept_pin`]) and the flags asked. Output: the file, or the pin where the
-    /// open may wait; `ELOOP` for a pinned link, which only an open that follows none comes to.
-    fn open_pinned(&self, pin: OwnedFd, held: bool, asked: OFlags) -> Result<Opened, Errno> {
+    /// guard judges it ([`Job::kept_pin`]), the flags asked and the mode of a new file. Output: the
+    /// file, or the pin where the open may wait; for a pinned link, which only an open that follows
+    /// none comes to, `ENOTDIR` where a folder is asked for and else `ELOOP`.
+    fn open_pinned(
+        &self,
+        pin: OwnedFd,
+        held: bool,
+        asked: OFlags,
+        mode: Mode,
+    ) -> Result<Opened, Errno> {
         let stat = rustix::fs::fstat(&pin)?;
         if kind_of(&stat) == FileType::Symlink {
-            return Err(Errno::LOOP);
+            return Err(match asked.contains(OFlags::DIRECTORY) {
+                true => Errno::NOTDIR,
+                false => Errno::LOOP,
+            });
         }
         if held {
             self.kept_pin(pin.as_fd())?;
@@ -67,7 +88,7 @@ impl Job<'_> {
         let waits = !asked.contains(OFlags::NONBLOCK) && may_wait(&stat);
         let file = match waits {
             true => None,
-            false => at_once(asked, |flags| reopened(&pin, flags))?,
+            false => at_once(asked, |flags| reopened(&pin, flags, mode))?,
         };
         Ok(file.map_or(Opened::Waits(pin), Opened::File))
     }
@@ -79,7 +100,9 @@ impl Job<'_> {
     /// the open runs as asked, but a procfs open that may write under the held guard pins
     /// the file the kernel's link names and judges it first ([`Job::kept_pin`]). No open waits here:
     /// one that may is given back pinned, so that what is opened later is the file judged now. A name
-    /// that became another file meanwhile is looked at again.
+    /// that became another file meanwhile is looked at again. A slash at the end asks for a folder and
+    /// follows a last link, as the kernel reads it, and a file with no name is made in the folder the
+    /// path leads to, which is judged as an entry of its own.
     /// Inputs: the folder register, the path, flags and mode. Output: the file, or its pin.
     pub(super) fn opened(
         &self,
@@ -88,26 +111,38 @@ impl Job<'_> {
         asked: OFlags,
         mode: u64,
     ) -> Result<Opened, Errno> {
-        if path.ends_with(b"/") && !asked.contains(OFlags::PATH) {
+        let (slash, creates) = (path.ends_with(b"/"), asked.contains(OFlags::CREATE));
+        if nameless(asked) && creates {
+            return Err(Errno::INVAL);
+        }
+        if slash && creates && !asked.contains(OFlags::PATH) {
             return Err(Errno::ISDIR);
         }
-        let umask = match asked.intersects(OFlags::CREATE | OFlags::TMPFILE) {
+        let asked = match slash {
+            true => (asked - OFlags::NOFOLLOW) | OFlags::DIRECTORY,
+            false => asked,
+        };
+        let umask = match creates || nameless(asked) {
             true => self.caller.status()?.1,
             false => 0o777,
         };
         let mode = Mode::from_bits_truncate(rules::mode_under(mode as u32, umask));
-        let follows = !asked.intersects(OFlags::NOFOLLOW | OFlags::EXCL);
         let made = asked.contains(OFlags::CREATE | OFlags::EXCL);
+        let follows = !made && !asked.contains(OFlags::NOFOLLOW);
+        let held = self.pins() && writes(asked);
         let look = OFlags::PATH | OFlags::CLOEXEC;
         let (mut base, mut path) = (Base::of(base), path);
         for _ in 0..=LINK_HOPS_MAX {
-            let found = self.place(&base, &path);
-            let place = found.map_err(|errno| match errno {
-                Errno::EXIST => Errno::ISDIR,
-                errno => errno,
-            })?;
+            let place = match self.place(&base, &path) {
+                Err(Errno::EXIST) if nameless(asked) => {
+                    let inside = self.place(&base, &[path.as_slice(), b"/x"].concat())?;
+                    self.judged(&inside)?;
+                    return self.open_pinned(inside.folder, held, asked, mode);
+                }
+                Err(Errno::EXIST) => return Err(Errno::ISDIR),
+                found => found?,
+            };
             let (folder, name) = (&place.folder, place.name());
-            let held = self.pins() && writes(asked);
             let opens = !asked.contains(OFlags::PATH);
             if place.proc && opens && (held || !made) {
                 if made {
@@ -115,7 +150,7 @@ impl Job<'_> {
                 }
                 let last = look | (asked & OFlags::NOFOLLOW);
                 let pin = rustix::fs::openat(folder, name, last, Mode::empty())?;
-                return self.open_pinned(pin, held, asked);
+                return self.open_pinned(pin, held, asked, mode);
             }
             if place.proc || !opens {
                 let plain = asked | OFlags::CLOEXEC;
@@ -135,7 +170,7 @@ impl Job<'_> {
                     }
                     Ok(Some(file)) => return Ok(Opened::File(file)),
                     Ok(None) => {}
-                    Err(Errno::LOOP) if follows => {
+                    Err(Errno::LOOP | Errno::NOTDIR) if follows => {
                         match rustix::fs::readlinkat(folder, name, Vec::new()) {
                             Err(Errno::INVAL | Errno::NOENT) => {}
                             link => {
@@ -153,7 +188,7 @@ impl Job<'_> {
                 pin => {
                     let pin = pin?;
                     if kind_of(&rustix::fs::fstat(&pin)?) != FileType::Symlink {
-                        return self.open_pinned(pin, held, asked);
+                        return self.open_pinned(pin, held, asked, mode);
                     }
                 }
             }
