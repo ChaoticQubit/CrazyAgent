@@ -3,10 +3,7 @@ name: Tests
 on:
   push:
     branches:
-      - "chore/v242-batch*"
-      - "chore/v25*"
       - "test-farm/**"
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -18,471 +15,418 @@ concurrency:
 env:
   RUST_TOOLCHAIN: "1.98.1"
   NODE_VERSION: "26.13.1"
-  BUN_VERSION: "1.4.3"
-  RCLI_SOURCE_REPOSITORY: Backboard-io/Backboard-R-CLI
-  RCLI_SOURCE_REVISION: 51bee17e02344de5fffd89523ce2b73d5042f216
-  TMUX_VERSION: "3.8"
-  TMUX_SHA256: e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e
-  NEXTEST_VERSION: "0.9.152"
-  NEXTEST_PROFILE: farm
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
-  BUN_TESTS_EXCLUDE: scripts/rcli/host.construction.test.ts
-  NODE_TEST_TIMEOUT_MACOS_MS: "60000"
-  FARM_PARTS: >-
-    linux-rust-1 linux-rust-2 linux-rust-3 linux-rust-4 macos-rust-1 macos-rust-2 macos-rust-3
-    windows-rust-1 windows-rust-2 windows-rust-3 linux-node-1 linux-node-2 macos-node-1 linux-bun-1
+  COMMIT_A: f8aa485cf81ed297fa8a1424a2a14dbba57a6793
+  COMMIT_B: 2e28dabdd9d68787d1060f6d8066a344e86d9497
+  LIVE: apps/desktop-shell/test/live/linux
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  build-linux:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
+  app:
+    name: start of an agent, both commits, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 88
     strategy:
+      fail-fast: false
       matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
+        os: [ubuntu-22.04, ubuntu-24.04]
     steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - name: Free disk on the Linux runner
-        run: |
-          set -euo pipefail
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
-          df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Hold that both commits are here
+        run: |
+          set -euo pipefail
+          git cat-file -e "$COMMIT_A^{commit}"
+          git cat-file -e "$COMMIT_B^{commit}"
+          git log --oneline "$COMMIT_A..$COMMIT_B" | wc -l
+      - name: Free disk on the runner
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          sudo chmod go-w /usr/local/bin
+          df -h /
       - name: Install Linux build packages
         timeout-minutes: 10
         run: bash scripts/ci/linux-packages.sh
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  build-macos:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 330
-    strategy:
-      matrix:
-        include:
-          - os: macos
-            runner: macos-15
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - name: Free disk on the macOS runner
-        run: |
-          set -euo pipefail
-          df -h /
-          case "${ANDROID_HOME:-}" in "$HOME"/?*) rm -rf "$ANDROID_HOME" ;; *) echo "no Android SDK under $HOME" ;; esac
-          df -h /
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  build-windows:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
-    strategy:
-      matrix:
-        include:
-          - os: windows
-            runner: windows-2022
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install SQLite for Windows
-        run: |
-          set -euo pipefail
-          vcpkg install sqlite3:x64-windows-static-md
-          {
-            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
-            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
-          } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-linux:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-linux
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-            part: 1
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 2
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 3
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 4
-            parts: 4
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install Linux packages
+      - name: Install the display systems and what a run presses and looks with
         timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-macos:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-macos
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos
-            runner: macos-15
-            part: 1
-            parts: 3
-          - os: macos
-            runner: macos-15
-            part: 2
-            parts: 3
-          - os: macos
-            runner: macos-15
-            part: 3
-            parts: 3
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
         run: |
           set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install tmux on macOS
-        timeout-minutes: 20
+          sudo apt-get install -y --no-install-recommends xvfb openbox xdotool x11-utils imagemagick sway grim wtype xclip wl-clipboard libwayland-dev libxtst-dev libxext-dev libxtst6 x11-xkb-utils mesa-vulkan-drivers libgl1-mesa-dri libegl1 libvulkan1 vulkan-tools fonts-dejavu-core fonts-noto-color-emoji fonts-noto-cjk python3-gi gir1.2-atspi-2.0 sqlite3 perl
+          for tool in Xvfb openbox xdotool import sway swaymsg grim wtype xclip wl-copy dbus-run-session gnome-keyring-daemon bwrap python3 sqlite3 perl stty git gcc pkg-config; do command -v "$tool"; done
+      - name: Print what this Linux holds
         run: |
-          set -euo pipefail
-          test "$(uname -m)" = arm64
-          work="$RUNNER_TEMP/tmux"
-          mkdir -p "$work"
-          scripts/release/build-tmux.sh --target aarch64-apple-darwin --work "$work/build" --out "$work/tmux"
-          sudo mkdir -p /usr/local/bin
-          sudo install -m 0755 "$work/tmux" /usr/local/bin/tmux
-          test "$(command -v tmux)" = /usr/local/bin/tmux
-          test "$(tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Select Xcode 26.3, whose git the engine runs
-        run: |
-          set -euo pipefail
-          sudo xcode-select -s /Applications/Xcode_26.3.app
-          git="$(env -i PATH=/usr/bin:/bin /usr/bin/xcrun --find git)"
-          version="$("$git" --version)"
-          echo "engine git $git: $version"
-          IFS=. read -r major minor _ <<< "${version#git version }"
-          (( major > 2 || (major == 2 && minor >= 40) )) || { echo "::error::the engine's landing needs git 2.40 or newer and xcrun finds $version"; exit 1; }
-          echo "confined-step git, which xcode-select does not move: $(/Library/Developer/CommandLineTools/usr/bin/git --version || echo missing)"
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-windows:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-windows
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows
-            runner: windows-2022
-            part: 1
-            parts: 3
-          - os: windows
-            runner: windows-2022
-            part: 2
-            parts: 3
-          - os: windows
-            runner: windows-2022
-            part: 3
-            parts: 3
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install SQLite for Windows
-        run: |
-          set -euo pipefail
-          vcpkg install sqlite3:x64-windows-static-md
-          {
-            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
-            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
-          } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  node:
-    name: Node ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-            part: 1
-            parts: 2
-          - os: linux
-            runner: ubuntu-22.04
-            part: 2
-            parts: 2
-          - os: macos
-            runner: macos-15
-            part: 1
-            parts: 1
-    env:
-      FARM_JUNIT: ${{ github.workspace }}/farm-junit/node.xml
-      FARM_PART: ${{ matrix.os }}-node-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ env.RCLI_SOURCE_REPOSITORY }}
-          ref: ${{ env.RCLI_SOURCE_REVISION }}
-          path: .local-state/tools/rcli-source
-          persist-credentials: false
+          set -uo pipefail
+          uname -r; nproc; free -m | sed -n 2p
+          lscpu | grep -E 'Model name|MHz|L3|Hypervisor' || true
+          echo "security modules: $(cat /sys/kernel/security/lsm)"
+          for name in kernel/apparmor_restrict_unprivileged_userns kernel/unprivileged_userns_clone user/max_user_namespaces; do echo "$name: $(cat "/proc/sys/$name" 2>/dev/null || echo none)"; done
+          dpkg-query -W -f '${Package} ${Version}\n' xvfb openbox xdotool sway grim wtype bubblewrap mesa-vulkan-drivers at-spi2-core 'libwebkit2gtk*' 'libjavascriptcoregtk*' 'libgtk-3-0*' gnome-keyring 2>/dev/null
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - id: bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Install desktop shell dependencies
-        working-directory: apps/desktop-shell
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install IDE extension dependencies
-        working-directory: apps/ide-extension
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install rcli source dependencies
-        working-directory: .local-state/tools/rcli-source
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Install Rust toolchain
+      - name: Install Rust
         run: |
           set -euo pipefail
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
           echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
-      - name: Fetch Rust dependencies
-        run: cargo fetch --locked
-      - name: Install Linux packages
-        if: matrix.os == 'linux'
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - name: Install tmux on Linux
-        if: matrix.os == 'linux'
+      - name: Build the app, its host and the sandbox helper of both commits as a release is built
+        timeout-minutes: 30
         run: |
           set -euo pipefail
-          sudo chmod go-w /usr/local/bin
-          test -z "$(find /usr/local/bin -maxdepth 0 -perm /022)"
-          work="$RUNNER_TEMP/tmux"
-          prefix="$RUNNER_TEMP/tmux-$TMUX_VERSION"
-          mkdir -p "$work"
-          curl -fsSL --proto '=https' --tlsv1.2 -o "$work/tmux.tar.gz" "https://github.com/tmux/tmux/releases/download/$TMUX_VERSION/tmux-$TMUX_VERSION.tar.gz"
-          echo "$TMUX_SHA256  $work/tmux.tar.gz" | sha256sum -c -
-          tar -xzf "$work/tmux.tar.gz" -C "$work"
-          (cd "$work/tmux-$TMUX_VERSION" && ./configure --prefix="$prefix" && make -j"$(nproc)" && make install)
-          sudo install -m 0755 "$prefix/bin/tmux" /usr/local/bin/tmux
-          test "$(/usr/local/bin/tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Install tmux on macOS
-        if: matrix.os == 'macos'
-        timeout-minutes: 20
+          build() {
+            git checkout --quiet --force --detach "$2"
+            find apps crates plugins -name '*.rs' -type f -exec touch {} +
+            cargo build --release --locked -p crazyagent-desktop-shell -p crazyagent-host
+            RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --target x86_64-unknown-linux-gnu -p crazyagent-kernel-sandbox --bin crazyagent-landlock --target-dir target/crt-static
+            mkdir -p "$RUNNER_TEMP/built/$1"
+            cp target/release/crazyagent-desktop-shell "$RUNNER_TEMP/built/$1/crazyagent-desktop"
+            cp target/release/crazyagent-host "$RUNNER_TEMP/built/$1/crazyagent-host"
+            cp target/crt-static/x86_64-unknown-linux-gnu/release/crazyagent-landlock "$RUNNER_TEMP/built/$1/crazyagent-landlock"
+          }
+          build A "$COMMIT_A"
+          build B "$COMMIT_B"
+          cargo build --release --locked -p crazyagent-host-client --example ask_host
+          cp target/release/examples/ask_host "$RUNNER_TEMP/ask_host"
+          echo "CA_ASK=$RUNNER_TEMP/ask_host" >> "$GITHUB_ENV"
+          (cd "$RUNNER_TEMP/built" && sha256sum A/* B/*)
+          for program in crazyagent-desktop crazyagent-host; do
+            if cmp -s "$RUNNER_TEMP/built/A/$program" "$RUNNER_TEMP/built/B/$program"; then echo "::error::$program is the same in both builds"; exit 1; fi
+          done
+      - name: Run the package's own set-up
         run: |
           set -euo pipefail
-          test "$(uname -m)" = arm64
-          work="$RUNNER_TEMP/tmux"
-          mkdir -p "$work"
-          scripts/release/build-tmux.sh --target aarch64-apple-darwin --work "$work/build" --out "$work/tmux"
-          sudo mkdir -p /usr/local/bin
-          sudo install -m 0755 "$work/tmux" /usr/local/bin/tmux
-          test "$(command -v tmux)" = /usr/local/bin/tmux
-          test "$(tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Run this share of the node suites
-        timeout-minutes: 60
-        env:
-          BUN: ${{ steps.bun.outputs.bun-path }}
+          sudo install -m 0755 "$RUNNER_TEMP"/built/B/crazyagent-* /usr/bin/
+          sudo install -D -m 0644 apps/desktop-shell/linux/apparmor/crazyagent-landlock /usr/share/crazyagent/apparmor/crazyagent-landlock
+          sudo sh apps/desktop-shell/linux/deb/postinst configure
+          sudo aa-status 2>/dev/null | grep -i crazyagent || echo "no profile of the helper is loaded"
+          if ldd /usr/bin/crazyagent-desktop | grep -i 'not found'; then exit 1; fi
+      - name: Have a login shell draw the band the speed run looks for
         run: |
           set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          limit=""
-          if [ "$RUNNER_OS" = macOS ]; then limit="--test-timeout=$NODE_TEST_TIMEOUT_MACOS_MS"; fi
-          make test-node BUN="$BUN" NODE_TEST_ARGS="--test-shard=${{ matrix.part }}/${{ matrix.parts }} --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=$FARM_JUNIT $limit"
-      - name: Keep a JUnit report for this part
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="%s wrote no JUnit report"><failure/></testcase></testsuites>\n' "$FARM_PART" > "$FARM_JUNIT"
+          cat > "$RUNNER_TEMP/band.sh" <<'END'
+          if [ -t 1 ] && [ "${TERM-}" = xterm-256color ]; then
+            for _ in 1 2 3 4 5 6; do printf '\033[48;2;220;40;40m%60s\033[0m\n' ''; done
           fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: farm-junit-${{ env.FARM_PART }}
-          path: ${{ env.FARM_JUNIT }}
-          if-no-files-found: error
-          retention-days: 14
+          END
+          sh -n "$RUNNER_TEMP/band.sh"
+          sudo install -m 0644 "$RUNNER_TEMP/band.sh" /etc/profile.d/crazyagent-live.sh
+          getent passwd "$(id -u)"
+          grep -n 'profile.d' /etc/profile
+      - name: Make the one script that measures both builds
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$COMMIT_B"
+          cat > "$RUNNER_TEMP/cut.mjs" <<'END'
+          import assert from "node:assert/strict";
+          import { readFileSync, writeFileSync } from "node:fs";
 
-  typecheck:
-    name: Bun suites
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
-    env:
-      FARM_JUNIT: ${{ github.workspace }}/farm-junit/bun.xml
-      FARM_PART: linux-bun-1
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ env.RCLI_SOURCE_REPOSITORY }}
-          ref: ${{ env.RCLI_SOURCE_REVISION }}
-          path: .local-state/tools/rcli-source
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - id: bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Install rcli source dependencies
-        if: always()
-        working-directory: .local-state/tools/rcli-source
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Run the Bun suites
-        if: always()
-        env:
-          BUN: ${{ steps.bun.outputs.bun-path }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          make test-bun BUN="$BUN" BUN_TEST_ARGS="--reporter=junit --reporter-outfile=$FARM_JUNIT"
-      - name: Keep a JUnit report for this part
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="%s wrote no JUnit report"><failure/></testcase></testsuites>\n' "$FARM_PART" > "$FARM_JUNIT"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: farm-junit-${{ env.FARM_PART }}
-          path: ${{ env.FARM_JUNIT }}
-          if-no-files-found: error
-          retention-days: 14
+          /** Makes the script of this run out of the committed speed script. It leaves the measures "agent"
+           * and "shell" as they are, drops the others, lets a shell rest before each Close, and with CA_PARTS
+           * set notes when the parts of a start happen instead. In the desk's script it takes out a move to
+           * where the pointer is, which xdotool waits 15 s for. Inputs: the speed script, the new file and the
+           * desk's script, changed in its place. */
+          const [from, to, desk] = process.argv.slice(2);
+          let text = readFileSync(from, "utf8");
 
-  report:
-    name: Test farm report
-    needs: [build-linux, build-macos, build-windows, rust-linux, rust-macos, rust-windows, node, typecheck]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
+          /** Puts new words in the place of words the script holds exactly once. Inputs: both. */
+          function put(old, next) {
+            assert.equal(text.split(old).length, 2, `once in the speed script: ${old}`);
+            text = text.replace(old, () => next);
+          }
+
+          /** Puts new words in the place of everything from one mark up to another. Inputs: the marks, the
+           * second of which stays, and the new words. */
+          function cut(first, last, next) {
+            const start = text.indexOf(first);
+            const end = text.indexOf(last, start);
+            assert.ok(start > 0 && end > start, `the speed script holds ${first} before ${last}`);
+            assert.equal(text.split(first).length, 2, `once in the speed script: ${first}`);
+            text = text.slice(0, start) + next + text.slice(end);
+          }
+
+          put("bandAt, box, closesFront, connected", "bandAt, box, closesFront as closesNow, connected");
+          put("const STARTS = 7;", `const PARTS = process.env.CA_PARTS === "1";
+          const REST_MS = 1_200;
+          const seen = [];
+          const parts = [];
+          let shut = 0;
+
+          /** Presses Close once a build of either commit takes it: both end nothing for a second after the
+           * press before. Input: the app. */
+          async function closesFront(app) {
+            const rest = shut + REST_MS - Date.now();
+            if (rest > 0) await new Promise((done) => setTimeout(done, rest));
+            await closesNow(app);
+            shut = Date.now();
+          }
+
+          /** Has the page note when it took the press and when it first showed a terminal of another name.
+           * Input: the app. */
+          const noted = (app) => app.page(\`
+            const name = () => document.querySelector("section.terminal-box")?.getAttribute("aria-label") ?? "";
+            const before = name();
+            const notes = { took: 0, shown: 0 };
+            window.caNotes = notes;
+            document.addEventListener("click", () => { notes.took ||= Date.now(); }, { capture: true, once: true });
+            const look = new MutationObserver(() => {
+              if (notes.took === 0 || ["", before].includes(name())) return;
+              notes.shown = Date.now();
+              look.disconnect();
+            });
+            look.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["aria-label"] });
+            return null\`);
+
+          /** What the page noted, by the clock \`eyes.c\` reads, in nanoseconds. Input: the app. */
+          async function notes(app) {
+            const held = JSON.parse(await app.page("return JSON.stringify(window.caNotes)"));
+            const apart = Number(process.hrtime.bigint()) / 1e6 - Date.now();
+            return Object.fromEntries(Object.entries(held).map(([name, at]) => [name, at === 0 ? 0 : (at + apart) * 1e6]));
+          }
+          const STARTS = 7;`);
+          put("  return (to - from) / NS_IN_MS;", "  seen.push({ from, to });\n  return (to - from) / NS_IN_MS;");
+          put("  numbers.push(row);", "  numbers.push({ ...row, readings });");
+          put(`for (const load of ["quiet", "busy"]) {`, `for (const load of PARTS ? ["quiet"] : ["quiet", "busy"]) {`);
+          cut(`await both("start"`, "await connected(app);", "({ app } = await fromNothing());\n");
+          cut(`await both("key"`, "/** Where a button of the page is on the screen.", "");
+          put(`const [ax, ay] = await buttonAt("Start agent");`, `const [ax, ay] = await buttonAt("Start agent");
+                if (PARTS) await noted(app);`);
+          put("    await app.terminalSays(task.toUpperCase()", "    if (PARTS) parts.push({ ...seen.at(-1), ...(await notes(app)) });\n    await app.terminalSays(task.toUpperCase()");
+          put(`await both("shell"`, `if (!PARTS) await both("shell"`);
+          put("JSON.stringify({ numbers, failed }, null, 1)", "JSON.stringify({ numbers, failed, parts }, null, 1)");
+          writeFileSync(to, text);
+
+          text = readFileSync(desk, "utf8");
+          put(`if (!sway) return run("xdotool", ["mousemove", "--sync", String(x), String(y)]);`, `if (!sway) {
+              const is = words("xdotool", ["getmouselocation", "--shell"]);
+              if (is.includes(\`X=\${x}\\nY=\${y}\\n\`)) return "";
+              return run("xdotool", ["mousemove", "--sync", String(x), String(y)]);
+            }`);
+          writeFileSync(desk, text);
+          END
+          cat > "$RUNNER_TEMP/sum.mjs" <<'END'
+          import { existsSync, readFileSync, readdirSync } from "node:fs";
+          import { release } from "node:os";
+          import { join } from "node:path";
+
+          /** Tells what the legs of both commits measured, side by side. Input: the folder that holds one
+           * folder for each leg, "1-A" to "8-A", and "parts-A" and "parts-B" with the kernel's own record of
+           * the programs that ran. Output: tables for the run's page, and exit code 1 when a leg or a measure
+           * of either commit is missing. */
+          const root = process.argv[2];
+          const ORDER = ["A", "B", "B", "A", "A", "B", "B", "A"];
+          const WANTED = 7;
+          const WHATS = ["Start agent to the first line drawn", "New shell to its first line drawn"];
+          const LOADS = ["quiet", "busy"];
+          const SLOWER = 1.25;
+          const SAME = 1.1;
+          const NS_IN_MS = 1e6;
+          const SHOWN = 80;
+          const missing = [];
+
+          const median = (all) => {
+            const sorted = [...all].sort((a, b) => a - b);
+            const half = Math.floor(sorted.length / 2);
+            return sorted.length % 2 === 1 ? sorted[half] : (sorted[half - 1] + sorted[half]) / 2;
+          };
+          const ms = (value) => (Number.isFinite(value) ? value.toFixed(1) : "none");
+          const row = (...cells) => console.log(`| ${cells.join(" | ")} |`);
+          const read = (leg) => {
+            const file = join(root, leg, "speed.json");
+            return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null;
+          };
+
+          const legs = ORDER.map((side, at) => ({ side, name: `${at + 1}-${side}`, held: read(`${at + 1}-${side}`) }));
+          for (const { name, held } of legs) if (held === null) missing.push(`leg ${name} left no numbers`);
+
+          /** The readings of one measure in one leg, or null when it is not whole. */
+          function readings({ name, held }, what, load) {
+            if (held === null) return null;
+            const found = held.numbers.find((each) => each.what === what && each.load === load);
+            if (found?.readings.length === WANTED && found.readings.every((each) => each > 0)) return found.readings;
+            missing.push(`leg ${name}: ${what}, ${load}: ${found?.readings.length ?? 0} of ${WANTED} readings`);
+            return null;
+          }
+
+          console.log(`### Both commits on one machine, in the order ${ORDER.join(" ")}, ${WANTED} readings each time\n`);
+          row("what", "runner", "readings A, B", "A median", "A slowest", "B median", "B slowest", "B/A", "B/A of each pair of neighbours");
+          row(...Array(9).fill("---"));
+          let start = null;
+          const each = [];
+          for (const what of WHATS) {
+            for (const load of LOADS) {
+              const all = legs.map((leg) => ({ ...leg, readings: readings(leg, what, load) }));
+              const of = (side) => all.filter((leg) => leg.side === side && leg.readings !== null).flatMap((leg) => leg.readings);
+              const [a, b] = [of("A"), of("B")];
+              if (a.length === 0 || b.length === 0) {
+                missing.push(`${what}, ${load}: nothing measured of ${a.length === 0 ? "A" : "B"}`);
+                continue;
+              }
+              const pairs = [0, 2, 4, 6].map((at) => [all[at], all[at + 1]]).filter((pair) => pair.every((leg) => leg.readings !== null))
+                .map((pair) => ["B", "A"].map((side) => median(pair.find((leg) => leg.side === side).readings))).map(([ofB, ofA]) => ofB / ofA);
+              const ratio = median(b) / median(a);
+              if (what === WHATS[0] && load === "quiet") start = { ratio, pairs };
+              row(what, load, `${a.length}, ${b.length}`, `${ms(median(a))} ms`, `${ms(Math.max(...a))} ms`, `${ms(median(b))} ms`, `${ms(Math.max(...b))} ms`, ratio.toFixed(2), pairs.map((pair) => pair.toFixed(2)).join(", "));
+              each.push(`${what}, ${load}`, ...all.map((leg) => `  ${leg.name}  ${leg.readings === null ? "not whole" : `median ${ms(median(leg.readings))}  of ${leg.readings.map(ms).join(" ")}`}`));
+            }
+          }
+          console.log(`\n\`\`\`\n${each.join("\n")}\n\`\`\`\n`);
+
+          /** What the kernel recorded: each program's start with its end and its first write to its output. */
+          function recorded(file) {
+            const programs = [];
+            if (!existsSync(file)) return programs;
+            const running = new Map();
+            for (const line of readFileSync(file, "utf8").split("\n")) {
+              const found = /-(\d+)\s+\[\d+\]\s+\S+\s+(\d+)\.(\d{6}):\s+(\w+)[:(]\s*(.*)$/.exec(line);
+              if (found === null) continue;
+              const at = Number(found[2]) * 1e9 + Number(found[3]) * 1e3;
+              const [pid, kind, rest] = [found[1], found[4], found[5]];
+              if (kind === "sched_process_exec") {
+                const program = { at, pid, file: /filename=(.*?) pid=/.exec(rest)?.[1] ?? "?", ended: null, wrote: null };
+                programs.push(program);
+                running.set(pid, program);
+              } else if (kind === "sched_process_exit" && running.has(pid)) {
+                running.get(pid).ended = at;
+                running.delete(pid);
+              } else if (kind === "sys_write" && /^fd: (?:0x)?0*1,/.test(rest) && running.has(pid)) {
+                running.get(pid).wrote ??= at;
+              }
+            }
+            return programs;
+          }
+
+          const NAMES = { took: "the page took the press", first: "the first program ran", many: "programs that ran", program: "the agent's program started", wrote: "the program wrote its first bytes", shown: "the page showed the new terminal", to: "the first line was drawn" };
+          const sides = {};
+          for (const side of ["A", "B"]) {
+            const parts = read(`parts-${side}`)?.parts ?? [];
+            const programs = recorded(join(root, `parts-${side}`, "programs.txt"));
+            if (parts.length === 0) console.log(`::warning::no parts of a start of ${side} were noted`);
+            if (programs.length === 0) console.log(`::warning::the kernel recorded no program of ${side}`);
+            sides[side] = parts.map(({ from, to, took, shown }) => {
+              const after = (at) => (at ? (at - from) / NS_IN_MS : Number.NaN);
+              const ran = programs.filter((one) => one.at >= from && one.at <= to);
+              const program = ran.findLast((one) => /\/\.local\/bin\/[^/]+$/.test(one.file)) ?? ran.findLast((one) => one.wrote !== null && !one.file.endsWith("/stty"));
+              const wrote = program?.wrote !== null && program?.wrote <= to ? program?.wrote : undefined;
+              return { took: after(took), first: after(ran[0]?.at), many: ran.length, program: after(program?.at), wrote: after(wrote), shown: after(shown), to: after(to), ran: ran.map((one) => `  ${ms(after(one.at)).padStart(7)}  ${one.file}${one.ended === null ? "" : `, ended after ${ms((one.ended - one.at) / NS_IN_MS)}`}`) };
+            });
+          }
+          const middle = (side, name) => {
+            const all = sides[side].map((one) => one[name]).filter(Number.isFinite);
+            return all.length === 0 ? Number.NaN : median(all);
+          };
+          console.log(`### The parts of a start, quiet, ms after the press, the median of ${sides.A.length} starts of A and ${sides.B.length} of B\n`);
+          console.log("Taken apart from the numbers above, with the kernel recording programs. The page's two times are right to about 2 ms.\n");
+          row("part", "A", "B", "B - A");
+          row(...Array(4).fill("---"));
+          for (const [name, words] of Object.entries(NAMES)) row(words, ms(middle("A", name)), ms(middle("B", name)), ms(middle("B", name) - middle("A", name)));
+          for (const side of ["A", "B"]) {
+            const sorted = [...sides[side]].sort((a, b) => a.to - b.to);
+            const one = sorted[Math.floor(sorted.length / 2)];
+            if (one === undefined) continue;
+            console.log(`\nOne start of ${side}, ${ms(one.to)} ms: the programs that ran\n\n\`\`\`\n${one.ran.slice(0, SHOWN).join("\n")}\n\`\`\``);
+          }
+
+          if (start !== null) {
+            const { ratio, pairs } = start;
+            let said = "these legs do not settle it";
+            if (missing.length > 0) said = "readings are missing, so this settles nothing";
+            else if (ratio >= SLOWER && Math.min(...pairs) > SAME) said = `B is slower on one machine (${release()}), so the code made it so`;
+            else if (ratio <= SAME) said = `B is not slower on one machine (${release()}), so the code did not make a run on such a machine slower`;
+            console.log(`\n**Start agent, quiet: B/A ${ratio.toFixed(2)}, pairs ${pairs.map((pair) => pair.toFixed(2)).join(", ")}: ${said}.**\n`);
+          }
+          for (const what of [...new Set(missing)]) console.log(`::error::${what}`);
+          process.exit(missing.length === 0 ? 0 : 1);
+          END
+          node "$RUNNER_TEMP/cut.mjs" "$LIVE/speed.mjs" "$LIVE/ab.mjs" "$LIVE/desk.mjs"
+          for file in "$LIVE"/*.mjs "$RUNNER_TEMP/sum.mjs"; do node --check "$file"; done
+          bash -n "$LIVE/desk.sh"
+      - name: The parts of a start, and then both builds in turn
+        id: legs
+        timeout-minutes: 48
         run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          pattern: farm-junit-*
-          path: ${{ runner.temp }}/junit
-      - name: Write the summary table
-        env:
-          FARM_NEEDS: ${{ toJSON(needs) }}
+          set +e -uo pipefail
+          kept="$RUNNER_TEMP/kept"
+          record=/sys/kernel/tracing
+          status=0
+
+          emptied() {
+            local group
+            for group in /sys/fs/cgroup/ca-live-*; do
+              [ -d "$group" ] || continue
+              echo 1 | sudo tee "$group/cgroup.kill" >/dev/null
+              for _ in $(seq 100); do
+                grep -q '^populated 0$' "$group/cgroup.events" && break
+                sleep 0.1
+              done
+              grep -q '^populated 0$' "$group/cgroup.events" || { echo "::error::a program of the leg before still runs in $group"; return 1; }
+              sudo find "$group" -depth -type d -exec rmdir {} \;
+            done
+            sudo rm -f /tmp/.X97-lock /tmp/.X11-unix/X97
+          }
+
+          leg() {
+            local name=$1 side=$2 parts=$3 program began=$SECONDS
+            emptied || return 1
+            for program in crazyagent-desktop crazyagent-host crazyagent-landlock; do
+              sudo install -m 0755 "$RUNNER_TEMP/built/$side/$program" "/usr/bin/$program" || return 1
+              cmp "$RUNNER_TEMP/built/$side/$program" "/usr/bin/$program" || return 1
+            done
+            mkdir -p "$kept/$name"
+            echo "::group::leg $name"
+            CA_PARTS="$parts" timeout --kill-after=20 420 bash "$LIVE/desk.sh" x11 "$kept/$name" node "$LIVE/ab.mjs"
+            local code=$?
+            echo "::endgroup::"
+            echo "leg $name ended with $code after $((SECONDS - began)) s"
+            [ "$code" = 0 ] || echo "::error::leg $name ended with $code"
+            return "$code"
+          }
+
+          recording() {
+            sudo sh -c "cd $record && echo 0 > tracing_on && echo > trace && echo mono > trace_clock && echo 16384 > buffer_size_kb && echo 1 > events/sched/sched_process_exec/enable && echo 1 > events/sched/sched_process_exit/enable && echo 1 > tracing_on" || { echo "::warning::the kernel records no programs here"; return 0; }
+            sudo sh -c "cd $record/events/syscalls/sys_enter_write && echo 'fd == 1' > filter && echo 1 > enable" || echo "::warning::the kernel records no first bytes here"
+          }
+
+          recorded() {
+            sudo sh -c "cd $record && echo 0 > tracing_on; cat trace" | tee "$kept/$1/programs.txt" >/dev/null
+            sudo sh -c "cd $record && echo 0 > events/enable; echo > trace"
+          }
+
+          for side in A B; do
+            recording
+            leg "parts-$side" "$side" 1 || echo "::warning::the parts of a start of $side are not whole"
+            mkdir -p "$kept/parts-$side"
+            recorded "parts-$side"
+          done
+
+          at=0
+          for side in A B B A A B B A; do
+            at=$((at + 1))
+            leg "$at-$side" "$side" 0 || status=1
+          done
+          emptied
+          exit "$status"
+      - name: Show both commits side by side
+        if: ${{ !cancelled() && steps.legs.outcome != 'skipped' }}
         run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/junit"
-          node scripts/ci/junit-summary.mjs "$RUNNER_TEMP/junit" | tee -a "$GITHUB_STEP_SUMMARY"
+          set +e -uo pipefail
+          status=0
+          node "$RUNNER_TEMP/sum.mjs" "$RUNNER_TEMP/kept" > "$RUNNER_TEMP/kept/both.md" || status=1
+          cat "$RUNNER_TEMP/kept/both.md"
+          grep -v '^::' "$RUNNER_TEMP/kept/both.md" >> "$GITHUB_STEP_SUMMARY"
+          [ -s "$RUNNER_TEMP/kept/both.md" ] || { echo "::error::nothing was summed up"; status=1; }
+          exit "$status"
+      - name: Keep the pictures and the logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: start-ab-${{ matrix.os }}
+          path: ${{ runner.temp }}/kept
+          if-no-files-found: error
+          retention-days: 7
