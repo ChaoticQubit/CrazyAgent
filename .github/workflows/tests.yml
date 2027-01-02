@@ -425,7 +425,7 @@ jobs:
                   for place, busy, beside in settings[first:] + settings[:first]:
                       shift = turn % len(versions)
                       order = versions[shift:] + versions[:shift]
-                      for version in order[::-1] if turn % 2 else order:
+                      for version in order[::-1] if turn // len(versions) % 2 else order:
                           number += 1
                           measured(version, place, busy, beside, turn + 1, number)
                   longest = max(longest, time.monotonic() - began)
