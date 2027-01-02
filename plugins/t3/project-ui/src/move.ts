@@ -2,12 +2,13 @@ import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { moveState, placedOutside } from "../../../../crates/sdk/ts/src/generated/project_policy.ts";
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-import { codeOf } from "./common.ts";
+import { LEFT_RUNNING, codeOf } from "./common.ts";
 
 const UNFINISHED = "projects_move_unfinished";
 const UNLINKED = "projects_move_unlinked";
 const DONE = "This project is in your projects folder now.";
 const WORDS: Readonly<Record<string, string>> = {
+  ...LEFT_RUNNING,
   projects_move_copying: "Still copying. The project switches to the copy once it has been checked.",
   projects_move_disk_away: "The disk with this project is not there. Connect it and the move finishes by itself.",
   projects_copy_disk_away: "The disk with your projects folder is not there. Connect it and the copy is finished or cleaned up by itself.",

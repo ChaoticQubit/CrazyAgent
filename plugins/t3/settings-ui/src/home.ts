@@ -13,6 +13,8 @@ const SENTENCES: Readonly<Record<string, string>> = {
   projects_home_unsafe: "Choose a separate folder for your projects, not your home folder or a system folder.",
   home_move_agents_open: "Some agents have work that isn't accepted or discarded yet. Accept or discard it in each project, then move the folder.",
   home_move_terminals_open: "Close your projects' terminals first, those in their editors too.",
+  projects_terminals_unended: "A program started in a project's terminal may still be running, so nothing was moved. Restart this computer to end it for sure.",
+  home_move_trashing: "A project's folder is on its way to the Trash, so nothing was moved. Try again in a minute.",
   home_move_agents_unknown: "CrazyAgent can't check your agents, so it won't move the folder. Restart CrazyAgent, then try again.",
   home_clone_running: "A repository is being cloned into your projects folder. Try again when it is done.",
   home_move_same: "This is already your projects folder.",

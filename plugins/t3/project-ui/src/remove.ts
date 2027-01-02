@@ -2,9 +2,10 @@ import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { remove } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { button, clean, el, heading, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-import { codeOf } from "./common.ts";
+import { LEFT_RUNNING, codeOf } from "./common.ts";
 
 const TRASH: Readonly<Record<string, string>> = {
+  ...LEFT_RUNNING,
   projects_trash_agents: "An agent works in this project, or its work isn't accepted yet. Accept or discard it first.",
   projects_trash_terminals: "Close this project's terminals first, those in its editor too.",
   projects_trash_outside: "This folder is outside your projects folder, so CrazyAgent leaves it where it is.",

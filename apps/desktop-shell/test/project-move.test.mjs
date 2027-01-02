@@ -221,6 +221,19 @@ test("no reason a chosen folder may be refused for is shown as a code", async ()
   }
 });
 
+test("a move and the Trash say what a terminal of an earlier start may have left running", async () => {
+  const says = "A program started in one of this project's terminals may still be running, so the project stays as it is. Restart this computer to end it for sure.";
+  const moves = await open({ "owner.move_project": refused("projects_terminals_unended") });
+  await page(moves);
+  await moves.act("move-project");
+  assert.ok(texts(await page(moves)).includes(says));
+  const at = { page: "settings-remove", target: AT.target };
+  const goes = await open({ "owner.trash_project": refused("projects_terminals_unended") });
+  await goes.render(at);
+  await goes.act("trash");
+  assert.ok(texts((await goes.render(at)).page).includes(says));
+});
+
 test("a project with an open terminal stays when its folder should go to the Trash", async () => {
   const at = { page: "settings-remove", target: AT.target };
   const busy = await open({ "owner.trash_project": refused("projects_trash_terminals") });

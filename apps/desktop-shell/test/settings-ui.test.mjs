@@ -288,6 +288,14 @@ test("Projects folder says an unreadable folder, a refused move and a refused re
   await open.act("home:move");
   assert.ok(texts((await open.render({ page: "home" })).page)
     .includes("Close your projects' terminals first, those in their editors too."));
+  for (const [code, says] of [
+    ["home_move_trashing", "A project's folder is on its way to the Trash, so nothing was moved. Try again in a minute."],
+    ["projects_terminals_unended", "A program started in a project's terminal may still be running, so nothing was moved. Restart this computer to end it for sure."],
+  ]) {
+    const held = await loadPlugin("settings-ui", homeRead(true, true, { "projects.move_home": refused(code) }));
+    await held.act("home:move");
+    assert.ok(texts((await held.render({ page: "home" })).page).includes(says), code);
+  }
   const down = await loadPlugin("settings-ui", { "projects.home": refused() });
   assert.deepEqual(actions((await down.render({ page: "home" })).page), ["retry"]);
 });

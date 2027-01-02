@@ -2832,6 +2832,10 @@ const PLATFORMS                                                                 
   { value: "other", label: "Other" },
 ];
 
+const LEFT_RUNNING                                   = {
+  projects_terminals_unended: "A program started in one of this project's terminals may still be running, so the project stays as it is. Restart this computer to end it for sure.",
+};
+
 async function projectName(host      , project        )                         {
   let after                = null;
   for (let page = 0; page < NAME_PAGES; page += 1) {
@@ -2892,7 +2896,7 @@ function utf8(value        )             {
 function fromUtf8(bytes            )         {
   return decodeURIComponent(Array.from(bytes, (byte) => `%${byte.toString(16).padStart(2, "0")}`).join(""));
 }
-return { PLATFORMS, projectName, prose, HIDDEN_SAVE_REFUSALS, codeOf, unread, titled, option, declined, utf8, fromUtf8 };
+return { PLATFORMS, LEFT_RUNNING, projectName, prose, HIDDEN_SAVE_REFUSALS, codeOf, unread, titled, option, declined, utf8, fromUtf8 };
 })();
 
 const __m8 = (() => {
@@ -2983,6 +2987,8 @@ const SENTENCES                                   = {
   projects_home_unsafe: "Choose a separate folder for your projects, not your home folder or a system folder.",
   home_move_agents_open: "Some agents have work that isn't accepted or discarded yet. Accept or discard it in each project, then move the folder.",
   home_move_terminals_open: "Close your projects' terminals first, those in their editors too.",
+  projects_terminals_unended: "A program started in a project's terminal may still be running, so nothing was moved. Restart this computer to end it for sure.",
+  home_move_trashing: "A project's folder is on its way to the Trash, so nothing was moved. Try again in a minute.",
   home_move_agents_unknown: "CrazyAgent can't check your agents, so it won't move the folder. Restart CrazyAgent, then try again.",
   home_clone_running: "A repository is being cloned into your projects folder. Try again when it is done.",
   home_move_same: "This is already your projects folder.",
@@ -3277,7 +3283,7 @@ const WORDS                                      = {
   agents_harness_unserved: "This build can't run that harness yet.",
   agents_running_full: "Too many agents are running. Stop one and try again.",
   exec_runs_full: "Too many programs are running or kept at once, so nothing started. Accept or discard an agent that ended, or stop one, then try again.",
-  agents_project_trashing: "This project's folder is on its way to the Trash, so nothing started. Try again in a minute.",
+  agents_project_trashing: "This project's folder is on its way to the Trash, so nothing was started or changed. Try again in a minute.",
   agents_terminal_unserved: "This build can't start an agent in a terminal yet.",
   agents_task_invalid: "Write what the agent should do, in 8 KB or less.",
   agents_message_invalid: "Write a message of 8 KB or less.",

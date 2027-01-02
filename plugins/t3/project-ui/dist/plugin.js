@@ -2564,6 +2564,10 @@ const PLATFORMS                                                                 
   { value: "other", label: "Other" },
 ];
 
+const LEFT_RUNNING                                   = {
+  projects_terminals_unended: "A program started in one of this project's terminals may still be running, so the project stays as it is. Restart this computer to end it for sure.",
+};
+
 async function projectName(host      , project        )                         {
   let after                = null;
   for (let page = 0; page < NAME_PAGES; page += 1) {
@@ -2624,7 +2628,7 @@ function utf8(value        )             {
 function fromUtf8(bytes            )         {
   return decodeURIComponent(Array.from(bytes, (byte) => `%${byte.toString(16).padStart(2, "0")}`).join(""));
 }
-return { PLATFORMS, projectName, prose, HIDDEN_SAVE_REFUSALS, codeOf, unread, titled, option, declined, utf8, fromUtf8 };
+return { PLATFORMS, LEFT_RUNNING, projectName, prose, HIDDEN_SAVE_REFUSALS, codeOf, unread, titled, option, declined, utf8, fromUtf8 };
 })();
 
 const __m9 = (() => {
@@ -4219,7 +4223,7 @@ const WORDS                                      = {
   agents_harness_unserved: "This build can't run that harness yet.",
   agents_running_full: "Too many agents are running. Stop one and try again.",
   exec_runs_full: "Too many programs are running or kept at once, so nothing started. Accept or discard an agent that ended, or stop one, then try again.",
-  agents_project_trashing: "This project's folder is on its way to the Trash, so nothing started. Try again in a minute.",
+  agents_project_trashing: "This project's folder is on its way to the Trash, so nothing was started or changed. Try again in a minute.",
   agents_terminal_unserved: "This build can't start an agent in a terminal yet.",
   agents_task_invalid: "Write what the agent should do, in 8 KB or less.",
   agents_message_invalid: "Write a message of 8 KB or less.",
@@ -4563,11 +4567,12 @@ return { generalSection, generalAct };
 const __m27 = (() => {
 const { moveState, placedOutside } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { codeOf } = __m8;
+const { LEFT_RUNNING, codeOf } = __m8;
 const UNFINISHED = "projects_move_unfinished";
 const UNLINKED = "projects_move_unlinked";
 const DONE = "This project is in your projects folder now.";
 const WORDS                                   = {
+  ...LEFT_RUNNING,
   projects_move_copying: "Still copying. The project switches to the copy once it has been checked.",
   projects_move_disk_away: "The disk with this project is not there. Connect it and the move finishes by itself.",
   projects_copy_disk_away: "The disk with your projects folder is not there. Connect it and the copy is finished or cleaned up by itself.",
@@ -4898,8 +4903,9 @@ return { refreshSection, refreshAct };
 const __m31 = (() => {
 const { remove } = __m5;
 const { button, clean, el, heading, stack, text } = __m0;
-const { codeOf } = __m8;
+const { LEFT_RUNNING, codeOf } = __m8;
 const TRASH                                   = {
+  ...LEFT_RUNNING,
   projects_trash_agents: "An agent works in this project, or its work isn't accepted yet. Accept or discard it first.",
   projects_trash_terminals: "Close this project's terminals first, those in its editor too.",
   projects_trash_outside: "This folder is outside your projects folder, so CrazyAgent leaves it where it is.",
