@@ -117,6 +117,21 @@ test("a terminal has the name its page gives it, and one the page picks shows no
   assert.notEqual(page.button("Close terminal"), undefined);
 });
 
+test("two presses on Close end the agent in front and leave the one that comes forward", async () => {
+  const page = rig();
+  page.show("");
+  await page.pass(2);
+  for (const id of ["ag-7", "ag-8"]) {
+    page.terminals.open(`term:agent:${id}`);
+    await page.pass(2);
+  }
+  page.button("Close terminal").press();
+  page.button("Close terminal").press();
+  await page.pass(2);
+  assert.deepEqual(page.sent("terminal_close"), [{ terminal: "ag-8" }]);
+  assert.equal(page.terminals.state().selected, "ag-7");
+});
+
 test("the box says it is opening the terminal while another agent's is still listed", async () => {
   let letGo = null;
   const page = rig({ answer: (made, target) => (target.id === "ag-8" ? new Promise((done) => { letGo = () => done(made); }) : made) });

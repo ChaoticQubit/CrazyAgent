@@ -19,6 +19,9 @@ const SAFE_TWICE = new Set(["project", "attach", "open"]);
  * held for the longest pause starts over. */
 const RETRY_FIRST_MS = 1_000;
 const RETRY_MOST_MS = 30_000;
+/** How long after a press on Close another one ends nothing, so it never ends a terminal that only
+ * then came under it. */
+const CLOSE_PAUSE_MS = 1_000;
 const SESSION_TITLE = "Project terminal";
 const RETRY = Object.freeze({ label: "Try again" });
 const ENDED = Object.freeze(["terminal_ended", "terminal_unknown"]);
@@ -129,6 +132,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
   let reviewing = false;
   let waiting = null;
   let tries = 0;
+  let shut = -Infinity;
   const keys = () => input() !== "box";
 
   const here = () => [...items.values()].filter((item) => wanted === null || item.project === wanted.project);
@@ -455,7 +459,11 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
   return Object.freeze({
     state,
     place,
-    show,
+    /** Brings the terminal the owner picked to the front. Input: its id. */
+    show(terminal) {
+      shut = -Infinity;
+      show(terminal);
+    },
     appear,
     mend,
     /** Takes a press from a plugin's page. Inputs: the plugin, the action id and the page's
@@ -487,6 +495,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     open(id) {
       const asked = targetForAction(id);
       if (asked === null) return false;
+      shut = -Infinity;
       message = "";
       fix = null;
       forget();
@@ -507,11 +516,16 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
       await launch();
     },
     /** Ends what runs in the terminal in front and takes it off the list. The next one comes to the
-     * front, where a page shows shells the next shell, and its view opens again when it was closed. */
+     * front, where a page shows shells the next shell, and its view opens again when it was closed.
+     * A press within `CLOSE_PAUSE_MS` of the last one ends nothing, unless the owner picked or
+     * opened a terminal between them. */
     async close() {
       const terminal = selected;
       const closing = items.get(terminal);
       if (closing === undefined) return;
+      const again = Date.now() - shut < CLOSE_PAUSE_MS;
+      shut = Date.now();
+      if (again) return;
       items.delete(terminal);
       const next = here().find((item) => wanted?.handle !== "shell" || item.shell === true);
       selected = null;
