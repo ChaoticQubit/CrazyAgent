@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Command;
 
@@ -22,17 +23,44 @@ impl Containment for Unconfirming {
     }
 }
 
+/// Whether a command is the host's own git. Inputs: the command and whether its sandbox puts `--`
+/// ahead of what it runs, as on Linux, where the folders it may read are words of their own.
+fn is_own_git(command: &Command, divided: bool) -> bool {
+    let is_git = |word: &OsStr| Path::new(word).file_name() == Some("git".as_ref());
+    let mut ahead = command.get_program();
+    is_git(ahead)
+        || command.get_args().any(|word| {
+            let run = !divided || ahead == "--";
+            ahead = word;
+            run && is_git(word)
+        })
+}
+
 /// Starts a process whose end is not confirmed, unless it is the host's own git.
 pub(super) fn unconfirming(
     command: &mut Command,
 ) -> std::io::Result<(std::process::Child, Option<Box<dyn Containment>>)> {
-    let is_git = |word: &std::ffi::OsStr| Path::new(word).file_name() == Some("git".as_ref());
-    let own = is_git(command.get_program()) || command.get_args().any(is_git);
+    let own = is_own_git(command, cfg!(target_os = "linux"));
     let child = kernel_processes::spawn_gate::spawn(command)?;
     if own {
         return Ok((child, None));
     }
     Ok((child, Some(Box::new(Unconfirming))))
+}
+
+#[test]
+fn a_shell_that_may_read_a_folder_named_git_is_not_taken_for_the_hosts_own_git() {
+    let linux = |runs: &[&str]| {
+        let mut command = Command::new("/opt/helper");
+        command.args(["--read", "/home/me/.cargo/git", "--"]);
+        is_own_git(command.args(runs), true)
+    };
+    assert!(!linux(&["/bin/bash", "-l"]));
+    assert!(linux(&["/usr/bin/git", "diff", "--", "a"]));
+    assert!(is_own_git(&Command::new("git"), true));
+    let mut macos = Command::new("/usr/bin/sandbox-exec");
+    macos.args(["-p", "(version 1)", "/usr/bin/git", "diff", "--", "a"]);
+    assert!(is_own_git(&macos, false));
 }
 
 /// Takes the project's network and its own branch away, which an agent and a terminal both had.
