@@ -24,6 +24,20 @@ fn outlives(name: &str, edits: Edits) {
     }
 }
 
+/// An agent's start is stopped once it noted what it guards, and its owner closes the folder before that agent starts
+/// again: the folder stays closed, whatever the agent may do there.
+#[test]
+fn what_its_owner_closes_before_an_agent_starts_again_stays_closed() {
+    let twice = [GUARDS, HIDES].map(|plan| [plan, plan]);
+    let stories = twice
+        .each_ref()
+        .map(|twice| Story::of(&[], [&twice[..], &[], &[]]));
+    for own in OWNS {
+        let name = format!("closed between two starts, {own:?}");
+        run(&name, &stories, own, &[does(Kind::Close)], (1, 1));
+    }
+}
+
 #[test]
 fn a_group_the_owner_takes_off_is_off_in_the_folder_below_too() {
     outlives("a group is taken off", does(Kind::TakeOff(&GROUP)));

@@ -234,6 +234,7 @@ fn a_folder_its_owner_closes_after_a_stopped_start_stays_closed() {
             if again {
                 let told = starts(&case.profile, &case);
                 assert!(says(&told, OWNERS, &paths[1]), "{told}");
+                assert!(!told.contains("nobody can tell"), "{told}");
             }
             release(&case.profile, CONTAINER).unwrap();
             assert_eq!(lists(&paths), closed, "{guard:?} {again}");
