@@ -5,6 +5,8 @@ mod guarded;
 #[cfg(feature = "test-watch")]
 mod linked;
 #[cfg(feature = "test-watch")]
+mod opened;
+#[cfg(feature = "test-watch")]
 mod started;
 mod told;
 
