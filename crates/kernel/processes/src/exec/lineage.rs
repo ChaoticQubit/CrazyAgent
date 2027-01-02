@@ -1,6 +1,6 @@
-use super::{Containment, locked};
+use super::{Containment, Unconfirmed, locked};
 use crate::{fd_wait, spawn_gate};
-use crazyagent_macos_fs::{Birth, Forks, all_pids, birth, signal_born};
+use crazyagent_macos_fs::{Birth, Forks, all_pids, birth, named, signal_born};
 use rustix::event::{PollFd, PollFlags};
 use rustix::process::{Pid, Signal};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -84,8 +84,9 @@ enum Found {
 struct Followed {
     /// Whether the run may have started a process no look has seen yet.
     stirred: bool,
-    /// Whether the kernel refused to follow a process of the run.
-    unfollowed: bool,
+    /// The processes of the run, by unique id, that the kernel refused to follow. While one is there
+    /// the run may start something unseen at any time.
+    unfollowed: HashSet<u64>,
 }
 
 /// Every process of this computer with the run that started it, kept from look to look. A look takes
@@ -183,7 +184,12 @@ impl Seen {
         }
         assert_eq!(self.numbers.len(), self.kin.len());
         for (run, followed) in &mut self.runs {
-            followed.stirred = unread || unseen.iter().any(|kin| kin.may_be_of(*run));
+            followed
+                .unfollowed
+                .retain(|unique| self.kin.contains_key(unique));
+            followed.stirred = unread
+                || !followed.unfollowed.is_empty()
+                || unseen.iter().any(|kin| kin.may_be_of(*run));
         }
         self.looked = Some(Instant::now());
         Ok(unread || !unseen.is_empty())
@@ -284,7 +290,9 @@ impl Seen {
             return;
         }
         for (run, followed) in &mut self.runs {
-            followed.unfollowed |= kin.may_be_of(*run);
+            if kin.may_be_of(*run) {
+                followed.unfollowed.insert(born.ids.unique);
+            }
         }
     }
 
@@ -406,7 +414,7 @@ impl Lineages {
         let run = born.ids.unique;
         let begun = Followed {
             stirred: true,
-            unfollowed: false,
+            unfollowed: HashSet::new(),
         };
         seen.runs.insert(run, begun);
         seen.forget_since(run);
@@ -420,9 +428,21 @@ impl Lineages {
         Some(run)
     }
 
-    /// Ends everything a run started. Inputs: the run and how long to try. Output: Ok once a look
-    /// found that none of it runs, otherwise the cause.
+    /// [`Self::asked`], after which the run is followed no more.
     fn end(&self, run: u64, wait: Duration) -> Result<(), &'static str> {
+        let ended = self.asked(run, wait);
+        self.forget(run);
+        ended
+    }
+
+    /// Stops following a run.
+    fn forget(&self, run: u64) {
+        locked(&self.seen).runs.remove(&run);
+    }
+
+    /// Ends everything a run started, and goes on following it. Inputs: the run and how long to try.
+    /// Output: Ok once a look found that none of it runs, otherwise the cause.
+    fn asked(&self, run: u64, wait: Duration) -> Result<(), &'static str> {
         let until = Instant::now() + wait;
         let mut unsure_until = None;
         loop {
@@ -439,11 +459,11 @@ impl Lineages {
                 Err(cause) => (Some(Err(cause)), END_PAUSE),
             };
             if let Some(answer) = answer {
-                let followed = seen.runs.remove(&run).ok_or(UNREAD)?;
-                return match followed.unfollowed {
-                    true => answer.and(Err(UNREAD)),
-                    false => answer,
-                };
+                assert!(
+                    seen.runs.contains_key(&run),
+                    "a run is asked of while followed"
+                );
+                return answer;
             }
             drop(seen);
             std::thread::sleep(pause);
@@ -460,9 +480,35 @@ impl Containment for Lineage {
     /// Ends those processes. Output: Ok once none of them runs and no other process can be one,
     /// otherwise the cause.
     fn end(self: Box<Self>) -> Result<(), &'static str> {
-        let run = self.0.ok_or(UNREAD)?;
-        let lineages = Lineages::shared().ok_or(UNREAD)?;
+        let (lineages, run) = Lineages::shared().zip(self.0).ok_or(UNREAD)?;
         lineages.end(run, END_TIME)
+    }
+
+    fn end_or_keep(self: Box<Self>) -> Result<(), Unconfirmed> {
+        let Some((lineages, run)) = Lineages::shared().zip(self.0) else {
+            return Err((UNREAD, None));
+        };
+        let asked = lineages.asked(run, END_TIME);
+        asked.map_err(|cause| -> Unconfirmed { (cause, Some(self)) })
+    }
+
+    fn named(&self) -> Vec<String> {
+        let Some((lineages, run)) = Lineages::shared().zip(self.0) else {
+            return Vec::new();
+        };
+        let running = locked(&lineages.seen).running(run);
+        running
+            .iter()
+            .filter_map(|(pid, _, _)| named(*pid))
+            .collect()
+    }
+}
+
+impl Drop for Lineage {
+    fn drop(&mut self) {
+        if let Some((lineages, run)) = Lineages::shared().zip(self.0) {
+            lineages.forget(run);
+        }
     }
 }
 

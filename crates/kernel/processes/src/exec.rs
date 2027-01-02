@@ -97,12 +97,26 @@ pub trait Containment: Send {
     /// Ends those processes. Output: Ok once confirmed, otherwise a cause code.
     fn end(self: Box<Self>) -> Result<(), &'static str>;
 
+    /// [`Self::end`] for a caller that asks again later. Output: Ok once confirmed, otherwise the
+    /// cause and what asks the same again, none where only one answer can be had.
+    fn end_or_keep(self: Box<Self>) -> Result<(), Unconfirmed> {
+        self.end().map_err(|cause| (cause, None))
+    }
+
+    /// The programs it still finds running, by name and number.
+    fn named(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// What it has done by itself so far, for the log line of a run that a signal ended before
     /// its table did. Output: words that start with a space, or none.
     fn told(&mut self) -> String {
         String::new()
     }
 }
+
+/// A cause code, and what may be asked again whether the processes ended.
+pub type Unconfirmed = (&'static str, Option<Box<dyn Containment>>);
 
 /// What is known of the processes of a run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

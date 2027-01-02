@@ -612,6 +612,12 @@ mod births;
 #[cfg(target_os = "macos")]
 pub use births::{Birth, Forks, birth, signal_born};
 
+/// What runs in one sandbox, told by the folder only that sandbox may write into, and its end.
+#[cfg(target_os = "macos")]
+mod boxed;
+#[cfg(target_os = "macos")]
+pub use boxed::{end_boxed, named};
+
 /// The memory the processes of a group hold together.
 #[cfg(target_os = "macos")]
 mod footprint;

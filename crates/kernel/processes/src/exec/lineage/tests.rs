@@ -225,6 +225,59 @@ fn a_run_that_cannot_be_followed_is_never_said_to_have_ended_whole() {
 }
 
 #[test]
+fn a_run_not_confirmed_to_have_ended_is_named_and_asked_again_until_it_has() {
+    let (mut leader, run) = led(&format!("read -r go; {DETACH}\nread -r go"), &[]);
+    settled();
+    let unseen = locked(&shared().seen);
+    std::io::Write::write_all(leader.stdin.as_mut().expect("its input"), b"go\n").expect("told");
+    let detached = Detached::of(&line_of(&mut leader));
+    drop(unseen);
+    let asked = Box::new(Lineage(Some(run))).end_or_keep();
+    let Err((UNSURE, Some(mut kept))) = asked else {
+        panic!("{:?}", asked.map_err(|(cause, _)| cause));
+    };
+    let number = format!("(process {})", detached.pid);
+    assert!(kept.named().iter().any(|name| name.ends_with(&number)));
+    drop(detached);
+    let confirmed = (0..TRIES).any(|_| {
+        let again: Box<dyn Containment> = Box::new(Lineage(None));
+        match std::mem::replace(&mut kept, again).end_or_keep() {
+            Ok(()) => true,
+            Err((_, next)) => {
+                kept = next.expect("it can be asked again");
+                false
+            }
+        }
+    });
+    assert!(confirmed, "the end was never confirmed");
+    assert!(!locked(&shared().seen).runs.contains_key(&run));
+    reaped(leader);
+}
+
+#[test]
+fn a_run_nobody_asks_of_any_more_is_not_followed_on() {
+    let (leader, run) = led("read -r go", &[]);
+    let lineage = Lineage(Some(run));
+    assert!(locked(&shared().seen).runs.contains_key(&run));
+    drop(lineage);
+    assert!(!locked(&shared().seen).runs.contains_key(&run));
+    reaped(leader);
+}
+
+#[test]
+fn a_run_with_a_process_the_kernel_did_not_follow_ends_once_that_one_is_gone() {
+    let (leader, run) = led("read -r go", &[]);
+    let mut seen = locked(&shared().seen);
+    let followed = seen.runs.get_mut(&run).expect("a run");
+    assert!(followed.unfollowed.is_empty() && followed.unfollowed.insert(run));
+    drop(seen);
+    let wait = Duration::from_millis(50);
+    assert_eq!(shared().asked(run, wait), Err(LEFT), "it may start another");
+    reaped(leader);
+    assert!((0..TRIES).any(|_| shared().asked(run, END_TIME).is_ok()));
+}
+
+#[test]
 fn a_process_still_there_when_the_time_is_over_is_told() {
     let mut leader = spawn_gate::spawn(Command::new("/bin/sleep").arg("60")).expect("a leader");
     let lineages = shared();
