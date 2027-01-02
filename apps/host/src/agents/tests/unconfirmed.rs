@@ -1,11 +1,7 @@
 use std::path::Path;
 use std::process::Command;
-#[cfg(target_os = "macos")]
-use std::sync::Arc;
 
 use kernel_processes::exec::Containment;
-#[cfg(target_os = "macos")]
-use kernel_processes::exec::Runs;
 #[cfg(target_os = "macos")]
 use kernel_sandbox::policy::{AgentAccess, AgentNetwork};
 #[cfg(target_os = "macos")]
@@ -61,7 +57,7 @@ fn told(case: &Case) -> Vec<(String, String)> {
 #[test]
 fn a_lowered_access_tells_of_each_agent_and_terminal_whose_end_is_not_known() {
     let (mut case, saved) = super::raise::at(AgentAccess::OwnBranch);
-    case.caps.runs = Arc::new(Runs::contained(unconfirming));
+    case.spawning(unconfirming);
     let agent = case.start().expect("started");
     case.printed(&agent, "ready");
     let shell = super::raise::terminal(&case);
@@ -122,7 +118,7 @@ fn kept_unconfirming(
 #[test]
 fn a_start_that_fails_with_its_end_not_known_is_not_answered_as_a_stop() {
     let (mut case, _) = super::raise::at(AgentAccess::OwnBranch);
-    case.caps.runs = Arc::new(Runs::contained(kept_unconfirming));
+    case.spawning(kept_unconfirming);
     case.fake("claude", "#!/bin/sh\nexec /bin/sleep 600\n");
     let unread = "\u{1}".repeat(TASK_BYTES_MAX);
     let harness = "claude-code".into();

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-use kernel_processes::exec::{Containment, Runs};
+use kernel_processes::exec::Containment;
 use kernel_sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy};
 use sdk::Refusal;
 use sdk::generated::agents::{Agent, Provide};
@@ -523,7 +523,7 @@ fn kept_back(case: &Case, saved: &Arc<Mutex<AgentPolicy>>, agent: &Agent) {
 fn a_terminal_closed_without_its_end_confirmed_keeps_a_copy_from_starting() {
     let (mut case, saved) = at(AgentAccess::OwnBranch);
     let agent = worked(&case, "true");
-    case.caps.runs = Arc::new(Runs::contained(unconfirming));
+    case.spawning(unconfirming);
     let id = terminal(&case);
     let closed = case.caps.terminal(Action::Close { id });
     assert_eq!(code(closed.map(drop)), "agents_stop_unconfirmed");
@@ -535,7 +535,7 @@ fn a_terminal_stopped_by_a_narrower_choice_without_its_end_confirmed_keeps_a_cop
     let (mut case, saved) = at(AgentAccess::OwnBranch);
     let agent = worked(&case, "true");
     saved.lock().expect("policy").network = AgentNetwork::Open;
-    case.caps.runs = Arc::new(Runs::contained(unconfirming));
+    case.spawning(unconfirming);
     let id = terminal(&case);
     saved.lock().expect("policy").network = AgentNetwork::None;
     case.caps.enforce_access();
@@ -600,7 +600,7 @@ fn a_terminal_that_ended_with_all_it_started_keeps_no_copy_from_starting() {
 fn a_terminal_that_ended_but_left_a_process_running_keeps_a_copy_from_starting() {
     let (mut case, saved) = at(AgentAccess::OwnBranch);
     let agent = worked(&case, "true");
-    case.caps.runs = Arc::new(Runs::contained(unconfirming));
+    case.spawning(unconfirming);
     let id = terminal(&case);
     let _detached = left_by_itself(&case, &id);
     kept_back(&case, &saved, &agent);
@@ -619,7 +619,7 @@ fn uncontained(
 #[test]
 fn an_agent_whose_processes_nothing_can_tell_of_does_not_start_at_full_access() {
     let (mut case, saved) = at(AgentAccess::OwnBranch);
-    case.caps.runs = Arc::new(Runs::contained(uncontained));
+    case.spawning(uncontained);
     let agent = worked(&case, "true");
     raise(&case, &saved);
     let refused = code(case.caps.restart(PLUGIN, agent.id.clone()));

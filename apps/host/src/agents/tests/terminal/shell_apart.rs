@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
-use kernel_processes::exec::{Containment, Runs};
+use kernel_processes::exec::Containment;
 use sdk::Refusal;
 use sdk::generated::agents::{Provide as _, SignInState};
 
@@ -174,7 +174,7 @@ fn shell_of(caps: &AgentCaps) -> Result<Answer, Refusal> {
 
 fn held_at_its_spawns() -> Case {
     let mut case = Case::new();
-    case.caps.runs = Arc::new(Runs::contained(behind_a_door));
+    case.spawning(behind_a_door);
     case
 }
 

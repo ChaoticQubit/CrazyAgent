@@ -280,10 +280,13 @@ impl Case {
     /// The provider a restarted host would build.
     /// Makes every end of a run unconfirmed. Output: the provider.
     pub(crate) fn never_confirming(&mut self) -> &AgentCaps {
-        self.caps.runs = Arc::new(kernel_processes::exec::Runs::contained(
-            unconfirmed::unconfirming,
-        ));
+        self.spawning(unconfirmed::unconfirming);
         &self.caps
+    }
+
+    /// Has every run started from here spawned so.
+    pub(crate) fn spawning(&mut self, spawn: kernel_processes::exec::Spawn) {
+        self.caps.runs = Arc::new(kernel_processes::exec::Runs::contained(spawn));
     }
 
     pub(crate) fn restarted(&self) -> AgentCaps {

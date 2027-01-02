@@ -2,7 +2,6 @@ use super::terminal::{opened, typed};
 use super::unconfirmed::unconfirming;
 use super::*;
 use crate::agents::terminal::Action;
-use kernel_processes::exec::Runs;
 use kernel_sandbox::policy::{AgentAccess, AgentPolicy};
 use rustix::process::{Pid, Signal, kill_process};
 
@@ -166,7 +165,7 @@ fn closing_a_project_shell_ends_a_process_it_detached() {
 #[test]
 fn a_stop_not_confirmed_ended_is_reported_failed_and_keeps_the_run_files() {
     let mut case = Case::new();
-    case.caps.runs = Arc::new(Runs::contained(unconfirming));
+    case.spawning(unconfirming);
     let agent = case.start().expect("started");
     case.printed(&agent, "ready");
     assert_eq!(
@@ -183,7 +182,7 @@ fn a_stop_not_confirmed_ended_is_reported_failed_and_keeps_the_run_files() {
 #[test]
 fn a_host_that_leaves_takes_no_start_even_when_an_end_is_not_confirmed() {
     let mut case = Case::new();
-    case.caps.runs = Arc::new(Runs::contained(unconfirming));
+    case.spawning(unconfirming);
     let agent = case.start().expect("started");
     case.printed(&agent, "ready");
     case.caps.leave().expect_err("unconfirmed");
@@ -199,7 +198,7 @@ fn a_host_that_leaves_takes_no_start_even_when_an_end_is_not_confirmed() {
 #[test]
 fn a_host_stop_not_confirmed_ended_leaves_agents_startable() {
     let mut case = Case::new();
-    case.caps.runs = Arc::new(Runs::contained(unconfirming));
+    case.spawning(unconfirming);
     let agent = case.start().expect("started");
     case.printed(&agent, "ready");
     case.caps.close(true).expect_err("unconfirmed");

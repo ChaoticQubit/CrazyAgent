@@ -4,7 +4,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use crazyagent_plugin_harnesses::launch::Account;
-use kernel_processes::exec::Runs;
 use kernel_sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy, HomeCaches, ToolCacheScope};
 use kernel_sandbox::shared_folders::{SharedFolders, SharedScope};
 use kernel_security::secret::SecretString;
@@ -251,7 +250,7 @@ fn nothing_waits_while_a_run_is_on_or_after_an_end_that_is_not_confirmed() {
     assert_eq!(again(&case, &agent), BOTH);
     assert!(shelves(&case).is_empty(), "while a run is on");
     stop(&case, &agent);
-    case.caps.runs = Arc::new(Runs::contained(unconfirming));
+    case.spawning(unconfirming);
     assert_eq!(again(&case, &agent), BOTH);
     assert_eq!(
         case.caps.stop(PLUGIN, agent.id.clone()),
