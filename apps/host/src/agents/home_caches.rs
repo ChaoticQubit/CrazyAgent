@@ -186,7 +186,7 @@ mod macos {
         let run = Filler {
             harness: starting.harness.to_owned(),
             account: starting.account,
-            in_checkout: starting.in_checkout || !starting.began.confined(),
+            in_checkout: starting.in_checkout || !starting.began.had.confined(),
             had: starting.began.had.clone(),
             servers: served(starting.servers.iter().copied()),
         };

@@ -51,7 +51,7 @@ impl Was {
 
     /// Whether it ran inside a sandbox.
     pub(super) fn confined(&self) -> bool {
-        self.had.access != AgentAccess::Full
+        self.had.confined()
     }
 
     /// Whether it is more than one opened in its place would get now. Inputs: what the project's
@@ -78,11 +78,6 @@ impl Was {
 }
 
 impl Began {
-    /// Whether it runs inside a sandbox.
-    pub(super) fn confined(&self) -> bool {
-        self.had.access != AgentAccess::Full
-    }
-
     /// What a launch gets. Inputs: the launch's paths and the project's folder.
     pub(crate) fn under(paths: &LaunchPaths, project: &Path) -> Self {
         let policy = paths.policy();
@@ -140,6 +135,11 @@ impl Began {
 }
 
 impl Had {
+    /// Whether what was given this runs inside a sandbox.
+    pub(super) fn confined(&self) -> bool {
+        self.access != AgentAccess::Full
+    }
+
     /// Whether this holds more than another launch gets. Input: what that one gets, called now.
     /// Output: true for a wider level and, unless the level now is Full access, which
     /// limits none of them, for a wider network, a toolchain no longer allowed, a folder or

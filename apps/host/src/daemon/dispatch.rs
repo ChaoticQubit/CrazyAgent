@@ -429,7 +429,7 @@ impl Dispatch {
     }
 
     /// Holds the store for as long as a row's work takes. Input: the work. Output: what it returned.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn holding_the_store<T>(&self, work: impl FnOnce() -> T) -> T {
         let _held = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         work()
