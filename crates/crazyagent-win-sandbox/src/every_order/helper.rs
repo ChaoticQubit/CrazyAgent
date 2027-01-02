@@ -662,7 +662,14 @@ impl<'v, 't> Helper<'v, 't> {
                 cut,
                 folder: true,
             };
-            opened.push((ace, cuts::needs(self.role(ace), found).unwrap()));
+            let (role, leaving) = (self.role(ace), others.leaving(&ace.path));
+            let gone = Gone {
+                reaches: &leaving,
+                agents: &others.agents(role.sid),
+                private: &[],
+            };
+            let saved = shared.snapshots.find(&ace.path);
+            opened.push((ace, cuts::needs_by(role, found, saved, &gone).unwrap()));
         }
         let mut handed: Vec<Below<'_>> = ended_guards(&back.ended);
         let mut giving = Vec::new();

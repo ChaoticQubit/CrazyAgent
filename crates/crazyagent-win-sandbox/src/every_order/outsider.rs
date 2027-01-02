@@ -1,5 +1,5 @@
 //! A program beside the agents copies the entry by which a guard tells its list, or moves a folder that has one.
-use super::wider::{Edits, LETS_IN, LETS_IN_ABOVE, PLAIN, does, run};
+use super::wider::{Edits, LETS_IN, LETS_IN_ABOVE, PLAIN, deep, does, run};
 use super::*;
 
 const R: &[u8] = &AGENTS[0];
@@ -38,6 +38,16 @@ fn a_copied_entry_lets_nobody_in_whom_the_owner_never_did() {
 #[test]
 fn a_guarded_folder_that_is_moved_lets_nobody_in_whom_the_owner_never_did() {
     walks("moved", &[R, Q].map(|sid| does(Kind::Brings(sid))));
+}
+
+/// The folder that is put there is as an agent wants it that is kept out of it, with that agent's own entry, and the
+/// one in it still lets others in: the agent is not started as if it were shut out of both.
+#[test]
+fn a_folder_with_the_entry_is_gone_through_like_any_other() {
+    for own in [LETS_IN, LETS_IN_ABOVE] {
+        let brought = [Q, R].map(|sid| does(Kind::Brings(sid)));
+        run("moved, nested", &deep(), own, &brought, (1, 0));
+    }
 }
 
 /// Where no guard of that agent comes to the folder, its entry means nothing there: the folder is as its owner has it

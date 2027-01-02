@@ -280,7 +280,9 @@ impl Record {
             } else {
                 Some(spot::at(&ace.path, project)?.granted()?)
             };
-            let needs = spot.as_ref().map(|spot| acl::needs(container, ace, spot));
+            let needs = spot
+                .as_ref()
+                .map(|spot| shared.needs(container, ace, spot, &others));
             opened.push((ace, needs.transpose()?.unwrap_or_default(), spot));
         }
         if plans()? != aces {
@@ -779,6 +781,23 @@ impl Shared {
             }
         }
         Ok(locked)
+    }
+
+    /// What a planned role needs on its path, by the record as it is ([`acl::needs`]).
+    fn needs(
+        &self,
+        container: &Words,
+        ace: &Ace,
+        spot: &Spot,
+        others: &Others,
+    ) -> Result<Needs, BoundaryError> {
+        let sid = container.bytes();
+        let gone = Gone {
+            reaches: &others.leaving(&ace.path),
+            agents: &others.agents(&sid),
+            private: &[],
+        };
+        acl::needs(container, ace, spot, self.find(&ace.path), &gone)
     }
 
     /// Cuts one guarded path for a planned role, saving its snapshot before its list changes, so

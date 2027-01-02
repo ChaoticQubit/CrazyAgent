@@ -143,7 +143,7 @@ impl Tries {
 /// anchored folder is cut, every other package narrowed. A read root every package already reads
 /// ([`reads_root`]) is left alone unless it holds an entry of the container's own. Inputs: the role and the
 /// path's list. Output: what it needs, or why the list is refused.
-pub fn needs(role: Role<'_>, found: Found<'_>) -> Result<Needs, &'static str> {
+fn needs(role: Role<'_>, found: Found<'_>) -> Result<Needs, &'static str> {
     let Role { sid, access } = role;
     if access == Access::ReadExecute
         && reads_root(found.list, &ALL_APPLICATION_PACKAGES, found.folder)
@@ -166,6 +166,27 @@ pub fn needs(role: Role<'_>, found: Found<'_>) -> Result<Needs, &'static str> {
     Ok(Needs {
         change: true,
         others: !alone,
+    })
+}
+
+/// What the container's role on a path needs ([`needs`]) where it is known whose the list there is. One that guards
+/// the path takes a change of it also where the list is as the role wants it, unless a guard is known to have written
+/// it ([`Snapshot::whose`]): what lies below such a list is as somebody else left it. Inputs: the role and the path's
+/// list, its snapshot, if any, and the containers that are gone. Output: as [`needs`].
+pub fn needs_by(
+    role: Role<'_>,
+    found: Found<'_>,
+    saved: Option<&Snapshot>,
+    gone: &Gone<'_>,
+) -> Result<Needs, &'static str> {
+    let needs = needs(role, found)?;
+    let whose = saved.map(|saved| saved.whose(found.list, found.cut, gone));
+    if !role.access.cuts() || whose.transpose()? == Some(Whose::Guards) {
+        return Ok(needs);
+    }
+    Ok(Needs {
+        change: true,
+        others: true,
     })
 }
 
@@ -696,6 +717,28 @@ mod tests {
         assert_eq!(tries.known(2), Some(&second));
         tries.note(None);
         assert_eq!(tries.known(3), None, "it gave the path its own list back");
+    }
+
+    /// A path that is as a guard wants it is taken for done only where the record says that a guard wrote its list. An
+    /// entry of this very container on it says nothing alone.
+    #[test]
+    fn a_list_as_a_guard_wants_it_is_done_only_where_a_guard_wrote_it() {
+        for access in [Access::Hidden, Access::ReadOnly] {
+            let (saved, set) = guarded(access, &list(&[allow(3, FULL, &OWNER)]));
+            let role = Role {
+                sid: &GUARD,
+                access,
+            };
+            let all = Needs {
+                change: true,
+                others: true,
+            };
+            assert_eq!(needs(role, at(&set, true)), Ok(Needs::default()));
+            for (saved, wants) in [(Some(&saved), Needs::default()), (None, all)] {
+                let found = at(&set, true);
+                assert_eq!(needs_by(role, found, saved, &Gone::default()), Ok(wants));
+            }
+        }
     }
 
     /// The owner reads in the log which folder it is, whose list it has and how to open it again, each on one line.

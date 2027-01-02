@@ -26,12 +26,20 @@ const _: () = assert!(KEEP_ENTRIES == ANCHOR & !(FILE_ADD_FILE | FILE_ADD_SUBDIR
 
 pub(super) const ACL_BYTES_MAX: usize = 64 * 1024;
 
-/// What the container's role on one path needs, from the path's list now ([`cuts::needs`]). Inputs: the
-/// container SID, the role and the path. Output: what it needs, or the refusal or failed step.
-pub(super) fn needs(container: &Words, ace: &Ace, spot: &Spot) -> Result<Needs, BoundaryError> {
+/// What the container's role on one path needs, from the path's list now ([`cuts::needs_by`]). Inputs: the
+/// container SID, the role, the path, its saved snapshot, if any, and the containers whose access is being taken
+/// back. Output: what it needs, or the refusal or failed step.
+pub(super) fn needs(
+    container: &Words,
+    ace: &Ace,
+    spot: &Spot,
+    saved: Option<&Snapshot>,
+    gone: &Gone<'_>,
+) -> Result<Needs, BoundaryError> {
     let (list, cut) = spot.read(&ace.path)?;
     let sid = container.bytes();
-    cuts::needs(role(&sid, ace), found(&list, cut, spot)).map_err(BoundaryError::Refused)
+    let found = found(&list, cut, spot);
+    cuts::needs_by(role(&sid, ace), found, saved, gone).map_err(BoundaryError::Refused)
 }
 
 const fn role<'a>(sid: &'a [u8], ace: &Ace) -> Role<'a> {
