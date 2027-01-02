@@ -103,8 +103,8 @@ fn hex(text: &str) -> Vec<u8> {
 }
 
 /// Sends one frame as it is under a token. Output: the reply, or null when none came.
-fn raw(bridge: &Bridge, token: &[u8], frame: &[u8]) -> Value {
-    let mut stream = kernel_processes::spawn_gate::connect_unix_std(bridge.socket()).unwrap();
+fn raw(socket: &Path, token: &[u8], frame: &[u8]) -> Value {
+    let mut stream = kernel_processes::spawn_gate::connect_unix_std(socket).unwrap();
     let mut sent = b"CAI1\0".to_vec();
     sent.extend_from_slice(token);
     sent.extend_from_slice(frame);
@@ -117,16 +117,26 @@ fn raw(bridge: &Bridge, token: &[u8], frame: &[u8]) -> Value {
 }
 
 pub(crate) fn ask(bridge: &Bridge, token: &[u8], name: &str, args: Value) -> Value {
+    ask_at(bridge.socket(), token, name, args)
+}
+
+/// [`ask`] over the socket of a bridge.
+pub(crate) fn ask_at(socket: &Path, token: &[u8], name: &str, args: Value) -> Value {
     let body = serde_json::to_vec(&json!({"name": name, "args": args})).unwrap();
     let mut frame = u32::try_from(body.len()).unwrap().to_be_bytes().to_vec();
     frame.extend(body);
-    raw(bridge, token, &frame)
+    raw(socket, token, &frame)
 }
 
 /// Trades a bridge's capability for its session. Output: the session's token.
 pub(crate) fn session(bridge: &Bridge) -> Vec<u8> {
-    let capability = hex(&std::fs::read_to_string(bridge.capability()).unwrap());
-    let reply = ask(bridge, &capability, "ide.session", json!({}));
+    session_at(bridge.socket(), bridge.capability())
+}
+
+/// [`session`] over the socket of a bridge, for the file of its capability.
+pub(crate) fn session_at(socket: &Path, capability: &Path) -> Vec<u8> {
+    let capability = hex(&std::fs::read_to_string(capability).unwrap());
+    let reply = ask_at(socket, &capability, "ide.session", json!({}));
     hex(reply["data"]["token"].as_str().expect("a session token"))
 }
 
@@ -136,7 +146,7 @@ impl Place {
     }
 
     fn raw(&self, token: &[u8], frame: &[u8]) -> Value {
-        raw(&self.bridge, token, frame)
+        raw(self.bridge.socket(), token, frame)
     }
 
     fn ask(&self, token: &[u8], name: &str, args: Value) -> Value {

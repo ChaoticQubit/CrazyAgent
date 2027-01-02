@@ -26,7 +26,6 @@ use kernel_sandbox::model_proxy::{self, ModelProxy};
 use kernel_sandbox::policy::AgentAccess;
 #[cfg(target_os = "macos")]
 use kernel_sandbox::profile::command::{PANE_SHIM, SANDBOX_EXEC};
-use kernel_sandbox::profile::warden;
 
 use super::reach;
 
@@ -817,26 +816,15 @@ impl AgentCaps {
         let mut command = on_terminal(&command);
         let launcher = PathBuf::from(command.get_program());
         let id = format!("shell-{}", SEQ.fetch_add(1, super::Ordering::Relaxed));
-        let confined = began.confined();
-        if confined {
+        if began.confined() {
             held.unended
                 .begun(&id, project)
                 .map_err(|_| failed("agents_record_write_failed"))?;
         }
         let started = held.apart(|| {
             super::openings::hold_a_start();
-            let (runs, command) = (&self.runs, &mut command);
-            match wanted.editor.is_some() && !confined {
-                true => runs.start_terminal_by(
-                    Some(warden::followed),
-                    owner,
-                    command,
-                    &launcher,
-                    true,
-                    size,
-                ),
-                false => runs.start_terminal(owner, command, &launcher, true, size),
-            }
+            self.runs
+                .start_terminal(owner, &mut command, &launcher, true, size)
         });
         let run = started.map_err(|code| {
             held.unended.ended(&id, code != CLEANUP_UNCONFIRMED);

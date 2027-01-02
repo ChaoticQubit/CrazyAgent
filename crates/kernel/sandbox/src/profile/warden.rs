@@ -309,9 +309,10 @@ pub fn contained(
     Ok((child, held))
 }
 
-/// [`contained`] for a run nothing may outlive, as an agent, a terminal of a project's editor and
-/// that editor: ending one that has no warden ends what it started, also what left its group
-/// ([`kernel_processes::exec::followed`]). Input: the command. Output: the child and what ends its run.
+/// [`contained`] for a run nothing may outlive, as an agent and a project's editor: ending one that
+/// has no warden ends what it started, also what left its group
+/// ([`kernel_processes::exec::followed`]). Never for what the owner starts, which may outlive its
+/// shell. Input: the command. Output: the child and what ends its run.
 #[cfg(target_os = "macos")]
 pub fn followed(
     command: &mut Command,

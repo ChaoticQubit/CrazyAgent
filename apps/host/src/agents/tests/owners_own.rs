@@ -24,15 +24,25 @@ fn tab(case: &Case) -> String {
     )
 }
 
-/// Opens a project's shell in a tab of the app at Full access, has it detach a process, ends the shell with the
-/// project's access at a level and checks that the process is left alone. Inputs: the
-/// level and how the shell is ended.
-fn leaves_alone(level: AgentAccess, end: impl FnOnce(&Case, String) -> Result<(), Refusal>) {
+fn in_the_editor(case: &Case) -> String {
+    case.caps
+        .editor_shell("p1", AgentAccess::Full, None, SIZE)
+        .expect("an editor's shell")
+}
+
+/// Opens a shell of a project at Full access, has it detach a process, ends the shell with the
+/// project's access at a level and checks that the process is left alone. Inputs: how the shell is
+/// opened, the level and how it is ended.
+fn leaves_alone(
+    open: fn(&Case) -> String,
+    level: AgentAccess,
+    end: impl FnOnce(&Case, String) -> Result<(), Refusal>,
+) {
     let (case, saved) = super::policy::under(AgentPolicy {
         access: AgentAccess::Full,
         ..AgentPolicy::default()
     });
-    let id = tab(&case);
+    let id = open(&case);
     let script = case.project.join("detach.sh");
     fs::write(&script, format!("{DETACH}\n")).expect("the script");
     typed(&case, &id, "/bin/sh detach.sh\r");
@@ -46,22 +56,24 @@ fn leaves_alone(level: AgentAccess, end: impl FnOnce(&Case, String) -> Result<()
 
 #[test]
 fn closing_a_full_access_shell_leaves_what_it_detached_alone() {
-    leaves_alone(AgentAccess::Full, |case, id| {
-        let closed = case.caps.terminal(Action::Close { id })?;
-        assert_eq!(closed, Answer::Done);
-        Ok(())
-    });
+    for open in [tab, in_the_editor] {
+        leaves_alone(open, AgentAccess::Full, |case, id| {
+            let closed = case.caps.terminal(Action::Close { id })?;
+            assert_eq!(closed, Answer::Done);
+            Ok(())
+        });
+    }
 }
 
 #[test]
 fn a_host_that_stops_leaves_what_a_full_access_shell_detached_alone() {
-    leaves_alone(AgentAccess::Full, |case, _| case.caps.close(true));
-    leaves_alone(AgentAccess::Full, |case, _| case.caps.leave());
+    leaves_alone(tab, AgentAccess::Full, |case, _| case.caps.close(true));
+    leaves_alone(tab, AgentAccess::Full, |case, _| case.caps.leave());
 }
 
 #[test]
 fn a_lowered_access_leaves_what_a_full_access_shell_detached_alone() {
-    leaves_alone(AgentAccess::Sandboxed, |case, _| {
+    leaves_alone(tab, AgentAccess::Sandboxed, |case, _| {
         case.caps.enforce_access();
         Ok(())
     });

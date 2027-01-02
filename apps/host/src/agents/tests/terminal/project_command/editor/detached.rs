@@ -1,4 +1,4 @@
-//! What a program started in a terminal of a project's editor does after the terminal's end.
+//! What a program started in a terminal of a project does after the terminal's end.
 
 use std::ffi::OsString;
 use std::fs;
@@ -15,11 +15,12 @@ use serde_json::{Value, json};
 
 use crate::agents::AgentCaps;
 use crate::agents::host::HostProjects;
+use crate::agents::terminal::{Action, Answer};
 use crate::agents::tests::unconfirmed::unconfirming;
 use crate::agents::tests::{Counted, PLUGIN, git, layout_of};
 use crate::daemon::dispatch::{Dispatch, Phase, Picking};
-use crate::editor::bridge::Bridge;
-use crate::editor::bridge::tests::{ask, session};
+use crate::editor::bridge::tests::{ask, ask_at, session, session_at};
+use crate::editor::bridge::{Bridge, CAPABILITY};
 use crate::editor::serve::tests::{install, unconfirm};
 use crate::gateway::bundled_grants;
 use crate::layout::{LayoutScope, host_finding_seed};
@@ -34,14 +35,16 @@ use sdk::generated::agents::Provide;
 const WAIT: Duration = Duration::from_secs(60);
 const PLACE: &str = "CRAZYAGENT_TEST_EDITOR_TERMINAL";
 
-/// Starts a program that leaves the terminal's process group and writes until a minute is over: into
-/// a file of the folder it is given and one of another folder, each by its full path. Inputs: the
-/// way it leaves, the folder and the other one. `setsid` stays a child of this command, `double`
-/// has lost its parent, and `again` is a pair of which each starts the other again.
+/// Starts a program that writes until a minute is over or its folder has a file `over`: into a file of
+/// the folder it is given and one of another folder, each by its full path. Inputs: the way it
+/// leaves the terminal, the folder and the other one. `nohup` stays in its process group, `setsid`
+/// leaves it and stays a child of this command, `double` has lost its parent, and `again` is a pair
+/// of which each starts the other again.
 const ESCAPE: &str = r#"use POSIX ();
 use Time::HiRes qw(time sleep);
 my ($way, $top, $other) = @ARGV;
 my $until = time + 60;
+sub over { time >= $until || -e "$top/over" }
 open(my $pids, '>>', "$top/$way.pids") or die;
 sub note { syswrite($pids, "$$\n") }
 sub beat {
@@ -53,28 +56,35 @@ sub again {
     for my $turn (0..400) {
         pipe(my $wait, my $held) or POSIX::_exit(1);
         my $next = fork() // POSIX::_exit(1);
-        if ($next) { close $wait; beat() while time < $until; POSIX::_exit(0) }
+        if ($next) { close $wait; beat() until over(); POSIX::_exit(0) }
         close $held; note(); sysread($wait, my $gone, 1);
-        POSIX::_exit(0) if time >= $until;
+        POSIX::_exit(0) if over();
     }
     POSIX::_exit(0);
 }
+if ($way eq 'nohup') { note(); beat() until over(); exit 0 }
 my $first = fork() // die;
 if ($first) { waitpid($first, 0) if $way ne 'setsid'; sleep 0.01 until -s "$top/$way.beat"; print "le", "ft\n"; waitpid($first, 0); exit 0 }
 leave();
 if ($way ne 'setsid') { POSIX::_exit(0) if fork(); note() }
 again() if $way eq 'again';
-beat() while time < $until;
+beat() until over();
 "#;
 
-const WAYS: [&str; 3] = ["setsid", "double", "again"];
+const WAYS: [&str; 4] = ["nohup", "setsid", "double", "again"];
+
+/// The ways of [`WAYS`] whose program a Full access terminal leaves alone when it ends: what the
+/// owner detached from it for good.
+const DETACHED: [&str; 2] = ["double", "again"];
 
 /// A stand-in editor that starts the program of [`ESCAPE`] named in its data folder's `task`, as a task
-/// of the editor does, and then listens on its `--port`.
+/// of the editor does, writes its temp folder's path into `tmpdir`, and then listens on its
+/// `--port`.
 const EDITOR: &str = r#"#!/usr/bin/perl
 use IO::Socket::INET;
 my %a; $a{$ARGV[$_]} = $ARGV[$_+1] for 0..$#ARGV-1;
 alarm 60;
+open(my $at, '>', 'tmpdir') or die; print $at $ENV{TMPDIR}; close $at;
 open(my $task, '<', 'task') or die; chomp(my @task = <$task>);
 if (!fork()) { exec '/usr/bin/perl', @task }
 my $s = IO::Socket::INET->new(LocalAddr=>'127.0.0.1', LocalPort=>$a{'--port'}, Listen=>8) or die;
@@ -237,59 +247,139 @@ impl Host {
     }
 }
 
-/// The terminal of a project's editor in which programs left their process group.
-struct Left {
+/// Where a project's terminal is shown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shown {
+    Tab,
+    Editor,
+}
+
+/// A way to the host for an editor's extension, and the folder of its socket.
+struct Extension {
     bridge: Bridge,
     session: Vec<u8>,
-    terminal: String,
     sockets: tempfile::TempDir,
 }
 
-impl Left {
-    /// Opens a terminal as the editor's extension does and starts a program in it that leaves by
-    /// each of the ways.
-    fn by(host: &Host, place: &Place, level: &str) -> Self {
+/// The terminal of a project in which programs were started that leave it.
+struct Left<'a> {
+    host: &'a Host,
+    extension: Option<Extension>,
+    terminal: String,
+}
+
+/// The command line that starts the program of [`ESCAPE`]. Inputs: the way, the folder of the
+/// program, the one it writes into and the other one.
+fn escaping(way: &str, program: &Path, top: &Path, other: &Path) -> String {
+    let nohup = if way == "nohup" {
+        "/usr/bin/nohup "
+    } else {
+        ""
+    };
+    let (program, top, other) = (program.display(), top.display(), other.display());
+    format!("{nohup}/usr/bin/perl {program}/escape.pl {way} {top} {other} 2>/dev/null &\r")
+}
+
+fn hex(text: &str) -> String {
+    text.bytes().map(|byte| format!("{byte:02x}")).collect()
+}
+
+impl<'a> Left<'a> {
+    /// Opens a terminal as a tab of the app or as the editor's extension does, and starts a program
+    /// in it by each of the ways.
+    fn by(host: &'a Host, place: &Place, level: &str, shown: Shown) -> Self {
         let saved = host.save(level, 1);
         assert!(saved["output"].is_string(), "{saved}");
         fs::write(place.root.join("escape.pl"), ESCAPE).expect("the program");
-        let held = tempfile::Builder::new()
-            .prefix("ca-ed-")
-            .tempdir_in("/tmp")
-            .expect("a folder");
-        let top = held.path().canonicalize().expect("a real folder");
-        let caps = host.caps.clone();
-        let bridge = Bridge::open(&top, &top, &host.project, &place.root, caps).expect("a bridge");
-        let token = session(&bridge);
-        let open = json!({ "level": level, "rows": 24, "cols": 200 });
-        let opened = ask(&bridge, &token, "ide.terminal_open", open);
-        let terminal = opened["data"]["terminal"].as_str();
+        let (rows, cols) = (24, 200);
+        let (terminal, extension) = match shown {
+            Shown::Tab => {
+                let project = host.project.clone();
+                let opened = host.caps.terminal(Action::Shell {
+                    project,
+                    rows,
+                    cols,
+                });
+                let Ok(Answer::Opened(id)) = opened else {
+                    panic!("{opened:?}");
+                };
+                (id, None)
+            }
+            Shown::Editor => {
+                let sockets = tempfile::Builder::new()
+                    .prefix("ca-ed-")
+                    .tempdir_in("/tmp")
+                    .expect("a folder");
+                let top = sockets.path().canonicalize().expect("a real folder");
+                let caps = host.caps.clone();
+                let bridge =
+                    Bridge::open(&top, &top, &host.project, &place.root, caps).expect("a bridge");
+                let session = session(&bridge);
+                let open = json!({ "level": level, "rows": rows, "cols": cols });
+                let opened = ask(&bridge, &session, "ide.terminal_open", open);
+                let id = opened["data"]["terminal"].as_str();
+                let id = id.unwrap_or_else(|| panic!("{opened}")).to_owned();
+                let extension = Extension {
+                    bridge,
+                    session,
+                    sockets,
+                };
+                (id, Some(extension))
+            }
+        };
         let left = Self {
-            terminal: terminal.unwrap_or_else(|| panic!("{opened}")).to_owned(),
-            bridge,
-            session: token,
-            sockets: held,
+            host,
+            extension,
+            terminal,
         };
         for way in WAYS {
-            let (root, other) = (place.root.display(), place.other());
-            let line = format!(
-                "/usr/bin/perl escape.pl {way} {root} {} &\r",
-                other.display()
-            );
-            let data_hex: String = line.bytes().map(|byte| format!("{byte:02x}")).collect();
-            let input = json!({ "terminal": left.terminal, "data_hex": data_hex });
-            let typed = left.ask("ide.terminal_input", input);
-            assert_eq!(typed["kind"], "ok", "{typed}");
+            left.typed(&escaping(way, &place.root, &place.root, &place.other()));
             assert!(started(&place.root, way), "{way} never ran");
         }
         left
     }
 
-    fn ask(&self, name: &str, args: Value) -> Value {
-        ask(&self.bridge, &self.session, name, args)
+    fn typed(&self, line: &str) {
+        let data_hex = hex(line);
+        match &self.extension {
+            Some(extension) => {
+                let input = json!({ "terminal": self.terminal, "data_hex": data_hex });
+                let typed = extension.ask("ide.terminal_input", input);
+                assert_eq!(typed["kind"], "ok", "{typed}");
+            }
+            None => {
+                let id = self.terminal.clone();
+                let typed = self.host.caps.terminal(Action::Input { id, data_hex });
+                assert_eq!(typed, Ok(Answer::Done));
+            }
+        }
     }
 
-    fn close(&self) -> Value {
-        self.ask("ide.terminal_close", json!({ "terminal": self.terminal }))
+    /// Closes the terminal where it is shown. Output: whether the host says that all of it that may
+    /// not go on has ended.
+    fn close(&self) -> bool {
+        let refused = match &self.extension {
+            Some(extension) => {
+                let closed = json!({ "terminal": self.terminal });
+                let closed = extension.ask("ide.terminal_close", closed);
+                (closed["kind"] != "ok").then(|| closed.to_string())
+            }
+            None => {
+                let id = self.terminal.clone();
+                let closed = self.host.caps.terminal(Action::Close { id });
+                closed.err().map(|refusal| format!("{refusal:?}"))
+            }
+        };
+        if let Some(refused) = &refused {
+            assert!(refused.contains("agents_stop_unconfirmed"), "{refused}");
+        }
+        refused.is_none()
+    }
+}
+
+impl Extension {
+    fn ask(&self, name: &str, args: Value) -> Value {
+        ask(&self.bridge, &self.session, name, args)
     }
 }
 
@@ -322,7 +412,7 @@ fn living(root: &Path) -> Vec<&'static str> {
 
 /// An end of a terminal: what the owner does and, when that is done, whether the host says that all
 /// of it has ended.
-type End = fn(&Host, &Left, &Place) -> bool;
+type End = fn(&Host, &Left<'_>, &Place) -> bool;
 
 /// Whether a reply is what an end confirms. Every other one must be the given refusal.
 fn confirmed(reply: &Value, done: &str, code: &str) -> bool {
@@ -340,11 +430,22 @@ fn all_told(host: &Host) -> bool {
     !rows.iter().any(|row| row.kind == "end_unknown")
 }
 
-const ENDS: [(&str, End); 5] = [
-    ("close", |_, left, _| {
-        let closed = left.close();
-        assert!(closed["kind"] == "ok" || closed["code"] == "agents_stop_unconfirmed");
-        closed["kind"] == "ok"
+/// The end of a terminal the editor has not read for 30 s, which no tab of the app has.
+const UNREAD: &str = "unread";
+
+const ENDS: [(&str, End); 6] = [
+    ("close", |_, left, _| left.close()),
+    (UNREAD, |host, left, _| {
+        let served = left.extension.as_ref().expect("an editor").bridge.served();
+        served.sweep(Instant::now() + Duration::from_secs(29));
+        let read = |id: &str| {
+            let id = id.to_owned();
+            host.caps.terminal(Action::Read { id, from: 0 }).is_ok()
+        };
+        assert!(read(&left.terminal), "it was read within the time");
+        served.sweep(Instant::now() + Duration::from_secs(31));
+        assert!(!read(&left.terminal), "nobody read it");
+        left.host.caps.terminals_left(Some(&host.project)).is_none()
     }),
     ("lower", |host, _, _| {
         let saved = host.save("sandboxed", 2);
@@ -357,7 +458,7 @@ const ENDS: [(&str, End); 5] = [
         let moved = host.moved();
         assert_eq!(moved["done"], true, "{moved}");
         std::os::unix::fs::symlink(place.base.join("projects/alpha"), &place.root).expect("a link");
-        closed["kind"] == "ok"
+        closed
     }),
     ("remove", |host, _, _| {
         let input = json!({ "project": host.project });
@@ -373,40 +474,52 @@ const ENDS: [(&str, End); 5] = [
     }),
 ];
 
-/// Ends a terminal in which a program left its process group by every way, and looks for what
-/// lives on. Output: whether the host said that all had ended.
-fn ends(level: &str, name: &str, end: End) -> bool {
+/// Ends a terminal in which a program left by every way. Inputs: where it is shown, its level and
+/// the end. Output: the ways whose program lives on, each of which is ended then.
+fn outlived(shown: Shown, level: &str, name: &str, end: End) -> Vec<&'static str> {
     let held = tempfile::tempdir().expect("a folder");
     let place = Place::at(held.path(), "kept/alpha");
     let host = place.host();
-    let left = Left::by(&host, &place, level);
+    let left = Left::by(&host, &place, level, shown);
     for way in WAYS {
         assert!(
             !running(&place.root, way).is_empty(),
             "{way} ended by itself"
         );
     }
-    let confirmed = end(&host, &left, &place);
-    if confirmed {
-        let living = living(&place.root);
-        assert!(living.is_empty(), "{level} {name}: {living:?} lives on");
-    }
-    confirmed
+    assert!(end(&host, &left, &place), "{shown:?} {level} {name}");
+    let living = living(&place.root);
+    over(&place.root);
+    living
+}
+
+/// Has every program of [`ESCAPE`] that writes into a folder end, and waits for it.
+fn over(top: &Path) {
+    fs::write(top.join("over"), "").expect("the word to end");
+    let ended = poll_until(Instant::now() + WAIT, || {
+        WAYS.into_iter().all(|way| running(top, way).is_empty())
+    });
+    assert!(ended, "a program of the row still runs");
 }
 
 #[test]
 fn every_end_of_a_confined_editor_terminal_ends_what_left_its_group() {
     for (name, end) in ENDS {
-        assert!(ends("own_branch", name, end), "{name}");
+        let living = outlived(Shown::Editor, "own_branch", name, end);
+        assert!(living.is_empty(), "{name}: {living:?} lives on");
     }
 }
 
-/// A process another program detaches in the same moment makes an end say it cannot tell, so the
-/// row asks again until one is confirmed.
 #[test]
-fn every_end_of_a_full_access_editor_terminal_ends_what_left_its_group_or_says_it_cannot_tell() {
+fn every_end_of_a_full_access_terminal_leaves_what_the_owner_detached_alone_in_a_tab_and_the_editor()
+ {
     for (name, end) in ENDS {
-        assert!((0..10).any(|_| ends("full", name, end)), "{name}");
+        for shown in [Shown::Tab, Shown::Editor] {
+            if (shown, name) != (Shown::Tab, UNREAD) {
+                let living = outlived(shown, "full", name, end);
+                assert_eq!(living, DETACHED, "{shown:?} {name}");
+            }
+        }
     }
 }
 
@@ -418,8 +531,9 @@ const UP: &str = "HOST UP ";
 fn host_to_kill(base: &str) {
     let place = Place::at(Path::new(base), "kept/alpha");
     let host = place.host();
-    let left = Left::by(&host, &place, "own_branch");
-    println!("{UP}{}", left.sockets.path().display());
+    let left = Left::by(&host, &place, "own_branch", Shown::Editor);
+    let extension = left.extension.as_ref().expect("an editor");
+    println!("{UP}{}", extension.sockets.path().display());
     let (_held, over) = std::sync::mpsc::channel::<()>();
     let _ = over.recv_timeout(WAIT);
 }
@@ -500,7 +614,7 @@ fn a_removal_the_owner_did_not_confirm_closes_no_terminal() {
     let held = tempfile::tempdir().expect("a folder");
     let place = Place::at(held.path(), "kept/alpha");
     let host = place.host();
-    let left = Left::by(&host, &place, "own_branch");
+    let left = Left::by(&host, &place, "own_branch", Shown::Editor);
     let input = json!({ "project": host.project }).to_string();
     let call = "projects.remove";
     let asked = host
@@ -509,7 +623,7 @@ fn a_removal_the_owner_did_not_confirm_closes_no_terminal() {
     let asked: Value = serde_json::from_slice(&asked).expect("a reply");
     assert!(asked["output"].is_null(), "{asked}");
     assert_eq!(living(&place.root), WAYS);
-    assert_eq!(left.close()["kind"], "ok");
+    assert!(left.close());
 }
 
 #[test]
@@ -520,13 +634,19 @@ fn the_projects_folder_stays_while_an_editor_terminal_is_open() {
     let next = place.base.join("next").display().to_string();
     let planned = host.pick(Picking::MoveHome, &next);
     let moved = json!({ "target": planned["pick"] });
-    let left = Left::by(&host, &place, "own_branch");
+    let left = Left::by(&host, &place, "own_branch", Shown::Editor);
     let open = "home_move_terminals_open";
     assert_eq!(host.pick(Picking::MoveHome, &next)["refused"], open);
     let refused = act(&host.dispatch, "settings-ui", "projects.move_home", &moved);
     assert_eq!(refused["refusal"]["code"], open, "{refused}");
-    assert_eq!(left.close()["kind"], "ok");
+    assert!(left.close());
     assert!(host.pick(Picking::MoveHome, &next)["pick"].is_string());
+}
+
+/// The private folder of a project's editor.
+fn editor_folder(place: &Place, host: &Host) -> PathBuf {
+    let state = layout_of(&place.env).state_root().to_path_buf();
+    state.join("ide/project").join(&host.project)
 }
 
 /// Opens the project's editor, which starts a program as a task of its own.
@@ -534,12 +654,8 @@ fn editing(place: &Place, host: &Host, level: &str) {
     let saved = host.save(level, 1);
     assert!(saved["output"].is_string(), "{saved}");
     fs::write(place.root.join("escape.pl"), ESCAPE).expect("the program");
-    let state = layout_of(&place.env).state_root().to_path_buf();
-    install(&state, EDITOR);
-    let data = state
-        .join("ide/project")
-        .join(&host.project)
-        .join("server-data");
+    install(layout_of(&place.env).state_root(), EDITOR);
+    let data = editor_folder(place, host).join("server-data");
     fs::create_dir_all(&data).expect("its data");
     let (root, other) = (place.root.display(), place.other());
     let task = format!("{root}/escape.pl\ndouble\n{root}\n{}\n", other.display());
@@ -612,4 +728,40 @@ fn a_project_stays_while_something_of_its_editor_may_still_run() {
     let moved = act(&host.dispatch, "settings-ui", "projects.move_home", &target);
     assert_eq!(moved["refusal"]["code"], code, "{moved}");
     assert!(place.root.is_dir());
+}
+
+#[test]
+fn the_end_of_an_editor_leaves_what_the_owner_detached_from_its_full_access_terminal_alone() {
+    let held = tempfile::tempdir().expect("a folder");
+    let place = Place::at(held.path(), "kept/alpha");
+    let host = place.host();
+    editing(&place, &host, "full");
+    let folder = editor_folder(&place, &host);
+    let tmp = fs::read_to_string(folder.join("server-data/tmpdir")).expect("its temp folder");
+    let socket = Path::new(&tmp).join(kernel_sandbox::editor::BRIDGE_SOCKET);
+    let token = session_at(&socket, &folder.join(CAPABILITY));
+    let open = json!({ "level": "full", "rows": 24, "cols": 200 });
+    let opened = ask_at(&socket, &token, "ide.terminal_open", open);
+    let id = opened["data"]["terminal"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{opened}"));
+    let own = place.base.join("own");
+    fs::create_dir_all(&own).expect("a folder");
+    let data_hex = hex(&escaping("double", &place.root, &own, &place.other()));
+    let input = json!({ "terminal": id, "data_hex": data_hex });
+    let typed = ask_at(&socket, &token, "ide.terminal_input", input);
+    assert_eq!(typed["kind"], "ok", "{typed}");
+    assert!(started(&own, "double"), "the owner's program never ran");
+
+    let stop = json!({ "do": "stop", "project": host.project });
+    let stopped: Value = serde_json::from_slice(&host.dispatch.editor(stop)).expect("a reply");
+    let id = id.to_owned();
+    let gone = host.caps.terminal(Action::Read { id, from: 0 });
+    assert!(gone.is_err(), "the terminal ended with its editor");
+    if stopped["refused"].is_null() {
+        assert!(living(&place.root).is_empty(), "the task outlived it");
+    }
+    assert_eq!(living(&own), ["double"]);
+    over(&own);
+    over(&place.root);
 }
