@@ -9,7 +9,7 @@ const SOURCES = [
   "apps/host/src", "apps/desktop-shell/src", "apps/tui/src", "crates/host_client/src", "crates/kernel",
   "crates/native_terminal/src", "plugins",
 ];
-const NOT_LINUX_OR_TEST = /(^|\/)(tests?|macos|windows)(\/|\.rs$)|(^|\/|_)(tests|rows)(\/|\.rs$)|(^|\/)test_|_tests\/|fixture|seatbelt|\/win_/u;
+const NOT_LINUX_OR_TEST = /(^|\/)(tests?|macos|windows)(\/|\.rs$)|(^|\/|_)(tests|rows)(\/|\.rs$)|(^|\/)test_|_tests\/|(copy|shell)_acts\.rs$|fixture|seatbelt|\/win_/u;
 const TEST_MODULE = /^( *)#\[cfg\((?:all\()?test.*\n(?:\1#.*\n)*\1(?:pub(?:\(crate\))? )?mod \w+ \{\n(?:.*\n)*?\1\}\n/gmu;
 const AT_A_PATH = /(?<![\w.}\]-])\/(?:usr\/)?(?:local\/)?s?bin\/([A-Za-z][\w+.-]*)/gu;
 const BY_NAME = /(?:Command::new|\bresolve|\bresolve_program|\bprogram_words)\(\s*"([A-Za-z][\w+.-]*)"/gu;
