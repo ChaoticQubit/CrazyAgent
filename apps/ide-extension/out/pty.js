@@ -44,6 +44,7 @@ const TRIES_MAX = 5;
 const AGAIN_MS = 500;
 const LOST = "CrazyAgent does not answer, so this terminal is lost.";
 const LEAVE = "Press any key to close it.";
+const UNENDED = "agents_stop_unconfirmed";
 const later = (ms) => new Promise((done) => setTimeout(done, ms));
 const side = (cells, usual) => Math.min(SIDE_MAX, Math.max(1, Math.trunc(cells ?? usual)));
 class HostPty {
@@ -74,7 +75,12 @@ class HostPty {
         this.#left = true;
         this.#settle(false);
         if (this.#id !== undefined)
-            void this.#call("ide.terminal_close", { terminal: this.#id }).catch(() => undefined);
+            void this.#close(this.#id);
+    }
+    async #close(terminal) {
+        const reply = await this.#call("ide.terminal_close", { terminal }).catch(() => undefined);
+        if (reply !== undefined && reply.kind !== "ok" && reply.code === UNENDED)
+            await vscode.window.showWarningMessage((0, words_js_1.refusal)(reply.code));
     }
     handleInput(text) {
         if (this.#over)

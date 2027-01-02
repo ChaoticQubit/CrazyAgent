@@ -126,6 +126,22 @@ test("closing a terminal ends its shell", async (t) => {
   assert.deepEqual(heard("ide.terminal_close"), [{ terminal: "shell-7" }]);
 });
 
+test("closing a terminal says so when what it started may still run, and nothing for one already gone", async (t) => {
+  const one = shell();
+  const codes = ["terminal_unknown", "agents_stop_unconfirmed"];
+  const { stand, heard } = await begun(t, (call) => (call.name === "ide.terminal_close" ? refused(codes.shift()) : one.answer(call)));
+  const warned = () => stand.said.filter((each) => /a program may still be running/u.test(JSON.stringify(each)));
+  for (const index of [0, 1]) {
+    await stand.commands.get("crazyagent.terminal.sandboxed")();
+    await until(() => heard("ide.terminal_open").length === index + 1 && heard("ide.terminal_read").length > index, "a read");
+    assert.equal(warned().length, 0);
+    stand.terminals[index].pty.close();
+    await until(() => heard("ide.terminal_close").length === index + 1, "the close");
+  }
+  await until(() => warned().length > 0, "the warning");
+  assert.equal(warned().length, 1);
+});
+
 test("a command's terminal is shown before the host hears it is", async (t) => {
   const one = shell();
   one.asks.push({ ask: 4, kind: "terminal", terminal: "shell-9" });

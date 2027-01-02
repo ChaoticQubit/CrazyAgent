@@ -21,6 +21,9 @@ interface Output {
   ended: boolean;
 }
 
+/** The refusal of a close after which something the shell started may still run. */
+const UNENDED = "agents_stop_unconfirmed";
+
 const later = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 
 const side = (cells: number | undefined, usual: number): number =>
@@ -63,7 +66,13 @@ export class HostPty implements vscode.Pseudoterminal {
   close(): void {
     this.#left = true;
     this.#settle(false);
-    if (this.#id !== undefined) void this.#call("ide.terminal_close", { terminal: this.#id }).catch(() => undefined);
+    if (this.#id !== undefined) void this.#close(this.#id);
+  }
+
+  /** Ends the shell and tells when something it started may still run. Input: the terminal. */
+  async #close(terminal: string): Promise<void> {
+    const reply = await this.#call("ide.terminal_close", { terminal }).catch(() => undefined);
+    if (reply !== undefined && reply.kind !== "ok" && reply.code === UNENDED) await vscode.window.showWarningMessage(refusal(reply.code));
   }
 
   handleInput(text: string): void {
