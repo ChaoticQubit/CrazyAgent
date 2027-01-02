@@ -2948,6 +2948,11 @@ const PLATFORMS                                                                 
   { value: "other", label: "Other" },
 ];
 
+const LEFT_RUNNING                                   = {
+  projects_terminals_unended: "A program started in one of this project's terminals may still be running, so the project stays as it is. Restart this computer to end it for sure, then try again.",
+  projects_editor_unended: "This project's editor was stopped, but a program it started may still be running, so the project stays as it is. Restart this computer to end it for sure, then try again.",
+};
+
 async function projectName(host      , project        )                         {
   let after                = null;
   for (let page = 0; page < NAME_PAGES; page += 1) {
@@ -3008,7 +3013,7 @@ function utf8(value        )             {
 function fromUtf8(bytes            )         {
   return decodeURIComponent(Array.from(bytes, (byte) => `%${byte.toString(16).padStart(2, "0")}`).join(""));
 }
-return { PLATFORMS, projectName, prose, HIDDEN_SAVE_REFUSALS, codeOf, unread, titled, option, declined, utf8, fromUtf8 };
+return { PLATFORMS, LEFT_RUNNING, projectName, prose, HIDDEN_SAVE_REFUSALS, codeOf, unread, titled, option, declined, utf8, fromUtf8 };
 })();
 
 const __m12 = (() => {

@@ -284,6 +284,14 @@ test("Projects folder says an unreadable folder, a refused move and a refused re
   await locked.act("home:move");
   assert.ok(texts((await locked.render({ page: "home" })).page)
     .includes("Choose a projects folder that isn't inside the current one."));
+  for (const [code, words] of [["home_move_terminals_open", /open terminals. Close them/u],
+    ["projects_terminals_unended", /started in a project's terminal may still be running/u],
+    ["projects_editor_unended", /editors were stopped, but a program/u]]) {
+    const held = await loadPlugin("settings-ui", homeRead(true, true, { "projects.move_home": refused(code) }));
+    await held.render({ page: "home" });
+    await held.act("home:move");
+    assert.match(texts((await held.render({ page: "home" })).page).join("\n"), words);
+  }
   const down = await loadPlugin("settings-ui", { "projects.home": refused() });
   assert.deepEqual(actions((await down.render({ page: "home" })).page), ["retry"]);
 });

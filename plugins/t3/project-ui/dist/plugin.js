@@ -2552,6 +2552,11 @@ const PLATFORMS                                                                 
   { value: "other", label: "Other" },
 ];
 
+const LEFT_RUNNING                                   = {
+  projects_terminals_unended: "A program started in one of this project's terminals may still be running, so the project stays as it is. Restart this computer to end it for sure, then try again.",
+  projects_editor_unended: "This project's editor was stopped, but a program it started may still be running, so the project stays as it is. Restart this computer to end it for sure, then try again.",
+};
+
 async function projectName(host      , project        )                         {
   let after                = null;
   for (let page = 0; page < NAME_PAGES; page += 1) {
@@ -2612,7 +2617,7 @@ function utf8(value        )             {
 function fromUtf8(bytes            )         {
   return decodeURIComponent(Array.from(bytes, (byte) => `%${byte.toString(16).padStart(2, "0")}`).join(""));
 }
-return { PLATFORMS, projectName, prose, HIDDEN_SAVE_REFUSALS, codeOf, unread, titled, option, declined, utf8, fromUtf8 };
+return { PLATFORMS, LEFT_RUNNING, projectName, prose, HIDDEN_SAVE_REFUSALS, codeOf, unread, titled, option, declined, utf8, fromUtf8 };
 })();
 
 const __m9 = (() => {
@@ -4493,11 +4498,12 @@ return { generalSection, generalAct };
 const __m27 = (() => {
 const { moveState, placedOutside } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { codeOf } = __m8;
+const { LEFT_RUNNING, codeOf } = __m8;
 const UNFINISHED = "projects_move_unfinished";
 const UNLINKED = "projects_move_unlinked";
 const DONE = "This project is in your projects folder now.";
 const WORDS                                   = {
+  ...LEFT_RUNNING,
   projects_move_copying: "Still copying. The project switches to the copy once it has been checked.",
   projects_move_disk_away: "The disk with this project is not there. Connect it and the move finishes by itself.",
   projects_copy_disk_away: "The disk with your projects folder is not there. Connect it and the copy is finished or cleaned up by itself.",
@@ -4827,8 +4833,9 @@ return { refreshSection, refreshAct };
 const __m31 = (() => {
 const { remove } = __m5;
 const { button, clean, el, heading, stack, text } = __m0;
-const { codeOf } = __m8;
+const { LEFT_RUNNING, codeOf } = __m8;
 const TRASH                                   = {
+  ...LEFT_RUNNING,
   projects_trash_agents: "An agent works in this project, or its work isn't accepted yet. Accept or discard it first.",
   projects_trash_outside: "This folder is outside your projects folder, so CrazyAgent leaves it where it is.",
   projects_trash_not_folder: "The project's folder is a link or a file, so it stays where it is.",
@@ -4882,8 +4889,10 @@ async function removeAct(host      , project        , id        )               
   const done = await remove(host, project);
   if (done.ok) removed = true;
   else {
+    const code = codeOf(done.refusal);
     const moved = trashed ? "The folder is in the Trash, but the" : "The";
-    note = `${moved} project wasn't removed (${clean(codeOf(done.refusal))}).`;
+    const held = !trashed && Object.hasOwn(LEFT_RUNNING, code);
+    note = held ? LEFT_RUNNING[code]  : `${moved} project wasn't removed (${clean(code)}).`;
   }
 }
 return { removeSection, removeAct };

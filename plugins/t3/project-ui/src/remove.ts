@@ -2,9 +2,10 @@ import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { remove } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { button, clean, el, heading, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-import { codeOf } from "./common.ts";
+import { LEFT_RUNNING, codeOf } from "./common.ts";
 
 const TRASH: Readonly<Record<string, string>> = {
+  ...LEFT_RUNNING,
   projects_trash_agents: "An agent works in this project, or its work isn't accepted yet. Accept or discard it first.",
   projects_trash_outside: "This folder is outside your projects folder, so CrazyAgent leaves it where it is.",
   projects_trash_not_folder: "The project's folder is a link or a file, so it stays where it is.",
@@ -62,7 +63,9 @@ export async function removeAct(host: Host, project: string, id: string): Promis
   const done = await remove(host, project);
   if (done.ok) removed = true;
   else {
+    const code = codeOf(done.refusal);
     const moved = trashed ? "The folder is in the Trash, but the" : "The";
-    note = `${moved} project wasn't removed (${clean(codeOf(done.refusal))}).`;
+    const held = !trashed && Object.hasOwn(LEFT_RUNNING, code);
+    note = held ? LEFT_RUNNING[code]! : `${moved} project wasn't removed (${clean(code)}).`;
   }
 }

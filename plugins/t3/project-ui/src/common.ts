@@ -17,6 +17,12 @@ export const PLATFORMS: readonly { readonly value: ProjectPlatform; readonly lab
   { value: "other", label: "Other" },
 ];
 
+/** What keeps a project where it is once its terminals and its editor were ended. */
+export const LEFT_RUNNING: Readonly<Record<string, string>> = {
+  projects_terminals_unended: "A program started in one of this project's terminals may still be running, so the project stays as it is. Restart this computer to end it for sure, then try again.",
+  projects_editor_unended: "This project's editor was stopped, but a program it started may still be running, so the project stays as it is. Restart this computer to end it for sure, then try again.",
+};
+
 /** A project's name, looked for in at most sixteen pages of the project list. Inputs: the host
  * and the project id. Output: the name, or null when the list does not hold it. */
 export async function projectName(host: Host, project: string): Promise<string | null> {

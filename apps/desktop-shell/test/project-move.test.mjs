@@ -56,6 +56,18 @@ test("a refused Copy says that nothing was copied", async () => {
   }
 });
 
+test("a move held back by what a terminal or the editor left says what may still run", async () => {
+  for (const [code, words] of [["projects_terminals_unended", /one of this project's terminals may still be running/u],
+    ["projects_editor_unended", /editor was stopped, but a program it started may still be running/u]]) {
+    const plugin = await open({ "owner.copy_project": refused(code), "owner.move_project": refused(code) });
+    await page(plugin);
+    for (const act of ["move-project", "copy-project"]) {
+      await plugin.act(act);
+      assert.match(texts(await page(plugin)).join("\n"), words);
+    }
+  }
+});
+
 test("Move and Copy name the project and no path", async () => {
   const plugin = await open();
   await page(plugin);

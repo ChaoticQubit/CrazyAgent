@@ -3,7 +3,7 @@ import test from "node:test";
 import { loadPlugin, ok, refused, texts } from "./fake-host.mjs";
 
 const at = (page) => ({ page, target: { kind: "project", id: "p1" } });
-const [GENERAL, ACCESS, SANDBOX] = ["settings", "settings-access", "settings-sandbox"].map(at);
+const [GENERAL, ACCESS, SANDBOX, REMOVE] = ["settings", "settings-access", "settings-sandbox", "settings-remove"].map(at);
 const choicesOf = () => ok({
   access: "own_branch", network: "open", levels: ["sandboxed", "own_branch"].map((id) => ({ id, unavailable: "" })),
   toolchains: [
@@ -90,4 +90,18 @@ test("a landing pick the host refuses after the owner's yes says so", async () =
   await plugin.render(GENERAL);
   await plugin.act("landing:merge");
   assert.ok(placed((await plugin.render(GENERAL)).page).includes("notice"));
+});
+
+test("a removal held back by what a terminal or the editor left says what may still run", async () => {
+  for (const [code, words] of [["projects_terminals_unended", /one of this project's terminals may still be running/u],
+    ["projects_editor_unended", /editor was stopped, but a program it started may still be running/u]]) {
+    for (const [name, act] of [["projects.remove", "remove"], ["owner.trash_project", "trash"]]) {
+      const plugin = await settings({ [name]: refused(code) });
+      await plugin.render(REMOVE);
+      await plugin.act(act);
+      const shown = texts((await plugin.render(REMOVE)).page).join("\n");
+      assert.match(shown, words);
+      assert.doesNotMatch(shown, /Project removed/u);
+    }
+  }
 });

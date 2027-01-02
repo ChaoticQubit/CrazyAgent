@@ -2832,6 +2832,11 @@ const PLATFORMS                                                                 
   { value: "other", label: "Other" },
 ];
 
+const LEFT_RUNNING                                   = {
+  projects_terminals_unended: "A program started in one of this project's terminals may still be running, so the project stays as it is. Restart this computer to end it for sure, then try again.",
+  projects_editor_unended: "This project's editor was stopped, but a program it started may still be running, so the project stays as it is. Restart this computer to end it for sure, then try again.",
+};
+
 async function projectName(host      , project        )                         {
   let after                = null;
   for (let page = 0; page < NAME_PAGES; page += 1) {
@@ -2892,7 +2897,7 @@ function utf8(value        )             {
 function fromUtf8(bytes            )         {
   return decodeURIComponent(Array.from(bytes, (byte) => `%${byte.toString(16).padStart(2, "0")}`).join(""));
 }
-return { PLATFORMS, projectName, prose, HIDDEN_SAVE_REFUSALS, codeOf, unread, titled, option, declined, utf8, fromUtf8 };
+return { PLATFORMS, LEFT_RUNNING, projectName, prose, HIDDEN_SAVE_REFUSALS, codeOf, unread, titled, option, declined, utf8, fromUtf8 };
 })();
 
 const __m8 = (() => {
@@ -2982,6 +2987,9 @@ const SENTENCES                                   = {
   projects_home_not_folder: "Choose a folder, not a file or a link.",
   projects_home_unsafe: "Choose a separate folder for your projects, not your home folder or a system folder.",
   home_move_agents_open: "Some agents have work that isn't accepted or discarded yet. Accept or discard it in each project, then move the folder.",
+  home_move_terminals_open: "Some projects have open terminals. Close them, those in the editor too, then move the folder.",
+  projects_terminals_unended: "A program started in a project's terminal may still be running, so nothing was moved. Restart this computer to end it for sure, then try again.",
+  projects_editor_unended: "The editors were stopped, but a program one of them started may still be running, so nothing was moved. Restart this computer to end it for sure, then try again.",
   home_move_agents_unknown: "CrazyAgent can't check your agents, so it won't move the folder. Restart CrazyAgent, then try again.",
   home_clone_running: "A repository is being cloned into your projects folder. Try again when it is done.",
   home_move_same: "This is already your projects folder.",
