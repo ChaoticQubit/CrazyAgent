@@ -220,6 +220,20 @@ fn ask<T>(listener: BorrowedFd<'_>, request: libc::Ioctl, with: &mut T) -> io::R
     checked(libc::c_long::from(told)).map(|told| told as i32)
 }
 
+/// The listener flag that has a trapped call wake its reader, and an answer its caller, on the
+/// processor of the one that wakes, which then waits itself (Linux 6.6).
+const WAKE_BESIDE: libc::c_ulong = 1;
+
+/// Sets [`WAKE_BESIDE`] on a listener. Input: the listener. Output: whether it is set; false on a
+/// kernel that does not know the flag, where the listener works as before.
+pub fn wake_beside(listener: BorrowedFd<'_>) -> bool {
+    let request = libc::SECCOMP_IOCTL_NOTIF_SET_FLAGS;
+    // SAFETY: the descriptor is open for the whole call, and the request takes its flags as a
+    // number, so the kernel reads and writes no memory of this process.
+    let told = unsafe { libc::ioctl(listener.as_raw_fd(), request, WAKE_BESIDE) };
+    told == 0
+}
+
 /// Waits for the next trapped call. Input: the listener. Output: the call, or the
 /// kernel's error; `ENOENT` when the caller was killed before the call was taken.
 pub fn receive(listener: BorrowedFd<'_>) -> io::Result<Notice> {
@@ -306,4 +320,56 @@ pub fn hand_descriptor(
 pub fn set_owner(file: BorrowedFd<'_>, owner: i32) -> io::Result<()> {
     let told = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETOWN, owner) };
     checked(libc::c_long::from(told)).map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::filter::{ALLOW, NOTIFY};
+    use std::sync::mpsc::channel;
+
+    /// Tells whether this kernel is as new as 6.6, by the release it names.
+    fn knows_the_flag() -> bool {
+        let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap();
+        let mut numbers = release.split(|other: char| !other.is_ascii_digit());
+        let mut number = || numbers.next().unwrap().parse::<u32>().unwrap();
+        (number(), number()) >= (6, 6)
+    }
+
+    /// Traps `getppid` on a thread of its own and has it ask once, answered here with 42. Input:
+    /// what is done with the listener first. Output: what that told and what the thread got.
+    fn answered(first: impl Fn(BorrowedFd<'_>) -> bool) -> (bool, libc::c_long) {
+        let insn = |code, jf, k| Insn { code, jt: 0, jf, k };
+        let program = Program::new(&[
+            insn(0x20, 0, 0),
+            insn(0x15, 1, libc::SYS_getppid as u32),
+            insn(0x06, 0, NOTIFY),
+            insn(0x06, 0, ALLOW),
+        ]);
+        let (give, take) = channel();
+        let asks = std::thread::spawn(move || {
+            rustix::thread::set_no_new_privs(true).unwrap();
+            give.send(install(&program).unwrap()).unwrap();
+            // SAFETY: the call takes no argument and touches no memory of this process.
+            unsafe { libc::syscall(libc::SYS_getppid) }
+        });
+        let listener = take.recv().unwrap();
+        let told = first(listener.as_fd());
+        let notice = receive(listener.as_fd()).unwrap();
+        assert!(still_valid(listener.as_fd(), notice.id));
+        respond(listener.as_fd(), notice.id, Ok(42)).unwrap();
+        assert!(!still_valid(listener.as_fd(), notice.id));
+        (told, asks.join().unwrap())
+    }
+
+    /// The flag is set where the kernel knows it, and the trapped call is answered with the flag and
+    /// without it; what is no listener takes no flag and nothing fails.
+    #[test]
+    fn a_listener_wakes_beside_where_the_kernel_knows_how() {
+        assert_eq!(answered(wake_beside), (knows_the_flag(), 42));
+        assert_eq!(answered(|_| false), (false, 42));
+        assert!(!wake_beside(
+            std::fs::File::open("/dev/null").unwrap().as_fd()
+        ));
+    }
 }

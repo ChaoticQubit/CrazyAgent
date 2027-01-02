@@ -112,6 +112,7 @@ pub fn run(config: Supervised, command: &mut Command) -> io::Result<i32> {
     let (ours, theirs) = UnixStream::pair()?;
     let harness = sys::spawn_trapped(command, program, theirs.into(), limit)?.id();
     let listener = sys::take_listener(ours.as_fd())?;
+    sys::wake_beside(listener.as_fd());
     rustix::process::umask(Mode::empty());
     let own = own.as_raw_nonzero().get();
     assert_eq!(nodes.is_some(), config.held.is_some());
