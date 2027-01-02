@@ -207,7 +207,7 @@ pub fn giving(
 /// and finds another one there, which then is the owner's. A path that no guard cut, or that has its own list
 /// back already, keeps the list it has but for the container's entries, and where others opened it, with the
 /// packages' allows its owner has. Output: the change and what the withdrawal did,
-/// or why a list is malformed.
+/// or why a list is malformed or too long to keep ([`snapshot::handing_back`]).
 pub fn withdrawing(
     sid: &[u8],
     found: Found<'_>,
