@@ -48,6 +48,7 @@ mod config_hooks;
 pub(crate) mod detached;
 #[cfg(target_os = "macos")]
 mod editor_shell;
+mod git_link;
 mod harness_file;
 mod holding;
 #[cfg(target_os = "macos")]

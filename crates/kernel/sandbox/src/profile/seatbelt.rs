@@ -759,18 +759,32 @@ pub fn regranted_denies(hooks: &ProfileHooks, home: &Path, folders: &[&Path]) ->
 }
 
 /// Reads one git link file the engine's own `git worktree add` wrote: a plain file of at
-/// most 2 KiB holding `prefix`, one absolute or relative path and a newline. Input: the
-/// file and its prefix. Output: the path text, or `Invalid` for any other file.
+/// most 2 KiB holding `prefix`, one absolute or relative path and a newline. It is judged as it
+/// was opened, which follows no link and waits for no pipe. Input: the file and its prefix.
+/// Output: the path text, or an error for any other file.
 pub fn git_link(path: &Path, prefix: &str) -> Result<String, SandboxError> {
     use std::io::Read;
     let refused = || invalid("the worktree's git link is not a plain git link file");
-    let metadata = fs::symlink_metadata(path)?;
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use rustix::fs::OFlags;
+        let unfollowed = OFlags::NOFOLLOW.union(OFlags::NONBLOCK);
+        std::os::unix::fs::OpenOptionsExt::custom_flags(
+            &mut options,
+            unfollowed.bits().cast_signed(),
+        );
+    }
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0020_0000);
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.len() > GIT_LINK_BYTES_MAX {
         return Err(refused());
     }
     let mut text = String::new();
-    fs::File::open(path)?
-        .take(GIT_LINK_BYTES_MAX + 1)
+    file.take(GIT_LINK_BYTES_MAX + 1)
         .read_to_string(&mut text)
         .map_err(|_| refused())?;
     let target = text
