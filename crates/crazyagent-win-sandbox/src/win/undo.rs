@@ -3,6 +3,7 @@ use super::walk::Stopped;
 use super::{BoundaryError, Words, left};
 use crate::back::{Root, walks};
 use crate::limit::{Limit, Reached};
+use crate::plan::same;
 use crate::say::say;
 
 /// How many files and folders still let an agent in, the first of them, whether all of it is on drives
@@ -22,6 +23,13 @@ impl Tally {
         self.count += count;
         self.here |= !away;
         self.first.get_or_insert_with(|| first.to_owned());
+    }
+
+    /// Counts one more file or folder that is there, unless it is the first of them already. Input: its path.
+    pub(super) fn add_once(&mut self, path: &str) {
+        if !self.first.as_deref().is_some_and(|first| same(first, path)) {
+            self.add(1, path, false);
+        }
     }
 
     /// Counts a folder below which not all follows it yet. Inputs: its path and what ended the walk.

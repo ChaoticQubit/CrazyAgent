@@ -21,7 +21,10 @@ use std::time::Instant;
 use windows_sys::Wdk::Storage::FileSystem::{
     FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_NO_RECALL, FILE_SYNCHRONOUS_IO_NONALERT,
 };
-use windows_sys::Win32::Foundation::{ERROR_CANT_RESOLVE_FILENAME, STATUS_DELETE_PENDING};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_CANT_RESOLVE_FILENAME, ERROR_SHARING_VIOLATION,
+    STATUS_DELETE_PENDING,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
@@ -46,8 +49,8 @@ pub(super) fn limit() -> Limit {
 pub(super) struct Left {
     pub(super) count: usize,
     pub(super) first: Option<(String, Stopped)>,
-    /// Whether a program was deleting one of them still when the walk ended.
-    pub(super) going: bool,
+    /// The first of them that a later walk may do ([`Stopped::passes`]).
+    pub(super) later: Option<String>,
 }
 
 /// Why one file or folder was left as it is.
@@ -77,6 +80,31 @@ pub(super) enum Stopped {
     Going,
     /// The folder told is a link on the way to it that an agent may have put there.
     Linked(String),
+}
+
+impl Stopped {
+    /// Whether a later walk may do what this one did not: a program is deleting the file or folder, keeps a lock
+    /// on it or holds it for itself, or the list kept changing or was not written this time. A list this account
+    /// may not change, and one that cannot be read, stay as they are.
+    pub(super) fn passes(&self) -> bool {
+        match self {
+            Self::Going | Self::List(Fault::ChangedMeanwhile) => true,
+            Self::List(Fault::Windows { code, .. }) => *code != ERROR_ACCESS_DENIED,
+            _ => self.by_a_lock(),
+        }
+    }
+
+    /// Whether a list could not be changed since another program keeps a lock on the file or folder, or a folder
+    /// not be listed since one holds it for itself.
+    pub(super) fn by_a_lock(&self) -> bool {
+        match self {
+            Self::List(Fault::Windows { code, .. }) => *code == ERROR_SHARING_VIOLATION,
+            Self::Windows(error) => {
+                error.raw_os_error() == Some(ERROR_SHARING_VIOLATION.cast_signed())
+            }
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Display for Stopped {
@@ -488,7 +516,7 @@ impl<'a> Pass<'_, '_, 'a> {
             }
         }
         for going in stay {
-            left[going.of + going.place.root].add(Stopped::Going, || going.path);
+            left[going.of + going.place.root].add(Stopped::Going, || going.path.clone());
         }
     }
 }
@@ -512,7 +540,7 @@ impl Ends {
                     Self::Endless => Stopped::Endless,
                 },
             )),
-            going: false,
+            later: None,
         });
         left.collect()
     }
@@ -744,10 +772,12 @@ fn denied(error: &io::Error) -> bool {
 }
 
 impl Left {
-    /// Counts one failure and names the first. Inputs: the failure and the path it is at.
-    fn add(&mut self, stopped: Stopped, path: impl FnOnce() -> String) {
+    /// Counts one failure and names the first, and the first that passes. Inputs: the failure and the path it is at.
+    fn add(&mut self, stopped: Stopped, path: impl Fn() -> String) {
         self.count += 1;
-        self.going |= matches!(stopped, Stopped::Going);
+        if self.later.is_none() && stopped.passes() {
+            self.later = Some(path());
+        }
         if self.first.is_none() {
             self.first = Some((path(), stopped));
         }
@@ -860,6 +890,7 @@ mod tests {
     use std::io::Write;
     use std::path::Path;
     use std::time::Duration;
+    use windows_sys::Win32::Foundation::ERROR_DISK_FULL;
 
     const LONG: Duration = Duration::from_secs(1);
 
@@ -971,7 +1002,7 @@ mod tests {
             let came = came.into_inner();
             writeln!(io::stderr(), "{said}, {} looks", came.len()).unwrap();
             let wanted = if stays { FILES } else { 0 };
-            let later = left[0].going;
+            let later = left[0].later.is_some();
             assert_eq!((left[0].count, later), (wanted, stays));
             let looks = |name: &str| came.iter().filter(|one| *one == name).count();
             assert_eq!((looks("back"), looks("below")), (2, 1));
@@ -1024,9 +1055,39 @@ mod tests {
         });
         let took = began.elapsed();
         assert!(took >= each * FILES, "{took:?}");
-        assert_eq!((left[0].count, left[0].going), (STAY, true));
+        assert_eq!((left[0].count, left[0].later.is_some()), (STAY, true));
         let (first, _) = left[0].first.as_ref().unwrap();
         assert!(first.contains("stays-"), "{first}");
+        assert_eq!(left[0].later.as_ref(), Some(first));
+    }
+
+    /// What another program or the moment keeps from a walk is done by a later one; what this account may not do,
+    /// or nobody can read, is not.
+    #[test]
+    fn what_a_later_walk_may_do_is_told_from_what_stays() {
+        const CHANGE: &str = "change its access list";
+        let failed = |code: u32| io::Error::from_raw_os_error(code.cast_signed());
+        let list = |code: u32| Stopped::List(Fault::Windows { step: CHANGE, code });
+        for (stopped, later) in [
+            (Stopped::Going, true),
+            (Stopped::List(Fault::ChangedMeanwhile), true),
+            (list(ERROR_SHARING_VIOLATION), true),
+            (list(ERROR_DISK_FULL), true),
+            (failed(ERROR_SHARING_VIOLATION).into(), true),
+            (list(ERROR_ACCESS_DENIED), false),
+            (Stopped::List(Fault::Unreadable("it is too long")), false),
+            (failed(ERROR_ACCESS_DENIED).into(), false),
+            (Stopped::Unread(failed(ERROR_ACCESS_DENIED)), false),
+            (Stopped::Fixed, false),
+        ] {
+            assert_eq!(stopped.passes(), later, "{stopped:?}");
+            let mut left = Left::default();
+            left.add(Stopped::Fixed, || "first".to_owned());
+            left.add(stopped, || "second".to_owned());
+            assert_eq!(left.count, 2);
+            assert!(matches!(&left.first, Some((path, _)) if path == "first"));
+            assert_eq!(left.later.as_deref(), later.then_some("second"));
+        }
     }
 
     /// The names a listing gave before its folder was removed lead to nothing, though Windows says that they are

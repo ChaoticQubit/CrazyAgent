@@ -1023,6 +1023,59 @@ fn a_file_that_is_being_deleted_does_not_escape_a_guard_or_a_release() {
     assert_eq!(lists(&paths), before);
 }
 
+/// The guard of a folder ends while a program is deleting a file in there, as its agent is released or starts
+/// without the guard, and the program takes the deletion back. The release tells the file once. The next release
+/// or start has the file follow the folder again: another agent that writes in the project can write it, too.
+#[test]
+fn a_file_whose_deletion_is_taken_back_follows_once_its_guard_ended() {
+    const CONTAINER: &str = "crazyagent.test.guarded.back";
+    const MATE: &str = "crazyagent.test.guarded.back-mate";
+    let writes = format!("0x1301bf;;;{}", sid_of(CONTAINER));
+    let mut wrong = Vec::new();
+    for released in [true, false] {
+        let case = case(CONTAINER);
+        guards(&case, &[]);
+        let context = case.project.join("context");
+        let paths = [context.join("brief.md"), context.clone()];
+        let before = lists(&paths);
+        let writable = || lists(&paths).iter().all(|list| list.contains(&writes));
+        let mate = mate(&case, MATE, &[(&context, Guard::ReadOnly)]);
+        succeeds(starting(&mate, &case.project, None));
+        succeeds(starting(&case.profile, &case.project, None));
+        assert!(
+            !writable(),
+            "the situation is made: the guard bounds the agent"
+        );
+
+        let deleting = Deleting::of(&paths[0]);
+        if released {
+            let left = release(&mate, MATE);
+            assert!(
+                matches!(&left, Err(BoundaryError::Stays { count: 1, first, .. }) if *first == plain(&paths[0])),
+                "{left:?}"
+            );
+            deleting.taken_back();
+            release(&mate, MATE).unwrap();
+        } else {
+            let mut free = BoundaryProfile::load(&mate).unwrap();
+            free.guarded.clear();
+            fs::write(&mate, free.encode().unwrap()).unwrap();
+            succeeds(starting(&mate, &case.project, None));
+            deleting.taken_back();
+            succeeds(starting(&mate, &case.project, None));
+        }
+        let now = (writable(), lists(&paths));
+        if !released {
+            release(&mate, MATE).unwrap();
+        }
+        release(&case.profile, CONTAINER).unwrap();
+        if !now.0 || lists(&paths) != before {
+            wrong.push((released, now.1));
+        }
+    }
+    assert!(wrong.is_empty(), "the agent is locked out: {wrong:?}");
+}
+
 /// The same below a folder whose lists never said what they inherited: each comes back byte for byte.
 #[test]
 fn lists_that_never_said_what_they_inherited_come_back_from_a_guard() {

@@ -169,6 +169,8 @@ pub enum Way {
     Free,
     /// A program holds the guarded folder for itself: its own list can be changed, and nobody can list it.
     Held,
+    /// A program is deleting the folder in the guarded one, and takes that back later.
+    Deleting,
     /// The drive they are on is not there.
     Away,
 }
@@ -200,9 +202,11 @@ pub enum Ask {
     List(u8),
     /// Writes a list if the folder still has the one the new one was made from.
     Write(u8, Folder, How, u32),
-    /// Takes the agent off one folder while nobody has the turn, if the folder it is in can be listed.
+    /// Takes the agent off one folder while nobody has the turn, if the folder it is in can be listed and nobody
+    /// deletes the folder.
     Clear(u8, bool),
-    /// Has one folder follow the one it is in, if that one can be listed, while nobody has the turn.
+    /// Has one folder follow the one it is in, if that one can be listed and nobody deletes the folder, while
+    /// nobody has the turn.
     Follow(u8, bool, bool),
     /// The lists are as the start wants them.
     Ready,
@@ -224,6 +228,8 @@ pub enum Told {
     List(Folder),
     /// Whether the folder takes from above and whether it lets the agent do more than that one passes on.
     Follows(bool, bool),
+    /// A program is deleting the folder.
+    Going,
 }
 
 /// What is on the computer.
@@ -301,8 +307,11 @@ impl Disk {
                 return Some(Told::List(self.folders[at]));
             }
             Ask::Clear(..) | Ask::Follow(..) if self.turn != NOBODY => return None,
+            Ask::Follow(at, ..) if self.way == Way::Deleting && usize::from(at) == CHILD => {
+                return Some(Told::Going);
+            }
             Ask::Clear(at, _) | Ask::Follow(at, ..)
-                if self.way == Way::Held && usize::from(at) == CHILD =>
+                if self.way != Way::Free && usize::from(at) == CHILD =>
             {
                 return Some(Told::Yes(false));
             }

@@ -391,7 +391,7 @@ impl Orders<'_> {
     }
 
     /// Ends every agent that is left and looks at what the owner has then. While a program holds the guarded
-    /// folder, all but what is in there is the owner's again already, whoever else it waits for.
+    /// folder or deletes the one in there, all but that one is the owner's again already, whoever else it waits for.
     fn end(&mut self, state: State) {
         let mut disk = state.disk;
         if self.ends.insert((disk, state.owner), ()).is_some() {
@@ -399,11 +399,12 @@ impl Orders<'_> {
         }
         if disk.way != Way::Free {
             self.release_left(&mut disk);
-            if disk.way == Way::Held {
+            if disk.way != Way::Away && state.owner != Owner::WhileCut {
+                let owners = self.owners[usize::from(state.owner != Owner::ToCome)];
                 for at in [0, GUARDED] {
                     let (list, cut) = disk.folders[at];
                     let held = parts(&self.known.values.lists.get(list));
-                    let owners = parts(&self.known.values.lists.get(self.owners[0][at]));
+                    let owners = parts(&self.known.values.lists.get(owners[at]));
                     assert!(!cut && held == owners, "{} waits: {held:02x?}", PATHS[at]);
                 }
             }
@@ -708,6 +709,39 @@ fn a_program_holds_the_folder_at_every_step() {
     let stopped = stopped.map(|story| story.shut(Way::Held, 1));
     let cases: Vec<Case<'_>> = held.chain(stopped).collect();
     every_order_of("a program holds the folder", &cases);
+}
+
+/// Agents whose guard on a folder ends while another one goes on, or while the owner lets somebody in.
+fn unguarding() -> Vec<Story> {
+    vec![
+        Story::of(&[(R, WRITES), (Q, GUARDS)], [&[], &[ENDS, ENDS], &[]]),
+        Story::of(&[(R, WRITES), (Q, HIDES)], [&[], &[ENDS, ENDS], &[]]),
+        Story::of(&[(R, GUARDS)], [&[WRITES, WRITES], &[], &[]]),
+        Story::of(&[(R, HIDES)], [&[WRITES, WRITES], &[], &[]]),
+        Story::of(&[(R, GUARDS), (Q, GUARDS)], [&[WRITES], &[ENDS, ENDS], &[]]),
+        Story::of(&[], [&[], &[HIDES, ENDS, ENDS], &[]]),
+    ]
+}
+
+/// A program is deleting the folder in the guarded one while the guard ends, at any moment, and takes that back
+/// at any later one or at the end, also while a helper is stopped or the owner lets somebody in.
+#[test]
+fn a_program_takes_a_deletion_back_at_any_step() {
+    let stories = unguarding();
+    let cases: Vec<Case<'_>> = stories
+        .iter()
+        .flat_map(|story| {
+            let edited = Case {
+                edit: Some(EDITS[8]),
+                ..story.shut(Way::Deleting, 0)
+            };
+            [0, 1]
+                .map(|kills| story.shut(Way::Deleting, kills))
+                .into_iter()
+                .chain([edited])
+        })
+        .collect();
+    every_order_of("a program takes a deletion back", &cases);
 }
 
 /// The drive of all folders goes before, between or after what helpers do, and comes back or does not.

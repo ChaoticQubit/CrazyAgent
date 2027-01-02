@@ -355,7 +355,7 @@ impl Record {
                 if aces.iter().any(|ace| same(&ace.path, one.path)) {
                     lacking.push(one.path);
                 }
-                if one.locked.is_some() && back.ended.iter().any(|path| same(path, one.path)) {
+                if one.later.is_some() && back.ended.iter().any(|path| same(path, one.path)) {
                     behind.push(one.path);
                 }
             }
@@ -446,8 +446,8 @@ impl Record {
             Ok(lacking) => {
                 behind.clear();
                 for one in lacking {
-                    if let Some(locked) = one.locked {
-                        left.add(1, &locked, false);
+                    if let Some(later) = one.later {
+                        left.add_once(&later);
                         behind.push(one.path);
                     }
                 }

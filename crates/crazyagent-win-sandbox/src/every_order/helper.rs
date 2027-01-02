@@ -496,9 +496,12 @@ impl<'v, 't> Helper<'v, 't> {
                 let around: Vec<_> = around.collect();
                 let whole = around.iter().any(|one| one.whole);
                 let strict = root.is_none() && around.iter().any(|one| one.strict);
-                let Told::Follows(takes, more) = self.ask(Ask::Follow(at, whole, strict))? else {
-                    strict_holds &= !around.iter().any(|one| one.strict);
-                    lacking.push(within_root);
+                let told = self.ask(Ask::Follow(at, whole, strict))?;
+                let Told::Follows(takes, more) = told else {
+                    if whole || told != Told::Going {
+                        strict_holds &= !around.iter().any(|one| one.strict);
+                        lacking.push(within_root);
+                    }
                     continue;
                 };
                 strict_holds &= !more;

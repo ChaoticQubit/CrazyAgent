@@ -15,7 +15,7 @@ use crate::plan::same;
 use crate::say::say;
 use std::fs::File;
 use std::io;
-use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SHARING_VIOLATION};
+use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_TAG_INFO, FileAttributeTagInfo, READ_CONTROL,
 };
@@ -34,8 +34,9 @@ pub(super) struct Below<'a> {
 /// A path with something below it whose list is to be changed still.
 pub(super) struct Lacking<'a> {
     pub(super) path: &'a str,
-    /// The first file or folder below it that only has to wait for a program that keeps a lock on it or holds it.
-    pub(super) locked: Option<String>,
+    /// The first file or folder below it that a later helper may change ([`Stopped::passes`]), none where nobody
+    /// can or this account may not.
+    pub(super) later: Option<String>,
 }
 
 /// Gives all that lies below some paths what the paths pass on, as Windows does for a list that is set by
@@ -98,8 +99,9 @@ fn walk_on<'a>(
         last: None,
     };
     let left = walked(roots, limit, &mut |seen| giving.visited(seen));
-    for (lacks, left) in giving.lacking.iter_mut().zip(&left) {
-        *lacks |= left.going;
+    for ((lacks, locked), left) in giving.lacking.iter_mut().zip(&mut giving.locked).zip(&left) {
+        *lacks |= left.later.is_some();
+        *locked = locked.take().or_else(|| left.later.clone());
     }
     for ((root, left), (whole, strict)) in roots.iter().zip(left).zip(modes) {
         let Left { count, first, .. } = left;
@@ -138,10 +140,10 @@ fn walk_on<'a>(
         }
     }
     let lacking = roots.iter().zip(giving.lacking).zip(giving.locked);
-    let lacking = lacking.filter_map(|((root, lacks), locked)| {
+    let lacking = lacking.filter_map(|((root, lacks), later)| {
         lacks.then_some(Lacking {
             path: root.path,
-            locked,
+            later,
         })
     });
     Ok(lacking.collect())
@@ -218,7 +220,7 @@ impl Giving<'_> {
         }
         let stopped = unless_gone(seen.above, seen.name, &held, stopped);
         let waits = std::mem::take(&mut self.waits);
-        let waits = waits || stopped.as_ref().is_some_and(by_a_lock);
+        let waits = waits || stopped.as_ref().is_some_and(Stopped::by_a_lock);
         if waits || matches!(stopped, Some(Stopped::Fixed | Stopped::List(_))) {
             self.lacking[seen.place.root] = true;
         }
@@ -301,7 +303,7 @@ impl Giving<'_> {
             )
         });
         let passed = match written.map_err(busy)? {
-            Err(stopped) if strict && by_a_lock(&stopped) => {
+            Err(stopped) if strict && stopped.by_a_lock() => {
                 let passed = self.passed_to(above, held, folder, whole)?;
                 let now = list::read(held)?;
                 if !lacks_its_own(&now, &passed).map_err(Fault::Unreadable)? {
@@ -364,18 +366,6 @@ impl Giving<'_> {
         let last = self.last.as_ref().filter(|last| last.list == list);
         let last = last.ok_or(Stopped::List(Fault::ChangedMeanwhile))?;
         Ok(if folder { &last.folder } else { &last.file })
-    }
-}
-
-/// Whether a list could not be changed since another program keeps a lock on the file or folder, or a folder not
-/// be listed since one holds it for itself.
-fn by_a_lock(stopped: &Stopped) -> bool {
-    match stopped {
-        Stopped::List(Fault::Windows { code, .. }) => *code == ERROR_SHARING_VIOLATION,
-        Stopped::Windows(error) => {
-            error.raw_os_error() == Some(ERROR_SHARING_VIOLATION.cast_signed())
-        }
-        _ => false,
     }
 }
 
