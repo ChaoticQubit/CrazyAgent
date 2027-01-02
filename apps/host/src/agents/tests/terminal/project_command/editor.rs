@@ -11,7 +11,7 @@ use sdk::generated::projects::{self, CommandMode};
 use serde_json::{Value, json};
 
 use super::{Fixture, block, shows};
-use crate::agents::terminal::{Action, Answer};
+use crate::agents::terminal::{Action, Answer, Counted};
 use crate::editor::bridge::tests::{ask, session};
 use crate::editor::bridge::{Bridge, CAPABILITY_VARIABLE, SOCKET_VARIABLE};
 use crate::poll_support::poll_until;
@@ -387,10 +387,11 @@ fn only_the_terminals_this_editor_opened_are_reached_through_it() {
     }
     assert_eq!(
         shown.fixture.caps.terminal(Action::Shells {}),
-        Ok(Answer::Shells(vec![(
-            owners.clone(),
-            shown.fixture.project.clone()
-        )])),
+        Ok(Answer::Shells(vec![Counted {
+            terminal: owners.clone(),
+            project: shown.fixture.project.clone(),
+            unended: false,
+        }])),
         "the app shows its own terminals and not the editor's"
     );
     let at_work = shown.fixture.caps.at_work(&shown.fixture.project);

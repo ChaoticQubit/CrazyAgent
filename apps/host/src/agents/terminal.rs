@@ -170,8 +170,17 @@ pub(crate) enum Answer {
         exit_code: Option<i32>,
     },
     Done,
-    /// Each open shell's terminal id and project.
-    Shells(Vec<(String, String)>),
+    /// The shells that count as open.
+    Shells(Vec<Counted>),
+}
+
+/// A project shell that counts as open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Counted {
+    pub(crate) terminal: String,
+    pub(crate) project: String,
+    /// Whether it is gone while its end could not be confirmed, so only a close is left of it.
+    pub(crate) unended: bool,
 }
 
 /// The open project shells by terminal id.
@@ -353,7 +362,9 @@ pub(crate) fn told(answer: Result<Answer, Refusal>) -> serde_json::Value {
         Ok(Answer::Done) => serde_json::json!({ "done": true }),
         Ok(Answer::Shells(shells)) => serde_json::json!({ "shells": shells
             .into_iter()
-            .map(|(terminal, project)| serde_json::json!({ "terminal": terminal, "project": project }))
+            .map(|Counted { terminal, project, unended }| serde_json::json!({
+                "terminal": terminal, "project": project, "unended": unended
+            }))
             .collect::<Vec<_>>() }),
         Err(Refusal::Rejected { code } | Refusal::Failed { code }) => {
             serde_json::json!({ "refused": code })
@@ -515,17 +526,25 @@ impl AgentCaps {
     }
 
     /// The project shells whose process has not ended, each with its project, save those an
-    /// editor shows, which end with it, and every one whose end could not be confirmed.
-    fn running_shells(&self) -> Vec<(String, String)> {
+    /// editor shows, which end with it, and every one whose end could not be confirmed since this
+    /// host started.
+    fn running_shells(&self) -> Vec<Counted> {
         let held = self.held.look();
         let open = held
             .shells
             .iter()
             .filter(|(_, shell)| shell.unsure || !shell.editor && self.shell_runs(shell));
         let gone = held.unsure.all();
-        open.map(|(id, shell)| (id.as_str(), shell.project.as_str()))
-            .chain(gone.filter(|(_, project)| !self.projects.removed(project)))
-            .map(|(id, project)| (id.to_owned(), project.to_owned()))
+        open.map(|(id, shell)| (id.as_str(), shell.project.as_str(), false))
+            .chain(
+                gone.filter(|(_, project)| !self.projects.removed(project))
+                    .map(|(id, project)| (id, project, true)),
+            )
+            .map(|(id, project, unended)| Counted {
+                terminal: id.to_owned(),
+                project: project.to_owned(),
+                unended,
+            })
             .collect()
     }
 

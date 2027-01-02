@@ -235,6 +235,9 @@ pub struct Listed {
     pub project: Option<String>,
     /// Whether it is a shell, which the Terminals tab shows again.
     pub shell: bool,
+    /// Whether it is a shell that is gone while its end could not be confirmed, so nothing of it is
+    /// left to show and only a close takes it off.
+    pub unended: bool,
 }
 
 /// The terminals the shell opened, in the order of their host ids. The host lists none, so
@@ -274,6 +277,7 @@ impl Terminals {
             view,
             project: target.project().map(str::to_owned),
             shell: target.is_shell(),
+            unended: false,
         };
         held.insert(terminal.to_owned(), listed);
     }
@@ -318,6 +322,7 @@ impl Terminals {
         if listed.shell {
             let listed = Listed {
                 view: None,
+                unended: true,
                 ..listed
             };
             self.held().insert(listed.terminal.clone(), listed);
@@ -326,7 +331,8 @@ impl Terminals {
 
     /// Keeps the shells the host still runs that this app does not hold, as after it was
     /// opened again, each under a title no held terminal has. Input: the host's reply to
-    /// `shells`. A row of the wrong shape is left out.
+    /// `shells`, which also says of each, held or not, whether it is gone with its end not confirmed.
+    /// A row of the wrong shape is left out.
     pub fn restore(&self, reply: &Value) {
         let mut held = self.held();
         let mut rows: Vec<&Value> = reply["shells"].as_array().into_iter().flatten().collect();
@@ -336,8 +342,13 @@ impl Terminals {
             let (Some(terminal), Some(project)) = (named("terminal"), named("project")) else {
                 continue;
             };
+            let unended = row["unended"] == true;
+            if let Some(listed) = held.get_mut(terminal) {
+                listed.unended = unended;
+                continue;
+            }
             let shells = held.values().filter(|listed| listed.shell).count();
-            if held.contains_key(terminal) || shells >= SHELLS_MAX {
+            if shells >= SHELLS_MAX {
                 continue;
             }
             let title = (1..)
@@ -353,6 +364,7 @@ impl Terminals {
                 view: None,
                 project: Some(project.to_owned()),
                 shell: true,
+                unended,
             };
             held.insert(terminal.to_owned(), listed);
         }

@@ -30,7 +30,7 @@ fn shell(case: &Case) -> String {
 
 fn listed(case: &Case) -> Vec<String> {
     match case.caps.terminal(Action::Shells {}).expect("the shells") {
-        Answer::Shells(open) => open.into_iter().map(|(id, _)| id).collect(),
+        Answer::Shells(open) => open.into_iter().map(|each| each.terminal).collect(),
         other => panic!("{other:?}"),
     }
 }

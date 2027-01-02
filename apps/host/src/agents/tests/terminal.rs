@@ -14,7 +14,7 @@ use super::{Case, KEEPS_IN_BOX, PLUGIN, git, signed_in_as};
 use crate::agents::Projects;
 use crate::agents::project_move::AtWork;
 use crate::agents::terminal::{
-    Action, Answer, SHELLS_HELD_MAX, interactive, only_wheel, replied, serve,
+    Action, Answer, Counted, SHELLS_HELD_MAX, interactive, only_wheel, replied, serve,
 };
 use crate::agents::{Accounts, Picked};
 use crate::poll_support::poll_until;
@@ -505,7 +505,12 @@ fn the_open_shells_are_listed_with_their_project_until_they_end() {
     let kept = opened(&case, shell());
     let only_kept = || {
         poll_until(Instant::now() + Duration::from_secs(20), || {
-            listed() == Answer::Shells(vec![(kept.clone(), "p1".to_owned())])
+            listed()
+                == Answer::Shells(vec![Counted {
+                    terminal: kept.clone(),
+                    project: "p1".to_owned(),
+                    unended: false,
+                }])
         })
     };
     let long = "/usr/bin/head -c 200000 /dev/zero | /usr/bin/tr '\\000' x; exit\r";
@@ -520,7 +525,7 @@ fn the_open_shells_are_listed_with_their_project_until_they_end() {
             case.caps.terminal(Action::Shells {})
         ))
         .expect("a reply"),
-        serde_json::json!({ "shells": [{ "terminal": kept, "project": "p1" }] })
+        serde_json::json!({ "shells": [{ "terminal": kept, "project": "p1", "unended": false }] })
     );
     case.caps
         .terminal(Action::Close { id: kept })
@@ -576,7 +581,7 @@ fn shells_that_ended_and_were_not_closed_keep_no_new_one_from_opening() {
     };
     let end = |ids: &[String]| {
         ids.iter().for_each(|id| typed(&case, id, "exit\r"));
-        let none_left = |open: &[(String, String)]| open.iter().all(|(id, _)| !ids.contains(id));
+        let none_left = |open: &[Counted]| open.iter().all(|each| !ids.contains(&each.terminal));
         assert!(poll_until(
             Instant::now() + Duration::from_secs(20),
             || matches!(case.caps.terminal(Action::Shells {}), Ok(Answer::Shells(open)) if none_left(&open))

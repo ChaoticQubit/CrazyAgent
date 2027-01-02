@@ -653,6 +653,37 @@ fn restored_shells_are_named_in_the_order_they_were_opened() {
     );
 }
 
+/// A shell whose end is not confirmed is known as such from its close and from the host's list, which
+/// also says it of one that is held.
+#[test]
+fn a_shell_that_is_gone_without_a_confirmed_end_is_listed_as_that() {
+    let terminals = Terminals::default();
+    let target = Target::Shell {
+        project: "p1".to_owned(),
+    };
+    let unended = || -> Vec<(String, bool)> {
+        let listed = terminals.list().into_iter();
+        listed.map(|each| (each.terminal, each.unended)).collect()
+    };
+    let is = |id: &str, unended: bool| (id.to_owned(), unended);
+    for id in ["a", "b"] {
+        terminals.keep(id, "Shell".to_owned(), &target);
+    }
+    assert_eq!(unended(), [is("a", false), is("b", false)]);
+    terminals.put_back(terminals.take("a").unwrap());
+    assert_eq!(unended(), [is("a", true), is("b", false)]);
+    terminals.restore(&json!({ "shells": [
+        { "terminal": "a", "project": "p1", "unended": true },
+        { "terminal": "b", "project": "p1", "unended": true },
+        { "terminal": "c", "project": "p1", "unended": true },
+        { "terminal": "d", "project": "p1", "unended": false },
+    ] }));
+    assert_eq!(
+        unended(),
+        [is("a", true), is("b", true), is("c", true), is("d", false)]
+    );
+}
+
 /// What one typed request of a stub held: its text and when it arrived.
 type Typed = Arc<Mutex<Vec<(String, std::time::Instant)>>>;
 
