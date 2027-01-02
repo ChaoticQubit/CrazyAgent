@@ -2,39 +2,64 @@
 mod disk;
 mod helper;
 mod nested;
+mod wider;
 
-use crate::dacl::{ALL_APPLICATION_PACKAGES, package};
+use crate::dacl::{ALL_APPLICATION_PACKAGES, entries, reaches, specific};
+use crate::plan::{same, within};
 use disk::{
-    AGENTS, Ask, Disk, FULL, GUARDED, Map, NOBODY, NONE, PATHS, Told, Values, entry, parts, rights,
+    AGENTS, Ask, Disk, FULL, GUARDED, Map, NOBODY, NONE, PATHS, Told, Values, entry, list, parts,
+    passed, rights,
 };
 use helper::{Act, Helper, Plan};
 
 const READ: u32 = 0x0012_00a9;
+const MODIFY: u32 = 0x0013_01bf;
 const ACCOUNT: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 4, 0, 0, 0];
 const GROUP: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 33, 2, 0, 0];
 const STRANGER: [u8; 20] = [1, 3, 0, 0, 0, 0, 0, 15, 2, 0, 0, 0, 99, 0, 0, 0, 1, 0, 0, 0];
 const CAPABILITY: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 15, 3, 0, 0, 0, 77, 0, 0, 0];
 const DENIED: u32 = 0x2;
+/// Another container, another capability and every restricted packaged program.
+const OTHER: [u8; 20] = [1, 3, 0, 0, 0, 0, 0, 15, 2, 0, 0, 0, 98, 0, 0, 0, 1, 0, 0, 0];
+const ABLE: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 15, 3, 0, 0, 0, 78, 0, 0, 0];
+const RESTRICTED: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 15, 2, 0, 0, 0, 2, 0, 0, 0];
+const BELOW_ONLY: u8 = 0x08;
+const INHERITED: u8 = 0x10;
 /// More than any helper asks for from its begin to its end.
 const STEPS_MAX: usize = 400;
 
-/// One entry the owner adds to the guarded folder for it and all below.
+/// What a program of the owner's does to the list of one folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// It adds an entry for the folder and all below: whether that allows, and for whom.
+    Add(bool, &'static [u8]),
+    /// It takes all entries of one account or program off that are not inherited.
+    TakeOff(&'static [u8]),
+    /// It has the folder take nothing from above, with what it has from there as entries of its own.
+    Close,
+    /// It has the folder take from above.
+    Open,
+    /// It has the folder take from above and nothing else.
+    Reset,
+}
+
+/// A change of the owner's and the place of its folder among [`PATHS`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Edit {
-    allows: bool,
-    sid: &'static [u8],
+    at: usize,
+    kind: Kind,
 }
 
 impl Edit {
-    fn bytes(self) -> Vec<u8> {
-        let (kind, mask) = if self.allows { (0, READ) } else { (1, DENIED) };
-        entry(kind, 3, mask, self.sid)
+    const fn add(at: usize, allows: bool, sid: &'static [u8]) -> Self {
+        let kind = Kind::Add(allows, sid);
+        Self { at, kind }
     }
 }
 
 const EDITS: [Edit; 10] = {
     const fn edit(allows: bool, sid: &'static [u8]) -> Edit {
-        Edit { allows, sid }
+        Edit::add(GUARDED, allows, sid)
     }
     [
         edit(true, &ACCOUNT),
@@ -55,26 +80,43 @@ const EDITS: [Edit; 10] = {
 struct Case<'a> {
     before: &'a [(u8, Act)],
     scripts: [&'a [Act]; 3],
-    edit: Option<Edit>,
+    own: Own,
+    edits: [Option<Edit>; 2],
     kills: u8,
+    /// How many writes Windows does not do.
+    fails: u8,
+}
+
+/// What the project has by its owner before any agent comes, beside the group that has all rights on the guarded
+/// folder.
+#[derive(Debug, Clone, Copy, Default)]
+struct Own {
+    /// The guarded folder takes nothing from above.
+    cut: bool,
+    /// The place of the folder that lets packaged programs in, each by another kind of entry.
+    lets: Option<usize>,
 }
 
 /// Where an agent's helper is: which one of its acts, what that one was told, which plan the agent runs by and
-/// whether an act was stopped and none came to its end since.
+/// whether an act was stopped and none came to its end since. How many changes of the owner's there were when the
+/// act began goes with it, and with the plan, where one lets a packaged program in. What guards of others that stood
+/// since the agent runs leave to everybody in each folder goes with it, too, nothing where one stood before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Actor {
     act: u8,
     node: u32,
-    runs: Option<Plan>,
+    began: u8,
+    runs: Option<(Plan, u8)>,
+    left: [u32; 3],
     stopped: bool,
 }
 
-/// How far the owner's edit is: to come, made while the folder took from above, or made while it did not.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Owner {
-    ToCome,
-    Whole,
-    WhileCut,
+/// How many changes the owner has made, and a bit for each of them that came while its folder took nothing from
+/// above.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct Owner {
+    done: u8,
+    cut: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -83,6 +125,7 @@ struct State {
     actors: [Actor; 3],
     owner: Owner,
     kills: u8,
+    fails: u8,
 }
 
 /// One helper after what it was told, and what it does next.
@@ -100,17 +143,49 @@ struct Known {
     values: Values,
     nodes: Vec<Node>,
     roots: Map<(u8, Act), u32>,
-    plans: Map<Plan, ([u32; 3], bool)>,
-    rights: Map<(u32, usize), u32>,
+    plans: Map<Plan, Named>,
+    rights: Map<(u32, usize), (u32, u32)>,
     clears: Map<u32, bool>,
+    leaves: Map<u32, Option<[u32; 3]>>,
+}
+
+/// What a plan says of each folder.
+#[derive(Debug, Clone, Copy)]
+struct Named {
+    rights: [u32; 3],
+    guards: bool,
+    /// What no program may do more there while the plan's guards stand, with the place of the folder whose guard
+    /// says so.
+    bounds: [Option<(u32, usize)>; 3],
+}
+
+impl Named {
+    fn of(plan: Plan) -> Self {
+        let roles = plan.roles();
+        let mut around = None;
+        let bounds = [0, 1, 2].map(|at| {
+            let role = roles.iter().find(|role| same(&role.path, PATHS[at]));
+            let Some(access) = role.map(|role| role.access) else {
+                return around;
+            };
+            let bound = |rights| access.narrows_others().then_some((rights, at));
+            around = bound(access.rights().below).filter(|_| access.shuts());
+            bound(access.rights().this)
+        });
+        Self {
+            rights: plan.rights(),
+            guards: roles.iter().any(|role| role.access.cuts()),
+            bounds,
+        }
+    }
 }
 
 /// One case and what is known of it.
 struct Orders<'a> {
     case: Case<'a>,
     known: &'a mut Known,
-    /// The lists before the owner's edit and after it.
-    owners: [[u32; 3]; 2],
+    /// The folders before the owner's changes and after each of them.
+    owners: Vec<[(u32, bool); 3]>,
     counted: Map<State, u128>,
     ends: Map<(Disk, Owner), ()>,
     trace: Vec<String>,
@@ -166,18 +241,23 @@ impl Known {
         after
     }
 
-    /// What a plan lets its agent do in each folder, and whether it guards one.
-    fn named(&mut self, plan: Plan) -> ([u32; 3], bool) {
-        *self.plans.entry(plan).or_insert_with(|| {
-            let guards = plan.roles().iter().any(|role| role.access.cuts());
-            (plan.rights(), guards)
-        })
+    fn named(&mut self, plan: Plan) -> Named {
+        *self.plans.entry(plan).or_insert_with(|| Named::of(plan))
     }
 
-    /// What a list lets an agent do by entries of its own.
-    fn has(&mut self, list: u32, me: usize) -> u32 {
+    /// What a list lets an agent do by entries of its own, and by those of every packaged program, of every
+    /// restricted one and of the capabilities it may have.
+    fn has(&mut self, list: u32, me: usize) -> (u32, u32) {
         let lists = &self.values.lists;
-        let rights = || rights(&lists.get(list), &AGENTS[me]);
+        let rights = || {
+            let (list, own) = (lists.get(list), &AGENTS[me]);
+            let others = entries(&list).unwrap().into_iter().filter(|entry| {
+                let here = entry.flags & BELOW_ONLY == 0;
+                entry.allows && here && entry.sid != own && reaches(entry.sid, own)
+            });
+            let others = others.fold(0, |rights, entry| rights | specific(entry.mask));
+            (rights(&list, own), others)
+        };
         *self.rights.entry((list, me)).or_insert_with(rights)
     }
 
@@ -195,7 +275,60 @@ impl Known {
     }
 }
 
+/// All there is to be had.
+const ALL: [u32; 3] = [u32::MAX; 3];
+
+impl Known {
+    /// What the guards a record names leave to everybody in each folder, none when it names no guard.
+    fn leaves(&mut self, record: u32) -> Option<[u32; 3]> {
+        if record == NONE {
+            return None;
+        }
+        let records = &self.values.records;
+        let leaves = || {
+            let record = crate::grants::decode(&records.get(record)).unwrap();
+            let roles = record.entries.iter();
+            let mut left = ALL;
+            for role in roles.clone().filter(|role| role.access.narrows_others()) {
+                let rights = role.access.rights();
+                for (left, path) in left.iter_mut().zip(PATHS) {
+                    if same(path, &role.path) {
+                        *left &= rights.this;
+                    } else if role.access.shuts() && within(path, &role.path) {
+                        *left &= rights.below;
+                    }
+                }
+            }
+            let guards = roles.clone().any(|role| role.access.cuts());
+            guards.then_some(left)
+        };
+        *self.leaves.entry(record).or_insert_with(leaves)
+    }
+}
+
 impl Orders<'_> {
+    /// Notes for each running agent what the guards of others leave. Inputs: the state and the agent that runs
+    /// from now on, if one does.
+    fn leaves(&mut self, state: &mut State, begins: Option<u8>) {
+        for me in 0..3 {
+            let others = (0..3).filter(|other| *other != me);
+            let guards: Vec<[u32; 3]> = others
+                .filter_map(|other| self.known.leaves(state.disk.records[other]))
+                .collect();
+            let actor = &mut state.actors[me];
+            if actor.runs.is_none() {
+                actor.left = ALL;
+                continue;
+            }
+            let before = begins == u8::try_from(me).ok();
+            for left in guards {
+                for (mine, left) in actor.left.iter_mut().zip(left) {
+                    *mine &= if before && left != u32::MAX { 0 } else { left };
+                }
+            }
+        }
+    }
+
     /// Does one act from its beginning to its end with nothing in between. Output: whether the agent runs.
     fn whole(&mut self, disk: &mut Disk, me: u8, act: Act) -> bool {
         let mut node = self.known.root(me, act);
@@ -228,10 +361,13 @@ impl Orders<'_> {
             let asked = self.known.next(actor.node);
             let mut disk = state.disk;
             let mut then = actor;
+            if self.known.nodes[actor.node as usize].told.is_empty() && self.case.lets_in() {
+                then.began = state.owner.done;
+            }
             match asked {
                 Ok(runs) => {
                     then.runs = match act {
-                        Act::Start(plan) if runs => Some(*plan),
+                        Act::Start(plan) if runs => Some((*plan, then.began)),
                         _ => None,
                     };
                     then.stopped = !runs && matches!(act, Act::Start(_));
@@ -249,8 +385,23 @@ impl Orders<'_> {
             }
             let mut next = State { disk, ..state };
             next.actors[usize::from(me)] = then;
+            let begins = (asked == Ok(true)).then_some(me);
+            self.leaves(&mut next, begins);
             orders += self.walk(next);
             self.trace.pop();
+            if state.fails > 0
+                && let Err(ask @ (Ask::Write(..) | Ask::Clear(..) | Ask::Follow(..))) = asked
+                && disk.folders != state.disk.folders
+            {
+                let mut next = state;
+                next.fails -= 1;
+                let failed = &mut next.actors[usize::from(me)];
+                failed.runs = None;
+                failed.node = self.known.after(actor.node, Told::Failed);
+                self.trace.push(format!("{me} {ask:?} is not done"));
+                orders += self.walk(next);
+                self.trace.pop();
+            }
             let begun = !self.known.nodes[actor.node as usize].told.is_empty();
             if state.kills > 0 && begun && asked.is_err() {
                 let mut next = state;
@@ -266,15 +417,13 @@ impl Orders<'_> {
                 self.trace.pop();
             }
         }
-        if let (Some(edit), Owner::ToCome) = (self.case.edit, state.owner) {
+        let done = usize::from(state.owner.done);
+        if let Some(Some(edit)) = self.case.edits.get(done).copied() {
             let mut next = state;
-            next.owner = match state.disk.folders[GUARDED].1 {
-                true => Owner::WhileCut,
-                false => Owner::Whole,
-            };
-            let added = |all: &mut Vec<Vec<u8>>| add(all, edit);
-            next.disk.changed(&mut self.known.values, added);
-            self.trace.push(format!("the owner adds {edit:?}"));
+            next.owner.cut |= u8::from(state.disk.folders[edit.at].1) << done;
+            next.owner.done += 1;
+            edited(&mut next.disk, &mut self.known.values, edit);
+            self.trace.push(format!("the owner does {edit:?}"));
             orders += self.walk(next);
             self.trace.pop();
         }
@@ -294,8 +443,11 @@ impl Orders<'_> {
         }
     }
 
-    /// Looks at what running agents can do. None ever has more than its profile names; and while every helper
-    /// came to its end and nobody guards the folder, each has just that.
+    /// Looks at what running agents can do. None ever has more than its profile names by entries of its own, nor
+    /// more than its guards leave to everybody by any other entry that counts for it, unless the owner made that one
+    /// since or put it on something below the guard. And while every helper came to its end, each has all its
+    /// profile names where nobody guards, and where others do, what those leave to everybody of it, unless their
+    /// guard stood before it began.
     fn look(&mut self, state: &State) {
         let idle =
             |actor: &Actor| !actor.stopped && self.known.nodes[actor.node as usize].told.is_empty();
@@ -304,19 +456,47 @@ impl Orders<'_> {
         };
         let mut actors = state.actors.iter().enumerate();
         let quiet = actors.all(|(me, actor)| over((me, actor)) || idle(actor));
-        let running = state
-            .actors
-            .map(|actor| actor.runs.map(|plan| self.known.named(plan)));
-        let guarded = running.iter().flatten().any(|(_, guards)| *guards);
-        for (me, named) in running.iter().enumerate() {
-            let Some((named, _)) = named else { continue };
+        let running = state.actors.map(|actor| {
+            let runs = actor.runs;
+            runs.map(|(plan, began)| (self.known.named(plan), began))
+        });
+        let guarded = running.iter().flatten().any(|(named, _)| named.guards);
+        let done = self.case.edits[..usize::from(state.owner.done)].iter();
+        let done: Vec<Edit> = done.copied().flatten().collect();
+        let opened = done
+            .iter()
+            .any(|edit| matches!(edit.kind, Kind::Open | Kind::Reset));
+        let closed = done.iter().any(|edit| edit.kind == Kind::Close);
+        let whole = state.fails == self.case.fails && state.owner.cut == 0 && !self.case.own.cut;
+        for (me, runs) in running.iter().enumerate() {
+            let Some((named, began)) = runs else { continue };
             let record = state.disk.records[me];
             assert!(!self.known.clears(record), "agent {me} is being cleared");
             for (at, path) in PATHS.iter().enumerate() {
-                let has = self.known.has(state.disk.folders[at].0, me);
-                assert_eq!(has & !named[at], 0, "agent {me} can do more in {path}");
-                if quiet && !guarded && state.owner != Owner::WhileCut {
-                    assert_eq!(has, named[at], "agent {me} is locked out of {path}");
+                let (has, by_others) = self.known.has(state.disk.folders[at].0, me);
+                if opened {
+                    continue;
+                }
+                let wanted = named.rights[at];
+                assert_eq!(has & !wanted, 0, "agent {me} can do more in {path}");
+                if let Some((bound, guard)) = named.bounds[at] {
+                    let owners = done.iter().any(|edit| edit.at > guard && edit.lets_in());
+                    let since = self.case.lets_in() && *began != state.owner.done;
+                    assert!(
+                        owners || since || by_others & !bound == 0,
+                        "agent {me} can do more in {path} by an entry that is not its own"
+                    );
+                }
+                if quiet && whole && !closed {
+                    let left = match guarded {
+                        true => wanted & state.actors[me].left[at],
+                        false => wanted,
+                    };
+                    assert_eq!(
+                        left & !(has | by_others),
+                        0,
+                        "agent {me} is locked out of {path}"
+                    );
                 }
             }
         }
@@ -328,7 +508,7 @@ impl Orders<'_> {
         if self.ends.insert((disk, state.owner), ()).is_some() {
             return;
         }
-        for me in 0..3_u8 {
+        for me in [0..3_u8, 0..3].into_iter().flatten() {
             if disk.records[usize::from(me)] != NONE || disk.started[usize::from(me)] {
                 self.whole(&mut disk, me, Act::Release);
             }
@@ -343,102 +523,200 @@ impl Orders<'_> {
                 .any(|entry| AGENTS.iter().any(|sid| entry[8..] == *sid));
             assert!(!ended, "{path} names an ended agent: {held:02x?}");
         }
-        let owners = self.owners[usize::from(state.owner != Owner::ToCome)];
-        let owners = owners.map(|list| parts(&self.known.values.lists.get(list)));
-        if state.owner == Owner::WhileCut {
-            for (at, path) in PATHS.iter().enumerate() {
-                let same = |one: &[u8], other: &[u8]| one[0] == other[0] && one[4..] == other[4..];
-                for entry in &owners[at] {
-                    let kept = held[at].iter().any(|held| same(held, entry));
-                    let gone = entry[0] == 0 && package(&entry[8..]) && self.case.hides();
-                    assert!(
-                        kept || gone,
-                        "the owner's entry is lost in {path}: {entry:02x?}"
-                    );
-                }
-                for entry in &held[at] {
-                    let owners = owners[at].iter().any(|owner| same(owner, entry));
-                    assert!(owners, "an entry nobody made is in {path}: {entry:02x?}");
-                }
-            }
-            return;
-        }
+        let done = usize::from(state.owner.done);
+        let owners = self.owners[done];
+        let lists = owners.map(|(list, _)| parts(&self.known.values.lists.get(list)));
+        let while_cut = (0..done).filter(|edit| state.owner.cut >> edit & 1 == 1);
+        let edits = self.case.edits;
+        let loose = while_cut.filter_map(|edit| Some(edits[edit]?.at)).min();
         for (at, path) in PATHS.iter().enumerate() {
-            assert!(!disk.folders[at].1, "{path} stays cut");
-            assert_eq!(held[at], owners[at], "{path} is not as its owner left it");
+            if loose.is_none_or(|loose| at < loose) {
+                assert_eq!(disk.folders[at].1, owners[at].1, "{path} stays cut or open");
+                assert_eq!(held[at], lists[at], "{path} is not as its owner left it");
+                continue;
+            }
+            let same = |one: &[u8], other: &[u8]| {
+                one[0] == other[0]
+                    && one[1] & !INHERITED == other[1] & !INHERITED
+                    && one[2..] == other[2..]
+            };
+            for entry in &lists[at] {
+                let kept = held[at].iter().any(|held| same(held, entry));
+                assert!(
+                    kept,
+                    "the owner's entry is lost in {path}: {entry:02x?} {held:02x?}"
+                );
+            }
+            for entry in &held[at] {
+                let owners = lists[at].iter().any(|owner| same(owner, entry));
+                assert!(owners, "an entry nobody made is in {path}: {entry:02x?}");
+            }
+            let last = edits[done - 1].expect("it is done");
+            if matches!(last.kind, Kind::Open | Kind::Reset) && last.at == at {
+                assert!(
+                    !disk.folders[at].1,
+                    "{path} is cut though its owner opened it"
+                );
+            }
         }
-        let text = self.known.values.records.get(disk.shared);
-        assert_eq!(*text, disk::snapshots(&[]), "nothing is kept");
+        if loose.is_none() {
+            let text = self.known.values.records.get(disk.shared);
+            assert_eq!(*text, disk::snapshots(&[]), "nothing is kept");
+        }
+    }
+}
+
+impl Edit {
+    /// Whether it lets packaged programs in that an agent may count as.
+    fn lets_in(&self) -> bool {
+        let Kind::Add(true, sid) = self.kind else {
+            return false;
+        };
+        crate::dacl::package(sid) && AGENTS.iter().any(|agent| reaches(sid, agent))
     }
 }
 
 impl Case<'_> {
-    /// Whether an agent's guard keeps every packaged program out of the folder at some time.
-    fn hides(&self) -> bool {
-        let before = self.before.iter().map(|(_, act)| act);
-        let mut acts = before.chain(self.scripts.iter().copied().flatten());
-        acts.any(|act| *act == Act::Start(Plan::Hides))
+    fn lets_in(&self) -> bool {
+        self.edits.iter().flatten().any(Edit::lets_in)
     }
 }
 
-/// Puts the owner's entry where Windows puts it: what is denied first, all before what is inherited.
-fn add(all: &mut Vec<Vec<u8>>, edit: Edit) {
-    let allows = |entry: &Vec<u8>| entry[0] == 0 || entry[1] & 0x10 != 0;
-    let inherited = |entry: &Vec<u8>| entry[1] & 0x10 != 0;
-    let at = if edit.allows {
+/// Puts the owner's entry where Windows puts it: what is denied first, all before what is inherited, and none
+/// beside its equal.
+fn add(all: &mut Vec<Vec<u8>>, allows: bool, sid: &[u8]) {
+    let (kind, mask) = if allows { (0, READ) } else { (1, DENIED) };
+    let entry = entry(kind, 3, mask, sid);
+    if all.contains(&entry) {
+        return;
+    }
+    let inherited = |entry: &Vec<u8>| entry[1] & INHERITED != 0;
+    let granted = |entry: &Vec<u8>| entry[0] == 0 || inherited(entry);
+    let at = if allows {
         all.iter().position(inherited)
     } else {
-        all.iter().position(allows)
+        all.iter().position(granted)
     };
-    all.insert(at.unwrap_or(all.len()), edit.bytes());
+    all.insert(at.unwrap_or(all.len()), entry);
+}
+
+/// Does what a program of the owner's does to one folder, which has all below it follow as Windows does.
+fn edited(disk: &mut Disk, values: &mut Values, edit: Edit) {
+    let (held, mut cut) = disk.folders[edit.at];
+    let mut all = parts(&values.lists.get(held));
+    match edit.kind {
+        Kind::Add(allows, sid) => add(&mut all, allows, sid),
+        Kind::TakeOff(sid) => all.retain(|entry| entry[1] & INHERITED != 0 || entry[8..] != *sid),
+        Kind::Close => {
+            for entry in &mut all {
+                entry[1] &= !INHERITED;
+            }
+            cut = true;
+        }
+        Kind::Open | Kind::Reset if cut => {
+            if edit.kind == Kind::Reset {
+                all.clear();
+            }
+            let above = passed(&values.lists.get(disk.folders[edit.at - 1].0));
+            all = parts(&crate::handed::uncut(&list(&all), &above).unwrap().0);
+            cut = false;
+        }
+        Kind::Reset => all.retain(|entry| entry[1] & INHERITED != 0),
+        Kind::Open => {}
+    }
+    disk.changed(values, edit.at, (&all, cut));
+}
+
+/// The project as a case has it before any agent comes.
+fn project(values: &mut Values, own: Own) -> Disk {
+    let lets = [
+        entry(0, 3, MODIFY, &OTHER),
+        entry(0, 3, FULL, &ABLE),
+        entry(0, 3, READ, &ALL_APPLICATION_PACKAGES),
+        entry(0, 3, MODIFY, &RESTRICTED),
+    ];
+    let reads = [&OTHER[..], &ABLE, &ALL_APPLICATION_PACKAGES].map(|sid| entry(0, 3, READ, sid));
+    let of = |at: usize| match own.lets {
+        Some(0) if at == 0 => reads.to_vec(),
+        Some(lets_in) if lets_in == at => lets.to_vec(),
+        _ => Vec::new(),
+    };
+    let guarded = [vec![entry(0, 3, FULL, &GROUP)], of(GUARDED)].concat();
+    let mut disk = Disk::found(values, &of(0), &guarded);
+    if own.cut {
+        let close = Edit {
+            at: GUARDED,
+            kind: Kind::Close,
+        };
+        edited(&mut disk, values, close);
+        edited(&mut disk, values, Edit::add(GUARDED, true, &STRANGER));
+    }
+    disk
 }
 
 /// Walks every order of a case. Inputs: what is known already and the case. Output: how many orders there are
 /// and how many states they have.
 fn walked(known: &mut Known, case: Case<'_>) -> (u128, usize) {
-    let own = [entry(0, 3, FULL, &GROUP)];
-    let mut disk = Disk::found(&mut known.values, &own);
-    let before = disk.folders.map(|(list, _)| list);
-    let mut edited = disk;
-    if let Some(edit) = case.edit {
-        edited.changed(&mut known.values, |all| add(all, edit));
+    let mut disk = project(&mut known.values, case.own);
+    let mut owners = vec![disk.folders];
+    let mut alone = disk;
+    for edit in case.edits.into_iter().flatten() {
+        edited(&mut alone, &mut known.values, edit);
+        owners.push(alone.folders);
     }
-    let after = edited.folders.map(|(list, _)| list);
     let mut orders = Orders {
         case,
         known,
-        owners: [before, after],
+        owners,
         counted: Map::default(),
         ends: Map::default(),
         trace: Vec::new(),
     };
-    let mut runs = [None; 3];
+    let mut runs: [Option<(Plan, [u32; 3])>; 3] = [None; 3];
     for (me, act) in case.before {
         let started = orders.whole(&mut disk, *me, *act);
         runs[usize::from(*me)] = match act {
-            Act::Start(plan) if started => Some(*plan),
+            Act::Start(plan) if started => Some((*plan, ALL)),
             _ => None,
         };
+        for (at, runs) in runs.iter_mut().enumerate() {
+            let Some((_, left)) = runs else { continue };
+            for other in (0..3).filter(|other| *other != at) {
+                let guards = orders.known.leaves(disk.records[other]).unwrap_or(ALL);
+                let before = at == usize::from(*me);
+                for (left, guards) in left.iter_mut().zip(guards) {
+                    *left &= if before && guards != u32::MAX {
+                        0
+                    } else {
+                        guards
+                    };
+                }
+            }
+        }
     }
     let actors = [0_u8, 1, 2].map(|me| {
         let first = case.scripts[usize::from(me)].first();
         Actor {
             act: 0,
             node: orders.known.root(me, *first.unwrap_or(&Act::Release)),
-            runs: runs[usize::from(me)],
+            began: 0,
+            runs: runs[usize::from(me)].map(|(plan, _)| (plan, 0)),
+            left: runs[usize::from(me)].map_or(ALL, |(_, left)| left),
             stopped: false,
         }
     });
     let count = orders.walk(State {
         disk,
         actors,
-        owner: Owner::ToCome,
+        owner: Owner::default(),
         kills: case.kills,
+        fails: case.fails,
     });
     (count, orders.counted.len())
 }
 
 /// What came before and what each agent's helpers do then.
+#[derive(Clone)]
 struct Story {
     before: Vec<(u8, Act)>,
     scripts: [Vec<Act>; 3],
@@ -452,12 +730,21 @@ impl Story {
         }
     }
 
+    /// Whether an agent runs by a plan of some kind at any time.
+    fn any(&self, kind: impl Fn(Plan) -> bool) -> bool {
+        let scripts = self.scripts.iter().flatten();
+        let mut acts = self.before.iter().map(|(_, act)| act).chain(scripts);
+        acts.any(|act| matches!(act, Act::Start(plan) if kind(*plan)))
+    }
+
     fn case(&self, edit: Option<Edit>, kills: u8) -> Case<'_> {
         Case {
             before: &self.before,
             scripts: self.scripts.each_ref().map(Vec::as_slice),
-            edit,
+            own: Own::default(),
+            edits: [edit, None],
             kills,
+            fails: 0,
         }
     }
 }

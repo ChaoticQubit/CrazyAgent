@@ -1,0 +1,210 @@
+//! Guards one in the other, writes Windows does not do, each kind of change the owner makes, and a project whose
+//! owner lets packaged programs in.
+use super::*;
+
+const DEEP: Act = Act::Start(Plan::GuardsDeep);
+const HIDES_DEEP: Act = Act::Start(Plan::HidesDeep);
+const HIDES_IN: Act = Act::Start(Plan::HidesIn);
+const INSIDE_DEEP: Act = Act::Start(Plan::InsideGuardsDeep);
+const CHILD: usize = disk::CHILD;
+const PLAIN: Own = Own {
+    cut: false,
+    lets: None,
+};
+/// The guarded folder lets packaged programs in by entries of its own, and by those of the project.
+const LETS_IN: Own = Own {
+    lets: Some(GUARDED),
+    ..PLAIN
+};
+const LETS_IN_ABOVE: Own = Own {
+    lets: Some(0),
+    ..PLAIN
+};
+const NO_EDIT: Edits = [None; 2];
+const LETS_A_STRANGER_IN: Edits = [Some(EDITS[1]), None];
+
+type Edits = [Option<Edit>; 2];
+
+const fn does(kind: Kind) -> Edits {
+    [Some(Edit { at: GUARDED, kind }), None]
+}
+
+const fn adds(at: usize, allows: bool, sid: &'static [u8]) -> Edits {
+    [Some(Edit::add(at, allows, sid)), None]
+}
+
+/// Walks some stories with each of some changes of the owner's. Inputs: a name, the stories, the owner's project,
+/// the changes, and how many helpers are stopped and how many writes fail.
+fn run(name: &str, stories: &[Story], own: Own, edits: &[Edits], (kills, fails): (u8, u8)) {
+    let cases = stories.iter().flat_map(|story| {
+        edits.iter().map(move |edits| Case {
+            own,
+            edits: *edits,
+            fails,
+            ..story.case(None, kills)
+        })
+    });
+    every_order_of(name, &cases.collect::<Vec<_>>());
+}
+
+/// The stories in which no agent keeps every other one out.
+fn nobody_hides() -> Vec<Story> {
+    let mut stories = two();
+    stories.retain(|story| !story.any(|plan| plan == Plan::Hides));
+    stories
+}
+
+/// Two agents with guards one in the other.
+fn deep() -> Vec<Story> {
+    vec![
+        Story::of(&[(R, WRITES), (Q, HIDES_IN)], [&[READS], &[ENDS], &[]]),
+        Story::of(&[(R, WRITES)], [&[READS], &[HIDES_IN, ENDS], &[]]),
+        Story::of(&[(R, HIDES_IN)], [&[WRITES], &[DEEP], &[]]),
+        Story::of(&[(R, DEEP), (Q, GUARDS)], [&[ENDS], &[ENDS], &[]]),
+        Story::of(&[(R, DEEP), (Q, HIDES)], [&[GUARDS], &[DEEP], &[]]),
+        Story::of(&[(R, DEEP)], [&[ENDS], &[HIDES], &[]]),
+        Story::of(&[(R, INSIDE), (Q, HIDES_DEEP)], [&[NOTHING], &[ENDS], &[]]),
+        Story::of(&[(R, HIDES_DEEP), (Q, INSIDE)], [&[ENDS], &[READS], &[]]),
+    ]
+}
+
+/// As [`deep`], with an agent that writes in the guarded folder and guards the one in it. What such a root itself
+/// gives other packaged programs beyond its role is narrowed and does not come back.
+fn deep_in_a_root() -> Vec<Story> {
+    vec![
+        Story::of(
+            &[(R, INSIDE_DEEP), (Q, GUARDS)],
+            [&[NOTHING], &[HIDES_IN, ENDS], &[]],
+        ),
+        Story::of(&[(R, INSIDE_DEEP)], [&[DEEP], &[HIDES_DEEP], &[]]),
+    ]
+}
+
+#[test]
+fn guards_stand_one_in_the_other() {
+    let all = [deep(), deep_in_a_root()].concat();
+    run("nested, one stopped", &all, PLAIN, &[NO_EDIT], (1, 0));
+    run("nested, one write fails", &all, PLAIN, &[NO_EDIT], (0, 1));
+}
+
+#[test]
+fn windows_does_not_do_one_write() {
+    run("one write fails", &two(), PLAIN, &[NO_EDIT], (0, 1));
+    run(
+        "one write fails, let in",
+        &two(),
+        LETS_IN,
+        &[NO_EDIT],
+        (0, 1),
+    );
+}
+
+/// An entry for every packaged program, for every restricted one, for a capability or for another container lets
+/// no agent do what its profile hides or guards, also where another agent's guard made it one of the folder's own.
+#[test]
+fn nobody_gets_in_by_an_entry_for_others() {
+    let all = [deep(), deep_in_a_root()].concat();
+    run("let in, nested", &deep(), LETS_IN, &[NO_EDIT], (1, 0));
+    run(
+        "let in above, nested",
+        &all,
+        LETS_IN_ABOVE,
+        &[NO_EDIT],
+        (1, 0),
+    );
+    run("let in", &two(), LETS_IN, &[NO_EDIT], (1, 0));
+    run("let in above", &two(), LETS_IN_ABOVE, &[NO_EDIT], (1, 0));
+}
+
+/// What the owner does while the folder lets others in is all there is when the last guard ends. An entry a guard
+/// took off is not there for the owner to take away.
+#[test]
+fn what_the_owner_lets_in_outlives_each_change() {
+    let kinds = [
+        does(Kind::Open),
+        does(Kind::Reset),
+        does(Kind::Close),
+        does(Kind::TakeOff(&GROUP)),
+        adds(GUARDED, false, &STRANGER),
+        adds(0, true, &ACCOUNT),
+        LETS_A_STRANGER_IN,
+    ];
+    run("let in, each change", &two(), LETS_IN, &kinds, (0, 0));
+    let stopped = [LETS_A_STRANGER_IN, does(Kind::Reset)];
+    run("let in, one stopped", &two(), LETS_IN, &stopped, (1, 0));
+    let takes = [
+        does(Kind::TakeOff(&OTHER)),
+        does(Kind::TakeOff(&ALL_APPLICATION_PACKAGES)),
+    ];
+    run(
+        "let in, taken off",
+        &nobody_hides(),
+        LETS_IN,
+        &takes,
+        (0, 0),
+    );
+    run(
+        "let in, taken off, one stopped",
+        &nobody_hides()[..4],
+        LETS_IN,
+        &takes[..1],
+        (1, 0),
+    );
+    let cut = Own {
+        cut: true,
+        ..LETS_IN
+    };
+    let kinds = [NO_EDIT, LETS_A_STRANGER_IN, does(Kind::Open)];
+    run("cut by its owner", &two(), cut, &kinds, (0, 0));
+}
+
+#[test]
+fn what_the_owner_lets_in_outlives_a_change_beside_nested_guards() {
+    let changes = [LETS_A_STRANGER_IN, adds(0, true, &STRANGER)];
+    run("nested, let in", &deep(), LETS_IN, &changes, (0, 0));
+    run(
+        "nested, let in above",
+        &deep(),
+        LETS_IN_ABOVE,
+        &changes,
+        (0, 0),
+    );
+    let inner = [adds(CHILD, true, &STRANGER)];
+    run("nested, the inner one", &deep(), PLAIN, &inner, (0, 0));
+    run(
+        "nested, the inner one, let in",
+        &deep()[..3],
+        LETS_IN,
+        &inner,
+        (0, 0),
+    );
+}
+
+#[test]
+fn the_owner_changes_the_folder_twice() {
+    let takes = Edit {
+        at: GUARDED,
+        kind: Kind::TakeOff(&STRANGER),
+    };
+    let twice = [[Some(EDITS[1]), Some(takes)]];
+    run("two changes", &two(), LETS_IN, &twice, (0, 0));
+}
+
+/// A folder its owner cuts stays cut, also where the helper that had given it back was stopped before it noted that.
+#[test]
+fn a_folder_its_owner_cuts_stays_cut() {
+    let closes = [does(Kind::Close)];
+    run("the owner cuts", &two(), PLAIN, &closes, (0, 0));
+    let alone = [
+        Story::of(&[(R, GUARDS)], [&[WRITES, WRITES], &[], &[]]),
+        Story::of(&[(R, GUARDS)], [&[ENDS], &[], &[]]),
+    ];
+    run(
+        "the owner cuts, one stopped",
+        &alone,
+        PLAIN,
+        &closes,
+        (1, 0),
+    );
+    run("the owner cuts, let in", &alone, LETS_IN, &closes, (1, 0));
+}

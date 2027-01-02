@@ -1,9 +1,9 @@
 //! Three folders, the records of three helpers and the turn they share, as they are on a computer, and what one
 //! step of a helper does to them.
-use crate::cuts::Wanted;
+use crate::cuts::{Wanted, lets_more};
 use crate::dacl::{entries, list_from, spans, specific};
 use crate::grants::Record;
-use crate::handed::{beyond, follows, renewed, uncut};
+use crate::handed::{follows, renewed, uncut};
 use crate::plan::same;
 use crate::snapshot::Snapshot;
 use std::collections::HashMap;
@@ -149,8 +149,8 @@ impl<T: Eq + Hash> Kept<T> {
 }
 
 /// The list of the folder above and the one of a folder, whether that one takes nothing from above, the agent,
-/// and how the folder follows.
-type Following = (u32, u32, bool, u8, bool, bool);
+/// how the folder follows, and the record of guarded paths where that counts, with the place of the folder.
+type Following = (u32, u32, bool, u8, (bool, bool), Option<(u32, usize)>);
 
 /// What lists and texts are known, by their numbers, and how folders follow.
 #[derive(Default)]
@@ -210,6 +210,8 @@ pub enum Told {
     Yes(bool),
     Text(u32),
     List(Folder),
+    /// Windows did not do it.
+    Failed,
     /// Whether the folder takes from above and whether it lets the agent do more than that one passes on.
     Follows(bool, bool),
 }
@@ -225,9 +227,10 @@ pub struct Disk {
 }
 
 impl Disk {
-    /// The project as its owner made it. Input: the entries of their own the guarded folder has.
-    pub fn found(values: &mut Values, own: &[Vec<u8>]) -> Self {
-        let project = list(&[entry(0, 3, FULL, &OWNER)]);
+    /// The project as its owner made it. Input: the entries of their own the project, beside its owner's, and the
+    /// guarded folder have.
+    pub fn found(values: &mut Values, top: &[Vec<u8>], own: &[Vec<u8>]) -> Self {
+        let project = list(&[&[entry(0, 3, FULL, &OWNER)], top].concat());
         let guarded = list(&[own, &parts(&passed(&project))].concat());
         let child = passed(&guarded);
         Self {
@@ -292,7 +295,8 @@ impl Disk {
             Ask::Follow(at, whole, strict) => {
                 let at = usize::from(at);
                 let ((above, _), (held, cut)) = (self.folders[at - 1], self.folders[at]);
-                let key = (above, held, cut, me, whole, strict);
+                let shared = (cut && strict).then_some((self.shared, at));
+                let key = (above, held, cut, me, (whole, strict), shared);
                 let (now, takes, more) = match values.follows.get(&key) {
                     Some(known) => *known,
                     None => {
@@ -309,33 +313,39 @@ impl Disk {
         Some(Told::Done)
     }
 
-    /// The owner changes the entries of the guarded folder in a program that has the folder below follow.
-    pub fn changed(&mut self, values: &mut Values, change: impl Fn(&mut Vec<Vec<u8>>)) {
-        let (guarded, cut) = self.folders[GUARDED];
-        let mut all = parts(&values.lists.get(guarded));
-        change(&mut all);
-        let guarded = list(&all);
-        let (child, apart) = self.folders[CHILD];
-        if !apart {
-            let now = renewed(&values.lists.get(child), &passed(&guarded), true).unwrap();
-            if let Some(now) = now {
-                self.folders[CHILD].0 = values.lists.number(now);
+    /// The owner changes one folder in a program that has all below it follow. Inputs: the place of the folder, its
+    /// entries then and whether it takes nothing from above.
+    pub fn changed(&mut self, values: &mut Values, at: usize, (all, cut): (&[Vec<u8>], bool)) {
+        self.folders[at] = (values.lists.number(list(all)), cut);
+        for below in at + 1..self.folders.len() {
+            let (held, apart) = self.folders[below];
+            if apart {
+                return;
+            }
+            let above = passed(&values.lists.get(self.folders[below - 1].0));
+            if let Some(now) = renewed(&values.lists.get(held), &above, true).unwrap() {
+                self.folders[below].0 = values.lists.number(now);
             }
         }
-        self.folders[GUARDED] = (values.lists.number(guarded), cut);
     }
 }
 
 /// What a walk below a changed folder does with one folder (`given` in `win/given.rs`).
 fn followed(
     values: &mut Values,
-    (above, held, cut, me, whole, strict): Following,
+    (above, held, cut, me, (whole, strict), shared): Following,
 ) -> (u32, bool, bool) {
     let sid = &AGENTS[usize::from(me)];
     let (above, list) = (passed(&values.lists.get(above)), values.lists.get(held));
     let now = follows(&list, (cut, true), &above, sid, whole).unwrap();
     let now = now.map_or(held, |now| values.lists.number(now));
-    let more = strict && beyond(&values.lists.get(now), &above, sid, true).unwrap();
+    let saved = || {
+        let (shared, at) = shared.expect("a cut folder below a strict one");
+        let all = crate::snapshot::decode(&values.records.get(shared)).unwrap();
+        Ok(all.into_iter().find(|saved| same(&saved.path, PATHS[at])))
+    };
+    let list = values.lists.get(now);
+    let more = strict && lets_more(&list, (cut, true), &above, sid, saved).unwrap();
     (now, !cut, more)
 }
 
