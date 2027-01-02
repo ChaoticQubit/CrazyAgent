@@ -2,6 +2,8 @@
 #![cfg_attr(not(windows), forbid(unsafe_code))]
 #![cfg_attr(not(test), deny(clippy::print_stderr))]
 
+#[cfg(test)]
+mod any_list;
 pub mod back;
 pub mod cuts;
 pub mod dacl;

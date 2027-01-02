@@ -10,7 +10,7 @@ pub fn without_any(acl: &[u8], sid: &[u8]) -> Result<Option<Vec<u8>>, &'static s
     assert!(!sid.is_empty());
     keeping(acl, |span| {
         let entry = &acl[span.range.clone()];
-        marks::is(entry) || !entry.windows(sid.len()).any(|bytes| bytes == sid)
+        !entry.windows(sid.len()).any(|bytes| bytes == sid) || marks::is(entry)
     })
 }
 
