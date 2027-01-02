@@ -18,10 +18,20 @@ impl Caller {
         (tid > 0).then_some(Self { tid })
     }
 
+    /// The text of the caller's status in procfs. Output: `ESRCH` when it is gone.
+    fn status_text(&self) -> Result<String, Errno> {
+        let status = std::fs::read(format!("{}/status", self.task())).map_err(|_| Errno::SRCH)?;
+        Ok(String::from_utf8_lossy(&status).into_owned())
+    }
+
+    /// Reads what signals wait for the caller. Output: `ESRCH` when it is gone.
+    pub(super) fn pending(&self) -> Result<rules::Pending, Errno> {
+        rules::pending(&self.status_text()?).ok_or(Errno::SRCH)
+    }
+
     /// Reads the caller's process id and file mode mask. Output: both, or `ESRCH` when it is gone.
     pub(super) fn status(&self) -> Result<(i32, u32), Errno> {
-        let status = std::fs::read(format!("{}/status", self.task())).map_err(|_| Errno::SRCH)?;
-        let status = String::from_utf8_lossy(&status);
+        let status = self.status_text()?;
         let tgid = rules::field(&status, "Tgid").and_then(|tgid| tgid.parse().ok());
         let read = tgid.zip(rules::umask(&status));
         read.filter(|(tgid, _)| *tgid > 0).ok_or(Errno::SRCH)

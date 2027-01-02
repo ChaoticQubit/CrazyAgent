@@ -134,6 +134,7 @@ pub(super) fn serving(listener: OwnedFd, config: Supervised) -> Arc<Server> {
         leads: false,
         listener,
         names: RwLock::new(()),
+        waits: Waits::default(),
     })
 }
 

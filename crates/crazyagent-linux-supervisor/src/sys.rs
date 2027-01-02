@@ -345,6 +345,62 @@ pub fn hand_descriptor(
     Ok(())
 }
 
+/// The signal that wakes a thread of this process out of a call that waits; no program takes it amiss,
+/// since it does nothing where no handler is set.
+const WAKE: libc::c_int = libc::SIGURG;
+
+/// Does nothing: a handler is there so that [`WAKE`] cuts a call.
+extern "C" fn woken(_: libc::c_int) {}
+
+/// Holds [`WAKE`] off on the calling thread, or lets it in. Input: `SIG_BLOCK` or `SIG_UNBLOCK`.
+fn wakes(how: libc::c_int) {
+    let mut wake = MaybeUninit::<libc::sigset_t>::uninit();
+    // SAFETY: the set is filled by `sigemptyset` before it is read, and the calls write only to it and
+    // to the signal mask of this thread.
+    let told = unsafe {
+        libc::sigemptyset(wake.as_mut_ptr());
+        libc::sigaddset(wake.as_mut_ptr(), WAKE);
+        libc::pthread_sigmask(how, wake.as_ptr(), std::ptr::null_mut())
+    };
+    assert_eq!(told, 0);
+}
+
+/// Holds [`WAKE`] off on the calling thread and every thread it starts later, but within
+/// [`wakeable`].
+pub fn hold_wakes() {
+    wakes(libc::SIG_BLOCK);
+}
+
+/// Has [`WAKE`] cut a call of any thread that does not hold it off. Output: Ok, or the kernel's error.
+pub fn take_wakes() -> io::Result<()> {
+    let handler: extern "C" fn(libc::c_int) = woken;
+    // SAFETY: an all-zero `sigaction` is a valid one with no flags and an empty mask, and the handler
+    // does nothing, so it may run at any point of any thread.
+    let told = unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = handler as libc::sighandler_t;
+        libc::sigaction(WAKE, &action, std::ptr::null_mut())
+    };
+    checked(libc::c_long::from(told)).map(|_| ())
+}
+
+/// Does what may wait, with [`WAKE`] let in meanwhile and held off after it, so that only what is done
+/// here is ever cut. Input: what to do. Output: what it gave.
+pub fn wakeable<T>(wait: impl FnOnce() -> T) -> T {
+    wakes(libc::SIG_UNBLOCK);
+    let told = wait();
+    wakes(libc::SIG_BLOCK);
+    told
+}
+
+/// Sends [`WAKE`] to a thread of this process. One that came before the thread waits is lost, so the
+/// sender sends again. Input: the thread's id.
+pub fn wake(thread: i32) {
+    assert!(thread > 0);
+    // SAFETY: the call takes numbers alone and reaches only a thread of this process.
+    unsafe { libc::syscall(libc::SYS_tgkill, libc::getpid(), thread, WAKE) };
+}
+
 /// Names who gets a descriptor's signals (`F_SETOWN`): a process when positive, a process
 /// group when negative, no one when zero. Inputs: the descriptor and the owner.
 pub fn set_owner(file: BorrowedFd<'_>, owner: i32) -> io::Result<()> {
