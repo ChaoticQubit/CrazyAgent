@@ -4,7 +4,10 @@
 //! the container's entry of [`crate::marks`], and the rest of it is what the record says was written there. That entry
 //! is one that denies `SYNCHRONIZE` alone (type 1, flags 0, the rights `0x00100000`) to the SID of one container. It
 //! stands at the head of the list, nothing inherits it, and each container that guards the path has one. Such entries
-//! are compared as a set, all others in their order. Any other list is its owner's.
+//! are compared as a set, all others in their order. Any other list is its owner's. One that still has such an entry
+//! of a guard is what the owner made of a guard's list: it stays so, and when the last guard ends only the guards' own
+//! entries go and what they narrowed for other packaged programs is whole again. One without any stays as it is but for
+//! what lets an agent in that ends, and the log names it.
 //!
 //! A guard is written to the record first, and then its list with that entry in one write. At the end the path gets
 //! its own list back without the entry in one write, and then the record forgets the path. So a path without the entry

@@ -741,6 +741,44 @@ mod tests {
         }
     }
 
+    /// What the owner changed on a guarded path is noted at the next start, and from then on the list is a guard's with
+    /// that change: no later start goes through all below the path again for it.
+    #[test]
+    fn a_change_of_the_owners_has_one_start_look_below() {
+        for access in [Access::Hidden, Access::ReadOnly] {
+            let role = Role {
+                sid: &GUARD,
+                access,
+            };
+            let (saved, set) = guarded(access, &list(&[allow(3, FULL, &OWNER)]));
+            let (bare, marks) = crate::marks::split(&set).unwrap();
+            let mut edited = vec![allow(3, READ_EXECUTE, &USER)];
+            edited.extend(
+                crate::dacl::spans(&bare)
+                    .unwrap()
+                    .into_iter()
+                    .map(|span| bare[span.range].to_vec()),
+            );
+            let edited = crate::marks::joined(&list(&edited), &marks).unwrap();
+            for changed in [edited, bare] {
+                let (found, gone) = (at(&changed, true), Gone::default());
+                let first = needs_by(role, found, Some(&saved), &gone).unwrap();
+                assert!(first.change, "{access:?}");
+                let edit = cutting(role, (PATH, found), Some(&saved), &gone).unwrap();
+                let now = match edit.wanted {
+                    Some(Wanted::Cut(list)) => list,
+                    wanted => {
+                        assert_eq!(wanted, None);
+                        changed.clone()
+                    }
+                };
+                let noted = edit.noted.unwrap().settled();
+                let later = needs_by(role, at(&now, true), Some(&noted), &gone);
+                assert_eq!(later, Ok(Needs::default()), "{access:?}");
+            }
+        }
+    }
+
     /// The owner reads in the log which folder it is, whose list it has and how to open it again, each on one line.
     #[test]
     fn what_is_left_to_its_owner_is_told_with_how_to_open_it_again() {

@@ -50,6 +50,15 @@ fn a_folder_with_the_entry_is_gone_through_like_any_other() {
     }
 }
 
+/// While no helper is stopped, whom the owner took off stays off beside a copied entry, too.
+#[test]
+fn whom_the_owner_took_off_stays_off_beside_a_copied_entry() {
+    let edits = [R, Q].map(|sid| then(Kind::Copies(sid), Kind::TakeOffSeen(&OTHER)));
+    for own in [PLAIN, LETS_IN, LETS_IN_ABOVE] {
+        run("copied, one taken off", &two(), own, &edits, (0, 0));
+    }
+}
+
 /// Where no guard of that agent comes to the folder, its entry means nothing there: the folder is as its owner has it
 /// in the end, that entry with it. The order in which guards' entries stand means nothing either.
 #[test]

@@ -619,7 +619,8 @@ impl Orders<'_> {
     /// folder or deletes the one in there, all but that one is the owner's again already, whoever else it waits for.
     /// The log says that a list is the owner's only where the owner changed one. Where another program copied the
     /// entry of an agent that guards a folder onto it, or put one with that entry in its place, the folder lets nobody
-    /// in but whom its owner did, now or before the agents came.
+    /// in but whom its owner did, now or before the agents came, and nobody whom it took off since unless a
+    /// helper was stopped or a write failed: whoever may write a list can then have the one before the guard come back.
     fn end(&mut self, state: State) {
         let mut disk = state.disk;
         if self.ends.insert((disk, state.owner), ()).is_some() {
@@ -674,16 +675,27 @@ impl Orders<'_> {
         let mut changes = edits[..done].iter().flatten();
         let changed = changes.any(|edit| edit.kind != Kind::Reorders);
         assert!(!disk.told || changed, "nobody changed a list");
+        let stopped = (state.kills, state.fails) != (self.case.kills, self.case.fails);
         let copied = edits[..done].iter().flatten();
         let copied = copied.filter(|edit| self.copies_a_guards(edit));
         let copied = copied.map(|edit| edit.at).min();
         for (at, path) in PATHS.iter().enumerate() {
+            let taken = |entry: &[u8]| {
+                let taken = (0..done).filter(|edit| state.owner.took >> edit & 1 == 1);
+                let mut taken = taken.filter_map(|edit| Some((edit, edits[edit]?)));
+                taken.any(|(nth, edit)| {
+                    let after = edits[nth + 1..done].iter().flatten();
+                    edit.at <= at
+                        && edit.takes_off().is_some_and(|sid| entry[8..] == *sid)
+                        && !after.clone().any(|later| later.opens() && later.at <= at)
+                })
+            };
             if copied.is_some_and(|copied| at >= copied) {
                 let before = parts(&self.known.values.lists.get(self.owners[0][at].0));
                 let mut owners = held[at].iter().filter(|entry| entry[0] == 0);
                 let owners = owners.all(|entry| {
                     let mut known = lists[at].iter().chain(&before);
-                    known.any(|known| no_more(entry, known))
+                    (stopped || !taken(entry)) && known.any(|known| no_more(entry, known))
                 });
                 assert!(
                     owners,
@@ -700,16 +712,6 @@ impl Orders<'_> {
                 one[0] == other[0]
                     && one[1] & !INHERITED == other[1] & !INHERITED
                     && one[2..] == other[2..]
-            };
-            let taken = |entry: &[u8]| {
-                let taken = (0..done).filter(|edit| state.owner.took >> edit & 1 == 1);
-                let mut taken = taken.filter_map(|edit| Some((edit, edits[edit]?)));
-                taken.any(|(nth, edit)| {
-                    let after = edits[nth + 1..done].iter().flatten();
-                    edit.at <= at
-                        && edit.takes_off().is_some_and(|sid| entry[8..] == *sid)
-                        && !after.clone().any(|later| later.opens() && later.at <= at)
-                })
             };
             for entry in &lists[at] {
                 let kept = held[at].iter().any(|held| same(held, entry));
