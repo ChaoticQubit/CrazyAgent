@@ -110,12 +110,14 @@ pub(crate) fn project_shell(
 
 /// The boundary one project's shell runs in and the shell it starts: the project's folder is
 /// writable less what its agents may not change either, the host's state is closed, and it has a
-/// home of its own, kept from one shell to the next less the files a shell runs on its own. It
-/// reads what the project's saved policy lets its agents read and reaches only `network`. It is
-/// installed as an agent's is, under the owner's Linux settings, and for the same missing parts
-/// of this computer it is refused as an agent is. Inputs: the layout, the project's id and folder,
-/// the owner's shell when there is one, the saved choices and the network. Output: the boundary
-/// and the shell, or the refusal.
+/// home of its own, kept from one shell to the next less the files a shell runs on its own, the
+/// programs first on its search path, the settings by which git, cargo, npm and yarn run a program
+/// and the user's own Python packages, which each shell starts without. What else a program of a
+/// shell left in that home, the next shell's programs read. It reads what the project's saved
+/// policy lets its agents read and reaches only `network`. It is installed as an agent's is, under
+/// the owner's Linux settings, and for the same missing parts of this computer it is refused as an
+/// agent is. Inputs: the layout, the project's id and folder, the owner's shell when there is one,
+/// the saved choices and the network. Output: the boundary and the shell, or the refusal.
 #[cfg(target_os = "linux")]
 pub(crate) fn project_shell(
     layout: &HostLayout,
@@ -139,6 +141,7 @@ pub(crate) fn project_shell(
     }
     let toolchain = HOST_HOOKS.toolchain;
     (toolchain.remove_shell_startup)(&home, engine.path()).map_err(invalid)?;
+    crate::agents::terminal::reset_tool_settings(&home).map_err(invalid)?;
     let links = prepare_cargo_home(toolchain, &home, &ToolHomes::owner()?)?;
     let mut sandbox =
         ProjectSandbox::new(&HOST_HOOKS, root, &home, &tmp, network)?.guard_engine(&engine)?;

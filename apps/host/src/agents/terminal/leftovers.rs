@@ -1,0 +1,206 @@
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+#[cfg(unix)]
+use crate::layout::{HOST_HOOKS, open_up, remove_folder};
+#[cfg(unix)]
+use kernel_sandbox::toolchains::{GIT_FOLDER, GIT_PROGRAM, GitCopy, git_script, tmp_path};
+
+/// The refusal of a shell whose home keeps something that would run in it.
+const STAYS: &str = "terminal_home_unwritable";
+
+/// What the shells sh, bash, zsh, csh, tcsh, ksh, mksh and fish run or load on their own as they
+/// start, end or take a line, by its place in the home.
+const STARTUP: [&str; 29] = [
+    ".zshenv",
+    ".zshenv.zwc",
+    ".zprofile",
+    ".zprofile.zwc",
+    ".zshrc",
+    ".zshrc.zwc",
+    ".zlogin",
+    ".zlogin.zwc",
+    ".zlogout",
+    ".zlogout.zwc",
+    ".zcompdump",
+    ".zcompdump.zwc",
+    ".profile",
+    ".bash_profile",
+    ".bash_login",
+    ".bashrc",
+    ".bash_logout",
+    ".inputrc",
+    ".cshrc",
+    ".tcshrc",
+    ".login",
+    ".logout",
+    ".kshrc",
+    ".mkshrc",
+    ".config/fish",
+    ".local/share/fish/vendor_conf.d",
+    ".local/share/fish/vendor_functions.d",
+    ".local/share/fish/vendor_completions.d",
+    ".local/share/fish/generated_completions",
+];
+
+/// The settings in a home by which git, cargo, npm and yarn run a program.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+const TOOL_SETTINGS: [&str; 8] = [
+    ".gitconfig",
+    ".config/git",
+    ".cargo/config",
+    ".cargo/config.toml",
+    ".cargo/bin",
+    ".npmrc",
+    ".yarnrc",
+    ".yarnrc.yml",
+];
+
+/// Where a home holds a user's own Python packages, one folder for each version.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+const PYTHON_PARENT: &str = ".local/lib";
+#[cfg(any(target_os = "linux", all(test, unix)))]
+const PYTHON: &str = "python";
+
+/// The git settings each shell on Linux starts with: names with accents are printed as they are.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+const GIT_SETTINGS: &str = "[core]\n\tquotePath = false\n";
+
+/// Whether a folder is at a path, no for a link to one, or none when nothing is there.
+fn kind(path: &Path) -> io::Result<Option<bool>> {
+    match fs::symlink_metadata(path) {
+        Ok(found) => Ok(Some(found.is_dir())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Removes what has a name, a folder with all it holds, without following a link. Input: a path
+/// with no link above its name. Output: done, also when nothing is there.
+fn removed(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    return remove_folder(path);
+    #[cfg(not(unix))]
+    match kind(path)? {
+        None => Ok(()),
+        Some(true) => fs::remove_dir_all(path),
+        Some(false) => fs::remove_file(path),
+    }
+}
+
+/// The folder at a place below a base. A link or a file on the way is removed, so nothing is
+/// reached through it, and a folder a shell shut is opened up. Inputs: the base and the place.
+/// Output: the folder, or none when it is not there.
+fn folder_at(base: &Path, place: &Path) -> io::Result<Option<PathBuf>> {
+    let mut at = base.to_path_buf();
+    for part in std::iter::once(None).chain(place.components().map(Some)) {
+        at.extend(part);
+        let Some(is_folder) = kind(&at)? else {
+            return Ok(None);
+        };
+        match part {
+            _ if is_folder => {}
+            None => return Err(io::ErrorKind::NotADirectory.into()),
+            Some(_) => return removed(&at).map(|()| None),
+        }
+        #[cfg(unix)]
+        open_up(&at)?;
+    }
+    Ok(Some(at))
+}
+
+/// Removes what is at a place below a base, as [`folder_at`] reaches the folder it is in.
+fn cleared(base: &Path, place: &str) -> io::Result<()> {
+    let place = Path::new(place);
+    let (Some(parent), Some(name)) = (place.parent(), place.file_name()) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    match folder_at(base, parent)? {
+        Some(folder) => removed(&folder.join(name)),
+        None => Ok(()),
+    }
+}
+
+/// Removes every entry of a folder below a base but those that stay. Inputs: the base, the
+/// folder's place and which entries stay.
+#[cfg(unix)]
+fn emptied(base: &Path, place: &str, stays: impl Fn(&Path) -> bool) -> io::Result<()> {
+    let Some(folder) = folder_at(base, Path::new(place))? else {
+        return Ok(());
+    };
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?.path();
+        if !stays(&entry) {
+            removed(&entry)?;
+        }
+    }
+    Ok(())
+}
+
+/// Leaves in the folder that stands first on a shell's search path only the `git` the host writes
+/// there, where it writes one. Input: the shell's home.
+#[cfg(unix)]
+fn clear_programs(home: &Path) -> io::Result<()> {
+    let script = git_script(
+        (HOST_HOOKS.toolchain.sandboxed_git)(),
+        GitCopy::Worker,
+        false,
+    );
+    emptied(&tmp_path(home), GIT_FOLDER, |entry| {
+        script.is_some()
+            && entry.ends_with(GIT_PROGRAM)
+            && fs::symlink_metadata(entry).is_ok_and(|found| found.is_file())
+    })
+}
+
+/// Logs why something stays and names it by [`STAYS`].
+fn stays(error: &io::Error) -> &'static str {
+    eprintln!("{STAYS} {error}");
+    STAYS
+}
+
+/// Removes from a shell home the host made the files of [`STARTUP`], a folder with such a name
+/// too, and from the folder first on its search path every program the host did not put there, so
+/// none of them runs when the next shell starts. What else a shell left in its home stays. Inputs:
+/// the home and the host's state root, both canonical. Output: unit, or a code when one stays; a
+/// home that is not strictly inside the state root is left as it is.
+pub(crate) fn remove_shell_startup(home: &Path, state_root: &Path) -> Result<(), &'static str> {
+    if home == state_root || !home.starts_with(state_root) {
+        return Ok(());
+    }
+    let cleared = STARTUP.iter().try_for_each(|name| cleared(home, name));
+    #[cfg(unix)]
+    let cleared = cleared.and_then(|()| clear_programs(home));
+    cleared.map_err(|error| stays(&error))
+}
+
+/// Removes from a shell home the settings of [`TOOL_SETTINGS`] and the user's own Python packages,
+/// whatever shell left them, and gives git the settings each shell starts with. Input: the home,
+/// canonical and made by the host.
+///
+/// # Errors
+///
+/// A code when one of them stays or git's settings cannot be written.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+pub(crate) fn reset_tool_settings(home: &Path) -> Result<(), &'static str> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let python = |entry: &Path| {
+        let name = entry.file_name().unwrap_or_default();
+        name.as_encoded_bytes().starts_with(PYTHON.as_bytes())
+    };
+    let reset = || {
+        TOOL_SETTINGS
+            .iter()
+            .try_for_each(|name| cleared(home, name))?;
+        emptied(home, PYTHON_PARENT, |entry| !python(entry))?;
+        let mut settings = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(home.join(TOOL_SETTINGS[0]))?;
+        settings.write_all(GIT_SETTINGS.as_bytes())
+    };
+    reset().map_err(|error| stays(&error))
+}

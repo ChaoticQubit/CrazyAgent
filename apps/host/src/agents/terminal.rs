@@ -28,8 +28,12 @@ use kernel_sandbox::profile::command::{PANE_SHIM, SANDBOX_EXEC};
 
 use super::reach;
 
+mod leftovers;
 mod shell_launch;
 
+pub(crate) use leftovers::remove_shell_startup;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+pub(crate) use leftovers::reset_tool_settings;
 use shell_launch::{Place, ShellLaunch};
 
 /// A read in hex, with its fields, fits one reply.
@@ -290,46 +294,6 @@ pub(super) fn claude_first_run(worktree: &str) -> String {
         "projects": { worktree: { "hasTrustDialogAccepted": true } },
     })
     .to_string()
-}
-
-/// The startup files a shell runs on its own from its home.
-const STARTUP: [&str; 20] = [
-    ".zshenv",
-    ".zshenv.zwc",
-    ".zprofile",
-    ".zprofile.zwc",
-    ".zshrc",
-    ".zshrc.zwc",
-    ".zlogin",
-    ".zlogin.zwc",
-    ".zlogout",
-    ".zlogout.zwc",
-    ".profile",
-    ".bash_profile",
-    ".bash_login",
-    ".bashrc",
-    ".bash_logout",
-    ".cshrc",
-    ".tcshrc",
-    ".login",
-    ".logout",
-    ".kshrc",
-];
-
-/// Removes the startup files of a shell home the host made, so nothing an earlier command
-/// left there runs when the next shell starts. Inputs: the home and the host's state root,
-/// both canonical. Output: unit, or a code when one stays; a home that is not strictly
-/// inside the state root is left as it is.
-pub(crate) fn remove_shell_startup(home: &Path, state_root: &Path) -> Result<(), &'static str> {
-    let strictly_inside = home != state_root && home.starts_with(state_root);
-    let stays = |name: &&str| {
-        std::fs::remove_file(home.join(name))
-            .is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound)
-    };
-    match strictly_inside.then(|| STARTUP.iter().find(|name| stays(name))) {
-        Some(Some(_)) => Err("terminal_home_unwritable"),
-        _ => Ok(()),
-    }
 }
 
 /// The reply to one terminal request: `{"terminal":..}` for an opening, `{"output":..}` with

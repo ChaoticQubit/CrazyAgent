@@ -1297,6 +1297,7 @@ fn a_headless_run_opened_on_a_terminal_later_is_not_given_its_task() {
 #[cfg(target_os = "linux")]
 mod linux_shell;
 
+mod leftovers;
 mod project_command;
 
 mod shell_apart;
@@ -1333,9 +1334,10 @@ fn a_task_worded_like_the_session_is_still_an_agents_task() {
 fn only_startup_files_of_a_home_inside_the_state_root_are_removed() {
     use crate::agents::terminal::remove_shell_startup;
     let dir = tempfile::tempdir().expect("tempdir");
-    let root = dir.path().join("state");
+    let base = dir.path().canonicalize().expect("resolves");
+    let root = base.join("state");
     let home = root.join("home");
-    let beside = dir.path().join("state-two");
+    let beside = base.join("state-two");
     for folder in [&home, &beside] {
         fs::create_dir_all(folder).expect("a folder");
     }
@@ -1355,8 +1357,4 @@ fn only_startup_files_of_a_home_inside_the_state_root_are_removed() {
     }
     assert!(home.join(".history").exists() && home.join("kept").exists());
     assert_eq!(remove_shell_startup(&home, &root), Ok(()));
-    fs::create_dir(home.join(".zshrc")).expect("a folder in the way");
-    fs::write(home.join(".bashrc"), b"x").expect("after it");
-    let stuck = remove_shell_startup(&home, &root);
-    assert_eq!(stuck, Err("terminal_home_unwritable"));
 }
