@@ -2834,7 +2834,7 @@ const PLATFORMS                                                                 
 
 const LEFT_RUNNING                                   = {
   projects_terminals_unended: "A program started in one of this project's terminals may still be running, so the project stays as it is. If CrazyAgent can tell which one, the project's Activity names it: quit it, then try again. If none is named, try again in a moment. If this stays, restart this computer.",
-  projects_editor_unended: "This project's editor was stopped, but a program it started may still be running, so the project stays as it is. If CrazyAgent can tell which one, the project's Activity names it: quit it, then try again. If none is named, try again in a moment. If this stays, restart CrazyAgent.",
+  projects_editor_unended: "This project's editor was stopped, but a program it started may still be running, so the project stays as it is. If CrazyAgent can tell which one, the project's Activity names it: quit it, then try again. If none is named, try again in a moment. If this stays, restart this computer.",
 };
 
 async function projectName(host      , project        )                         {
@@ -2989,7 +2989,7 @@ const SENTENCES                                   = {
   home_move_agents_open: "Some agents have work that isn't accepted or discarded yet. Accept or discard it in each project, then move the folder.",
   home_move_terminals_open: "Some projects have open terminals. Close them, those in the editor too, then move the folder.",
   projects_terminals_unended: "A program started in a project's terminal may still be running, so nothing was moved. If CrazyAgent can tell which one, that project's Activity names it: quit it, then try again. If none is named, try again in a moment. If this stays, restart this computer.",
-  projects_editor_unended: "The editors were stopped, but a program one of them started may still be running, so nothing was moved. If CrazyAgent can tell which one, that project's Activity names it: quit it, then try again. If none is named, try again in a moment. If this stays, restart CrazyAgent.",
+  projects_editor_unended: "The editors were stopped, but a program one of them started may still be running, so nothing was moved. If CrazyAgent can tell which one, that project's Activity names it: quit it, then try again. If none is named, try again in a moment. If this stays, restart this computer.",
   home_move_agents_unknown: "CrazyAgent can't check your agents, so it won't move the folder. Restart CrazyAgent, then try again.",
   home_clone_running: "A repository is being cloned into your projects folder. Try again when it is done.",
   home_move_same: "This is already your projects folder.",
