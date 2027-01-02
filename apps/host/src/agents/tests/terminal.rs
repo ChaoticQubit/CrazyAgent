@@ -12,6 +12,7 @@ use sdk::generated::agents::{Agent, Provide};
 use super::usage::{account, counted, counts};
 use super::{Case, KEEPS_IN_BOX, PLUGIN, git, signed_in_as};
 use crate::agents::Projects;
+use crate::agents::project_move::AtWork;
 use crate::agents::terminal::{Action, Answer, interactive, only_wheel, replied, serve};
 use crate::agents::{Accounts, Picked};
 use crate::poll_support::poll_until;
@@ -499,11 +500,18 @@ fn the_open_shells_are_listed_with_their_project_until_they_end() {
         cols: 80,
     };
     let kept = opened(&case, shell());
-    let ended = opened(&case, shell());
-    typed(&case, &ended, "exit\r");
-    assert!(poll_until(Instant::now() + Duration::from_secs(20), || {
-        listed() == Answer::Shells(vec![(kept.clone(), "p1".to_owned())])
-    }));
+    let only_kept = || {
+        poll_until(Instant::now() + Duration::from_secs(20), || {
+            listed() == Answer::Shells(vec![(kept.clone(), "p1".to_owned())])
+        })
+    };
+    let long = "/usr/bin/head -c 200000 /dev/zero | /usr/bin/tr '\\000' x; exit\r";
+    for (way, line) in ["exit\r", long].into_iter().enumerate() {
+        let ended = opened(&case, shell());
+        typed(&case, &ended, line);
+        assert!(only_kept(), "way {way}");
+    }
+    assert_eq!(case.caps.at_work("p1"), Some(AtWork::Shell));
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&replied(
             case.caps.terminal(Action::Shells {})
@@ -515,6 +523,11 @@ fn the_open_shells_are_listed_with_their_project_until_they_end() {
         .terminal(Action::Close { id: kept })
         .expect("closed");
     assert_eq!(listed(), Answer::Shells(Vec::new()));
+    assert_eq!(
+        case.caps.at_work("p1"),
+        None,
+        "the two that ended stay open"
+    );
 }
 
 #[cfg(target_os = "macos")]

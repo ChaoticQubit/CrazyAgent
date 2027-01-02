@@ -393,7 +393,8 @@ fn only_the_terminals_this_editor_opened_are_reached_through_it() {
         )])),
         "the app shows its own terminals and not the editor's"
     );
-    assert!(shown.fixture.caps.has_shell(&shown.fixture.project));
+    let at_work = shown.fixture.caps.at_work(&shown.fixture.project);
+    assert_eq!(at_work, Some(crate::agents::project_move::AtWork::Shell));
     let Shown {
         fixture, bridge, ..
     } = shown;

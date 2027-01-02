@@ -5,6 +5,7 @@
 
 use super::Dispatch;
 use crate::agents::AgentCaps;
+use crate::agents::project_move::AtWork;
 use crate::daemon::requests::refused;
 use crate::project_policy::{UNLINKED, unseen_code};
 use crate::sdk_install::{HOST_STOPPING, Task};
@@ -476,17 +477,15 @@ impl Dispatch {
         if std::fs::symlink_metadata(&target).is_ok() {
             return Err("projects_move_exists");
         }
-        if agents.holds(project) {
-            return Err("projects_move_agents");
+        match agents.at_work(project) {
+            Some(AtWork::Agent) => Err("projects_move_agents"),
+            Some(AtWork::Shell) => Err("projects_move_terminals"),
+            None => Ok(Planned {
+                home,
+                origin,
+                target,
+            }),
         }
-        if agents.has_shell(project) {
-            return Err("projects_move_terminals");
-        }
-        Ok(Planned {
-            home,
-            origin,
-            target,
-        })
     }
 
     /// What the owner is shown before a project moves. Input: the project id. Output:

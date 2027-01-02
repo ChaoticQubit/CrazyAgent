@@ -378,16 +378,6 @@ impl AgentCaps {
         self
     }
 
-    /// Whether an agent works in a project or one's work there is neither accepted nor
-    /// discarded. Input: the project id. Output: true for either.
-    pub(crate) fn holds(&self, project: &str) -> bool {
-        let held = self.held();
-        held.records.all().any(|record| {
-            let closed = matches!(record.state, State::Accepted | State::Discarded);
-            record.project == project && !closed
-        })
-    }
-
     /// Prepares a project's tool cache for one start before the start takes what is held, so
     /// that a stop is answered meanwhile. The launch reads the project's choices again. Inputs:
     /// the project and the agent starting again, if any. Output: the start's place, which says
@@ -625,9 +615,12 @@ impl AgentCaps {
             .count()
     }
 
+    /// Whether a project shell is open: its process has not ended, however much of what it printed
+    /// is still to be read. One that ended and was not closed is not open.
     fn shell_runs(&self, shell: &terminal::Shell) -> bool {
         let (owner, run) = shell.run;
-        self.runs.read(owner, run, 0).is_ok_and(|read| !read.ended)
+        let read = self.runs.read(owner, run, 0);
+        read.is_ok_and(|read| read.ending.is_none())
     }
 
     /// Keeps how every open project shell that ended by itself did.

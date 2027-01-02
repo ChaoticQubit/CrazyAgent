@@ -3,6 +3,7 @@ use crate::daemon::requests::refused;
 use crate::sdk_storage::{HostLog, StorageCaps};
 use kernel_processes::spawn_gate;
 use kernel_storage::fs_home::{held, home};
+use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::PoisonError;
@@ -38,16 +39,8 @@ fn succeeds_on(mut command: Command, folder: &Path) -> bool {
 }
 
 /// A project's folder that may go to the Trash: a real folder of this user directly inside
-/// the projects folder, with nothing at work there. Inputs: the projects folder, the
-/// project's folder and the refusal for what is at work there, if anything is.
-fn trashable(
-    home: &Path,
-    folder: &Path,
-    busy: Option<&'static str>,
-) -> Result<PathBuf, &'static str> {
-    if let Some(code) = busy {
-        return Err(code);
-    }
+/// the projects folder. Inputs: the projects folder and the project's folder.
+fn trashable(home: &Path, folder: &Path) -> Result<PathBuf, &'static str> {
     let found = std::fs::symlink_metadata(folder).map_err(|_| "projects_trash_missing")?;
     if !found.is_dir() {
         return Err("projects_trash_not_folder");
@@ -72,51 +65,71 @@ fn moved(folder: &Path, run: impl FnOnce(&Path) -> bool) -> Result<(), &'static 
     (ran && gone).then_some(()).ok_or("projects_trash_failed")
 }
 
+/// The folder of a project, when it may go to the Trash as the store has it now.
+fn trash_target(db: &mut Connection, project: &str) -> Result<PathBuf, &'static str> {
+    let tx = db.transaction().map_err(|_| crate::session::STORE_FAILED)?;
+    let log = HostLog::reading(&tx);
+    let folder = crate::project_policy::project_folder(&StorageCaps::new(&log, 0), &tx, project)
+        .map_err(|_| "projects_trash_missing")?;
+    let home = home::home(&tx)
+        .map_err(|_| crate::session::STORE_FAILED)?
+        .ok_or("projects_home_unset")?;
+    trashable(&home, &folder)
+}
+
 impl Dispatch {
-    /// The refusal for what is at work in the project: an agent's work that waits, then an open
-    /// shell, or none. Refused with `projects_trash_agents_unknown` when the agents cannot be
-    /// asked.
+    /// Runs `work` while nothing is at work in the project and nothing starts there. Refused with
+    /// what is at work, an agent's work that waits before an open shell, or with
+    /// `projects_trash_agents_unknown` when the agents cannot be asked.
     #[cfg(unix)]
-    fn at_work(&self, project: &str) -> Result<Option<&'static str>, &'static str> {
-        let agents = self
-            .agents
-            .as_ref()
-            .ok_or("projects_trash_agents_unknown")?;
-        if agents.holds(project) {
-            return Ok(Some("projects_trash_agents"));
+    fn while_closed<T>(
+        &self,
+        project: &str,
+        work: impl FnOnce() -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
+        use crate::agents::project_move::AtWork;
+        let agents = self.agents.as_ref();
+        let agents = agents.ok_or("projects_trash_agents_unknown")?;
+        match agents.while_closed(project, work) {
+            Ok(done) => done,
+            Err(AtWork::Agent) => Err("projects_trash_agents"),
+            Err(AtWork::Shell) => Err("projects_trash_terminals"),
         }
-        let shell = agents.has_shell(project);
-        Ok(shell.then_some("projects_trash_terminals"))
     }
 
     /// Refused with `projects_trash_unsupported`: this system runs no agents and has no
     /// Trash command.
     #[cfg(not(unix))]
-    fn at_work(&self, _: &str) -> Result<Option<&'static str>, &'static str> {
+    fn while_closed<T>(
+        &self,
+        _: &str,
+        _: impl FnOnce() -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
         Err("projects_trash_unsupported")
     }
 
-    fn trash_target(&self, project: &str) -> Result<PathBuf, &'static str> {
+    /// Does `work` with the folder of a project that may go to the Trash now, while nothing is at
+    /// work there and nothing starts. The store is let go before the work.
+    fn with_target<T>(
+        &self,
+        project: &str,
+        work: impl FnOnce(&Path) -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
         if trasher().is_none() {
             return Err("projects_trash_unsupported");
         }
-        let busy = self.at_work(project)?;
         let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-        let tx = db.transaction().map_err(|_| crate::session::STORE_FAILED)?;
-        let log = HostLog::reading(&tx);
-        let folder =
-            crate::project_policy::project_folder(&StorageCaps::new(&log, 0), &tx, project)
-                .map_err(|_| "projects_trash_missing")?;
-        let home = home::home(&tx)
-            .map_err(|_| crate::session::STORE_FAILED)?
-            .ok_or("projects_home_unset")?;
-        trashable(&home, &folder, busy)
+        self.while_closed(project, move || {
+            let target = trash_target(&mut db, project);
+            drop(db);
+            work(&target?)
+        })
     }
 
     /// The path the owner is shown before a project's folder goes to the Trash. Input: the
     /// project id. Output: `{"path":".."}`, or the refusal.
     pub(super) fn plan_trash(&self, project: &str) -> Vec<u8> {
-        match self.trash_target(project) {
+        match self.with_target(project, |path| Ok(path.to_owned())) {
             Ok(path) => serde_json::json!({ "path": path }).to_string().into_bytes(),
             Err(code) => refused(code),
         }
@@ -126,19 +139,24 @@ impl Dispatch {
     /// as it stands now. Input: the JSON pair of project id and shown path. Output:
     /// `{"done":true}`, or the refusal.
     pub(super) fn trash(&self, value: &str) -> Vec<u8> {
-        let done = serde_json::from_str::<(String, String)>(value)
-            .map_err(|_| "projects_trash_missing")
-            .and_then(|(project, shown)| {
-                let path = self.trash_target(&project)?;
-                if path != Path::new(&shown) {
-                    return Err("projects_trash_changed");
-                }
-                moved(&path, to_trash)
-            });
-        match done {
+        match self.trash_by(value, to_trash) {
             Ok(()) => br#"{"done":true}"#.to_vec(),
             Err(code) => refused(code),
         }
+    }
+
+    /// The work of [`Self::trash`] with the command that moves a folder to the Trash given.
+    pub(super) fn trash_by(
+        &self,
+        value: &str,
+        run: impl FnOnce(&Path) -> bool,
+    ) -> Result<(), &'static str> {
+        let (project, shown) = serde_json::from_str::<(String, String)>(value)
+            .map_err(|_| "projects_trash_missing")?;
+        self.with_target(&project, |path| match path == Path::new(&shown) {
+            true => moved(path, run),
+            false => Err("projects_trash_changed"),
+        })
     }
 }
 
@@ -148,31 +166,27 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn only_a_folder_directly_in_the_projects_folder_with_no_waiting_work_may_go() {
+    fn only_a_folder_directly_in_the_projects_folder_may_go() {
         let temp = tempfile::tempdir().unwrap();
         let base = fs::canonicalize(temp.path()).unwrap();
         let home = base.join("home");
         for folder in ["home/app/inner", "outside"] {
             fs::create_dir_all(base.join(folder)).unwrap();
         }
-        assert_eq!(
-            trashable(&home, &home.join("app"), None),
-            Ok(home.join("app"))
-        );
-        for (folder, busy, code) in [
-            (home.join("app"), Some("busy"), "busy"),
-            (home.join("gone"), None, "projects_trash_missing"),
-            (home.clone(), None, "projects_trash_outside"),
-            (home.join("app/inner"), None, "projects_trash_outside"),
-            (base.join("outside"), None, "projects_trash_outside"),
+        assert_eq!(trashable(&home, &home.join("app")), Ok(home.join("app")));
+        for (folder, code) in [
+            (home.join("gone"), "projects_trash_missing"),
+            (home.clone(), "projects_trash_outside"),
+            (home.join("app/inner"), "projects_trash_outside"),
+            (base.join("outside"), "projects_trash_outside"),
         ] {
-            assert_eq!(trashable(&home, &folder, busy), Err(code), "{folder:?}");
+            assert_eq!(trashable(&home, &folder), Err(code), "{folder:?}");
         }
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(base.join("outside"), home.join("link")).unwrap();
             assert_eq!(
-                trashable(&home, &home.join("link"), None),
+                trashable(&home, &home.join("link")),
                 Err("projects_trash_not_folder")
             );
         }

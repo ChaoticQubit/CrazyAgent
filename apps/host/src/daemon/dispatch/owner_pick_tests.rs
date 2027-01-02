@@ -4,6 +4,7 @@ use crate::agents::terminal::{Action, Answer};
 use crate::agents::tests::{Case, PLUGIN};
 use crate::daemon::dispatch::tests::over;
 use crate::daemon::dispatch::{Dispatch, Phase};
+use crate::poll_support::poll_until;
 use crate::serving::Serving;
 use bus_gateway::Confirms;
 use bus_gateway::Grants;
@@ -14,6 +15,7 @@ use sdk::generated::agents::Provide;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 fn read(reply: Vec<u8>) -> Value {
     serde_json::from_slice(&reply).unwrap()
@@ -274,8 +276,9 @@ fn a_move_is_not_planned_while_an_agents_work_is_neither_accepted_nor_discarded(
     assert_eq!(planned, json!({"refused": "home_move_agents_open"}));
 }
 
-#[test]
-fn the_projects_folder_does_not_move_while_a_shell_is_open() {
+/// Plans and asks for a move of the projects folder while a shell is open, which refuses it, and
+/// again after `end`, given the agents and the shell's id, which lets it go.
+fn moves_only_after(end: impl Fn(&AgentCaps, &str)) {
     let rig = rig();
     rig.pick(Picking::SetHome, &rig.folder("home"));
     rig.pick(Picking::NewFolder, "app");
@@ -303,10 +306,31 @@ fn the_projects_folder_does_not_move_while_a_shell_is_open() {
     };
     assert_eq!(moved()["refusal"]["code"], "home_move_terminals_open");
     assert!(rig.base.join("home/app").is_dir());
-    let closed = rig.agents.terminal(Action::Close { id });
-    assert_eq!(closed, Ok(Answer::Done));
+    end(&rig.agents, &id);
     assert_eq!(moved()["output"]["folders"], 1);
     assert!(rig.base.join("next/app").is_dir());
+}
+
+#[test]
+fn the_projects_folder_does_not_move_while_a_shell_is_open() {
+    moves_only_after(|agents, id| {
+        let closed = agents.terminal(Action::Close { id: id.to_owned() });
+        assert_eq!(closed, Ok(Answer::Done));
+    });
+}
+
+/// A shell that ended by itself and was never closed does not hold the projects folder back.
+#[test]
+fn the_projects_folder_moves_once_its_shell_ended_by_itself() {
+    moves_only_after(|agents, id| {
+        let typed = agents.terminal(Action::Input {
+            id: id.to_owned(),
+            data_hex: "657869740d".into(),
+        });
+        assert_eq!(typed, Ok(Answer::Done));
+        let gone = || agents.terminal(Action::Shells {}) == Ok(Answer::Shells(Vec::new()));
+        assert!(poll_until(Instant::now() + Duration::from_secs(60), gone));
+    });
 }
 
 #[test]

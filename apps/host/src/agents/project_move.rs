@@ -2,6 +2,8 @@
 //! folder moves.
 
 use super::activity::{self, Told};
+use super::records::State;
+use super::terminal::Shell;
 use super::turn::Turn;
 use super::{AgentCaps, aside, discarded_git, now_ms};
 use crate::plain_file;
@@ -18,16 +20,57 @@ const LINK_BYTES_MAX: u64 = 64 * 1024;
 
 const FAILED: &str = "projects_move_links_failed";
 
+/// What keeps a project's folder where it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AtWork {
+    /// An agent works there, or one's work is neither accepted nor discarded.
+    Agent,
+    /// A shell is open there, or that can't be told.
+    Shell,
+}
+
 impl AgentCaps {
-    /// Whether a project has a shell open. Input: the project id. Output: the answer, true
-    /// when it can't be told.
-    pub(crate) fn has_shell(&self, project: &str) -> bool {
-        self.shell_open(&mut self.held(), |of| of == project)
+    /// What is at work in a project now. Input: the project id. Output: it, an agent before a
+    /// shell, or none.
+    pub(crate) fn at_work(&self, project: &str) -> Option<AtWork> {
+        self.working_in(&mut self.held(), project)
+    }
+
+    /// Runs `work` while nothing is at work in a project and no agent or shell of any project
+    /// starts. What is open can be looked at and typed into meanwhile. Inputs: the project id and
+    /// the work, which asks nothing of the agents. Output: what the work answers.
+    ///
+    /// # Errors
+    ///
+    /// What is at work in the project, with the work not run.
+    pub(crate) fn while_closed<T>(
+        &self,
+        project: &str,
+        work: impl FnOnce() -> T,
+    ) -> Result<T, AtWork> {
+        let mut held = self.held();
+        match self.working_in(&mut held, project) {
+            Some(at_work) => Err(at_work),
+            None => Ok(held.apart(work)),
+        }
+    }
+
+    fn working_in(&self, held: &mut Turn<'_>, project: &str) -> Option<AtWork> {
+        let agent = held.records.all().any(|record| {
+            let closed = matches!(record.state, State::Accepted | State::Discarded);
+            record.project == project && !closed
+        });
+        if agent {
+            return Some(AtWork::Agent);
+        }
+        self.shell_open(held, |of| of == project)
+            .then_some(AtWork::Shell)
     }
 
     /// Whether a shell is open of a project that `counts`, true when it can't be told.
     pub(super) fn shell_open(&self, held: &mut Turn<'_>, counts: impl Fn(&str) -> bool) -> bool {
-        self.reap(held).is_err() || held.shells.values().any(|shell| counts(&shell.project))
+        let open = |shell: &Shell| counts(&shell.project) && self.shell_runs(shell);
+        self.reap(held).is_err() || held.shells.values().any(open)
     }
 
     /// Points every record of a project whose folder was `from` at `to`, so its history,

@@ -1,5 +1,6 @@
 use super::{Step, landed, record};
 use crate::agents::AgentCaps;
+use crate::agents::terminal::{Action, Answer};
 use crate::agents::tests::{Case, PLUGIN};
 use crate::daemon::dispatch::tests::{logged, over};
 use crate::daemon::dispatch::{Dispatch, Phase, Picking};
@@ -452,11 +453,7 @@ fn a_project_with_an_open_shell_is_neither_moved_nor_put_in_the_trash() {
     let free = trash();
     assert_ne!(free, "projects_trash_terminals");
     let shown = json!(["p1", rig.kept, rig.home.join("project"), "move"]).to_string();
-    let mut opened = asked(json!({ "do": "shell", "project": "p1", "rows": 24, "cols": 80 }));
-    while let Some(id) = opened["opening"].as_str() {
-        opened = asked(json!({ "do": "opening", "id": id }));
-    }
-    assert!(opened["terminal"].is_string(), "{opened}");
+    let id = open_shell(&rig);
     let moved = rig.pick(Picking::MoveProject, &shown);
     for refused in [&moved, &rig.plan()] {
         assert_eq!(refused["refused"], "projects_move_terminals");
@@ -471,15 +468,91 @@ fn a_project_with_an_open_shell_is_neither_moved_nor_put_in_the_trash() {
         .bytes()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let typed = asked(json!({ "do": "input", "id": opened["terminal"], "data_hex": keys }));
+    let typed = asked(json!({ "do": "input", "id": id, "data_hex": keys }));
     assert_eq!(typed["done"], true, "{typed}");
     let after = rig.kept.join("after");
     let works = poll_until(Instant::now() + Duration::from_secs(60), || after.is_file());
     assert!(works, "the shell does not work on");
-    asked(json!({ "do": "close", "id": opened["terminal"] }));
+    asked(json!({ "do": "close", "id": id }));
     assert_eq!(trash(), free);
     assert_eq!(rig.plan()["can_move"], true);
     assert_eq!(rig.folder(), Ok(rig.kept.clone()));
+}
+
+/// Opens a shell of the rig's project and waits until it is open. Output: its id.
+fn open_shell(rig: &Rig) -> String {
+    let asked = |action: Value| -> Value {
+        serde_json::from_slice(&rig.dispatch.terminal(action)).unwrap()
+    };
+    let mut opened = asked(json!({ "do": "shell", "project": "p1", "rows": 24, "cols": 80 }));
+    while let Some(id) = opened["opening"].as_str() {
+        opened = asked(json!({ "do": "opening", "id": id }));
+    }
+    let id = opened["terminal"].as_str();
+    id.unwrap_or_else(|| panic!("{opened}")).to_owned()
+}
+
+/// A shell that ended by itself and was never closed holds back neither the move of its project nor
+/// the Trash.
+#[test]
+fn a_shell_that_ended_holds_back_neither_a_move_nor_the_trash() {
+    let rig = rig();
+    let asked = |action: Value| -> Value {
+        serde_json::from_slice(&rig.dispatch.terminal(action)).unwrap()
+    };
+    let trash = || rig.pick(Picking::PlanTrash, "p1");
+    let free = trash();
+    let id = open_shell(&rig);
+    let keys = json!({ "do": "input", "id": id, "data_hex": "657869740d" });
+    assert_eq!(asked(keys)["done"], true);
+    let gone = || asked(json!({ "do": "shells" }))["shells"] == json!([]);
+    assert!(poll_until(Instant::now() + Duration::from_secs(60), gone));
+    assert_eq!(trash(), free);
+    assert_eq!(rig.plan()["can_move"], true, "{}", rig.plan());
+    assert_eq!(rig.move_it("move")["done"], true);
+    assert_eq!(rig.folder(), Ok(rig.home.join("project")));
+    if free["refused"] != "projects_trash_unsupported" {
+        assert_eq!(trash(), json!({ "path": rig.home.join("project") }));
+    }
+}
+
+/// From the look for open shells until the Trash has the folder no shell of any project starts, what
+/// is open can still be looked at, and the shell asked for meanwhile finds no project.
+#[test]
+fn no_shell_opens_while_the_trash_takes_a_project() {
+    let rig = rig();
+    if rig.pick(Picking::PlanTrash, "p1")["refused"] == "projects_trash_unsupported" {
+        return;
+    }
+    let folder = rig.kept.clone();
+    let projects = folder.parent().unwrap();
+    let mut db = rig.db();
+    let tx = db.transaction().unwrap();
+    home::set_home(&tx, projects).unwrap();
+    tx.commit().unwrap();
+    let away = projects.join("away");
+    let shell = || Action::Shell {
+        project: "p1".into(),
+        rows: 24,
+        cols: 80,
+    };
+    let value = json!(["p1", folder]).to_string();
+    let asked = std::thread::scope(|scope| {
+        let mut asked = None;
+        let done = rig.dispatch.trash_by(&value, |at| {
+            assert!(rig.agents.working().is_none(), "a shell could start");
+            asked = Some(scope.spawn(|| rig.agents.terminal(shell())));
+            let listed = rig.agents.terminal(Action::Shells {});
+            assert_eq!(listed, Ok(Answer::Shells(Vec::new())));
+            fs::rename(at, &away).is_ok()
+        });
+        assert_eq!(done, Ok(()));
+        asked.expect("the command ran").join().expect("answered")
+    });
+    assert!(asked.is_err(), "{asked:?}");
+    assert!(!folder.exists() && away.is_dir());
+    let working = rig.agents.working().expect("nothing holds the agents");
+    assert!(working.iter().all(|(_, count)| *count == 0), "{working:?}");
 }
 
 #[test]
