@@ -29,6 +29,10 @@ const COPY_WAIT: Duration = Duration::from_secs(5);
 /// The capability that moves the projects folder to a picked place.
 const MOVE_HOME: &str = "projects.move_home";
 
+/// The refusal while a terminal of any project is open.
+#[cfg(unix)]
+const TERMINALS_OPEN: &str = "home_move_terminals_open";
+
 /// The capability that finishes or undoes a projects folder move that stopped part way.
 const END_MOVE: &str = "projects.end_move";
 
@@ -425,7 +429,7 @@ impl Dispatch {
             return self.use_project_folder(value);
         }
         if picking == Picking::MoveHome
-            && let Err(code) = self.agents_closed()
+            && let Err(code) = self.home_closed()
         {
             return refused(code);
         }
@@ -545,10 +549,19 @@ impl Dispatch {
     #[cfg(unix)]
     fn home_left(&self, capability: &str) -> Result<(), &'static str> {
         match capability == MOVE_HOME {
-            true => drop(self.agents_closed()?),
-            false => self.terminals_closed(None, "home_move_terminals_open")?,
+            true => self.home_closed()?,
+            false => self.terminals_closed(None, TERMINALS_OPEN)?,
         }
-        self.editor_left(None)
+        self.editor_left(None)?;
+        self.terminals_closed(None, TERMINALS_OPEN)
+    }
+
+    /// [`Self::agents_closed`], once what the closed terminals left running was ended. The store must
+    /// not be held.
+    #[cfg(unix)]
+    fn home_closed(&self) -> Result<(), &'static str> {
+        self.terminals_closed(None, TERMINALS_OPEN)?;
+        self.agents_closed().map(drop)
     }
 
     /// Keeps the agents still for a move of the projects folder, which would leave an open
@@ -558,11 +571,17 @@ impl Dispatch {
     #[cfg(unix)]
     fn agents_closed(&self) -> Result<impl Sized + '_, &'static str> {
         let agents = self.agents.as_deref().ok_or("home_move_agents_unknown")?;
-        self.terminals_closed(None, "home_move_terminals_open")?;
+        self.terminals_known_closed(None, TERMINALS_OPEN)?;
         agents.all_closed().ok_or("home_move_agents_open")
     }
 
     /// No agent runs on this system, so none holds a move back.
+    #[cfg(not(unix))]
+    fn home_closed(&self) -> Result<(), &'static str> {
+        Ok(())
+    }
+
+    /// As [`Self::home_closed`].
     #[cfg(not(unix))]
     fn agents_closed(&self) -> Result<(), &'static str> {
         Ok(())

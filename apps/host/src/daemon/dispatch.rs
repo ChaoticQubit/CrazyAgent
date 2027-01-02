@@ -418,6 +418,23 @@ impl Dispatch {
         Arc::clone(&self.editor)
     }
 
+    /// The host's start: ends what an earlier host left running in the editors and terminals it had,
+    /// without waiting for that of the sandboxed ones.
+    #[cfg(unix)]
+    pub(crate) fn at_start(&self) {
+        self.editor.at_start();
+        if let Some(agents) = &self.agents {
+            agents.end_left_at_start();
+        }
+    }
+
+    /// Holds the store for as long as a row's work takes. Input: the work. Output: what it returned.
+    #[cfg(test)]
+    pub(crate) fn holding_the_store<T>(&self, work: impl FnOnce() -> T) -> T {
+        let _held = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        work()
+    }
+
     /// Serves one action of the owner's editor. Input: the action. Output: the reply.
     pub(crate) fn editor(&self, action: serde_json::Value) -> Vec<u8> {
         #[cfg(unix)]

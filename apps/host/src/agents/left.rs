@@ -1,6 +1,8 @@
 //! What the closed sandboxed terminals of the projects left running: asked of, ended and told of, by
 //! one way for every event that has to know.
 
+use std::sync::Arc;
+
 use super::activity::{self, Leaver};
 use super::project_move::Terminals;
 use super::turn::Turn;
@@ -106,8 +108,12 @@ impl AgentCaps {
     }
 
     /// What the terminals of a project, or of any for none, with those of its editor, leave as far as
-    /// is known, with nothing asked. Inputs: what is held and the project. Output: none when no
-    /// terminal is open and everything the sandboxed ones started is known to have ended.
+    /// is known, with nothing asked. Input: the project. Output: none when no terminal is open and
+    /// everything the sandboxed ones started is known to have ended.
+    pub(crate) fn terminals_known(&self, project: Option<&str>) -> Option<Terminals> {
+        Self::known(&self.held(), project)
+    }
+
     fn known(held: &Turn<'_>, project: Option<&str>) -> Option<Terminals> {
         let mut shells = held.shells.values();
         if shells.any(|shell| project.is_none_or(|named| shell.project == named))
@@ -120,7 +126,7 @@ impl AgentCaps {
             .then_some(Terminals::Unended)
     }
 
-    /// [`Self::known`], once what the closed ones left running was ended. Input: the
+    /// [`Self::terminals_known`], once what the closed ones left running was ended. Input: the
     /// project, none for every one.
     pub(crate) fn terminals_left(&self, project: Option<&str>) -> Option<Terminals> {
         let mut held = self.held();
@@ -130,6 +136,22 @@ impl AgentCaps {
                 let ended = self.terminals_ended_or_told(&mut held, project);
                 (!ended).then_some(Terminals::Unended)
             }
+        }
+    }
+
+    /// Ends what the terminals of an earlier host left running, on a thread of its own, and starts
+    /// none when nothing is known to be left.
+    pub(crate) fn end_left_at_start(self: &Arc<Self>) {
+        if !self.held().unended.may_remain(None) {
+            return;
+        }
+        let caps = Arc::clone(self);
+        let asking = std::thread::Builder::new().name("terminals-left".to_owned());
+        let spawned = asking.spawn(move || {
+            caps.terminals_ended_or_told(&mut caps.held(), None);
+        });
+        if let Err(error) = spawned {
+            eprintln!("terminals_left_unasked {error}");
         }
     }
 }

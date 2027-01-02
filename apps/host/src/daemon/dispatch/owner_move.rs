@@ -27,6 +27,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// The longest a request waits for a copy before it answers that the copy goes on.
 const COPY_WAIT: Duration = Duration::from_secs(5);
 
+/// The refusal while a terminal of the project is open.
+const TERMINALS_OPEN: &str = "projects_move_terminals";
+
 /// The steps that finish a move whose folder has landed, in order. Each may run again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Step {
@@ -481,7 +484,7 @@ impl Dispatch {
         if agents.holds(project) {
             return Err("projects_move_agents");
         }
-        self.terminals_closed(Some(project), "projects_move_terminals")?;
+        self.terminals_known_closed(Some(project), TERMINALS_OPEN)?;
         Ok(Planned {
             home,
             origin,
@@ -493,6 +496,7 @@ impl Dispatch {
     /// `{"source","target","can_move","can_copy","linked","submodule","worktrees"}`, or the
     /// refusal.
     pub(super) fn plan_project_move(&self, project: &str) -> Vec<u8> {
+        let _ = self.terminals_closed(Some(project), TERMINALS_OPEN);
         let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let running = hold(&self.copying);
         match self.planned_move(&mut db, running.as_deref(), project) {
@@ -550,11 +554,13 @@ impl Dispatch {
                 false => Err("projects_move_changed"),
             }
         };
+        let _ = self.terminals_closed(Some(&project), TERMINALS_OPEN);
         {
             let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
             planned(&mut db, hold(&self.copying).as_deref())?;
         }
         self.editor_left(Some(&project))?;
+        let _ = self.terminals_closed(Some(&project), TERMINALS_OPEN);
         let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let mut running = hold(&self.copying);
         let plan = planned(&mut db, running.as_deref())?;

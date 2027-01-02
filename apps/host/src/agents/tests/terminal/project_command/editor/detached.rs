@@ -32,6 +32,8 @@ use crate::store;
 use crate::switches::HostSwitches;
 use sdk::generated::agents::Provide;
 
+mod lowered;
+
 const WAIT: Duration = Duration::from_secs(60);
 const PLACE: &str = "CRAZYAGENT_TEST_EDITOR_TERMINAL";
 
@@ -288,14 +290,19 @@ impl<'a> Left<'a> {
     /// sandbox, was ended before the programs started. So its close cannot be confirmed.
     fn unguarded(host: &'a Host, place: &Place) -> Self {
         let left = Self::open(host, place, "own_branch", Shown::Editor);
+        left.unguards(place);
+        left.starts(place);
+        left
+    }
+
+    /// Ends the warden of the terminal's shell.
+    fn unguards(&self, place: &Place) {
         let file = place.root.join("shell.pid");
-        left.typed("echo $$ > shell.part && mv shell.part shell.pid\r");
+        self.typed("echo $$ > shell.part && mv shell.part shell.pid\r");
         assert!(poll_until(Instant::now() + WAIT, || file.exists()));
         let shell = fs::read_to_string(file).expect("its number");
         let shell = shell.trim().parse().expect("a number");
         end_warden(shell, &[]);
-        left.starts(place);
-        left
     }
 
     fn open(host: &'a Host, place: &Place, level: &str, shown: Shown) -> Self {
@@ -539,42 +546,52 @@ fn every_end_of_a_full_access_terminal_leaves_what_the_owner_detached_alone_in_a
 /// What [`host_to_kill`] prints once it runs, before the folder of its sockets.
 const UP: &str = "HOST UP ";
 
-/// Says that the terminal of [`host_to_kill`] has no warden.
-const UNGUARDED: &str = "CRAZYAGENT_TEST_UNGUARDED";
+/// What [`host_to_kill`] leaves running: a terminal with its warden or without, or an editor without.
+const LEAVES: &str = "CRAZYAGENT_TEST_LEAVES";
 
-/// The host of [`a_host_that_is_killed_leaves_nothing_of_a_confined_editor_terminal`], which its row
-/// kills.
+/// The host of [`what_a_killed_host_left_in_a_sandbox_ends_by_itself_or_at_the_next_start`], which its
+/// row kills.
 fn host_to_kill(base: &str) {
     let place = Place::at(Path::new(base), "kept/alpha");
     let host = place.host();
-    let left = match std::env::var_os(UNGUARDED) {
-        Some(_) => Left::unguarded(&host, &place),
-        None => Left::by(&host, &place, "own_branch", Shown::Editor),
+    let leaves = std::env::var(LEAVES).expect("what it leaves");
+    let left = match leaves.as_str() {
+        "guarded" => Some(Left::by(&host, &place, "own_branch", Shown::Editor)),
+        "unguarded" => Some(Left::unguarded(&host, &place)),
+        _ => None,
     };
-    let extension = left.extension.as_ref().expect("an editor");
-    println!("{UP}{}", extension.sockets.path().display());
+    let sockets = match &left {
+        Some(left) => {
+            let extension = left.extension.as_ref().expect("an editor");
+            extension.sockets.path().display().to_string()
+        }
+        None => {
+            editing(&place, &host, "own_branch");
+            let data = lowered::unguarded_editor(&place, &host);
+            fs::read_to_string(data.join("tmpdir")).expect("its temp folder")
+        }
+    };
+    println!("{UP}{sockets}");
     let (_held, over) = std::sync::mpsc::channel::<()>();
     let _ = over.recv_timeout(WAIT);
 }
 
 #[test]
-fn a_host_that_is_killed_leaves_nothing_of_a_confined_editor_terminal() {
+fn what_a_killed_host_left_in_a_sandbox_ends_by_itself_or_at_the_next_start() {
     if let Ok(base) = std::env::var(PLACE) {
         return host_to_kill(&base);
     }
-    for guarded in [true, false] {
+    for leaves in ["guarded", "unguarded", "editor"] {
         let held = tempfile::tempdir().expect("a folder");
         let place = Place::at(held.path(), "kept/alpha");
         let mut host = Command::new(std::env::current_exe().expect("this binary"));
         host.args([
-            "a_host_that_is_killed_leaves_nothing_of_a_confined_editor_terminal",
+            "what_a_killed_host_left_in_a_sandbox_ends_by_itself_or_at_the_next_start",
             "--nocapture",
         ])
         .env(PLACE, held.path())
+        .env(LEAVES, leaves)
         .stdout(Stdio::piped());
-        if !guarded {
-            host.env(UNGUARDED, "1");
-        }
         let mut host = spawn_gate::spawn(&mut host).expect("the host");
         let out = BufReader::new(host.stdout.take().expect("its output"));
         let mut lines = out.lines().map_while(Result::ok);
@@ -583,12 +600,15 @@ fn a_host_that_is_killed_leaves_nothing_of_a_confined_editor_terminal() {
         host.kill().expect("killed");
         host.wait().expect("gone");
         fs::remove_dir_all(sockets).expect("its sockets");
-        assert_eq!(living(&place.root).is_empty(), guarded);
-        kept_numbers(&place, &WAYS);
-        let moved = place.host().moved();
-        assert_eq!(moved["done"], true, "guarded {guarded}: {moved}");
-        let left = living(&place.base.join("numbers"));
-        assert!(left.is_empty(), "{left:?} outlived the move");
+        assert_eq!(living(&place.root).is_empty(), leaves == "guarded");
+        let host = place.host();
+        host.dispatch.at_start();
+        let ended = poll_until(Instant::now() + WAIT, || {
+            WAYS.iter().all(|way| running(&place.root, way).is_empty())
+        });
+        let left = living(&place.root);
+        assert!(ended, "{leaves}: {left:?} outlived the next start");
+        assert_eq!(host.moved()["done"], true, "{leaves}");
     }
 }
 
@@ -728,16 +748,23 @@ fn editor_folder(place: &Place, host: &Host) -> PathBuf {
     state.join("ide/project").join(&host.project)
 }
 
-/// Opens the project's editor, which starts a program as a task of its own.
+/// Opens the project's editor, which starts a program of [`ESCAPE`] as a task of its own.
 fn editing(place: &Place, host: &Host, level: &str) {
+    fs::write(place.root.join("escape.pl"), ESCAPE).expect("the program");
+    let (root, other) = (place.root.display(), place.other());
+    let task = format!("{root}/escape.pl\ndouble\n{root}\n{}\n", other.display());
+    editing_with(place, host, level, &task);
+    assert!(started(&place.root, "double"), "the task never ran");
+}
+
+/// Opens the project's editor at a level, which runs perl as a task of its own. Input: perl's words,
+/// one a line.
+fn editing_with(place: &Place, host: &Host, level: &str, task: &str) {
     let saved = host.save(level, 1);
     assert!(saved["output"].is_string(), "{saved}");
-    fs::write(place.root.join("escape.pl"), ESCAPE).expect("the program");
     install(layout_of(&place.env).state_root(), EDITOR);
     let data = editor_folder(place, host).join("server-data");
     fs::create_dir_all(&data).expect("its data");
-    let (root, other) = (place.root.display(), place.other());
-    let task = format!("{root}/escape.pl\ndouble\n{root}\n{}\n", other.display());
     fs::write(data.join("task"), task).expect("the task");
     let asked = |verb: &str| -> Value {
         let action = json!({ "do": verb, "project": host.project });
@@ -750,7 +777,6 @@ fn editing(place: &Place, host: &Host, level: &str) {
         last["running"] == true
     });
     assert!(up, "{last}");
-    assert!(started(&place.root, "double"), "the task never ran");
 }
 
 /// Moves a project, or the projects folder it is in, while its editor runs, and looks for what a task

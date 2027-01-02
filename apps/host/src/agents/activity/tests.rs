@@ -359,6 +359,35 @@ fn what_a_terminal_or_the_editor_left_running_is_named_once() {
 }
 
 #[test]
+fn what_may_keep_the_access_from_before_is_named_or_said_to_be_untold_each_time() {
+    let held = tempfile::tempdir().expect("a folder");
+    let names = ["node (process 1)".to_owned(), "perl (process 2)".to_owned()];
+    for (from, count) in [
+        (Leaver::Terminal, 0),
+        (Leaver::Terminal, 0),
+        (Leaver::Editor, 0),
+        (Leaver::Terminal, 1),
+        (Leaver::Editor, 2),
+    ] {
+        note_keeps_access(held.path(), "p1", from, &names[..count], 7);
+    }
+    let rows = page(held.path(), "p1", 0).expect("rows").items;
+    let told: Vec<&str> = rows.iter().rev().map(|row| row.text.as_str()).collect();
+    let untold = "CrazyAgent can't tell whether everything that a closed terminal of this project started has ended, so a program may still be running with the access the project had before. Restart this computer to end it for sure";
+    assert_eq!(
+        told,
+        [
+            untold,
+            untold,
+            "CrazyAgent can't tell whether everything that this project's editor started has ended, so a program may still be running with the access the project had before. Restart this computer to end it for sure",
+            "CrazyAgent found a program that a closed terminal of this project left running: node (process 1). It may still have the access the project had before. Quit it, or restart this computer to end it for sure",
+            "CrazyAgent found programs that this project's editor may have left running: node (process 1), perl (process 2). They may still have the access the project had before. Quit them, or restart this computer to end it for sure",
+        ]
+    );
+    assert!(rows.iter().all(|row| row.kind == "end_unknown"));
+}
+
+#[test]
 fn the_file_goes_with_its_project_and_no_sooner() {
     let case = case(FAILS);
     ended(&case);

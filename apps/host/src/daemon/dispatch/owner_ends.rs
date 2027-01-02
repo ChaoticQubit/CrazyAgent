@@ -9,9 +9,18 @@ use crate::agents::project_move::Terminals;
 const TERMINALS: &str = "projects_terminals_unended";
 const EDITOR: &str = "projects_editor_unended";
 
+fn refusing(left: Option<Terminals>, open: &'static str) -> Result<(), &'static str> {
+    match left {
+        None => Ok(()),
+        Some(Terminals::Open) => Err(open),
+        Some(Terminals::Unended) => Err(TERMINALS),
+    }
+}
+
 impl Dispatch {
     /// Refuses while the terminals of a project, or of every one for none, hold its folder where it
-    /// is. Inputs: the project and the code for an open terminal.
+    /// is, once what the closed ones left running was ended. The store must not be held, since that
+    /// takes a while. Inputs: the project and the code for an open terminal.
     ///
     /// # Errors
     ///
@@ -22,11 +31,24 @@ impl Dispatch {
         open: &'static str,
     ) -> Result<(), &'static str> {
         let agents = self.agents.as_ref();
-        match agents.and_then(|agents| agents.terminals_left(project)) {
-            None => Ok(()),
-            Some(Terminals::Open) => Err(open),
-            Some(Terminals::Unended) => Err(TERMINALS),
-        }
+        refusing(
+            agents.and_then(|agents| agents.terminals_left(project)),
+            open,
+        )
+    }
+
+    /// [`Self::terminals_closed`] by what is known, with nothing asked, for a call that holds the
+    /// store.
+    pub(super) fn terminals_known_closed(
+        &self,
+        project: Option<&str>,
+        open: &'static str,
+    ) -> Result<(), &'static str> {
+        let agents = self.agents.as_ref();
+        refusing(
+            agents.and_then(|agents| agents.terminals_known(project)),
+            open,
+        )
     }
 
     /// Stops the editor of a project, or every one for none, and tells in a project's activity of

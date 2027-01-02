@@ -259,9 +259,9 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         #[cfg(unix)]
         dispatch.settle_project_move();
         #[cfg(unix)]
-        let editor = dispatch.editor_host();
+        dispatch.at_start();
         #[cfg(unix)]
-        editor.at_start();
+        let editor = dispatch.editor_host();
         let left = dispatch::LeftKeys::read(layout.state_root());
         std::thread::spawn(move || left.clear());
         #[cfg(windows)]
