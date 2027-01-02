@@ -102,6 +102,10 @@ pub fn cutting(
     let rewrite = target.is_some() || !found.cut;
     let target = target.unwrap_or_else(|| found.list.to_vec());
     let noted = snapshot::guard(saved, path, sid, found.cut, found.list, &target, leaving)?;
+    let noted = Snapshot {
+        back: None,
+        ..noted
+    };
     Ok(Edit {
         noted: Some(noted),
         wanted: rewrite.then_some(Wanted::Cut(target)),
@@ -177,11 +181,11 @@ pub fn withdrawing(
     }
     let release = snapshot::release(saved, found.list, sid, gone, standing)?;
     assert_eq!(standing.here, release.snapshot.is_some());
-    let changed = release.list.as_ref().filter(|_| release.owner_changed);
-    let noted = match (&release.snapshot, changed) {
+    let noted = match (&release.snapshot, &release.list) {
         (Some(snapshot), _) => Some(snapshot.clone()),
-        (None, changed) => {
-            let changed = changed.map(|wanted| (&wanted[..], found.cut));
+        (None, None) => None,
+        (None, Some(wanted)) => {
+            let changed = release.owner_changed.then_some((&wanted[..], found.cut));
             snapshot::handing_back(saved, found.list, changed, gone)?
         }
     };

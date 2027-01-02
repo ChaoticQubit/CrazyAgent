@@ -1,5 +1,5 @@
 //! Guards of two agents one below the other, and lists and records other helpers left.
-use super::disk::{AGENTS, FULL, entry, list, passed, rights, snapshots};
+use super::disk::{AGENTS, FULL, entry, list, parts, passed, rights, snapshots};
 use super::{GROUP, READ};
 use crate::back::{Reach, Root, walks};
 use crate::dacl::{
@@ -9,7 +9,7 @@ use crate::grants;
 use crate::handed::{beyond, handed, renewed};
 use crate::plan::{Access, Ace, MODIFY, plan, same, within};
 use crate::profile::{BoundaryProfile, Capability, Guard, Guarded};
-use crate::snapshot::{self, guard};
+use crate::snapshot::{self, Gone, guard};
 
 const TOP: &str = r"C:\mira\shop";
 const OUTER: &str = r"C:\mira\shop\a";
@@ -201,7 +201,7 @@ fn the_folder_above_a_guarded_path_that_is_missing_is_kept() {
     assert_eq!((git, git.rights().below), (Access::KeepEntries, MODIFY));
 }
 
-/// A shared record of the version before, as a helper left it that came to its end or was stopped before its
+/// A shared record of the first version, as a helper left it that came to its end or was stopped before its
 /// write: the next guard keeps the owner's list, and takes what is there for a helper's in the first case only, as
 /// that record does not say what was there before.
 #[test]
@@ -221,6 +221,39 @@ fn a_shared_record_of_the_version_before_is_gone_on_with() {
         assert_eq!(next.changed, changed);
         assert_eq!(next.original, old[0].original);
         assert!(snapshots(&[next]).starts_with(snapshot::HEADER));
+    }
+}
+
+/// A shared record of the version after that one tells a path whose release had begun to give it back by naming the
+/// same list twice: what the owner took off such a path stays off, and what a guard kept the owner from seeing
+/// comes back on any other one. It is written again with that state.
+#[test]
+fn a_shared_record_that_names_a_list_twice_says_that_the_path_is_given_back() {
+    let other = entry(0, 3, READ, Q);
+    let own = [entry(0, 3, FULL, &GROUP)];
+    let whole = list(&[&own[..], std::slice::from_ref(&other)].concat());
+    let set = converge(&whole, R, Access::Hidden, true).unwrap().unwrap();
+    assert_eq!(set, list(&own), "the guard took the other one off");
+    let hex = |list: &[u8]| -> String { list.iter().map(|byte| format!("{byte:02x}")).collect() };
+    let reach = [Reach {
+        container: R,
+        wrote: false,
+        own: false,
+    }];
+    let gone = Gone {
+        reaches: &reach,
+        private: &[],
+    };
+    for (before, comes_back) in [(hex(&set), false), ("-".to_owned(), true)] {
+        let (whole, set) = (hex(&whole), hex(&set));
+        let text = format!("crazyagent-win-protected 2\n1 1 {whole} {set} {before} {OUTER}\n");
+        let old = snapshot::decode(&text).unwrap();
+        assert_eq!(old[0].back.is_some(), !comes_back);
+        assert_eq!(snapshot::decode(&snapshots(&old)).unwrap(), old);
+        let now = list(&[own.to_vec(), vec![entry(1, 3, READ, &GROUP)]].concat());
+        let last = snapshot::release(&old[0], &now, R, &gone, false).unwrap();
+        let held = last.list.unwrap_or(now);
+        assert_eq!(parts(&held).contains(&other), comes_back);
     }
 }
 

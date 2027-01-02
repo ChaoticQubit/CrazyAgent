@@ -35,6 +35,8 @@ enum Kind {
     Add(bool, &'static [u8]),
     /// It takes all entries of one account or program off that are not inherited.
     TakeOff(&'static [u8]),
+    /// It does so at a moment when the folder has such an entry, which the owner sees then.
+    TakeOffSeen(&'static [u8]),
     /// It has the folder take nothing from above, with what it has from there as entries of its own.
     Close,
     /// It has the folder take from above.
@@ -430,7 +432,9 @@ impl Orders<'_> {
             }
         }
         let done = usize::from(state.owner.done);
-        if let Some(Some(edit)) = self.case.edits.get(done).copied() {
+        if let Some(Some(edit)) = self.case.edits.get(done).copied()
+            && self.can_be_done(&state, edit)
+        {
             let mut next = state;
             next.owner.cut |= u8::from(state.disk.folders[edit.at].1) << done;
             next.owner.done += 1;
@@ -453,6 +457,15 @@ impl Orders<'_> {
         }
         self.counted.insert(state, orders);
         orders
+    }
+
+    /// Whether the owner can make a change now: what is taken off as it is seen has to be there.
+    fn can_be_done(&self, state: &State, edit: Edit) -> bool {
+        let Kind::TakeOffSeen(sid) = edit.kind else {
+            return true;
+        };
+        let held = self.known.values.lists.get(state.disk.folders[edit.at].0);
+        parts(&held).iter().any(|entry| own_entry_for(entry, sid))
     }
 
     /// What may come next of what keeps helpers from a folder. A drive comes and goes while no helper is at work.
@@ -666,6 +679,11 @@ fn runs(act: Act, ended: Ended) -> Option<Plan> {
     }
 }
 
+/// Whether an entry is for one account or program and the folder did not inherit it.
+fn own_entry_for(entry: &[u8], sid: &[u8]) -> bool {
+    entry[1] & INHERITED == 0 && entry[8..] == *sid
+}
+
 /// Puts the owner's entry where Windows puts it: what is denied first, all before what is inherited, and none
 /// beside its equal.
 fn add(all: &mut Vec<Vec<u8>>, allows: bool, sid: &[u8]) {
@@ -690,7 +708,9 @@ fn edited(disk: &mut Disk, values: &mut Values, edit: Edit) {
     let mut all = parts(&values.lists.get(held));
     match edit.kind {
         Kind::Add(allows, sid) => add(&mut all, allows, sid),
-        Kind::TakeOff(sid) => all.retain(|entry| entry[1] & INHERITED != 0 || entry[8..] != *sid),
+        Kind::TakeOff(sid) | Kind::TakeOffSeen(sid) => {
+            all.retain(|entry| !own_entry_for(entry, sid));
+        }
         Kind::Close => {
             for entry in &mut all {
                 entry[1] &= !INHERITED;

@@ -7,15 +7,16 @@ use crate::profile::check_path;
 use crate::ways::{joined, split};
 
 /// The first line of the shared record of guarded paths, naming its format and version.
-pub const HEADER: &str = "crazyagent-win-protected 2";
-/// The first line of a record from before lists were saved ahead of a write, which is read still.
-const HEADER_BEFORE: &str = "crazyagent-win-protected 1";
+pub const HEADER: &str = "crazyagent-win-protected 3";
+/// The first lines of older records, which are read still ([`decode`]).
+const HEADER_TWO: &str = "crazyagent-win-protected 2";
+const HEADER_ONE: &str = "crazyagent-win-protected 1";
 /// The most guarded paths one record holds: a few per profile, for every agent on the machine.
 pub const PATHS_MAX: usize = 256;
 /// The longest access list kept for a guarded path; a path with a longer list is not guarded.
 pub const LIST_BYTES_MAX: usize = 8 * 1024;
-/// The largest record the helper reads: every path with three lists at the longest size.
-pub const RECORD_BYTES_MAX: usize = PATHS_MAX * (6 * LIST_BYTES_MAX + 1024 + 16);
+/// The largest record the helper reads: every path with three lists and a SID of 68 bytes, the longest sizes.
+pub const RECORD_BYTES_MAX: usize = PATHS_MAX * (6 * LIST_BYTES_MAX + 2 * 68 + 1024 + 16);
 
 /// What the boundary keeps for one guarded path, shared by every container that guards it:
 /// whether its list was protected and its explicit entries before the first cut, with the allows the packages
@@ -25,6 +26,10 @@ pub const RECORD_BYTES_MAX: usize = PATHS_MAX * (6 * LIST_BYTES_MAX + 1024 + 16)
 /// one of those two, or one of them without entries of agents whose access is being taken back. Every other
 /// difference is the owner's change, whoever the entry is for; the packages' allows that are kept are the ones the
 /// owner has after it ([`owned::packages`]).
+///
+/// `back` names the container whose release, the last one, began to give the path its own list back, until another
+/// guard cuts it. The path has either list then, and only one that names that container as it was written is the
+/// boundary's own. It is empty where an older record does not say which container it was.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
     pub path: String,
@@ -33,12 +38,23 @@ pub struct Snapshot {
     pub set: Vec<u8>,
     pub before: Option<Vec<u8>>,
     pub changed: bool,
+    pub back: Option<Vec<u8>>,
+}
+
+/// The entries of a list that are for one container alone, or why it is malformed.
+fn naming(list: &[u8], sid: &[u8]) -> Result<Entries, &'static str> {
+    let mut all = written(list)?;
+    all.retain(|entry| entry[0] <= 1 && entry[8..] == *sid);
+    Ok(all)
 }
 
 impl Snapshot {
     /// Whether a list is the boundary's own ([`Snapshot`]). Inputs: the list without ways and the containers
     /// whose access is being taken back. Output: the answer, or why a list is malformed.
     fn wrote(&self, list: &[u8], gone: &Gone<'_>) -> Result<bool, &'static str> {
+        if let Some(sid) = &self.back {
+            return self.guards(list, gone, sid);
+        }
         for known in std::iter::once(&self.set).chain(&self.before) {
             if gone.left_of(known, list)? {
                 return Ok(true);
@@ -48,14 +64,13 @@ impl Snapshot {
     }
 
     /// Whether a list is the boundary's own at the release of the last container that guards the path: it names that
-    /// one just as it did when it was written. The list the path gets back does not, and one that takes nothing
-    /// from above and looks like it is the owner's, who cut the path since. Inputs: as [`Self::wrote`] and the
-    /// container's SID.
+    /// one just as it did when it was written, and the one whose release began to give the path back. The list the
+    /// path gets back does not, and one that takes nothing from above and looks like it is the owner's, who cut the
+    /// path since. Inputs: as [`Self::wrote`] and the container's SID.
     fn guards(&self, list: &[u8], gone: &Gone<'_>, sid: &[u8]) -> Result<bool, &'static str> {
-        let of = |list: &[u8]| -> Result<Entries, &'static str> {
-            let mut all = written(list)?;
-            all.retain(|entry| entry[0] <= 1 && entry[8..] == *sid);
-            Ok(all)
+        let of = |list: &[u8]| -> Result<[Entries; 2], &'static str> {
+            let back = self.back.as_deref().unwrap_or(sid);
+            Ok([naming(list, sid)?, naming(list, back)?])
         };
         let here = of(list)?;
         for known in std::iter::once(&self.set).chain(&self.before) {
@@ -70,7 +85,7 @@ impl Snapshot {
     /// whether it takes nothing from above; one that does may be what the path got back, and one that could be
     /// either is that once a release began to give it back ([`handing_back`]).
     fn packages(&self, list: &[u8], cut: bool) -> Result<Entries, &'static str> {
-        let back = self.before.as_ref() == Some(&self.set) && (!cut || self.protected);
+        let back = self.back.is_some() && (!cut || self.protected);
         if back && !owned::tells(&self.set, &self.original, list)? {
             return owned::packages(&self.original, &[&self.original], list);
         }
@@ -188,7 +203,8 @@ fn written(list: &[u8]) -> Result<Vec<Vec<u8>>, &'static str> {
 /// that takes from above again counts as seen for the first time, with the packages' allows its owner had. A path already guarded is marked
 /// changed when its list is neither the boundary's own ([`Snapshot`]) nor its uncut original, as when the
 /// owner edited it. A container's way through the path is no
-/// such edit and is never kept ([`split`]). Inputs: the saved snapshot if any, the
+/// such edit and is never kept ([`split`]). That a release began to give the path back stays noted, which a caller
+/// that cuts the path takes off. Inputs: the saved snapshot if any, the
 /// path, the container SID, whether its list is protected now, its list now, the list
 /// about to be written and the other containers whose access is being taken back. Output: the snapshot, or the
 /// refusal when a list is malformed or longer than the boundary keeps.
@@ -234,6 +250,7 @@ pub fn guard(
             before: (current != target).then_some(current),
             set: target,
             changed: false,
+            back: saved.and_then(|saved| saved.back.clone()),
         });
     };
     assert!(same(&saved.path, path));
@@ -350,11 +367,12 @@ pub fn release(
     })
 }
 
-/// What to save before the last release of a path gives back what the guards took off it or narrowed, so that one
-/// that is stopped then is gone on with from that list: the list on the path is held twice, which no guard does.
-/// Inputs: the saved snapshot, the list on the path, where the owner changed it the one the path gets and whether
-/// that takes nothing from above, and the containers that are gone. Output: the snapshot, none when it stays as it
-/// is or the lists are longer than the boundary keeps, or why one is malformed.
+/// What to save before the last release of a path gives it its own list back, so that one that is stopped then is
+/// gone on with from that list, whatever other agents do in between: the list on the path, the one it gets and
+/// whose release it is. Inputs: the saved snapshot, the list on the path, where the owner changed it the one the
+/// path gets and whether that takes nothing from above, and the containers that are gone, first the one that is
+/// released. Output: the snapshot, none when it stays as it is or the owner's list is longer than the boundary
+/// keeps, or why one is malformed.
 pub fn handing_back(
     saved: &Snapshot,
     current: &[u8],
@@ -362,32 +380,28 @@ pub fn handing_back(
     gone: &Gone<'_>,
 ) -> Result<Option<Snapshot>, &'static str> {
     let (bare, _) = split(current)?;
-    let kept = match changed {
-        None => Snapshot {
-            original: gone.original(saved)?,
-            ..saved.clone()
-        },
+    let (original, protected) = match changed {
+        None => (gone.original(saved)?, saved.protected),
         Some((wanted, cut)) => {
             let own = explicit(&split(wanted)?.0)?;
-            Snapshot {
-                original: gone.taken(&own)?.unwrap_or(own),
-                protected: cut,
-                changed: true,
-                ..saved.clone()
-            }
+            (gone.taken(&own)?.unwrap_or(own), cut)
         }
     };
-    let found = owned::of(&explicit(&bare)?)?;
-    let whole = owned::of(&explicit(&kept.original)?)?;
-    let fits = bare.len().max(kept.original.len()) <= LIST_BYTES_MAX;
-    let kept = match fits && whole.iter().any(|entry| !found.contains(entry)) {
-        true => Snapshot {
-            before: Some(bare.clone()),
-            set: bare,
-            ..kept
-        },
-        false if changed.is_some() => return Ok(None),
-        false => kept,
+    if bare.len().max(original.len()) > LIST_BYTES_MAX {
+        return Ok(None);
+    }
+    let back = match &saved.back {
+        Some(back) if !naming(&bare, back)?.is_empty() => back,
+        _ => gone.reaches[0].container,
+    };
+    let kept = Snapshot {
+        path: saved.path.clone(),
+        protected,
+        original,
+        before: None,
+        set: bare,
+        changed: saved.changed || changed.is_some(),
+        back: Some(back.to_vec()),
     };
     Ok((kept != *saved).then_some(kept))
 }
@@ -471,8 +485,8 @@ fn flag(word: &str) -> Option<bool> {
 }
 
 /// Writes the shared record as text: the header, then one line per path with its protection,
-/// changed flag, original explicit list, last written list and the one found before it in lowercase hex, `-` for
-/// none, and the path last, since a path may hold spaces. Input: the snapshots. Output: the text, or the refusal
+/// changed flag, original explicit list, last written list, the one found before it and the container that is giving
+/// the path back in lowercase hex, `-` for none, and the path last, since a path may hold spaces. Input: the snapshots. Output: the text, or the refusal
 /// when there are more than 256 paths.
 pub fn encode(snapshots: &[Snapshot]) -> Result<String, &'static str> {
     if snapshots.len() > PATHS_MAX {
@@ -483,15 +497,17 @@ pub fn encode(snapshots: &[Snapshot]) -> Result<String, &'static str> {
         assert_eq!(check_path(&snapshot.path), Ok(()));
         assert!(snapshot.original.len() <= LIST_BYTES_MAX);
         assert!(snapshot.set.len() <= LIST_BYTES_MAX);
-        let before = snapshot.before.as_deref();
+        let (before, back) = (snapshot.before.as_deref(), snapshot.back.as_deref());
         assert!(before.is_none_or(|before| before.len() <= LIST_BYTES_MAX));
+        assert!(back.is_none_or(|sid| sid.is_empty() || package(sid)));
         text.push_str(&format!(
-            "{} {} {} {} {} {}\n",
+            "{} {} {} {} {} {} {}\n",
             u8::from(snapshot.protected),
             u8::from(snapshot.changed),
             hex(&snapshot.original),
             hex(&snapshot.set),
             before.map_or_else(|| NONE.to_owned(), hex),
+            back.map_or_else(|| NONE.to_owned(), hex),
             snapshot.path
         ));
     }
@@ -501,9 +517,9 @@ pub fn encode(snapshots: &[Snapshot]) -> Result<String, &'static str> {
 
 /// Reads a record written by [`encode`], refusing anything else rather than guessing what a
 /// guarded path held: the header first, flags 0 or 1, well-formed access lists in lowercase
-/// hex, plain drive paths, each path once, at most 256 lines. A record of the version before has no list
-/// found before a write. Input: the text. Output: the
-/// snapshots, or the refusal.
+/// hex, plain drive paths, each path once, at most 256 lines. Of the older records the first has no list found
+/// before a write, and the second says that a path is given back by naming the same list twice. Input: the text.
+/// Output: the snapshots, or the refusal.
 pub fn decode(text: &str) -> Result<Vec<Snapshot>, &'static str> {
     const DAMAGED: &str = "the record of guarded paths is damaged";
     if text.len() > RECORD_BYTES_MAX {
@@ -512,8 +528,9 @@ pub fn decode(text: &str) -> Result<Vec<Snapshot>, &'static str> {
     let body = text.strip_suffix('\n').ok_or(DAMAGED)?;
     let mut lines = body.split('\n');
     let fields_each = match lines.next() {
-        Some(HEADER) => 6,
-        Some(HEADER_BEFORE) => 5,
+        Some(HEADER) => 7,
+        Some(HEADER_TWO) => 6,
+        Some(HEADER_ONE) => 5,
         _ => return Err(DAMAGED),
     };
     let mut snapshots: Vec<Snapshot> = Vec::new();
@@ -524,17 +541,25 @@ pub fn decode(text: &str) -> Result<Vec<Snapshot>, &'static str> {
         let changed = flag(next()?).ok_or(DAMAGED)?;
         let original = unhex(next()?).ok_or(DAMAGED)?;
         let set = unhex(next()?).ok_or(DAMAGED)?;
-        let before = match fields_each {
-            6 => Some(next()?).filter(|text| *text != NONE),
-            _ => None,
+        let mut kept = |there: bool| match there.then(&mut next).transpose()? {
+            None | Some(NONE) => Ok(None),
+            Some(text) => unhex(text).map(Some).ok_or(DAMAGED),
         };
-        let before = before.map(|text| unhex(text).ok_or(DAMAGED)).transpose()?;
+        let (before, back) = (kept(fields_each > 5)?, kept(fields_each > 6)?);
+        let twice = fields_each == 6 && before.as_ref() == Some(&set);
+        let back = back.or(twice.then(Vec::new));
         let path = next()?;
         check_path(path).map_err(|_| DAMAGED)?;
         entries(&original).map_err(|_| DAMAGED)?;
         entries(&set).map_err(|_| DAMAGED)?;
         if let Some(before) = &before {
             entries(before).map_err(|_| DAMAGED)?;
+        }
+        if back
+            .as_ref()
+            .is_some_and(|sid| !sid.is_empty() && !package(sid))
+        {
+            return Err(DAMAGED);
         }
         if snapshots.len() == PATHS_MAX || snapshots.iter().any(|seen| same(&seen.path, path)) {
             return Err(DAMAGED);
@@ -546,6 +571,7 @@ pub fn decode(text: &str) -> Result<Vec<Snapshot>, &'static str> {
             set,
             before,
             changed,
+            back,
         });
     }
     assert!(snapshots.len() <= PATHS_MAX);
@@ -649,6 +675,7 @@ mod tests {
                 set: cut(),
                 before: Some(uncut()),
                 changed: false,
+                back: None,
             }
         );
         let again = guard(Some(&snapshot), HOOKS, &CONTAINER, true, &cut(), &cut()).unwrap();
@@ -774,18 +801,21 @@ mod tests {
             path: r"C:\Users\mira\Projects\shop\my context".into(),
             protected: true,
             changed: true,
+            back: Some(CONTAINER.to_vec()),
             ..first.clone()
         };
         let text = encode(&[first.clone(), second.clone()]).unwrap();
-        assert!(text.starts_with("crazyagent-win-protected 2\n"));
+        assert!(text.starts_with("crazyagent-win-protected 3\n"));
         assert!(text.ends_with(" C:\\Users\\mira\\Projects\\shop\\my context\n"));
         assert_eq!(decode(&text).unwrap(), [first.clone(), second]);
         assert_eq!(decode(&encode(&[]).unwrap()).unwrap(), []);
         let good = encode(std::slice::from_ref(&first)).unwrap();
         for bad in [
             String::new(),
-            good.replace(HEADER, "crazyagent-win-protected 3"),
-            good.replace(HEADER, HEADER_BEFORE),
+            good.replace(HEADER, "crazyagent-win-protected 4"),
+            good.replace(HEADER, HEADER_TWO),
+            good.replace(HEADER, HEADER_ONE),
+            good.replacen(" - C:", &format!(" {} C:", hex(&OWNER)), 1),
             good.replacen(&hex(&uncut()), "", 1),
             good.replacen("\n0 0 ", "\n2 0 ", 1),
             good.replacen("\n0 0 ", "\n0 x ", 1),
@@ -807,7 +837,7 @@ mod tests {
         }
         assert!(decode(&"x".repeat(RECORD_BYTES_MAX + 1)).is_err());
         let older = good.replace(HEADER, "crazyagent-win-protected 1").replacen(
-            &format!("{} C:", hex(&uncut())),
+            &format!("{} - C:", hex(&uncut())),
             "C:",
             1,
         );

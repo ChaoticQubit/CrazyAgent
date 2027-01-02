@@ -224,6 +224,56 @@ fn a_folder_its_owner_cuts_stays_cut() {
     run("the owner cuts, let in", &alone, LETS_IN, &closes, (1, 0));
 }
 
+/// Two agents that end one beside the other, of which the first guards the folder.
+fn ends(first: Act, second: Act) -> Story {
+    Story::of(&[(R, first), (Q, second)], [&[ENDS], &[ENDS], &[]])
+}
+
+/// The last release is stopped right after it gave the folder its list back, and another agent starts or ends before
+/// it is finished. The owner cuts the folder then, and it stays cut. What an agent that hides the folder writes
+/// there is the very list the owner makes by that, unless the folder lets others in.
+#[test]
+fn a_folder_its_owner_cuts_beside_another_agent_stays_cut() {
+    let starts = [WRITES, READS, GUARDS];
+    let starts = starts.map(|act| Story::of(&[(R, GUARDS)], [&[ENDS], &[act], &[]]));
+    let mut all = [ends(GUARDS, WRITES), ends(GUARDS, GUARDS)].to_vec();
+    all.extend(starts);
+    let closes = [does(Kind::Close)];
+    run("cut beside another", &all, PLAIN, &closes, (1, 0));
+    all.push(ends(HIDES, WRITES));
+    run("cut beside another, let in", &all, LETS_IN, &closes, (1, 0));
+    run(
+        "cut beside another, let in above",
+        &all,
+        LETS_IN_ABOVE,
+        &closes,
+        (1, 0),
+    );
+}
+
+/// The owner changes a folder that is guarded, the last release is stopped, and another agent may end before it is
+/// finished. What the owner sees on the folder and takes off then does not come back.
+#[test]
+fn what_the_owner_takes_off_as_it_is_seen_stays_off() {
+    let alone = [
+        Story::of(&[(R, GUARDS)], [&[ENDS], &[], &[]]),
+        Story::of(&[(R, HIDES)], [&[ENDS], &[], &[]]),
+        Story::of(&[(R, HIDES)], [&[WRITES], &[], &[]]),
+    ];
+    let beside = [
+        ends(GUARDS, WRITES),
+        ends(HIDES, WRITES),
+        ends(GUARDS, GUARDS),
+    ];
+    let all = [alone, beside].concat();
+    let seen = [&OTHER[..], &ALL_APPLICATION_PACKAGES].map(|sid| Edit {
+        at: GUARDED,
+        kind: Kind::TakeOffSeen(sid),
+    });
+    let changes = seen.map(|seen| [Some(EDITS[5]), Some(seen)]);
+    run("taken off as seen", &all, LETS_IN, &changes, (1, 0));
+}
+
 /// An agent starts with any profile, then with any other and with any third one, where one of its helpers may be
 /// stopped at every step: it can do what the last profile names each time.
 #[test]
