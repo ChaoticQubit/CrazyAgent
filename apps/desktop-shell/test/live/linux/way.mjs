@@ -144,10 +144,11 @@ export async function intoTerminal(app) {
   await until("the keyboard in the terminal", async () => (await app.terminal())?.focused);
 }
 
-/** Presses Close on the terminal in front. A press within a second of the one before, or of the
- * terminal's taking the front from another, ends nothing, so it waits that long first. Input: the app. */
+/** Presses Close on the terminal in front once its button no longer shows that it rests. Input: the
+ * app. */
 export async function closesFront(app) {
-  const from = performance.now();
-  await until("the second in which Close rests", async () => performance.now() - from > 1_100);
+  await until("Close to take a press", () => app.page(`
+    return [...document.querySelectorAll(".frame-main button")]
+      .some((each) => each.innerText.trim() === "Close terminal" && each.getAttribute("aria-disabled") !== "true")`));
   await app.tap("Close terminal", ".frame-main");
 }
