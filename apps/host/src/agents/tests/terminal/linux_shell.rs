@@ -218,7 +218,7 @@ fn a_project_shell_is_refused_as_an_agent_is() {
         access: AgentAccess::Full,
         ..AgentPolicy::default()
     });
-    refused(case.caps.terminal(shell()), "terminal_shell_refused");
+    refused(case.caps.terminal(shell()), "agent_access_unavailable");
     assert_eq!(case.caps.running().expect("counted"), 0);
     let full = br#"{"policy":"{\"access\":\"full\",\"toolchains\":[]}","read_paths":[],"hidden_paths":[],"version":1}"#;
     let case = recorded(full);

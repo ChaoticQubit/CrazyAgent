@@ -240,7 +240,10 @@ fn a_command_that_waits_behind_another_change_is_told_that_it_opens() {
     fixture.caps.terminal(Action::Close { id }).expect("closed");
 }
 
-/// Reads a shell of the fixture until it shows a text. Output: all it showed.
+/// What bash writes between a line and its answer as it takes no more pasted text.
+const PASTE_OFF: &str = "\u{1b}[?2004l\r";
+
+/// Reads a shell of the fixture until it shows a text. Output: all it showed, less [`PASTE_OFF`].
 fn shows(fixture: &Fixture, id: &str, text: &str) -> String {
     let mut all = String::new();
     let reached = poll_until(Instant::now() + Duration::from_secs(60), || {
@@ -251,7 +254,7 @@ fn shows(fixture: &Fixture, id: &str, text: &str) -> String {
         let Ok(Answer::Output { data, .. }) = read else {
             panic!("{read:?}");
         };
-        all = String::from_utf8_lossy(&data).into_owned();
+        all = String::from_utf8_lossy(&data).replace(PASTE_OFF, "");
         all.contains(text)
     });
     assert!(reached, "no {text:?} in {all:?}");

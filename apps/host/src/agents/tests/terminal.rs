@@ -386,7 +386,9 @@ fn a_shell_that_prints_faster_than_it_is_read_loses_nothing() {
     });
     assert!(whole, "the shell never finished");
     let all = String::from_utf8_lossy(&all);
-    let numbers = all.lines().filter(|line| line.starts_with("number 0"));
+    let numbers = all
+        .split(['\r', '\n'])
+        .filter(|line| line.starts_with("number 0"));
     assert_eq!(numbers.count(), 200_000);
     case.caps.terminal(Action::Close { id }).expect("closed");
 }

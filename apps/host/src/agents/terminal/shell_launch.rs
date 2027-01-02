@@ -9,6 +9,8 @@ use kernel_sandbox::lines::refusal_code;
 #[cfg(not(target_os = "linux"))]
 use kernel_sandbox::model_proxy;
 use kernel_sandbox::net::SandboxNetwork;
+#[cfg(target_os = "linux")]
+use kernel_sandbox::policy::{AGENT_ACCESS_UNAVAILABLE, AgentAccess};
 
 use crate::layout::{HostLayout, project_shell};
 use crate::project_policy::LaunchPaths;
@@ -97,7 +99,8 @@ impl ShellLaunch {
     ///
     /// # Errors
     ///
-    /// What the computer lacks for it, a hidden folder that cannot be held, or [`REFUSED`].
+    /// Full access, which has no sandbox to start in, what the computer lacks for it, a hidden
+    /// folder that cannot be held, or [`REFUSED`].
     #[cfg(target_os = "linux")]
     pub(super) fn prepared(
         place: &Place<'_>,
@@ -111,6 +114,9 @@ impl ShellLaunch {
             root,
             paths,
         } = place;
+        if paths.policy().access == AgentAccess::Full {
+            return Err(AGENT_ACCESS_UNAVAILABLE);
+        }
         let (installed, shell) =
             project_shell(layout, project, root, owners_shell(), paths, network)
                 .map_err(|error| refused(&error))?;

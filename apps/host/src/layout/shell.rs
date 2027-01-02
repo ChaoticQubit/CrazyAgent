@@ -170,10 +170,7 @@ pub(crate) fn project_shell(
         settings.linux_supervisor,
         settings.linux_strict,
     )?;
-    Ok(match shell_access(paths.policy().access) {
-        AgentAccess::Full => (installed.unconfined(), shell),
-        AgentAccess::Sandboxed | AgentAccess::OwnBranch => (installed, shell),
-    })
+    Ok((installed, shell))
 }
 
 /// Makes a folder private to this user, or takes the one that is there. Input: the folder.
