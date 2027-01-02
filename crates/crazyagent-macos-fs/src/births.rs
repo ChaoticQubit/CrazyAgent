@@ -3,7 +3,8 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::sync::OnceLock;
 
-/// The `proc_pidinfo` argument that lets a lookup also find a process that ended and is not reaped.
+/// The `proc_pidinfo` argument that lets a lookup also find a process from the start of its exit
+/// until it is reaped.
 const ENDED_TOO: u64 = 1;
 
 /// The most events one call to the kernel's queue hands over.
@@ -20,7 +21,8 @@ type SignalByToken = unsafe extern "C" fn(*mut u32, libc::c_int) -> libc::c_int;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Birth {
     pub ids: ProcessIds,
-    /// Whether the process ended and waits to be reaped, so it starts nothing any more.
+    /// Whether the process ended and waits to be reaped, so it starts nothing and holds no file any
+    /// more. One in the middle of its exit has not ended: a write it began may still reach a file.
     pub ended: bool,
     version: i32,
     parent_version: i32,
@@ -40,8 +42,7 @@ impl Birth {
 /// number. Output: it, or none for a number no process has.
 #[must_use]
 pub fn birth(pid: i32) -> Option<Birth> {
-    let read = |argument, ended| {
-        let info = unique_ids(pid, argument)?;
+    let born = |info: UniqueIdsInfo, ended| {
         Some(Birth {
             ids: info.ids()?,
             ended,
@@ -49,7 +50,31 @@ pub fn birth(pid: i32) -> Option<Birth> {
             parent_version: info.parent_version,
         })
     };
-    read(0, false).or_else(|| read(ENDED_TOO, true))
+    if let Some(info) = unique_ids(pid, 0) {
+        return born(info, false);
+    }
+    let info = unique_ids(pid, ENDED_TOO)?;
+    born(info, waits_to_be_reaped(pid)?)
+}
+
+/// Whether a process finished its exit. Input: the process number. Output: the answer, or none for
+/// a number no process has.
+#[allow(unsafe_code)]
+fn waits_to_be_reaped(pid: i32) -> Option<bool> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdshortinfo>::uninit();
+    let size = libc::c_int::try_from(std::mem::size_of_val(&info)).ok()?;
+    // SAFETY: `info` is a local of exactly the size passed, which outlives the call.
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDT_SHORTBSDINFO,
+            ENDED_TOO,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    // SAFETY: the kernel filled the whole value, as the size it returned says.
+    (read == size).then(|| unsafe { info.assume_init() }.pbsi_status == libc::SZOMB)
 }
 
 #[allow(unsafe_code)]

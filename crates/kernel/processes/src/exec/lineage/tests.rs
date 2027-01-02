@@ -1,7 +1,9 @@
 use super::*;
 use crate::exec::{End, Owner, RunId, Runs};
 use crate::poll_support::poll_until;
+use rustix::io::{FdFlags, fcntl_setfd};
 use rustix::process::kill_process;
+use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use std::path::Path;
 use std::process::Stdio;
 
@@ -28,6 +30,26 @@ const DETACH: &str = r#"said=$(/usr/bin/perl -mPOSIX -e '
     }
     waitpid($middle, 0);
 '); echo "$said""#;
+
+/// Detaches a process that locks a file, writes to a terminal nobody reads and then prints its
+/// number. An exit closes the highest descriptor first and waits there for a reader of the terminal,
+/// so it holds the file meanwhile. The words after it are the terminal and the file.
+const HOLDS_ITS_EXIT: &str = r#"/usr/bin/perl -mPOSIX -mFcntl -e '
+    my $middle = fork() // exit 1;
+    if (!$middle) {
+        if (!fork()) {
+            POSIX::setsid() > 0 or POSIX::_exit(1);
+            open(my $file, ">", $ARGV[1]) or POSIX::_exit(1);
+            flock($file, Fcntl::LOCK_EX()) or POSIX::_exit(1);
+            sysopen(my $terminal, $ARGV[0], Fcntl::O_RDWR() | Fcntl::O_NOCTTY()) or POSIX::_exit(1);
+            syswrite($terminal, "unread");
+            syswrite(STDOUT, "$$\n");
+            sleep 60;
+        }
+        POSIX::_exit(0);
+    }
+    waitpid($middle, 0);
+'"#;
 
 /// A process a row detached, ended on drop by its own birth.
 struct Detached {
@@ -107,6 +129,34 @@ fn a_stop_ends_every_process_a_run_detached() {
         let end = runs.kill(OWNER, run).expect("a run");
         let left = detached.iter().any(|process| process.born().is_some());
         assert!(!left || end == End::Unconfirmed, "{end:?}");
+        end
+    });
+}
+
+#[test]
+fn a_confirmed_stop_left_no_file_held_by_a_process_it_ended() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("locked");
+    let unread = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("a terminal");
+    fcntl_setfd(&unread, FdFlags::CLOEXEC).expect("kept from every child");
+    grantpt(&unread).expect("granted");
+    unlockpt(&unread).expect("unlocked");
+    let terminal = ptsname(&unread, Vec::new()).expect("its name");
+    let terminal = terminal.to_str().expect("text");
+    let holds = format!(
+        "{HOLDS_ITS_EXIT} '{terminal}' '{}'; read -r go",
+        path.display()
+    );
+    confirmed(|runs| {
+        let run = started(runs, &holds);
+        let _detached = Detached::printed(runs, run);
+        let file = std::fs::File::open(&path).expect("there");
+        assert!(file.try_lock().is_err(), "it does not hold the file");
+        let end = runs.kill(OWNER, run).expect("a run");
+        assert!(
+            file.try_lock().is_ok() || end == End::Unconfirmed,
+            "{end:?}"
+        );
         end
     });
 }
@@ -376,7 +426,8 @@ fn a_stop_is_never_confirmed_while_unsure_processes_that_each_start_one_and_end_
 }
 
 /// Starts two runs, of which a look took what the second one detached for a process the first one
-/// may have started, before the second one was followed. Output: both and the detached process.
+/// may have started, before the second one was followed. Runs of other rows in this process may be
+/// among those that may have started it. Output: both and the detached process.
 fn mistaken() -> ([(Child, u64); 2], Detached) {
     let lineages = shared();
     let first = led("read -r go", &[]);
@@ -390,7 +441,9 @@ fn mistaken() -> ([(Child, u64); 2], Detached) {
     seen.runs.get_mut(&first.1).expect("a run").stirred = true;
     seen.look(&lineages.forks).expect("seen");
     drop(seen);
-    assert_eq!(kin_of(&detached), Some(Kin::Perhaps(vec![first.1])));
+    let kin = kin_of(&detached);
+    let mistaken = matches!(&kin, Some(Kin::Perhaps(of)) if of.contains(&first.1));
+    assert!(mistaken, "{kin:?} of {first:?}");
     let run = lineages.begin(&second).expect("a run");
     ([first, (second, run)], detached)
 }

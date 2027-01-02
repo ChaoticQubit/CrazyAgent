@@ -1,9 +1,22 @@
 use super::{Birth, Forks, birth, by_token, signal_born, signal_by_number};
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const TAG: u64 = 77;
+
+/// Locks a file and writes to the terminal on its input, which nobody reads, then says that it did.
+/// An exit closes the highest descriptor first and waits there for a reader of the terminal, so it
+/// holds the file meanwhile.
+const HOLDS_ITS_EXIT: &str = r#"
+    open(my $file, ">", $ARGV[0]) or exit 1;
+    flock($file, 2) or exit 1;
+    open(my $terminal, ">&", STDIN) or exit 1;
+    close STDIN;
+    syswrite($terminal, "unread");
+    syswrite(STDOUT, "x");
+    sleep 60;"#;
 
 fn waiting(script: &str) -> (Child, i32) {
     let child = Command::new("/bin/sh")
@@ -35,6 +48,54 @@ fn a_birth_stays_readable_until_the_process_is_reaped() {
     assert_eq!(birth(pid).expect("not reaped").ids, born.ids);
     child.wait().expect("reaped");
     assert!(birth(pid).is_none_or(|now| now.ids != born.ids));
+}
+
+/// Opens a pseudo-terminal. Output: its master side, which no child inherits, and its other side.
+#[allow(unsafe_code)]
+fn terminal() -> (OwnedFd, OwnedFd) {
+    let (mut master, mut slave) = (-1, -1);
+    let none = std::ptr::null_mut();
+    // SAFETY: both numbers are locals that outlive the call, and the other arguments may be null.
+    let opened = unsafe {
+        libc::openpty(
+            &raw mut master,
+            &raw mut slave,
+            none,
+            none.cast(),
+            none.cast(),
+        )
+    };
+    assert_eq!(opened, 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: the call takes two numbers and no memory.
+    assert_eq!(unsafe { libc::ioctl(master, libc::FIOCLEX) }, 0);
+    // SAFETY: the kernel just made both descriptors and nothing else holds them.
+    unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) }
+}
+
+#[test]
+fn a_process_has_not_ended_while_its_exit_still_holds_a_file() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("locked");
+    let (_unread, slave) = terminal();
+    let mut child = Command::new("/usr/bin/perl")
+        .args(["-e", HOLDS_ITS_EXIT])
+        .arg(&path)
+        .stdin(slave)
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("a child");
+    let pid = i32::try_from(child.id()).expect("a pid");
+    let stdout = child.stdout.as_mut().expect("its output");
+    stdout
+        .read_exact(&mut [0_u8; 1])
+        .expect("it holds the file");
+    let born = birth(pid).expect("it runs");
+    let file = std::fs::File::open(&path).expect("there");
+    assert!(file.try_lock().is_err(), "it does not hold the file");
+    signal_born(pid, &born, libc::SIGKILL).expect("its own birth");
+    until(|| birth(pid).is_some_and(|now| now.ended));
+    file.try_lock().expect("a process that ended holds no file");
+    child.wait().expect("reaped");
 }
 
 #[test]
