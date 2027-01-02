@@ -420,8 +420,8 @@ impl AgentCaps {
         left_out: &[String],
         digest: &str,
     ) -> Result<Accepted, Refusal> {
-        let root = self.project_root(project)?;
         let _turn = self.held.alone();
+        let root = self.project_root(project)?;
         let git = self.git(&root);
         let found = found(&git, &root)?;
         if matches!(found, Found::Ready) {

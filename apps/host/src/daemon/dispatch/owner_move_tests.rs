@@ -517,43 +517,68 @@ fn a_shell_that_ended_holds_back_neither_a_move_nor_the_trash() {
     }
 }
 
-/// From the look for open shells until the Trash has the folder no shell of any project starts, what
-/// is open can still be looked at, and the shell asked for meanwhile finds no project.
+/// From the look for open shells until the Trash has the folder nothing starts in any project, and
+/// what is open can still be looked at. Each start that waits meanwhile, asked for while the folder
+/// was there, finds it gone once its turn comes.
 #[test]
 fn no_shell_opens_while_the_trash_takes_a_project() {
-    let rig = rig();
-    if rig.pick(Picking::PlanTrash, "p1")["refused"] == "projects_trash_unsupported" {
-        return;
-    }
-    let folder = rig.kept.clone();
-    let projects = folder.parent().unwrap();
-    let mut db = rig.db();
-    let tx = db.transaction().unwrap();
-    home::set_home(&tx, projects).unwrap();
-    tx.commit().unwrap();
-    let away = projects.join("away");
-    let shell = || Action::Shell {
-        project: "p1".into(),
-        rows: 24,
-        cols: 80,
-    };
-    let value = json!(["p1", folder]).to_string();
-    let asked = std::thread::scope(|scope| {
-        let mut asked = None;
-        let done = rig.dispatch.trash_by(&value, |at, _| {
-            assert!(rig.agents.working().is_none(), "a shell could start");
-            asked = Some(scope.spawn(|| rig.agents.terminal(shell())));
-            let listed = rig.agents.terminal(Action::Shells {});
-            assert_eq!(listed, Ok(Answer::Shells(Vec::new())));
-            Some(fs::rename(at, &away).is_ok())
+    let (project, rows, cols) = ("p1", 24, 80);
+    let starts = [
+        json!({ "do": "shell", "project": project, "rows": rows, "cols": cols }),
+        json!({ "do": "project", "project": project, "rows": rows, "cols": cols }),
+        json!({ "do": "session", "project": project, "harness": "codex", "rows": rows, "cols": cols }),
+    ];
+    let starts = starts.map(Some).into_iter().chain([None]);
+    for start in starts {
+        let rig = rig();
+        if rig.pick(Picking::PlanTrash, "p1")["refused"] == "projects_trash_unsupported" {
+            return;
+        }
+        let folder = rig.kept.clone();
+        let projects = folder.parent().unwrap();
+        let mut db = rig.db();
+        let tx = db.transaction().unwrap();
+        home::set_home(&tx, projects).unwrap();
+        tx.commit().unwrap();
+        let away = projects.join("away");
+        let (tell, waits) = std::sync::mpsc::channel();
+        rig.agents
+            .when_a_start_waits(move || tell.send(()).unwrap());
+        let begin = || match &start {
+            Some(asked) => {
+                let action = serde_json::from_value(asked.clone()).unwrap();
+                rig.agents.terminal(action).map(drop)
+            }
+            None => {
+                let (harness, task) = ("codex".into(), "fix it".into());
+                rig.agents
+                    .start(PLUGIN, project.into(), harness, task)
+                    .map(drop)
+            }
+        };
+        let value = json!([project, folder]).to_string();
+        let asked = std::thread::scope(|scope| {
+            let mut asked = None;
+            let done = rig.dispatch.trash_by(&value, |at, _| {
+                assert!(rig.agents.working().is_none(), "a shell could start");
+                asked = Some(scope.spawn(begin));
+                let waited = waits.recv_timeout(Duration::from_secs(60));
+                assert!(waited.is_ok(), "{start:?} never waited");
+                let listed = rig.agents.terminal(Action::Shells {});
+                assert_eq!(listed, Ok(Answer::Shells(Vec::new())));
+                Some(fs::rename(at, &away).is_ok())
+            });
+            assert_eq!(done, Ok(()));
+            asked.expect("the command ran").join().expect("answered")
         });
-        assert_eq!(done, Ok(()));
-        asked.expect("the command ran").join().expect("answered")
-    });
-    assert!(asked.is_err(), "{asked:?}");
-    assert!(!folder.exists() && away.is_dir());
-    let working = rig.agents.working().expect("nothing holds the agents");
-    assert!(working.iter().all(|(_, count)| *count == 0), "{working:?}");
+        let missing = sdk::Refusal::Failed {
+            code: "agents_project_missing".into(),
+        };
+        assert_eq!(asked, Err(missing), "{start:?}");
+        assert!(!folder.exists() && away.is_dir());
+        let working = rig.agents.working().expect("nothing holds the agents");
+        assert!(working.iter().all(|(_, count)| *count == 0), "{working:?}");
+    }
 }
 
 /// A Trash command that outlasts its answer leaves the agents free, and nothing starts in its project,

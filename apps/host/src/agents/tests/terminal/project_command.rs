@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -438,20 +438,20 @@ fn a_command_that_cannot_be_typed_says_why_also_when_its_shell_is_gone() {
 }
 
 #[test]
-fn access_saved_between_the_check_and_the_shell_opens_no_shell() {
+fn access_or_a_folder_saved_between_the_check_and_the_shell_opens_no_shell() {
     let fixture = Fixture::new();
     let (root, paths) = fixture.caps.shell_place(&fixture.project).expect("a place");
-    *fixture.access.lock().expect("the access") = AgentAccess::Full;
     let size = kernel_processes::exec::Size { rows: 24, cols: 80 };
-    let refused = fixture
-        .caps
-        .typed_shell(&fixture.project, &root, &paths, size, b"echo");
-    assert_eq!(
-        refused,
-        Err(sdk::Refusal::Rejected {
-            code: "terminal_command_changed".to_owned()
-        })
-    );
+    let typed = |folder: &Path| {
+        let caps = &fixture.caps;
+        caps.typed_shell(&fixture.project, folder, &paths, size, b"echo")
+    };
+    let changed = Err(sdk::Refusal::Rejected {
+        code: "terminal_command_changed".to_owned(),
+    });
+    assert_eq!(typed(root.parent().expect("a folder above")), changed);
+    *fixture.access.lock().expect("the access") = AgentAccess::Full;
+    assert_eq!(typed(&root), changed);
     assert_eq!(fixture.shells(), 0);
 }
 

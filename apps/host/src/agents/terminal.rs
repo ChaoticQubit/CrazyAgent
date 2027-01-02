@@ -199,11 +199,12 @@ pub(super) struct Shell {
     _proxy: Option<ModelProxy>,
 }
 
-/// What a new project shell must be: at the choices the owner confirmed, when there are such,
-/// and at a level of the project's editor, for a shell that editor shows.
+/// What a new project shell must be: at the choices and in the folder the owner confirmed, when
+/// there are such, and at a level of the project's editor, for a shell that editor shows.
 #[derive(Default, Clone, Copy)]
 struct Wanted<'a> {
     confirmed: Option<&'a LaunchPaths>,
+    folder: Option<&'a Path>,
     editor: Option<AgentAccess>,
 }
 
@@ -653,8 +654,7 @@ impl AgentCaps {
     ) -> Result<Answer, Refusal> {
         let spec = known_harness(&harness).map_err(rejected)?;
         let _waiting = self.warmed(&project, None);
-        let root = self.project_root(&project)?;
-        let mut held = self.held_to_start()?;
+        let (mut held, root) = self.held_in(&project)?;
         self.reap(&mut held)?;
         let task = SESSION_TASK.to_owned();
         let picked = held
@@ -684,8 +684,7 @@ impl AgentCaps {
     }
 
     fn shell(&self, project: &str, size: Size) -> Result<Answer, Refusal> {
-        let root = self.project_root(project)?;
-        self.shell_at(project, &root, Wanted::default(), size)
+        self.shell_at(project, Wanted::default(), size)
             .map(Answer::Opened)
     }
 
@@ -705,12 +704,12 @@ impl AgentCaps {
         confirmed: Option<&LaunchPaths>,
         size: Size,
     ) -> Result<String, Refusal> {
-        let root = self.project_root(project)?;
         let wanted = Wanted {
             confirmed,
+            folder: None,
             editor: Some(level),
         };
-        self.shell_at(project, &root, wanted, size)
+        self.shell_at(project, wanted, size)
             .inspect_err(|refusal| start_refused("editor_shell", refusal))
     }
 
@@ -725,8 +724,8 @@ impl AgentCaps {
     ///
     /// # Errors
     ///
-    /// `terminal_command_changed` when the project's choices are no longer the confirmed
-    /// ones, the refusals of opening a shell, or the run's refusal of the bytes.
+    /// `terminal_command_changed` when the project's choices or its folder are no longer the
+    /// confirmed ones, the refusals of opening a shell, or the run's refusal of the bytes.
     pub(crate) fn typed_shell(
         &self,
         project: &str,
@@ -737,10 +736,11 @@ impl AgentCaps {
     ) -> Result<String, Refusal> {
         let wanted = Wanted {
             confirmed: Some(confirmed),
+            folder: Some(root),
             editor: None,
         };
         let id = self
-            .shell_at(project, root, wanted, size)
+            .shell_at(project, wanted, size)
             .inspect_err(|refusal| start_refused("command", refusal))?;
         self.type_first(&id, keys)?;
         Ok(id)
@@ -815,15 +815,8 @@ impl AgentCaps {
         Ok(())
     }
 
-    fn shell_at(
-        &self,
-        project: &str,
-        root: &Path,
-        wanted: Wanted<'_>,
-        size: Size,
-    ) -> Result<String, Refusal> {
-        let mut held = self.held_to_start()?;
-        self.stays(project)?;
+    fn shell_at(&self, project: &str, wanted: Wanted<'_>, size: Size) -> Result<String, Refusal> {
+        let (mut held, root) = self.held_in(project)?;
         let saved = self.projects.launch_paths(project)?;
         let paths = match wanted.editor {
             None => saved,
@@ -834,6 +827,7 @@ impl AgentCaps {
         if wanted
             .confirmed
             .is_some_and(|confirmed| *confirmed != paths)
+            || wanted.folder.is_some_and(|folder| folder != root)
         {
             return Err(rejected("terminal_command_changed"));
         }
@@ -843,7 +837,7 @@ impl AgentCaps {
         let choice = paths.policy().network;
         let run = i64::try_from(owner.0).unwrap_or(i64::MAX);
         let access = paths.policy().access;
-        let began = super::Began::shell(&paths, root);
+        let began = super::Began::shell(&paths, &root);
         let reach = match access {
             AgentAccess::Full => reach::unbounded(),
             AgentAccess::Sandboxed | AgentAccess::OwnBranch => {
@@ -853,7 +847,7 @@ impl AgentCaps {
         let place = Place {
             layout: &self.layout,
             project,
-            root,
+            root: &root,
             paths: &paths,
         };
         let proxy = reach.proxy.as_ref().map(ModelProxy::port);

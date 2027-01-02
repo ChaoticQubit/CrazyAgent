@@ -420,6 +420,19 @@ impl AgentCaps {
         Ok(held)
     }
 
+    /// The turn for a start in a project's folder, and that folder as it is once the turn is there:
+    /// what was looked up before may have moved or gone while the start waited. Input: the project.
+    /// Output: both, or the refusal, `agents_project_missing` for a folder that is gone and
+    /// `agents_project_trashing` for one that may still go.
+    fn held_in(&self, project: &str) -> Result<(turn::Turn<'_>, PathBuf), Refusal> {
+        #[cfg(test)]
+        self.at(pending::Moment::Turn);
+        let held = self.held_to_start()?;
+        self.stays(project)?;
+        let root = self.project_root(project)?;
+        Ok((held, root))
+    }
+
     fn git<'a>(&'a self, root: &'a Path) -> Git<'a> {
         let mut git = Git::new(&self.layout, &self.exec, &self.runs, root, git::WAIT_MAX);
         git.limits = self.git_limits;

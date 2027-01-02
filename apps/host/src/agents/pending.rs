@@ -202,6 +202,17 @@ impl AgentCaps {
         }
     }
 
+    /// Has a test told each time a start is about to wait for its turn. Input: what is told.
+    #[cfg(test)]
+    pub(crate) fn when_a_start_waits(&self, told: impl Fn() + Send + Sync + 'static) {
+        let watched = move |moment| {
+            if moment == Moment::Turn {
+                told();
+            }
+        };
+        assert!(self.moments.set(Box::new(watched)).is_ok());
+    }
+
     /// Keeps the provider's own shared handle, which a start needs to go on behind its call.
     pub(crate) fn share(self: &Arc<Self>) {
         let _ = self.me.set(Arc::downgrade(self));
