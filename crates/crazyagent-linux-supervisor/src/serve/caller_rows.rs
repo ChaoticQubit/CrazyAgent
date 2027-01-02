@@ -1,8 +1,10 @@
+use super::deep_rows::Deep;
 use super::*;
 use crate::sys::pages::Pages;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::sync::mpsc::channel;
+use std::thread::JoinHandle;
 
 /// This thread as a caller, with its memory as a file.
 fn own() -> (Caller, File) {
@@ -186,4 +188,77 @@ fn a_thread_whose_call_has_ended_gives_no_descriptor_no_folder_and_no_standing()
     assert_eq!(given(), (gone, gone, false));
     drop(end);
     thread.join().unwrap();
+}
+
+/// What a thread of its own got for a call.
+type Got = JoinHandle<Result<(), Errno>>;
+
+/// A call that waits under the guard over new entries: a thread asks for a folder `.git` in a folder.
+/// Output: the supervisor, the call, and the thread, which ends once the call is answered.
+pub(super) fn asking(folder: &OwnedFd) -> (Arc<Server>, Notice, Got) {
+    let config = Supervised {
+        git: Some(GitOwn::default()),
+        ..Supervised::default()
+    };
+    let (guards, folder) = (config.guards(), folder.try_clone().unwrap());
+    let (give, take) = channel();
+    let thread = std::thread::spawn(move || {
+        give.send(trapped(guards)).unwrap();
+        rustix::fs::mkdirat(&folder, ".git", Mode::RWXU)
+    });
+    let server = serving(take.recv().unwrap(), config);
+    let notice = sys::receive(server.listener.as_fd()).unwrap();
+    (server, notice, thread)
+}
+
+/// Ends a call of [`asking`] with `EPERM`.
+pub(super) fn refused(server: &Server, notice: &Notice, thread: Got) {
+    server.tell(notice.id, Err(Errno::PERM));
+    assert_eq!(thread.join().unwrap(), Err(Errno::PERM));
+}
+
+/// A folder is made under the name that was read and judged, not under what the caller's memory holds
+/// once it is made.
+#[test]
+fn a_folder_is_made_under_the_name_that_was_judged() {
+    let deep = Deep::new("judged", 0);
+    let (server, notice, thread) = asking(&deep.last);
+    let caller = Caller::of(notice.tid).unwrap();
+    let job = Job {
+        server: &server,
+        notice: &notice,
+        caller: &caller,
+    };
+    let made = job.make(notice.args[0], b"free".to_vec(), Make::Folder(0o755));
+    let names = std::fs::read_dir(&deep.top).unwrap();
+    let names: Vec<_> = names.map(|name| name.unwrap().file_name()).collect();
+    refused(&server, &notice, thread);
+    assert!(matches!(made, Ok(Answer::Value(0))));
+    assert_eq!(names, ["free"]);
+}
+
+/// An open that waits is made of the file that was judged, though another has its name by then.
+#[test]
+fn a_waiting_open_is_made_of_the_file_that_was_judged() {
+    let deep = Deep::new("pinned", 0);
+    let node = |name: &str| node_at_path(&deep.top.join(name)).unwrap().unwrap();
+    rustix::fs::mknodat(&deep.last, "name", FileType::Fifo, Mode::RWXU, 0).unwrap();
+    let pipe = node("name");
+    let (server, notice, thread) = asking(&deep.last);
+    let caller = Caller::of(notice.tid).unwrap();
+    let job = Job {
+        server: &server,
+        notice: &notice,
+        caller: &caller,
+    };
+    let opened = job.opened(notice.args[0], b"name".to_vec(), OFlags::WRONLY, 0);
+    refused(&server, &notice, thread);
+    let Ok(Opened::Waits(pin)) = opened else {
+        panic!("an open of a pipe waits");
+    };
+    std::fs::remove_file(deep.top.join("name")).unwrap();
+    std::fs::write(deep.top.join("name"), "another").unwrap();
+    assert_ne!(node("name"), pipe);
+    let file = opens::reopened(&pin, OFlags::RDWR).unwrap();
+    assert_eq!(node_of(&rustix::fs::fstat(&file).unwrap()), pipe);
 }
