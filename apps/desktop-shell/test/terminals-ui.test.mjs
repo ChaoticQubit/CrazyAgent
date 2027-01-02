@@ -171,6 +171,19 @@ test("a refused opening says why and lists nothing", async () => {
   assert.equal(sent("terminal_open").length, 1);
 });
 
+test("a shell and an agent refused by the same code each say so for themselves", async () => {
+  for (const code of ["agents_supervisor_off", "linux_hidden_needs_namespaces"]) {
+    const said = async (id) => {
+      const { terminals } = rig({ refuse: code });
+      terminals.open(id);
+      await settle();
+      return terminals.state().message;
+    };
+    assert.match(await said("term:shell:p1"), /^The terminal didn't open\. /u, code);
+    assert.match(await said("term:agent:a1"), /^Agents didn't start: /u, code);
+  }
+});
+
 test("a computer that can draw no terminal is told so and may try again", async () => {
   const { terminals, sent } = rig({ refuse: "native_terminal_surface_unavailable" });
   terminals.open("term:shell:p1");

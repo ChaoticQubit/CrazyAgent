@@ -113,6 +113,7 @@ export const REFUSED = Object.freeze({
   terminal_ended: "The program ended. Close the terminal when you have read it.",
 });
 
+const NO_SANDBOX_OPENED = "The terminal didn't open. The sandbox that limits what a terminal can reach couldn't be set up. Try again. If this stays, restart this computer, then install CrazyAgent again.";
 const NO_NETWORK_OPENED = "The project's network limit could not be set up, so no terminal was opened.";
 
 /** What the terminal says where a project's shell was refused: its own words for a code it has, else
@@ -120,6 +121,8 @@ const NO_NETWORK_OPENED = "The project's network limit could not be set up, so n
 export const SHELL_REFUSED = Object.freeze({
   ...REFUSED,
   ...UNHELD_SHELL,
+  agents_sandbox_refused: NO_SANDBOX_OPENED,
+  exec_wrap_refused: NO_SANDBOX_OPENED,
   terminal_shells_full: "Too many terminals are open. Close one first.",
   agents_project_unknown: "The project's folder could not be found, so no terminal was opened.",
   agents_host_stopping: "The app's service is stopping. Try again after it restarts.",

@@ -29,6 +29,9 @@ test("every reason an agent is not started on Linux says what to do next, the sa
 
 test("a project's shell that did not open says so itself and speaks of no agent, in the app and in its editor", () => {
   const editor = read("apps/ide-extension/src/words.ts");
+  for (const code of ["agents_sandbox_refused", "exec_wrap_refused"]) {
+    assert.match(words.SHELL_REFUSED?.[code] ?? "", /^The terminal didn't open\. (?![^]*\bagents?\b)/iu, code);
+  }
   for (const code of CODES) {
     const said = words.SHELL_REFUSED?.[code] ?? "";
     assert.match(said, /^The terminal didn't open\. [A-Z]/u, code);
@@ -39,7 +42,7 @@ test("a project's shell that did not open says so itself and speaks of no agent,
     assert.ok(editor.includes(`  ${code}: ${JSON.stringify(said)},\n`), `the editor's ${code}`);
   }
   for (const [code, said] of Object.entries(words.SHELL_REFUSED ?? {})) {
-    if (!CODES.includes(code) && code in REFUSED) assert.equal(said, REFUSED[code], code);
+    if (!/^The terminal didn't open\./u.test(said) && code in REFUSED) assert.equal(said, REFUSED[code], code);
   }
 });
 
