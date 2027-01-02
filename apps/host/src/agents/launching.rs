@@ -28,10 +28,11 @@ use super::home_caches::{self, Carried, Starting};
 use super::kept::{self, Restored};
 use super::records::Record;
 use super::turn::Turn;
+use super::unended::end_left;
 use super::writer::boot;
 use super::{
-    AgentCaps, Driver, Live, Picked, RUNNING_MAX, SEQ, SavedKey, failed, given_up, rejected,
-    unstarted,
+    AgentCaps, Driver, Live, Picked, RUNNING_MAX, SEQ, SavedKey, failed, given_up, now_ms,
+    rejected, unstarted,
 };
 use super::{clone_git, codex, codex_folder, reach, relay, sign_in, terminal, typing, usage};
 use crate::layout::{Checkout, agent_sandbox_running};
@@ -272,11 +273,12 @@ impl AgentCaps {
             if held.unended.open(&record.project) {
                 return Err(failed("agents_copy_terminal_open"));
             }
-            if held.unended.may_remain(&record.project) {
-                return Err(failed(match boot() {
-                    Some(_) => "agents_copy_terminal_unended",
-                    None => "agents_copy_end_unknown",
-                }));
+            let state_root = self.layout.state_root();
+            let ask = |project: &str| end_left(state_root, project);
+            if let Err((project, programs)) = held.unended.settled(&record.project, ask) {
+                let from = activity::Leaver::Terminal;
+                activity::note_left(state_root, &project, from, &programs, now_ms());
+                return Err(failed("agents_copy_terminal_unended"));
             }
             if record.writer.may_remain(boot()) {
                 return Err(failed(match record.writer.restart_tells(boot()) {

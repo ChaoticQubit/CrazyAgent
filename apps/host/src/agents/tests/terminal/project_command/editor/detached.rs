@@ -8,7 +8,6 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kernel_processes::exec::Runs;
 use kernel_processes::finding::Places;
 use kernel_processes::spawn_gate;
 use serde_json::{Value, json};
@@ -16,7 +15,6 @@ use serde_json::{Value, json};
 use crate::agents::AgentCaps;
 use crate::agents::host::HostProjects;
 use crate::agents::terminal::{Action, Answer};
-use crate::agents::tests::unconfirmed::unconfirming;
 use crate::agents::tests::{Counted, PLUGIN, git, layout_of};
 use crate::daemon::dispatch::{Dispatch, Phase, Picking};
 use crate::editor::bridge::tests::{ask, ask_at, session, session_at};
@@ -123,12 +121,6 @@ impl Place {
     }
 
     fn host(&self) -> Host {
-        self.host_ending(None)
-    }
-
-    /// A host whose confined terminals end as another spawn has it. Input: it, none for the
-    /// host's own.
-    fn host_ending(&self, spawn: Option<kernel_processes::exec::Spawn>) -> Host {
         for made in ["home", "data", "projects", "next", "other"] {
             fs::create_dir_all(self.base.join(made)).expect("a folder");
         }
@@ -158,11 +150,7 @@ impl Place {
             Box::new(HostProjects(state.clone())),
             Box::new(Counted::default()),
         );
-        let mut caps = caps.expect("the provider");
-        if let Some(spawn) = spawn {
-            caps.runs = Arc::new(Runs::contained(spawn));
-        }
-        let caps = Arc::new(caps);
+        let caps = Arc::new(caps.expect("the provider"));
         let switches = HostSwitches::load(&writer);
         let serving = Arc::new(Serving::new());
         let dispatch = Dispatch::new(state, bundled_grants(), switches, writer, serving)
@@ -288,6 +276,41 @@ impl<'a> Left<'a> {
     /// Opens a terminal as a tab of the app or as the editor's extension does, and starts a program
     /// in it by each of the ways.
     fn by(host: &'a Host, place: &Place, level: &str, shown: Shown) -> Self {
+        let left = Self::open(host, place, level, shown);
+        left.starts(place);
+        left
+    }
+
+    /// [`Self::by`] for a confined terminal of the editor whose warden, which ends everything in its
+    /// sandbox, was ended before the programs started. So its close cannot be confirmed.
+    fn unguarded(host: &'a Host, place: &Place) -> Self {
+        let left = Self::open(host, place, "own_branch", Shown::Editor);
+        let file = place.root.join("shell.pid");
+        left.typed("echo $$ > shell.part && mv shell.part shell.pid\r");
+        assert!(poll_until(Instant::now() + WAIT, || file.exists()));
+        let shell = fs::read_to_string(file).expect("its number");
+        let shell = shell.trim().parse().expect("a number");
+        let shell = crazyagent_macos_fs::process_ids(shell).expect("the shell runs");
+        let leads = |pid: i32| {
+            let pid = rustix::process::Pid::from_raw(pid);
+            rustix::process::getsid(pid).ok() == pid
+        };
+        let pids = crazyagent_macos_fs::all_pids().expect("the processes");
+        let wardens: Vec<_> = pids
+            .into_iter()
+            .filter_map(|pid| Some((pid, crazyagent_macos_fs::birth(pid)?)))
+            .filter(|(pid, born)| born.ids.forked_from == shell.unique && leads(*pid))
+            .collect();
+        let [(pid, born)] = wardens.as_slice() else {
+            panic!("{wardens:?}");
+        };
+        let kill = rustix::process::Signal::KILL.as_raw();
+        crazyagent_macos_fs::signal_born(*pid, born, kill).expect("its own warden");
+        left.starts(place);
+        left
+    }
+
+    fn open(host: &'a Host, place: &Place, level: &str, shown: Shown) -> Self {
         let saved = host.save(level, 1);
         assert!(saved["output"].is_string(), "{saved}");
         fs::write(place.root.join("escape.pl"), ESCAPE).expect("the program");
@@ -327,16 +350,18 @@ impl<'a> Left<'a> {
                 (id, Some(extension))
             }
         };
-        let left = Self {
+        Self {
             host,
             extension,
             terminal,
-        };
+        }
+    }
+
+    fn starts(&self, place: &Place) {
         for way in WAYS {
-            left.typed(&escaping(way, &place.root, &place.root, &place.other()));
+            self.typed(&escaping(way, &place.root, &place.root, &place.other()));
             assert!(started(&place.root, way), "{way} never ran");
         }
-        left
     }
 
     fn typed(&self, line: &str) {
@@ -526,12 +551,18 @@ fn every_end_of_a_full_access_terminal_leaves_what_the_owner_detached_alone_in_a
 /// What [`host_to_kill`] prints once it runs, before the folder of its sockets.
 const UP: &str = "HOST UP ";
 
+/// Says that the terminal of [`host_to_kill`] has no warden.
+const UNGUARDED: &str = "CRAZYAGENT_TEST_UNGUARDED";
+
 /// The host of [`a_host_that_is_killed_leaves_nothing_of_a_confined_editor_terminal`], which its row
 /// kills.
 fn host_to_kill(base: &str) {
     let place = Place::at(Path::new(base), "kept/alpha");
     let host = place.host();
-    let left = Left::by(&host, &place, "own_branch", Shown::Editor);
+    let left = match std::env::var_os(UNGUARDED) {
+        Some(_) => Left::unguarded(&host, &place),
+        None => Left::by(&host, &place, "own_branch", Shown::Editor),
+    };
     let extension = left.extension.as_ref().expect("an editor");
     println!("{UP}{}", extension.sockets.path().display());
     let (_held, over) = std::sync::mpsc::channel::<()>();
@@ -543,70 +574,130 @@ fn a_host_that_is_killed_leaves_nothing_of_a_confined_editor_terminal() {
     if let Ok(base) = std::env::var(PLACE) {
         return host_to_kill(&base);
     }
-    let held = tempfile::tempdir().expect("a folder");
-    let place = Place::at(held.path(), "kept/alpha");
-    let mut host = Command::new(std::env::current_exe().expect("this binary"));
-    host.args([
-        "a_host_that_is_killed_leaves_nothing_of_a_confined_editor_terminal",
-        "--nocapture",
-    ])
-    .env(PLACE, held.path())
-    .stdout(Stdio::piped());
-    let mut host = spawn_gate::spawn(&mut host).expect("the host");
-    let out = BufReader::new(host.stdout.take().expect("its output"));
-    let mut lines = out.lines().map_while(Result::ok);
-    let sockets = lines.find_map(|line| Some(line.split_once(UP)?.1.to_owned()));
-    let sockets = sockets.expect("no host");
-    host.kill().expect("killed");
-    host.wait().expect("gone");
-    fs::remove_dir_all(sockets).expect("its sockets");
-    assert_eq!(living(&place.root), Vec::<&str>::new());
-    let again = place.host();
-    assert_eq!(
-        again.moved()["refused"],
-        "projects_terminals_unended",
-        "a host that starts again cannot know it"
-    );
+    for guarded in [true, false] {
+        let held = tempfile::tempdir().expect("a folder");
+        let place = Place::at(held.path(), "kept/alpha");
+        let mut host = Command::new(std::env::current_exe().expect("this binary"));
+        host.args([
+            "a_host_that_is_killed_leaves_nothing_of_a_confined_editor_terminal",
+            "--nocapture",
+        ])
+        .env(PLACE, held.path())
+        .stdout(Stdio::piped());
+        if !guarded {
+            host.env(UNGUARDED, "1");
+        }
+        let mut host = spawn_gate::spawn(&mut host).expect("the host");
+        let out = BufReader::new(host.stdout.take().expect("its output"));
+        let mut lines = out.lines().map_while(Result::ok);
+        let sockets = lines.find_map(|line| Some(line.split_once(UP)?.1.to_owned()));
+        let sockets = sockets.expect("no host");
+        host.kill().expect("killed");
+        host.wait().expect("gone");
+        fs::remove_dir_all(sockets).expect("its sockets");
+        assert_eq!(living(&place.root).is_empty(), guarded);
+        kept_numbers(&place);
+        let moved = place.host().moved();
+        assert_eq!(moved["done"], true, "guarded {guarded}: {moved}");
+        let left = living(&place.base.join("numbers"));
+        assert!(left.is_empty(), "{left:?} outlived the move");
+    }
 }
 
-/// A project whose closed terminal may have left something running, and the host that says so.
+/// Copies the numbers the programs wrote to where a move of the project does not take them.
+fn kept_numbers(place: &Place) {
+    let kept = place.base.join("numbers");
+    fs::create_dir_all(&kept).expect("a folder");
+    for way in WAYS {
+        let name = format!("{way}.pids");
+        fs::copy(place.root.join(&name), kept.join(name)).expect("their numbers");
+    }
+}
+
+/// A project whose closed terminal left programs running, and its host.
 fn unended(root: &str) -> (tempfile::TempDir, Place, Host) {
     let held = tempfile::tempdir().expect("a folder");
     let place = Place::at(held.path(), root);
-    let host = place.host_ending(Some(unconfirming));
-    let saved = host.save("own_branch", 1);
-    assert!(saved["output"].is_string(), "{saved}");
-    let size = kernel_processes::exec::Size { rows: 24, cols: 80 };
-    let level = kernel_sandbox::policy::AgentAccess::OwnBranch;
-    let id = host.caps.editor_shell(&host.project, level, None, size);
-    let close = crate::agents::terminal::Action::Close {
-        id: id.expect("a terminal"),
-    };
-    host.caps.terminal(close).expect_err("unconfirmed");
+    let host = place.host();
+    let left = Left::unguarded(&host, &place);
+    assert!(!left.close(), "the end was confirmed");
+    drop(left);
+    assert_eq!(living(&place.root), DETACHED);
+    kept_numbers(&place);
     (held, place, host)
 }
 
-#[test]
-fn a_project_stays_while_something_of_its_confined_editor_terminal_may_still_run() {
-    const CODE: &str = "projects_terminals_unended";
-    let (_held, place, host) = unended("kept/alpha");
-    assert_eq!(host.moved()["refused"], CODE);
-    let next = place.base.join("next").display().to_string();
-    assert_eq!(host.pick(Picking::MoveHome, &next)["refused"], CODE);
-    let input = json!({ "project": host.project });
-    let gone = act(&host.dispatch, "project-ui", "projects.remove", &input);
-    assert_eq!(gone["refusal"]["code"], CODE, "{gone}");
-    assert!(
-        host.save("sandboxed", 2)["output"].is_string(),
-        "it is still there"
-    );
-    assert!(place.root.join(".git").is_dir());
+/// The folder around the home of a project's confined terminals.
+fn shell_folder(place: &Place, host: &Host) -> PathBuf {
+    let state = layout_of(&place.env).state_root().to_path_buf();
+    state.join("ide-shell").join(&host.project)
+}
 
-    let (_held, place, host) = unended("projects/alpha");
+/// Each way a project or the folder it is in goes, by the owner's act, and where the project was.
+type Going = fn(&Place, &Host) -> Value;
+
+fn home_moved(place: &Place, host: &Host) -> Value {
+    let next = place.base.join("next").display().to_string();
+    let planned = host.pick(Picking::MoveHome, &next);
+    if planned["refused"].is_string() {
+        return planned;
+    }
+    let target = json!({ "target": planned["pick"] });
+    act(&host.dispatch, "settings-ui", "projects.move_home", &target)
+}
+
+fn removed(_: &Place, host: &Host) -> Value {
+    let input = json!({ "project": host.project });
+    act(&host.dispatch, "project-ui", "projects.remove", &input)
+}
+
+fn trashed(_: &Place, host: &Host) -> Value {
     let shown = host.pick(Picking::PlanTrash, &host.project);
     let value = json!([host.project, shown["path"]]).to_string();
-    assert_eq!(host.pick(Picking::Trash, &value)["refused"], CODE);
-    assert!(place.root.is_dir());
+    host.pick(Picking::Trash, &value)
+}
+
+const GOINGS: [(&str, &str, Going); 4] = [
+    ("move", "kept/alpha", |_, host| host.moved()),
+    ("home", "projects/alpha", home_moved),
+    ("remove", "kept/alpha", removed),
+    ("trash", "projects/alpha", trashed),
+];
+
+#[test]
+fn what_a_closed_editor_terminal_left_running_ends_when_its_project_goes() {
+    for (name, root, goes) in GOINGS {
+        let (_held, place, host) = unended(root);
+        let gone = goes(&place, &host);
+        assert!(!refused(&gone), "{name}: {gone}");
+        let left = living(&place.base.join("numbers"));
+        assert!(left.is_empty(), "{name}: {left:?} lives on");
+    }
+}
+
+fn refused(reply: &Value) -> bool {
+    reply["refused"].is_string() || reply["refusal"].is_object()
+}
+
+#[test]
+fn a_project_stays_only_while_it_cannot_be_told_what_its_closed_terminal_left() {
+    const CODE: &str = "projects_terminals_unended";
+    for (name, root, goes) in GOINGS {
+        let (_held, place, host) = unended(root);
+        let (folder, aside) = (shell_folder(&place, &host), place.base.join("aside"));
+        fs::rename(&folder, &aside).expect("aside");
+        fs::write(&folder, "").expect("a file in its place");
+        let stays = goes(&place, &host);
+        assert!(stays.to_string().contains(CODE), "{name}: {stays}");
+        assert!(place.root.join(".git").is_dir(), "{name}");
+        assert_eq!(living(&place.root), DETACHED, "{name}");
+        fs::remove_file(&folder).expect("removed");
+        fs::rename(&aside, &folder).expect("back");
+        let gone = goes(&place, &host);
+        assert!(!refused(&gone), "{name}: {gone}");
+        let left = living(&place.base.join("numbers"));
+        assert!(left.is_empty(), "{name}: {left:?} lives on");
+    }
 }
 
 #[test]

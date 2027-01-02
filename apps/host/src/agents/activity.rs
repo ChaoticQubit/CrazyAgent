@@ -497,6 +497,12 @@ pub(super) fn note(state_root: &Path, record: &Record, event: Event, at_ms: u64)
     }
 }
 
+/// What ends a program an agent left running.
+const RESTART: &str = "Restart this computer to end it for sure";
+/// What ends a program a terminal left running.
+const LOOKS_AGAIN: &str =
+    "CrazyAgent looks for it again, and ends it, before the project moves or is removed";
+
 /// Adds a row on an agent or a terminal that was stopped as its project's access was lowered,
 /// whose end is not known. Inputs: the host's state folder, the project, the id of what was
 /// stopped, the agent's record, none for a terminal, and when. A row that cannot be written is
@@ -512,20 +518,69 @@ pub(super) fn note_unknown_end(
         return;
     };
     let goal = agent.map(|record| goal(&record.task)).unwrap_or_default();
-    let what = match agent.map(harness_name) {
-        Some(name) if goal.is_empty() => format!("stopped {name}"),
-        Some(name) => format!("stopped {name} on \"{goal}\""),
-        None => "closed a terminal of the project".to_owned(),
+    let (what, then) = match agent.map(harness_name) {
+        Some(name) if goal.is_empty() => (format!("stopped {name}"), RESTART),
+        Some(name) => (format!("stopped {name} on \"{goal}\""), RESTART),
+        None => ("closed a terminal of the project".to_owned(), LOOKS_AGAIN),
     };
     let row = Row {
         at_ms,
         agent: id,
         kind: "end_unknown",
         text: format!(
-            "The project's access was lowered, so CrazyAgent {what}, but it can't tell whether everything that was started there has ended, so a program may still be running. Restart this computer to end it for sure"
+            "The project's access was lowered, so CrazyAgent {what}, but it can't tell whether everything that was started there has ended, so a program may still be running. {then}"
         ),
         goal,
     };
+    if let Err(error) = append(&file, &row) {
+        eprintln!("agents_activity_write_failed {}", error.kind());
+    }
+}
+
+/// What a program that still runs was started from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Leaver {
+    Terminal,
+}
+
+/// The most programs a row names.
+const LEFT_NAMED_MAX: usize = 3;
+
+/// Adds a row that names the programs a closed terminal or a stopped editor of a project left
+/// running, once for the same ones. Inputs: the host's state folder, the project, what left them,
+/// their names and numbers, none adding no row, and when. A row that cannot be written is reported
+/// and left out.
+pub(crate) fn note_left(
+    state_root: &Path,
+    project: &str,
+    from: Leaver,
+    programs: &[String],
+    at_ms: u64,
+) {
+    let Some(file) = file_of(state_root, project).filter(|_| !programs.is_empty()) else {
+        return;
+    };
+    let (agent, what) = match from {
+        Leaver::Terminal => ("terminal", "a closed terminal of this project left running"),
+    };
+    let mut names = programs[..programs.len().min(LEFT_NAMED_MAX)].join(", ");
+    if programs.len() > LEFT_NAMED_MAX {
+        names.push_str(&format!(" and {} more", programs.len() - LEFT_NAMED_MAX));
+    }
+    let (them, quit) = match programs.len() {
+        1 => ("a program", "Quit it"),
+        _ => ("programs", "Quit them"),
+    };
+    let row = Row {
+        at_ms,
+        agent,
+        kind: "end_unknown",
+        text: format!("CrazyAgent found {them} that {what}: {names}. {quit}, then try again"),
+        goal: String::new(),
+    };
+    if holds(&file, row.agent, row.kind, Some(&row.text)) {
+        return;
+    }
     if let Err(error) = append(&file, &row) {
         eprintln!("agents_activity_write_failed {}", error.kind());
     }

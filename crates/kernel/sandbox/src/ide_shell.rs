@@ -132,6 +132,32 @@ fn place_of(root: &Path, project: &str, level: AgentAccess) -> PathBuf {
     }
 }
 
+/// The home folder of a project's confined shells. Each of them may write into it and into no folder
+/// around it, which no other process's sandbox allows. Inputs: the engine root and the project.
+/// Output: the path, which may not exist, or none for a project that is not a project id.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn confined_home(root: &Path, project: &str) -> Option<PathBuf> {
+    kernel_common::names::validate_identity(project).ok()?;
+    Some(place_of(root, project, AgentAccess::Sandboxed).join("home"))
+}
+
+/// The projects that have a folder of [`confined_home`]'s. Input: the engine root. Output: them, or
+/// the error of a folder that cannot be read.
+#[cfg(target_os = "macos")]
+pub fn projects(root: &Path) -> std::io::Result<Vec<String>> {
+    let entries = match std::fs::read_dir(root.join(FOLDER)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    entries
+        .map(|entry| {
+            let name = entry?.file_name().into_string();
+            name.map_err(|_| std::io::Error::other("the folder has another name"))
+        })
+        .collect()
+}
+
 /// Builds the command of [`command`] and [`command_reaching`].
 #[cfg(target_os = "macos")]
 fn built(

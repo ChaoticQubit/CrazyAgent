@@ -74,17 +74,17 @@ fn a_lowered_access_tells_of_each_agent_and_terminal_whose_end_is_not_known() {
         panic!("{rows:?}");
     };
     assert_eq!((of_shell, of_agent), (&shell, &agent.id));
-    let rest = "but it can't tell whether everything that was started there has ended, so a program may still be running. Restart this computer to end it for sure";
+    let rest = "but it can't tell whether everything that was started there has ended, so a program may still be running.";
     assert_eq!(
         stopped,
         &format!(
-            "The project's access was lowered, so CrazyAgent stopped Claude Code on \"fix the thing\", {rest}"
+            "The project's access was lowered, so CrazyAgent stopped Claude Code on \"fix the thing\", {rest} Restart this computer to end it for sure"
         )
     );
     assert_eq!(
         closed,
         &format!(
-            "The project's access was lowered, so CrazyAgent closed a terminal of the project, {rest}"
+            "The project's access was lowered, so CrazyAgent closed a terminal of the project, {rest} CrazyAgent looks for it again, and ends it, before the project moves or is removed"
         )
     );
 }

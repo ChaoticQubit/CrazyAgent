@@ -1,7 +1,8 @@
 //! What an agent's records and copies hold of its project's folder, rewritten when that
 //! folder moves.
 
-use super::activity::{self, Told};
+use super::activity::{self, Leaver, Told};
+use super::unended::end_left;
 use super::{AgentCaps, aside, discarded_git, now_ms};
 use crate::plain_file;
 use kernel_common::names::CRAZYAGENT_DIRECTORY;
@@ -22,27 +23,38 @@ const FAILED: &str = "projects_move_links_failed";
 pub(crate) enum Terminals {
     /// One is open.
     Open,
-    /// None is open, but something a sandboxed one started may still run, and would reach what is
-    /// at the folder's path next.
+    /// None is open, but something a sandboxed one started still runs or cannot be told of, and
+    /// would reach what is at the folder's path next.
     Unended,
 }
 
 impl AgentCaps {
-    /// What the terminals of a project leave, with those of its editor. Input: the project id,
-    /// none for every project. Output: none when no terminal is open and everything the sandboxed
-    /// ones started is known to have ended.
+    /// What the terminals of a project leave, with those of its editor. Once none is open, it asks
+    /// whether something a closed sandboxed one started still runs, ends it, and tells in the
+    /// project's activity of each program it could not end. Input: the project id, none for every
+    /// project. Output: none when no terminal is open and everything the sandboxed ones started has
+    /// ended.
     pub(crate) fn terminals_left(&self, project: Option<&str>) -> Option<Terminals> {
-        let held = self.held();
+        let mut held = self.held();
         let of =
             |shell: &super::terminal::Shell| project.is_none_or(|named| shell.project == named);
-        if held.shells.values().any(of) {
+        if held.shells.values().any(of) || held.unended.opens(project) {
             return Some(Terminals::Open);
         }
-        let unended = match project {
-            Some(project) => held.unended.may_remain(project),
-            None => held.unended.any_remains(),
+        let state_root = self.layout.state_root();
+        let ask = |project: &str| end_left(state_root, project);
+        let left = match project {
+            Some(project) => held
+                .unended
+                .settled(project, ask)
+                .map_err(|left| vec![left]),
+            None => held.unended.all_settled(state_root, ask),
         };
-        unended.then_some(Terminals::Unended)
+        drop(held);
+        for (project, programs) in left.as_ref().err()? {
+            activity::note_left(state_root, project, Leaver::Terminal, programs, now_ms());
+        }
+        Some(Terminals::Unended)
     }
 
     /// Closes every open terminal of a project that is about to go, those of its editor too.

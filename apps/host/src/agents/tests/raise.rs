@@ -508,19 +508,27 @@ pub(super) fn terminal(case: &Case) -> String {
     )
 }
 
-/// Checks that an agent does not start at Full access for a terminal whose end is not known,
-/// with this host or with one that starts again.
+/// Checks that an agent does not start at Full access while it cannot be told what a terminal left,
+/// with this host or with one that starts again, and that it starts as soon as that can be told.
 fn kept_back(case: &Case, saved: &Arc<Mutex<AgentPolicy>>, agent: &Agent) {
     raise(case, saved);
+    let folder = case.state_root().join("ide-shell/p1");
+    let aside = folder.with_extension("aside");
+    fs::rename(&folder, &aside).expect("aside");
+    fs::write(&folder, "").expect("a file in its place");
     let refused = code(case.caps.restart(PLUGIN, agent.id.clone()));
     assert_eq!(refused, "agents_copy_terminal_unended");
     let caps = host_again(case, saved);
     let refused = code(caps.restart(PLUGIN, agent.id.clone()));
     assert_eq!(refused, "agents_copy_terminal_unended", "a host start");
+    fs::remove_file(&folder).expect("removed");
+    fs::rename(&aside, &folder).expect("back");
+    caps.restart(PLUGIN, agent.id.clone()).expect("started");
+    caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
 }
 
 #[test]
-fn a_terminal_closed_without_its_end_confirmed_keeps_a_copy_from_starting() {
+fn a_terminal_closed_without_its_end_confirmed_keeps_a_copy_from_starting_until_it_is_told() {
     let (mut case, saved) = at(AgentAccess::OwnBranch);
     let agent = worked(&case, "true");
     case.caps.runs = Arc::new(Runs::contained(unconfirming));
@@ -531,7 +539,8 @@ fn a_terminal_closed_without_its_end_confirmed_keeps_a_copy_from_starting() {
 }
 
 #[test]
-fn a_terminal_stopped_by_a_narrower_choice_without_its_end_confirmed_keeps_a_copy_from_starting() {
+fn a_terminal_stopped_by_a_narrower_choice_without_its_end_confirmed_is_told_before_a_copy_starts()
+{
     let (mut case, saved) = at(AgentAccess::OwnBranch);
     let agent = worked(&case, "true");
     saved.lock().expect("policy").network = AgentNetwork::Open;
@@ -545,17 +554,15 @@ fn a_terminal_stopped_by_a_narrower_choice_without_its_end_confirmed_keeps_a_cop
 }
 
 #[test]
-fn a_terminal_the_host_left_open_keeps_a_copy_from_starting() {
+fn a_terminal_an_earlier_host_left_open_ends_before_a_copy_starts() {
     let (case, saved) = at(AgentAccess::OwnBranch);
     let agent = worked(&case, "true");
     let id = terminal(&case);
     raise(&case, &saved);
-    let caps = host_again(&case, &saved);
-    let refused = code(caps.restart(PLUGIN, agent.id.clone()));
-    assert_eq!(refused, "agents_copy_terminal_unended");
-    case.caps.terminal(Action::Close { id }).expect("closed");
+    assert_eq!(case.caps.open_shells(&case.caps.held()), 1);
     let caps = host_again(&case, &saved);
     caps.restart(PLUGIN, agent.id.clone()).expect("started");
+    assert_eq!(case.caps.open_shells(&case.caps.held()), 0, "{id} runs on");
 }
 
 #[test]
@@ -597,16 +604,17 @@ fn a_terminal_that_ended_with_all_it_started_keeps_no_copy_from_starting() {
 }
 
 #[test]
-fn a_terminal_that_ended_but_left_a_process_running_keeps_a_copy_from_starting() {
+fn a_process_a_terminal_that_ended_left_running_ends_before_a_copy_starts() {
     let (mut case, saved) = at(AgentAccess::OwnBranch);
     let agent = worked(&case, "true");
     case.caps.runs = Arc::new(Runs::contained(unconfirming));
     let id = terminal(&case);
-    let _detached = left_by_itself(&case, &id);
-    kept_back(&case, &saved, &agent);
+    let detached = left_by_itself(&case, &id);
     let closed = case.caps.terminal(Action::Close { id });
     assert_eq!(code(closed.map(drop)), "agents_stop_unconfirmed");
+    assert!(detached.running(), "the close reached it");
     kept_back(&case, &saved, &agent);
+    assert!(!detached.running(), "a copy started while it ran");
 }
 
 /// Starts a command as on a system where nothing reaches a process that left its group.

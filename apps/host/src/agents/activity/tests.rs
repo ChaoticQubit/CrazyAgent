@@ -327,6 +327,36 @@ fn a_stop_for_lowered_access_says_so() {
 }
 
 #[test]
+fn what_a_terminal_left_running_is_named_once() {
+    let held = tempfile::tempdir().expect("a folder");
+    let names = |count: usize| -> Vec<String> {
+        (1..=count)
+            .map(|at| format!("node (process {at})"))
+            .collect()
+    };
+    for (from, count) in [
+        (Leaver::Terminal, 1),
+        (Leaver::Terminal, 1),
+        (Leaver::Terminal, 0),
+        (Leaver::Terminal, 2),
+        (Leaver::Terminal, 5),
+    ] {
+        note_left(held.path(), "p1", from, &names(count), 7);
+    }
+    let rows = page(held.path(), "p1", 0).expect("rows").items;
+    let told: Vec<&str> = rows.iter().rev().map(|row| row.text.as_str()).collect();
+    assert_eq!(
+        told,
+        [
+            "CrazyAgent found a program that a closed terminal of this project left running: node (process 1). Quit it, then try again",
+            "CrazyAgent found programs that a closed terminal of this project left running: node (process 1), node (process 2). Quit them, then try again",
+            "CrazyAgent found programs that a closed terminal of this project left running: node (process 1), node (process 2), node (process 3) and 2 more. Quit them, then try again",
+        ]
+    );
+    assert!(rows.iter().all(|row| row.kind == "end_unknown"));
+}
+
+#[test]
 fn the_file_goes_with_its_project_and_no_sooner() {
     let case = case(FAILS);
     ended(&case);
