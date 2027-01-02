@@ -95,6 +95,31 @@ impl About {
     pub fn is_own_file(&self) -> bool {
         self.kind == Kind::File && self.names == 1 && self.own != Some(false)
     }
+
+    /// Whether it is a link that stands for a folder, which on Windows a junction, a mounted disk and
+    /// every other reparse point on a folder is. Always no on macOS and Linux, where no program takes a
+    /// link for a folder unless it means to.
+    pub fn is_linked_folder(&self) -> bool {
+        #[cfg(windows)]
+        let is_folder = self.rights & windows::IS_FOLDER != 0;
+        #[cfg(not(windows))]
+        let is_folder = false;
+        is_folder && self.kind == Kind::Other
+    }
+}
+
+/// Whether an error says that another program keeps a file, a folder or a part of a file to itself,
+/// so that a later try may do. Only Windows says so. Input: an error of a step of this module or of a
+/// read of a file it opened.
+pub fn is_held(error: &io::Error) -> bool {
+    #[cfg(windows)]
+    let by_code = matches!(
+        error.raw_os_error(),
+        Some(windows::SHARED | windows::LOCKED)
+    );
+    #[cfg(not(windows))]
+    let by_code = false;
+    by_code || Stopped::of(error).is_some_and(Stopped::is_open)
 }
 
 /// Why a step on something the disk holds was not taken, with the path it is at. It rides inside
@@ -221,7 +246,7 @@ fn did(_: &'static str) {}
 const DEEPEST: usize = 64;
 
 /// The names in a folder, each with what it is.
-type Listing = Vec<(Vec<u8>, Kind)>;
+pub type Listing = Vec<(Vec<u8>, Kind)>;
 
 impl Below {
     /// Goes through this folder and those below it, each opened from the one it is in, so that
@@ -289,6 +314,21 @@ impl Below {
                 break folder.down(&name);
             };
         }
+    }
+
+    /// The first entries of this folder as [`Self::entries_up_to`] gives them, listed until the time is
+    /// over. Inputs: how many are given at most and whether the time is over. Output: them, and whether
+    /// they are all of them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::entries_up_to`].
+    pub fn entries_until(
+        &self,
+        most: usize,
+        over: &dyn Fn() -> bool,
+    ) -> io::Result<(Listing, bool)> {
+        self.listing(most, over)
     }
 
     /// The first entries of this folder by their names, each with what it is. Input: how many are

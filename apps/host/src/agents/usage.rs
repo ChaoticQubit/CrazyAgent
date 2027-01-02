@@ -6,16 +6,16 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kernel_processes::exec::{Owner, RunId, Runs};
-use kernel_storage::StorageError;
+use kernel_storage::{StorageError, folder};
 use rusqlite::{Connection, TransactionBehavior};
 
 use super::codex::Lines;
 use crate::model_rows::record::{RunSource, record_output, record_transcript};
 use crate::store;
-use transcripts::Transcripts;
+use transcripts::{Patience, Transcripts};
 
 #[cfg(test)]
 #[path = "usage/rollout_tests.rs"]
@@ -36,6 +36,10 @@ const ROLLOUT_DEPTH_MAX: usize = 4;
 /// a run is over, and the most lines held while the store cannot be written.
 const LOOK_BYTES: usize = 8 << 20;
 const LAST_LOOKS: usize = 16;
+/// How long the last look at the files of a run that another program keeps to itself is taken again,
+/// and how long it is between two of them.
+const LAST_WAIT: Duration = Duration::from_secs(2);
+const BETWEEN: Duration = Duration::from_millis(50);
 const UNWRITTEN_BYTES_MAX: usize = 32 << 20;
 
 /// The longest run name the usage store keeps.
@@ -85,6 +89,8 @@ struct Tail {
     /// The size each rollout file had when it was last read.
     sizes: BTreeMap<PathBuf, u64>,
     transcripts: Option<Transcripts>,
+    /// How many files and folders the last look left unread since another program keeps them to itself.
+    unread: usize,
     /// The usage lines not yet written, by the name the store counts them under.
     pending: BTreeMap<String, Vec<u8>>,
 }
@@ -103,15 +109,38 @@ impl Tail {
             Records::Output => self.collect_output(),
             Records::Rollouts(home) => {
                 let home = home.clone();
-                self.collect_rollouts(&home);
-                self.output().is_none_or(|(_, ended)| ended)
+                self.read_all(last, |tail| tail.collect_rollouts(&home));
+                let ended = self.output().is_none_or(|(_, ended)| ended);
+                if ended && !last && self.unread > 0 {
+                    self.read_all(true, |tail| tail.collect_rollouts(&home));
+                }
+                ended
             }
             Records::Transcripts(_) => {
                 let ended = self.pass_output();
-                self.collect_transcripts(last || ended);
+                let all = last || ended;
+                self.read_all(all, |tail| tail.collect_transcripts(all));
                 ended
             }
         }
+    }
+
+    /// Takes a look at the files of the run, and takes it again for [`LAST_WAIT`] while it leaves some
+    /// unread, when no other look follows. What stays unread is logged, the first time and at the end.
+    /// Inputs: whether this is the last look, and what takes one and says how many it left unread.
+    fn read_all(&mut self, last: bool, mut look: impl FnMut(&mut Self) -> usize) {
+        let began = Instant::now();
+        let mut unread = look(self);
+        while last && unread > 0 && began.elapsed() < LAST_WAIT {
+            std::thread::sleep(BETWEEN);
+            unread = look(self);
+        }
+        if unread > 0 && (last || self.unread == 0) {
+            eprintln!(
+                "agents_usage_unread {unread} files or folders another program keeps to itself"
+            );
+        }
+        self.unread = unread;
     }
 
     /// Passes over the output of a run that reports elsewhere, so a quiet run costs no copy
@@ -124,21 +153,26 @@ impl Tail {
         ended
     }
 
-    fn collect_transcripts(&mut self, all: bool) {
+    /// Takes the usage lines the transcripts gained. Input: whether to go on to their end. Output: how
+    /// many files and folders the last of the looks left unread.
+    fn collect_transcripts(&mut self, all: bool) -> usize {
         let Some(transcripts) = &mut self.transcripts else {
-            return;
+            return 0;
         };
+        let mut unread = 0;
         for _ in 0..if all { LAST_LOOKS } else { 1 } {
             let look = transcripts.look(LOOK_BYTES, |line| marked(line, &TRANSCRIPT_MARKS));
             if !look.lines.is_empty() {
                 let pending = self.pending.entry(self.source.agent.clone()).or_default();
                 pending.extend(look.lines);
             }
+            unread = look.unread;
             let held: usize = self.pending.values().map(Vec::len).sum();
             if !look.more || held >= UNWRITTEN_BYTES_MAX {
-                return;
+                break;
             }
         }
+        unread
     }
 
     fn output(&self) -> Option<(kernel_processes::exec::Output, bool)> {
@@ -168,8 +202,9 @@ impl Tail {
     }
 
     /// Takes the usage lines of every rollout file that grew, each file from its start, where
-    /// its model is named.
-    fn collect_rollouts(&mut self, home: &Path) {
+    /// its model is named. Output: how many of them were left unread.
+    fn collect_rollouts(&mut self, home: &Path) -> usize {
+        let mut patience = Patience::new();
         let mut files = Vec::new();
         rollouts(&home.join("sessions"), ROLLOUT_DEPTH_MAX, &mut files);
         for (path, size) in files {
@@ -180,7 +215,7 @@ impl Tail {
                 continue;
             };
             let name: String = name.chars().take(RUN_NAME_BYTES_MAX).collect();
-            let Some(bytes) = rollout(home, &path) else {
+            let Some(bytes) = rollout(home, &path, &mut patience) else {
                 continue;
             };
             let kept = bytes
@@ -192,6 +227,7 @@ impl Tail {
             self.sizes.insert(path, size);
             self.pending.insert(name, kept);
         }
+        patience.unread
     }
 }
 
@@ -215,12 +251,16 @@ fn rollouts(folder: &Path, depth: usize, found: &mut Vec<(PathBuf, u64)>) {
     }
 }
 
-/// The start of one listed rollout file. Inputs: the agent's home and the file. Output: its
-/// bytes, or none once it is anything but a plain file reached through no link.
-fn rollout(home: &Path, path: &Path) -> Option<Vec<u8>> {
-    let file = crate::plain_file::below(home, path.strip_prefix(home).ok()?).ok()?;
+/// The start of one listed rollout file. Inputs: the agent's home, the file and what the look may still
+/// wait. Output: its bytes, or none once it is anything but a plain file reached through no link, and
+/// while another program keeps it to itself.
+fn rollout(home: &Path, path: &Path, patience: &mut Patience) -> Option<Vec<u8>> {
+    let below = path.strip_prefix(home).ok()?;
+    let file = patience.opened(|| crate::plain_file::below_now(home, below).map(Some))?;
     let mut text = Vec::new();
     let read = file.take(ROLLOUT_BYTES_MAX).read_to_end(&mut text);
+    let locked = read.as_ref().err().is_some_and(folder::is_held);
+    patience.unread += usize::from(locked);
     read.ok().map(|_| text)
 }
 
@@ -291,6 +331,7 @@ impl Follower {
         };
         let tail = Arc::new(Mutex::new(Tail {
             transcripts,
+            unread: 0,
             source,
             from: 0,
             lines: Lines::default(),

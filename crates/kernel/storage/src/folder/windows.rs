@@ -33,12 +33,13 @@ const SHARE_ALL: u32 = 0x7;
 const OPEN_FOLDER_TOO: u32 = 0x0200_0000;
 const OPEN_FOLDER_AS_ITSELF: u32 = OPEN_FOLDER_TOO | 0x0020_0000;
 
-const IS_FOLDER: u32 = 0x0000_0010;
+pub(super) const IS_FOLDER: u32 = 0x0000_0010;
 const IS_LINK: u32 = 0x0000_0400;
 const IN_THE_CLOUD: u32 = 0x0000_1000 | 0x0004_0000 | 0x0040_0000;
 
 const NOT_ALLOWED: i32 = 5;
-const SHARED: i32 = 32;
+pub(super) const SHARED: i32 = 32;
+pub(super) const LOCKED: i32 = 33;
 const LEAVING: i32 = 303;
 
 /// The mode every folder is told to have.
@@ -56,6 +57,9 @@ const PARTS_MAX: usize = 256;
 
 /// The most entries one removal looks at.
 const ENTRIES_MAX: usize = 1_048_576;
+
+/// How many entries of a folder are listed before the time is asked.
+pub(super) const LISTED_AT_ONCE: usize = 16_384;
 
 /// How many entries of each folder a removal with no bound on the tree holds at once.
 pub(super) const ENTRIES_AT_ONCE: usize = 128;
@@ -326,6 +330,34 @@ fn is_plain(found: &Stat) -> bool {
     !is_link(found) && !is_folder(found)
 }
 
+/// The first entries of an open folder. A folder of more than [`LISTED_AT_ONCE`] is listed once more
+/// from its start, four times as far each time, and the time is asked before each. Inputs: the folder,
+/// how many entries are given at most and whether the time is over. Output: them, and whether they are
+/// all of them, or [`ErrorKind::InvalidData`] where more than [`ENTRIES_MAX`] are there and asked for.
+fn first_of(
+    folder: &File,
+    most: usize,
+    over: &dyn Fn() -> bool,
+) -> io::Result<(Vec<Listed>, bool)> {
+    let enough = most.min(ENTRIES_MAX) + 1;
+    let mut at_once = LISTED_AT_ONCE.min(enough);
+    loop {
+        let mut listed = private::listed_first(folder, at_once)?;
+        if listed.len() < at_once {
+            return Ok((listed, true));
+        }
+        if at_once == enough && most > ENTRIES_MAX {
+            let why = "a folder holds more entries than one listing takes";
+            return Err(io::Error::new(ErrorKind::InvalidData, why));
+        }
+        if at_once == enough || over() {
+            listed.truncate(most);
+            return Ok((listed, false));
+        }
+        at_once = at_once.saturating_mul(4).min(enough);
+    }
+}
+
 /// What a removal takes away below a folder, which goes itself when nothing is left in it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Goes {
@@ -563,15 +595,15 @@ impl Below {
         self.below(path)
     }
 
-    /// The first `most` entries of this folder. Output: them, and whether they are all of them.
+    /// The first `most` entries of this folder, fewer once the time is over. Output: them, and
+    /// whether they are all of them.
     pub(super) fn listing(
         &self,
         most: usize,
-        _over: &dyn Fn() -> bool,
+        over: &dyn Fn() -> bool,
     ) -> io::Result<(Listing, bool)> {
-        let listed = private::listed(&self.folder)?;
-        let whole = listed.len() <= most;
-        let listing = listed.into_iter().take(most).map(|entry| {
+        let (listed, whole) = first_of(&self.folder, most, over)?;
+        let listing = listed.into_iter().map(|entry| {
             let kind = match entry.attributes & (IS_FOLDER | IS_LINK) {
                 0 => What::File,
                 IS_FOLDER => What::Folder,
@@ -618,6 +650,23 @@ impl Below {
             Some((file, found)) if is_plain(&found) => Ok(Some(file)),
             Some(_) => Err(ErrorKind::InvalidData.into()),
         }
+    }
+
+    /// [`Self::plain`] that waits for no other program to let go of the file.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::plain`], with one that [`super::is_held`] knows while another program keeps the file
+    /// to itself.
+    pub fn plain_now(&self, name: &[u8]) -> io::Result<Option<File>> {
+        let Some((file, found)) = self.entry(one(name)?, LIST_OR_READ | READ_CONTROL)? else {
+            return Ok(None);
+        };
+        if !is_plain(&found) {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        on_this_computer(&found)?;
+        Ok(Some(file))
     }
 
     /// Makes a new folder by a name in this one, with the rights this one gives. Output: it.
@@ -676,6 +725,11 @@ impl Below {
     /// The disk's own.
     pub fn flush_through(&self) -> io::Result<()> {
         self.flush()
+    }
+
+    /// Whether [`Self::exchange`] can be done on this system at all, which Windows cannot.
+    pub fn exchanges(&self) -> bool {
+        false
     }
 
     /// Windows exchanges no two names in one step, so nothing is moved.
@@ -745,9 +799,9 @@ impl Below {
         let Some(folder) = self.folder(&parts(path)?)? else {
             return Ok(Vec::new());
         };
-        let listed = private::listed(&folder)?.into_iter();
+        let (listed, _) = first_of(&folder, most, &|| false)?;
         Ok(listed
-            .take(most)
+            .into_iter()
             .map(|entry| (entry.name.as_encoded_bytes().to_vec(), entry.number))
             .collect())
     }

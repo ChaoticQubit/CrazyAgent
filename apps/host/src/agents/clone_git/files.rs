@@ -5,7 +5,7 @@ use std::path::Path;
 pub(super) use kernel_storage::folder::Kind;
 use kernel_storage::folder::{self, Below};
 
-use super::{UNSAFE, in_time};
+use super::{TOOK_LONG, UNSAFE, in_time};
 
 /// The most bytes of a file whose text is looked at.
 const TEXT_BYTES_MAX: u64 = 64 << 20;
@@ -51,6 +51,25 @@ pub(super) fn exists(at: &Below, name: impl AsRef<[u8]>) -> bool {
 /// Every entry of a folder, with what each is.
 pub(super) fn entries(at: &Below) -> Result<Vec<(Vec<u8>, Kind)>, &'static str> {
     at.entries().map_err(|_| UNSAFE)
+}
+
+/// [`entries`], listed until the time for the work is over, which is then the failure.
+pub(super) fn entries_in_time(
+    at: &Below,
+    over: &dyn Fn() -> bool,
+) -> Result<Vec<(Vec<u8>, Kind)>, &'static str> {
+    let (found, whole) = at.entries_until(usize::MAX, over).map_err(|_| UNSAFE)?;
+    whole.then_some(found).ok_or(TOOK_LONG)
+}
+
+/// Whether an entry is a link that git can take for a folder and go into, yes where that cannot be
+/// told. Inputs: the folder, the name and what the folder's listing says it is.
+pub(super) fn is_linked_folder(at: &Below, name: &[u8], kind: Kind) -> bool {
+    cfg!(windows)
+        && kind == Kind::Other
+        && at.look(name).map_or(true, |found| {
+            found.is_some_and(|found| found.is_linked_folder())
+        })
 }
 
 /// The plain file `name` in `at`, open to read, or none when nothing is there. Anything else

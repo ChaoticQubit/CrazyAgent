@@ -33,6 +33,9 @@ mod agent_places;
 /// the host's agent sandbox, and its changes accepted or discarded by the owner.
 #[cfg(any(unix, windows_agents))]
 pub mod agents;
+#[cfg(all(test, windows, not(windows_agents)))]
+#[path = "agents/windows_rows.rs"]
+mod agents;
 /// Opening an address in the owner's browser.
 mod browser;
 /// The `context_rows` provider over the context plugin's own records.
