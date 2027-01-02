@@ -1,6 +1,6 @@
 use crate::back::Root;
 use crate::held::Declared;
-use crate::plan::{Access, Ace, same, within};
+use crate::plan::{Access, Ace, MODIFY, READ_EXECUTE, same, within};
 use crate::profile::check_path;
 
 /// The first line of every grants record, naming its format and version.
@@ -167,6 +167,30 @@ pub fn clearing(roots: &[Root<'_>]) -> Vec<Clearing> {
         wrote: root.wrote,
     });
     clearing.collect()
+}
+
+/// The lines a helper leaves for the roots it did not come to the end of, some of whose entries are gone: of the ones
+/// it goes through those that are not done, and the ones an earlier helper left that it does not reach. A root it
+/// does not reach lost nothing by it and gets no line. Inputs: the roots it goes through, the ones that are done and
+/// the lines it does not reach. Output: the lines.
+pub fn still_clearing(through: &[Root<'_>], done: &[&str], away: &[Clearing]) -> Vec<Clearing> {
+    let left = through.iter().copied();
+    let left: Vec<Root<'_>> = left
+        .filter(|root| !done.iter().any(|done| same(done, root.path)))
+        .collect();
+    clearing(&to_clear(&left, away))
+}
+
+/// Whether a plan gives the container below a root that an earlier helper left no less than it can still have there,
+/// by the role that is nearest around the root. So what is left of its entries may stay, and what is gone of them
+/// comes again with the plan's. Inputs: the plan and the root.
+pub fn given_again(planned: &[Ace], root: &Clearing) -> bool {
+    let around = planned
+        .iter()
+        .filter(|plan| plan.access != Access::Pass && within(&root.path, &plan.path));
+    let nearest = around.max_by_key(|plan| plan.path.len());
+    let may_have = if root.wrote { MODIFY } else { READ_EXECUTE };
+    nearest.is_some_and(|plan| plan.access.rights().below & may_have == may_have)
 }
 
 /// Whether what an earlier helper cleared and did not come to the end of lies in a path or around it, so that
@@ -561,6 +585,62 @@ mod tests {
             assert_eq!(lacks_below(&left[..1], path), lacks, "{path}");
         }
         assert!(lacks_below(&[clears(CONTEXT, false)], PROJECT));
+    }
+
+    #[test]
+    fn a_line_stays_for_what_is_half_done_only() {
+        let root = |path, wrote| Root { path, wrote };
+        let through = [root(PROJECT, true), root(TOOLS, false)];
+        let away = [clears(DOCUMENTS, true)];
+        let lines = |done: &[&str], away: &[Clearing]| still_clearing(&through, done, away);
+        assert_eq!(
+            lines(&[], &away),
+            [clears(PROJECT, true), clears(TOOLS, false), away[0].clone()]
+        );
+        assert_eq!(
+            lines(&[&PROJECT.to_lowercase()], &[]),
+            [clears(TOOLS, false)]
+        );
+        assert_eq!(lines(&[PROJECT, TOOLS], &away), away);
+        assert!(lines(&[PROJECT, TOOLS], &[]).is_empty());
+    }
+
+    #[test]
+    fn what_an_earlier_helper_left_stays_only_where_the_plan_gives_no_less() {
+        let wrote = clears(PROJECT, true);
+        for (access, again) in [
+            (Access::RootAnchor, true),
+            (Access::RootKeep, true),
+            (Access::Modify, true),
+            (Access::ReadExecute, false),
+            (Access::ReadOnly, false),
+            (Access::Hidden, false),
+            (Access::Pass, false),
+        ] {
+            let plan = [ace(PROJECT, access)];
+            assert_eq!(given_again(&plan, &wrote), again, "{access:?}");
+        }
+        assert!(given_again(
+            &[ace(PROJECT, Access::ReadExecute)],
+            &clears(PROJECT, false)
+        ));
+        let hidden = [ace(PROJECT, Access::Hidden)];
+        assert!(!given_again(&hidden, &clears(PROJECT, false)));
+        assert!(!given_again(&[], &wrote), "the plan gives nothing there");
+        assert!(!given_again(&[ace(CONTEXT, Access::Modify)], &wrote));
+
+        let guarded = [
+            ace(CONTEXT, Access::ReadOnly),
+            ace(PROJECT, Access::RootAnchor),
+        ];
+        assert!(!given_again(&guarded, &clears(CONTEXT, true)));
+        assert!(given_again(&guarded, &clears(GIT, true)));
+        let inside = [
+            ace(CONTEXT, Access::Modify),
+            ace(PROJECT, Access::ReadExecute),
+        ];
+        assert!(given_again(&inside, &clears(CONTEXT, true)));
+        assert!(!given_again(&inside, &wrote));
     }
 
     #[test]

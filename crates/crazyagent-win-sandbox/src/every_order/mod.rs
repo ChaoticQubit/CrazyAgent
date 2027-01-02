@@ -5,9 +5,10 @@ mod nested;
 
 use crate::dacl::{ALL_APPLICATION_PACKAGES, package};
 use disk::{
-    AGENTS, Ask, Disk, FULL, GUARDED, Map, NOBODY, NONE, PATHS, Told, Values, entry, parts, rights,
+    AGENTS, Ask, Disk, FULL, GUARDED, Map, NOBODY, NONE, PATHS, Told, Values, Way, entry, parts,
+    rights,
 };
-use helper::{Act, Helper, Plan};
+use helper::{Act, Ended, Helper, Plan};
 
 const READ: u32 = 0x0012_00a9;
 const ACCOUNT: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 4, 0, 0, 0];
@@ -57,10 +58,12 @@ struct Case<'a> {
     scripts: [&'a [Act]; 3],
     edit: Option<Edit>,
     kills: u8,
+    /// What keeps helpers from a folder from some moment to a later one.
+    shut: Option<Way>,
 }
 
 /// Where an agent's helper is: which one of its acts, what that one was told, which plan the agent runs by and
-/// whether an act was stopped and none came to its end since.
+/// whether an act was stopped or left something and none came to its end since.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Actor {
     act: u8,
@@ -77,12 +80,21 @@ enum Owner {
     WhileCut,
 }
 
+/// How far what keeps helpers from a folder is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Shut {
+    ToCome,
+    Now,
+    Over,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct State {
     disk: Disk,
     actors: [Actor; 3],
     owner: Owner,
     kills: u8,
+    shut: Shut,
 }
 
 /// One helper after what it was told, and what it does next.
@@ -90,7 +102,7 @@ struct Node {
     me: u8,
     act: Act,
     told: Vec<Told>,
-    next: Option<Result<bool, Ask>>,
+    next: Option<Result<Ended, Ask>>,
     after: Map<Told, u32>,
 }
 
@@ -146,7 +158,7 @@ impl Known {
         u32::try_from(self.nodes.len() - 1).unwrap()
     }
 
-    fn next(&mut self, node: u32) -> Result<bool, Ask> {
+    fn next(&mut self, node: u32) -> Result<Ended, Ask> {
         let node = &mut self.nodes[node as usize];
         let values = &mut self.values;
         *node
@@ -196,12 +208,12 @@ impl Known {
 }
 
 impl Orders<'_> {
-    /// Does one act from its beginning to its end with nothing in between. Output: whether the agent runs.
-    fn whole(&mut self, disk: &mut Disk, me: u8, act: Act) -> bool {
+    /// Does one act from its beginning to its end with nothing in between. Output: how it ended.
+    fn whole(&mut self, disk: &mut Disk, me: u8, act: Act) -> Ended {
         let mut node = self.known.root(me, act);
         loop {
             match self.known.next(node) {
-                Ok(runs) => return runs,
+                Ok(ended) => return ended,
                 Err(ask) => {
                     let told = disk
                         .step(&mut self.known.values, me, ask)
@@ -229,14 +241,15 @@ impl Orders<'_> {
             let mut disk = state.disk;
             let mut then = actor;
             match asked {
-                Ok(runs) => {
-                    then.runs = match act {
-                        Act::Start(plan) if runs => Some(*plan),
-                        _ => None,
-                    };
-                    then.stopped = !runs && matches!(act, Act::Start(_));
+                Ok(ended) => {
+                    if state.shut != Shut::ToCome {
+                        self.refused_rightly(me, actor.act, ended);
+                    }
+                    then.runs = runs(*act, ended);
+                    then.stopped = matches!(ended, Ended::Left | Ended::Lacks);
                     self.advance(me, &mut then);
-                    self.trace.push(format!("{me} is done with {act:?}"));
+                    self.trace
+                        .push(format!("{me} is done with {act:?}: {ended:?}"));
                 }
                 Err(ask) => {
                     let Some(told) = disk.step(&mut self.known.values, me, ask) else {
@@ -278,12 +291,35 @@ impl Orders<'_> {
             orders += self.walk(next);
             self.trace.pop();
         }
-        if orders == 0 {
+        let acted = orders > 0;
+        if let Some((way, shut)) = self.turns(&state) {
+            let mut next = State { shut, ..state };
+            next.disk.way = way;
+            self.trace.push(format!("the folders are {way:?}"));
+            orders += self.walk(next);
+            self.trace.pop();
+        }
+        if !acted {
             self.end(state);
-            orders = 1;
+            orders += 1;
         }
         self.counted.insert(state, orders);
         orders
+    }
+
+    /// What may come next of what keeps helpers from a folder. A drive comes and goes while no helper is at work.
+    /// Output: what they get to then and how far it is.
+    fn turns(&self, state: &State) -> Option<(Way, Shut)> {
+        let way = self.case.shut?;
+        let works = |actor: &Actor| !self.known.nodes[actor.node as usize].told.is_empty();
+        if way == Way::Away && state.actors.iter().any(works) {
+            return None;
+        }
+        match state.shut {
+            Shut::ToCome => Some((way, Shut::Now)),
+            Shut::Now => Some((Way::Free, Shut::Over)),
+            Shut::Over => None,
+        }
     }
 
     fn advance(&mut self, me: u8, actor: &mut Actor) {
@@ -322,17 +358,55 @@ impl Orders<'_> {
         }
     }
 
-    /// Ends every agent that is left and looks at what the owner has then.
+    /// Looks at a start that ended beside a program that holds the guarded folder. It is refused only when the agent
+    /// guards something itself, or when its plan lets it do less than one it had before: what it can still do in a
+    /// folder that nobody can list is not known then.
+    fn refused_rightly(&mut self, me: u8, at: u8, ended: Ended) {
+        let script = self.case.scripts[usize::from(me)];
+        let now = script[usize::from(at)];
+        let (Act::Start(plan), Ended::Left, Some(Way::Held)) = (now, ended, self.case.shut) else {
+            return;
+        };
+        let (named, guards) = self.known.named(plan);
+        let before = self.case.before.iter().filter(|(one, _)| *one == me);
+        let before: Vec<Act> = before.map(|(_, act)| *act).collect();
+        let less = before.iter().chain(&script[..usize::from(at)]).any(|act| {
+            let Act::Start(plan) = act else { return false };
+            let had = self.known.named(*plan).0;
+            had.iter().zip(named).any(|(had, now)| had & !now != 0)
+        });
+        assert!(guards || less, "agent {me} is refused for nothing");
+    }
+
+    /// Ends every agent that is left.
+    fn release_left(&mut self, disk: &mut Disk) {
+        for me in 0..3_u8 {
+            if disk.records[usize::from(me)] != NONE || disk.started[usize::from(me)] {
+                self.whole(disk, me, Act::Release);
+            }
+        }
+    }
+
+    /// Ends every agent that is left and looks at what the owner has then. While a program holds the guarded
+    /// folder, all but what is in there is the owner's again already, whoever else it waits for.
     fn end(&mut self, state: State) {
         let mut disk = state.disk;
         if self.ends.insert((disk, state.owner), ()).is_some() {
             return;
         }
-        for me in 0..3_u8 {
-            if disk.records[usize::from(me)] != NONE || disk.started[usize::from(me)] {
-                self.whole(&mut disk, me, Act::Release);
+        if disk.way != Way::Free {
+            self.release_left(&mut disk);
+            if disk.way == Way::Held {
+                for at in [0, GUARDED] {
+                    let (list, cut) = disk.folders[at];
+                    let held = parts(&self.known.values.lists.get(list));
+                    let owners = parts(&self.known.values.lists.get(self.owners[0][at]));
+                    assert!(!cut && held == owners, "{} waits: {held:02x?}", PATHS[at]);
+                }
             }
+            disk.way = Way::Free;
         }
+        self.release_left(&mut disk);
         assert_eq!(disk.records, [NONE; 3]);
         let held = disk
             .folders
@@ -381,6 +455,14 @@ impl Case<'_> {
     }
 }
 
+/// The plan an agent runs by once an act ended.
+fn runs(act: Act, ended: Ended) -> Option<Plan> {
+    match act {
+        Act::Start(plan) if matches!(ended, Ended::Runs | Ended::Lacks) => Some(plan),
+        _ => None,
+    }
+}
+
 /// Puts the owner's entry where Windows puts it: what is denied first, all before what is inherited.
 fn add(all: &mut Vec<Vec<u8>>, edit: Edit) {
     let allows = |entry: &Vec<u8>| entry[0] == 0 || entry[1] & 0x10 != 0;
@@ -412,20 +494,17 @@ fn walked(known: &mut Known, case: Case<'_>) -> (u128, usize) {
         ends: Map::default(),
         trace: Vec::new(),
     };
-    let mut runs = [None; 3];
+    let mut before = [None; 3];
     for (me, act) in case.before {
-        let started = orders.whole(&mut disk, *me, *act);
-        runs[usize::from(*me)] = match act {
-            Act::Start(plan) if started => Some(*plan),
-            _ => None,
-        };
+        let ended = orders.whole(&mut disk, *me, *act);
+        before[usize::from(*me)] = runs(*act, ended);
     }
     let actors = [0_u8, 1, 2].map(|me| {
         let first = case.scripts[usize::from(me)].first();
         Actor {
             act: 0,
             node: orders.known.root(me, *first.unwrap_or(&Act::Release)),
-            runs: runs[usize::from(me)],
+            runs: before[usize::from(me)],
             stopped: false,
         }
     });
@@ -434,6 +513,7 @@ fn walked(known: &mut Known, case: Case<'_>) -> (u128, usize) {
         actors,
         owner: Owner::ToCome,
         kills: case.kills,
+        shut: Shut::ToCome,
     });
     (count, orders.counted.len())
 }
@@ -458,6 +538,15 @@ impl Story {
             scripts: self.scripts.each_ref().map(Vec::as_slice),
             edit,
             kills,
+            shut: None,
+        }
+    }
+
+    /// The story while something keeps helpers from a folder for some time.
+    fn shut(&self, way: Way, kills: u8) -> Case<'_> {
+        Case {
+            shut: Some(way),
+            ..self.case(None, kills)
         }
     }
 }
@@ -497,6 +586,29 @@ fn three() -> Vec<Story> {
         Story::of(&both, [&[READS], &[GUARDS], &[GUARDS]]),
         Story::of(&both, [&[GUARDS], &[WRITES], &[GUARDS]]),
         Story::of(&both, [&[ENDS], &[ENDS], &[GUARDS]]),
+    ]
+}
+
+/// Agents that go and come again, or start twice, while something may keep them from a folder.
+fn twice() -> Vec<Story> {
+    vec![
+        Story::of(&[(R, WRITES)], [&[ENDS, WRITES], &[GUARDS, ENDS], &[]]),
+        Story::of(
+            &[(R, WRITES), (Q, GUARDS)],
+            [&[ENDS, WRITES], &[ENDS, ENDS], &[]],
+        ),
+        Story::of(
+            &[(R, GUARDS)],
+            [&[ENDS, GUARDS, WRITES], &[WRITES, WRITES], &[]],
+        ),
+        Story::of(
+            &[(R, WRITES), (Q, HIDES)],
+            [&[READS, READS], &[ENDS, ENDS], &[]],
+        ),
+        Story::of(&[(R, HIDES)], [&[WRITES, WRITES], &[INSIDE, ENDS], &[]]),
+        Story::of(&[(R, INSIDE)], [&[ENDS, INSIDE], &[HIDES, ENDS], &[]]),
+        Story::of(&[(R, WRITES)], [&[ENDS, READS], &[], &[]]),
+        Story::of(&[(R, WRITES)], [&[READS, READS], &[GUARDS], &[]]),
     ]
 }
 
@@ -580,6 +692,32 @@ fn the_owner_changes_the_folder_at_every_step() {
         .flat_map(|story| EDITS.map(|edit| story.case(Some(edit), 0)))
         .collect();
     every_order_of("the owner changes the folder", &cases);
+}
+
+/// A program holds the guarded folder for itself from any moment to any later one or to the end, also while a
+/// helper is stopped.
+#[test]
+fn a_program_holds_the_folder_at_every_step() {
+    let (two, twice) = (two(), twice());
+    let held = two.iter().chain(&twice);
+    let held = held.map(|story| story.shut(Way::Held, 0));
+    let stopped = two[..4].iter().chain(&twice[6..]);
+    let stopped = stopped.map(|story| story.shut(Way::Held, 1));
+    let cases: Vec<Case<'_>> = held.chain(stopped).collect();
+    every_order_of("a program holds the folder", &cases);
+}
+
+/// The drive of all folders goes before, between or after what helpers do, and comes back or does not.
+#[test]
+fn the_drive_goes_between_any_two_helpers() {
+    let (two, twice) = (two(), twice());
+    let cases: Vec<Case<'_>> = two
+        .iter()
+        .filter(|story| !story.scripts.iter().any(|script| script.contains(&NOTHING)))
+        .chain(&twice)
+        .map(|story| story.shut(Way::Away, 1))
+        .collect();
+    every_order_of("the drive goes", &cases);
 }
 
 /// Three agents start, start again and end.

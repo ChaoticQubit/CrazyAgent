@@ -175,7 +175,9 @@ impl Record {
     /// one file at a time beside other launches ([`Files::alone`]). What it takes back there stands in the
     /// record from before the shared lock is given up ([`grants::Record::declares`]) until the lists are the new
     /// plan's: others that meanwhile look at a guarded path take entries of this agent that are missing for its
-    /// own change, and what a stopped launch left there is gone through again. A root is marked in the record
+    /// own change. Where an earlier helper did not come to the end of a root, what is left there is taken back
+    /// first if the plan gives less than it. Where it gives no less, what is left stays, also what nobody can
+    /// take back for now, and what is gone comes again ([`grants::given_again`]). A root is marked in the record
     /// before its list changes and until all below it has its entry ([`grants::begun`]), and so is a
     /// guarded path; one whose guard ends is from before that until all below it follows
     /// ([`grants::ended`]). So a launch after a stop hands each of them on again. Every path is opened once
@@ -212,6 +214,8 @@ impl Record {
             .iter()
             .cloned()
             .partition(|root| acl::away(&root.path));
+        let less = left.iter().filter(|root| !grants::given_again(aces, root));
+        let less: Vec<_> = less.cloned().collect();
         let ending = shared.guards(&before, &planned);
         let both = grants::ended(&grants::union(&before, &planned), &ending);
         self.save(both, self.saved.clearing.clone())?;
@@ -222,10 +226,10 @@ impl Record {
         let granted = granting(aces);
         let mut guards = grants::shut(&before, aces);
         guards.retain(|guard| spot::present(guard.path, &granted));
-        let guards = grants::to_clear(&guards, &left);
-        back.roots = grants::to_clear(&[&back.roots[..], &guards].concat(), &[]);
-        let mut clearing = grants::clearing(&back.roots);
+        back.roots = grants::to_clear(&[&back.roots[..], &guards].concat(), &less);
+        let mut clearing = grants::clearing(&grants::to_clear(&back.roots, &left));
         clearing.extend(away.iter().cloned());
+        let guards = grants::to_clear(&guards, &left);
         self.save(grants::with_roots(&before, taken_back), clearing)?;
         if failing("saved") {
             std::process::exit(STOPPED_EXIT);
@@ -403,15 +407,17 @@ impl Record {
         self.save(ending, clearing)?;
         let others = records::others(&self.folder, &self.path);
         let mut back = shared.withdraw_all(container, &recorded, &[], &others);
-        let clearing =
-            grants::clearing(&grants::to_clear(&[&roots[..], &back.roots].concat(), &[]));
+        let (away, unfinished): (Vec<_>, Vec<_>) = unfinished
+            .into_iter()
+            .partition(|root| acl::away(&root.path));
         back.roots = grants::to_clear(&back.roots, &unfinished);
-        back.roots.retain(|root| !acl::away(root.path));
         let mut walk = Walk::new(container, shared.turn.leave());
         let ways = close(&mut walk, &grants::passed(&recorded, &[]));
         let mut left = std::mem::take(&mut back.left);
-        for root in unfinished.iter().filter(|root| acl::away(&root.path)) {
-            left.add(1, &root.path, true);
+        for root in &away {
+            if !back.away.iter().any(|path| same(path, &root.path)) {
+                left.add(1, &root.path, true);
+            }
         }
         for way in &ways {
             left.add(1, &way.path, acl::away(&way.path));
@@ -420,7 +426,8 @@ impl Record {
         undone.extend(ways.iter().map(|way| way.path.as_str()));
         let mut behind = std::mem::take(&mut back.ended);
         let still = grants::unguarded(grants::undone(&recorded, &undone), &[], &behind);
-        self.save(grants::with_roots(&recorded, still), clearing.clone())?;
+        let clearing = grants::still_clearing(&back.roots, &[], &away);
+        self.save(grants::with_roots(&recorded, still), clearing)?;
         drop(shared);
         let walked = back.walked();
         let through = walked.iter().map(|root| root.path);
@@ -462,13 +469,8 @@ impl Record {
         }
         undone.retain(|path| !done.iter().any(|root| same(root, path)));
         let still = grants::unguarded(grants::undone(&recorded, &undone), &[], &behind);
-        let mut kept = clearing;
-        kept.retain(|root| {
-            let found = back.roots.iter().any(|found| same(found.path, &root.path));
-            let done = done.iter().any(|done| same(done, &root.path));
-            acl::away(&root.path) || (found && !done)
-        });
-        self.save(grants::with_roots(&recorded, still), kept)?;
+        let clearing = grants::still_clearing(&back.roots, &done, &away);
+        self.save(grants::with_roots(&recorded, still), clearing)?;
         left.answer()?;
         assert!(
             undone.is_empty() && behind.is_empty(),

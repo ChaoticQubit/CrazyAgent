@@ -34,7 +34,7 @@ pub(super) struct Below<'a> {
 /// A path with something below it whose list is to be changed still.
 pub(super) struct Lacking<'a> {
     pub(super) path: &'a str,
-    /// The first file or folder below it that only has to wait for a program that keeps a lock on it.
+    /// The first file or folder below it that only has to wait for a program that keeps a lock on it or holds it.
     pub(super) locked: Option<String>,
 }
 
@@ -218,11 +218,12 @@ impl Giving<'_> {
         }
         let stopped = unless_gone(seen.above, seen.name, &held, stopped);
         let waits = std::mem::take(&mut self.waits);
+        let waits = waits || stopped.as_ref().is_some_and(by_a_lock);
         if waits || matches!(stopped, Some(Stopped::Fixed | Stopped::List(_))) {
             self.lacking[seen.place.root] = true;
         }
         let locked = &mut self.locked[seen.place.root];
-        if locked.is_none() && (waits || stopped.as_ref().is_some_and(by_a_lock)) {
+        if locked.is_none() && waits {
             let name = dos_name(&held).map(|name| String::from_utf16_lossy(&name));
             let name = name.unwrap_or_else(|_| seen.name.display().to_string());
             let name = name.strip_prefix(r"\\?\").unwrap_or(&name).to_owned();
@@ -366,15 +367,16 @@ impl Giving<'_> {
     }
 }
 
-/// Whether a list could not be changed since another program keeps a lock on the file or folder.
-const fn by_a_lock(stopped: &Stopped) -> bool {
-    matches!(
-        stopped,
-        Stopped::List(Fault::Windows {
-            code: ERROR_SHARING_VIOLATION,
-            ..
-        })
-    )
+/// Whether a list could not be changed since another program keeps a lock on the file or folder, or a folder not
+/// be listed since one holds it for itself.
+fn by_a_lock(stopped: &Stopped) -> bool {
+    match stopped {
+        Stopped::List(Fault::Windows { code, .. }) => *code == ERROR_SHARING_VIOLATION,
+        Stopped::Windows(error) => {
+            error.raw_os_error() == Some(ERROR_SHARING_VIOLATION.cast_signed())
+        }
+        _ => false,
+    }
 }
 
 /// Whether a list was not read because it grew between the look at its size and the reading.
