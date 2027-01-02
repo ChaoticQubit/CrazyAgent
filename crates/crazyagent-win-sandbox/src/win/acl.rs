@@ -1,7 +1,7 @@
 use super::spot::{self, Spot};
 use super::{BoundaryError, Words, owner, windows};
 use crate::back::Reach;
-use crate::cuts::{self, Edit, Found, Needs, Role, Wanted, Withdrawal};
+use crate::cuts::{self, Edit, Found, Needs, Role, Tries, Wanted, Withdrawal};
 use crate::dacl::{ALL_APPLICATION_PACKAGES, converge, reads_root, without};
 use crate::handed::beyond;
 use crate::held::Leave;
@@ -115,15 +115,12 @@ fn noted(
     mut keep: impl FnMut(Snapshot) -> Result<(), BoundaryError>,
 ) -> Result<bool, BoundaryError> {
     let sid = container.bytes();
-    let mut kept: Option<Snapshot> = None;
-    spot.change(&ace.path, leave, |list, cut, wrote| {
-        let before = if wrote { kept.as_ref() } else { saved };
+    let mut tries = Tries::of(saved);
+    spot.change(&ace.path, leave, |list, cut, writes| {
         let at = (ace.path.as_str(), found(list, cut, spot));
-        let edit = decides(role(&sid, ace), at, before, leaving).map_err(BoundaryError::Refused)?;
-        if let Some(snapshot) = edit.noted {
-            keep(snapshot.clone())?;
-            kept = Some(snapshot);
-        }
+        let edit = decides(role(&sid, ace), at, tries.known(writes), leaving);
+        let edit = edit.map_err(BoundaryError::Refused)?;
+        tries.note(edit.noted).map_or(Ok(()), &mut keep)?;
         Ok(edit.wanted)
     })
 }
@@ -224,8 +221,8 @@ pub(super) fn withdraw(
         private: &private_list(Some(spot.folder()))?,
     };
     let mut withdrawal: Option<Withdrawal> = None;
-    spot.change(path, leave, |list, cut, wrote| {
-        let given_back = wrote
+    spot.change(path, leave, |list, cut, writes| {
+        let given_back = writes > 0
             && withdrawal
                 .as_ref()
                 .is_some_and(|did| did.snapshot.is_none());

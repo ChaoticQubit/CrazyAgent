@@ -1,7 +1,7 @@
 //! What a helper does from the beginning of a start or a release to its end, in the order of `win/record.rs`.
 use super::disk::{AGENTS, Ask, Folder, NONE, PATHS, Told, Values, how, place, record, snapshots};
 use crate::back::{Root, walks};
-use crate::cuts::{self, Edit, Found, Role, Snapshots, Wanted};
+use crate::cuts::{self, Edit, Found, Role, Snapshots, Tries, Wanted};
 use crate::grants::{self, Clearing, Record};
 use crate::held::Declared;
 use crate::order::{Step, steps};
@@ -301,10 +301,10 @@ impl<'v, 't> Helper<'v, 't> {
         &mut self,
         shared: &mut Shared,
         path: &str,
-        mut edit: impl FnMut(Found<'_>, bool) -> Edit,
+        mut edit: impl FnMut(Found<'_>, u32) -> Edit,
     ) -> Goes<Result<bool, ()>> {
         let at = u8::try_from(place(path)).unwrap();
-        let mut wrote = false;
+        let mut writes = 0;
         for _ in 0..3 {
             let (before, list) = self.folder(path)?;
             let found = Found {
@@ -312,18 +312,18 @@ impl<'v, 't> Helper<'v, 't> {
                 cut: before.1,
                 folder: true,
             };
-            let Edit { noted, wanted } = edit(found, wrote);
+            let Edit { noted, wanted } = edit(found, writes);
             if noted.is_some() {
                 self.keep(shared, path, noted)?;
             }
             let Some(wanted) = wanted else {
-                return Ok(Ok(wrote));
+                return Ok(Ok(writes > 0));
             };
             let (how, list) = how(wanted);
             let list = self.values.lists.number(list);
             match self.ask(Ask::Write(at, before, how, list))? {
                 Told::List(written) => {
-                    wrote = true;
+                    writes += 1;
                     if self.folder(path)?.0 == written {
                         return Ok(Ok(true));
                     }
@@ -426,9 +426,9 @@ impl<'v, 't> Helper<'v, 't> {
                     private: &[],
                 };
                 let mut did: Option<cuts::Withdrawal> = None;
-                let done = self.change(shared, path, |found, wrote| {
+                let done = self.change(shared, path, |found, writes| {
                     let given_back =
-                        wrote && did.as_ref().is_some_and(|did| did.snapshot.is_none());
+                        writes > 0 && did.as_ref().is_some_and(|did| did.snapshot.is_none());
                     let decided =
                         cuts::withdrawing(sid, found, &saved, &gone, standing, given_back);
                     let (edit, now) = decided.unwrap();
@@ -695,14 +695,14 @@ impl<'v, 't> Helper<'v, 't> {
             };
             let (role, leaving) = (self.role(ace), others.leaving(&ace.path));
             let saved = shared.snapshots.find(&ace.path).cloned();
-            let mut kept: Option<Snapshot> = None;
-            let wrote = self.change(&mut shared, &ace.path, |found, wrote| {
-                let before = if wrote { kept.as_ref() } else { saved.as_ref() };
-                let edit = decides(role, (&ace.path, found), before, &leaving).unwrap();
-                if edit.noted.is_some() {
-                    kept = edit.noted.clone();
+            let mut tries = Tries::of(saved.as_ref());
+            let wrote = self.change(&mut shared, &ace.path, |found, writes| {
+                let known = tries.known(writes);
+                let edit = decides(role, (&ace.path, found), known, &leaving).unwrap();
+                Edit {
+                    noted: tries.note(edit.noted),
+                    ..edit
                 }
-                edit
             })?;
             let Ok(wrote) = wrote else {
                 if ace.access.cuts() && self.stands(ace)? {

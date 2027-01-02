@@ -21,7 +21,7 @@ const LETS_IN_ABOVE: Own = Own {
     ..PLAIN
 };
 const NO_EDIT: Edits = [None; 2];
-const LETS_A_STRANGER_IN: Edits = [Some(EDITS[1]), None];
+const LETS_A_STRANGER_IN: Edits = [Some(EDITS[4]), None];
 
 type Edits = [Option<Edit>; 2];
 
@@ -195,14 +195,16 @@ fn what_the_owner_lets_in_outlives_a_held_folder_and_an_absent_drive() {
     }
 }
 
+/// The owner lets somebody in and takes him off again. Where an agent hides the folder, the owner can take off only
+/// what is there to be seen: one the guard took off meanwhile is let in again when it ends.
 #[test]
 fn the_owner_changes_the_folder_twice() {
-    let takes = Edit {
-        at: GUARDED,
-        kind: Kind::TakeOff(&STRANGER),
-    };
-    let twice = [[Some(EDITS[1]), Some(takes)]];
-    run("two changes", &two(), LETS_IN, &twice, (0, 0));
+    let twice = |kind| [[LETS_A_STRANGER_IN[0], does(kind)[0]]];
+    let seen = twice(Kind::TakeOffSeen(&STRANGER));
+    run("two changes", &two(), LETS_IN, &seen, (0, 0));
+    let blind = twice(Kind::TakeOff(&STRANGER));
+    let stories = nobody_hides();
+    run("two changes, unseen", &stories, LETS_IN, &blind, (0, 0));
 }
 
 /// A folder its owner cuts stays cut, also where the helper that had given it back was stopped before it noted that.

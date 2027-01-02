@@ -201,22 +201,22 @@ impl Spot {
 
     /// Changes the list for what is on it right then, through the one handle. Inputs: the path it was
     /// opened by, leave to write it and the edit, which gets the list as [`Self::read`] does, whether it takes
-    /// nothing from above and whether an earlier try of this call wrote one, and gives the list to write, none when
+    /// nothing from above and how many earlier tries of this call wrote one, and gives the list to write, none when
     /// it stays. Output: whether anything was written, the error of the edit, or a refusal when others kept
     /// changing the list.
     pub(super) fn change(
         &self,
         path: &str,
         leave: &Leave,
-        mut edit: impl FnMut(&[u8], bool, bool) -> Result<Option<Wanted>, BoundaryError>,
+        mut edit: impl FnMut(&[u8], bool, u32) -> Result<Option<Wanted>, BoundaryError>,
     ) -> Result<bool, BoundaryError> {
-        let mut wrote = false;
+        let mut writes = 0;
         for _ in 0..TRIES {
             let before = self.found(path)?;
             let (cut, marked) = (before.cut(), before.marked());
             let list = before.list.as_deref().ok_or(BoundaryError::Refused(BARE))?;
-            let Some(wanted) = edit(&bare(list)?, cut, wrote)? else {
-                return Ok(wrote);
+            let Some(wanted) = edit(&bare(list)?, cut, writes)? else {
+                return Ok(writes > 0);
             };
             if !self.changeable {
                 return Err(access_list(CHANGES, path)(ERROR_ACCESS_DENIED));
@@ -224,7 +224,7 @@ impl Spot {
             if self.found(path)? != before {
                 continue;
             }
-            wrote = true;
+            writes += 1;
             let held = match wanted {
                 Wanted::Same(list) => list::set(&self.held, leave, &list, (cut, marked)),
                 Wanted::Cut(list) => list::set(&self.held, leave, &list, (true, true)),

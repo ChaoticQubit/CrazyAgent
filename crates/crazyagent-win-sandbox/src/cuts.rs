@@ -79,6 +79,44 @@ pub struct Withdrawal {
     pub owner_changed: bool,
 }
 
+/// What a change of a path that is tried several times goes by: its snapshot as it was when this helper wrote the
+/// list last. What a try noted counts only once that try wrote its list: where others changed the path before it
+/// could, the next try sees what they made of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tries {
+    known: Option<Snapshot>,
+    noted: Option<Snapshot>,
+    writes: u32,
+}
+
+impl Tries {
+    /// Before the first try. Input: the saved snapshot, if any.
+    pub fn of(saved: Option<&Snapshot>) -> Self {
+        Self {
+            known: saved.cloned(),
+            noted: None,
+            writes: 0,
+        }
+    }
+
+    /// The snapshot the next try goes by. Input: how many tries wrote a list so far.
+    pub fn known(&mut self, writes: u32) -> Option<&Snapshot> {
+        if writes > self.writes {
+            self.known = self.noted.take();
+            self.writes = writes;
+        }
+        self.known.as_ref()
+    }
+
+    /// Takes down what a try notes before it writes. Input: its snapshot, none when it notes nothing. Output: the
+    /// snapshot to save, which is the one this try went by where only one before it, that wrote nothing, noted
+    /// something.
+    pub fn note(&mut self, noted: Option<Snapshot>) -> Option<Snapshot> {
+        let unwritten = std::mem::replace(&mut self.noted, noted.clone()).is_some();
+        noted.or_else(|| self.known.clone().filter(|_| unwritten))
+    }
+}
+
 /// What the container's role on one path needs, from the path's list now: a guarded path or
 /// anchored folder is cut, every other package narrowed. A read root every package already reads
 /// ([`reads_root`]) is left alone unless it holds an entry of the container's own. Inputs: the role and the
@@ -628,6 +666,30 @@ mod tests {
         );
         let three = narrowed(&[r"C:\mira\shop", r"D:\a", r"D:\b"]).unwrap();
         assert!(three.contains(r"C:\mira\shop and 2 more from") && !three.contains('\n'));
+    }
+
+    /// Others change a path while an agent is given it: what a try noted counts for the next one and stays saved
+    /// only when it wrote its list.
+    #[test]
+    fn what_a_try_noted_counts_once_it_wrote() {
+        let snapshot = |changed| {
+            let (saved, _) = guarded(Access::ReadOnly, &list(&[allow(3, FULL, &OWNER)]));
+            Snapshot { changed, ..saved }
+        };
+        let (first, second) = (snapshot(false), snapshot(true));
+        let mut tries = Tries::of(None);
+        assert_eq!(tries.known(0), None);
+        assert_eq!(tries.note(Some(first.clone())), Some(first.clone()));
+        assert_eq!(tries.known(0), None, "it did not write");
+        assert_eq!(tries.note(Some(first.clone())), Some(first.clone()));
+        assert_eq!(tries.known(1), Some(&first));
+        assert_eq!(tries.note(Some(second.clone())), Some(second.clone()));
+        assert_eq!(tries.known(1), Some(&first), "it did not write");
+        assert_eq!(tries.note(None), Some(first.clone()), "the older one again");
+        assert_eq!(tries.note(None), None, "that one is saved");
+        assert_eq!(tries.note(Some(second.clone())), Some(second.clone()));
+        assert_eq!(tries.known(2), Some(&second));
+        assert_eq!(tries.note(None), None);
     }
 
     /// An entry that gives no more than a root's role leaves, on the root and below it, stays one entry.
