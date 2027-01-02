@@ -328,6 +328,53 @@ fn a_lock_on_a_folder_stops_no_start_and_no_release() {
     assert_eq!(lists(&paths), before);
 }
 
+/// An agent that guards a folder ends while a program holds a folder in there for itself. The release tells that
+/// one and is done once it is let go; an agent that writes in the project can then write in there, too.
+#[test]
+fn what_is_in_a_held_folder_follows_once_it_is_let_go() {
+    const CONTAINER: &str = "crazyagent.test.guarded.held";
+    const MATE: &str = "crazyagent.test.guarded.held-mate";
+    const TO_LIST: u32 = 1;
+    let case = case(CONTAINER);
+    guards(&case, &[]);
+    let context = case.project.join("context");
+    let notes = context.join("notes");
+    fs::create_dir(&notes).unwrap();
+    let file = notes.join("file.txt");
+    fs::write(&file, "x").unwrap();
+    let paths = [context.clone(), notes.clone(), file];
+    let before = lists(&paths);
+    let writes = format!("0x1301bf;;;{}", sid_of(CONTAINER));
+    let writable = || lists(&paths).iter().all(|list| list.contains(&writes));
+    succeeds(starting(&case.profile, &case.project, None));
+    assert!(writable());
+    release(&case.profile, CONTAINER).unwrap();
+    assert_eq!(lists(&paths), before);
+
+    let mate = mate(&case, MATE, &[(&context, Guard::ReadOnly)]);
+    succeeds(starting(&mate, &case.project, None));
+    succeeds(starting(&case.profile, &case.project, None));
+    assert!(
+        !writable(),
+        "the situation is made: the guard bounds the agent"
+    );
+    let mut asks = OpenOptions::new();
+    let asks = asks.access_mode(TO_LIST).share_mode(0);
+    let holds = asks.custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+    let holds = holds.open(&notes).unwrap();
+    for _ in 0..2 {
+        let Err(BoundaryError::Stays { first, .. }) = release(&mate, MATE) else {
+            panic!("the release tells the folder");
+        };
+        assert!(names_one(&first, &paths[1..2]), "{first}");
+    }
+    drop(holds);
+    release(&mate, MATE).unwrap();
+    assert!(writable(), "the agent is locked out: {:?}", lists(&paths));
+    release(&case.profile, CONTAINER).unwrap();
+    assert_eq!(lists(&paths), before);
+}
+
 /// What Windows does with a change of a list that any program asks for while another one keeps a lock on the
 /// file or folder, for each kind of lock. A file whose writes are kept back under the lock has its change held
 /// until the lock is given back, however long that takes, and it is made right after.
@@ -599,32 +646,57 @@ fn stops(profile: &Path, case: &Case, how: &str) {
     );
 }
 
-/// An agent that wrote in a project may only read there from now on. Its start takes it off a folder another
-/// agent guards and is stopped before it says so. A third agent that guards the folder then, and all that end,
-/// know that for no change of the owner's, whose list is there again at the end.
+/// Waits until something is so, for as long as a start may take.
+fn until(what: &str, so: impl Fn() -> bool) {
+    let seen = Wait::lasting(SOON).answer(|| Ok::<_, std::io::Error>(so().then_some(())));
+    assert!(seen.unwrap().is_some(), "the situation is made: {what}");
+}
+
+/// An agent that wrote in a project may only read there from now on. Its start goes through the files that come
+/// before a folder while another agent begins to guard that folder, then takes the first one off the folder and
+/// is stopped before it says so. A third agent that guards the folder then, and all that end, know that for no
+/// change of the owner's, whose list is there again at the end.
 #[test]
 fn what_a_stopped_start_took_off_a_guarded_folder_is_no_owners_change() {
     const WRITES: &str = "crazyagent.test.guarded.written";
     const GUARDS: &str = "crazyagent.test.guarded.first";
     const COMES: &str = "crazyagent.test.guarded.third";
     let case = case(WRITES);
+    guards(&case, &[]);
     let context = case.project.join("context");
-    let paths = [context.join("brief.md"), context.clone()];
+    let ahead = case.project.join("ahead");
+    fs::create_dir(&ahead).unwrap();
+    let passed = many(&ahead, 3000).swap_remove(0);
+    let paths = [context.join("brief.md"), context.clone(), passed.clone()];
     let before = lists(&paths);
     let sid = sid_of(WRITES);
     let [first, third] =
         [GUARDS, COMES].map(|one| mate(&case, one, &[(&context, Guard::ReadOnly)]));
     succeeds(starting(&case.profile, &case.project, None));
-    succeeds(starting(&first, &case.project, None));
-    assert!(read_sddl(&context).contains(&sid), "the situation is made");
+    assert!(lists(&paths).iter().all(|list| list.contains(&sid)));
 
     let mut reads = case.base.clone();
+    reads.guarded.clear();
     let project = plain(&case.project);
     reads.write_roots.retain(|root| *root != project);
     reads.read_roots.push(project);
     install(&case, &reads);
-    stops(&case.profile, &case, "walked");
-    assert!(!read_sddl(&context).contains(&sid), "the walk was there");
+    std::thread::scope(|scope| {
+        scope.spawn(|| stops(&case.profile, &case, "walked"));
+        until("the walk is before the folder", || {
+            !read_sddl(&passed).contains(&sid)
+        });
+        scope.spawn(|| succeeds(starting(&first, &case.project, None)));
+        until("the guard came before the walk", || {
+            let list = read_sddl(&context);
+            list.starts_with("D:P") && list.contains(&sid)
+        });
+    });
+    let list = read_sddl(&context);
+    assert!(
+        list.starts_with("D:P") && !list.contains(&sid),
+        "the situation is made: the walk was there: {list}"
+    );
     succeeds(starting(&third, &case.project, None));
     release(&first, GUARDS).unwrap();
     release(&third, COMES).unwrap();
@@ -648,7 +720,10 @@ fn a_guard_that_never_came_keeps_no_agent_from_ending() {
     let context = case.project.join("context");
     let paths = [context.join("brief.md"), context.clone()];
     let before = lists(&paths);
+    guards(&case, &[]);
     succeeds(starting(&case.profile, &case.project, None));
+    let inherits = !read_sddl(&context).starts_with("D:P");
+    assert!(inherits, "the situation is made: no guard stands");
     guards(&case, &[(&context, Guard::ReadOnly)]);
     stops(&case.profile, &case, "saved");
     let ended = release(&case.profile, CONTAINER);
@@ -657,7 +732,8 @@ fn a_guard_that_never_came_keeps_no_agent_from_ending() {
 }
 
 /// Three agents that wrote in a project start again together: one may only read there, one only read a folder
-/// of it, one has that folder hidden. A fourth one guards the folder and ends, over and over. Whoever ends
+/// of it, one has that folder hidden. A fourth one guards the folder and ends, over and over, while the first one
+/// still goes through the files that come before the folder. Whoever ends
 /// first, the one that stays reads the folder, and its owner's list is there again at the end.
 #[test]
 fn agents_that_start_again_together_leave_a_guarded_folder_to_its_owner() {
@@ -669,8 +745,11 @@ fn agents_that_start_again_together_leave_a_guarded_folder_to_its_owner() {
     const GOES: &str = "crazyagent.test.guarded.again.goes";
     const ROUNDS: usize = 20;
     let case = case(ONES[0]);
+    guards(&case, &[]);
     let context = case.project.join("context");
-    let files = many(&case.project, 300);
+    let ahead = case.project.join("ahead");
+    fs::create_dir(&ahead).unwrap();
+    let files = many(&ahead, 300);
     let paths = [&files[..1], &[context.join("brief.md"), context.clone()]].concat();
     let before = lists(&paths);
     let writes = [
