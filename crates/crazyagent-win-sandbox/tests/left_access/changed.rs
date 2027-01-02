@@ -1,8 +1,12 @@
-use super::super::{Case, case, entries, icacls, output, plain, ran, read_sddl};
+use super::super::container_sids::sid_text;
+use super::super::{
+    Case, case, entries, icacls, output, plain, ran, read_sddl, without, write_raw,
+};
 use super::guarded::{guards, mate, stops};
 use super::sid_of;
 use super::started::{ENDS, starting, succeeds};
 use super::told::names;
+use crazyagent_win_sandbox::private;
 use crazyagent_win_sandbox::profile::Guard;
 use crazyagent_win_sandbox::release;
 use crazyagent_win_sandbox::request::REFUSED_EXIT;
@@ -218,24 +222,33 @@ fn a_folder_its_owner_closes_after_a_write_that_failed_stays_closed() {
     }
 }
 
-/// A folder has the entry of an agent that never came there before the first guard of it, which cannot write its list.
-/// Its owner closes the folder and leaves its entries as they are: it stays closed, and that entry stays.
+/// A folder that has nothing from above has the entry of an agent that never came there before the first guard of it,
+/// which cannot write its list. Its owner closes the folder and leaves its entries as they are: it stays closed, and
+/// that entry stays.
 #[test]
 fn a_folder_with_an_entry_from_before_its_first_guard_stays_closed() {
     const CONTAINER: &str = "crazyagent.test.changed.before";
     const NEVER: &str = "crazyagent.test.changed.before.never";
+    let owner = sid_text(&private::user_sid().unwrap());
     for guard in [Guard::Hidden, Guard::ReadOnly] {
         let (case, paths) = guarding(CONTAINER, guard);
-        icacls(&paths[1], &["/deny", &format!("*{}:(WO)", sid_of(NEVER))]);
-        let before = read_sddl(&paths[1]);
-        assert!(before.contains(&mark(NEVER)), "{before}");
+        write_raw(&case.project, &format!("D:P(A;;FA;;;{owner})"));
+        let own = format!("D:{}(A;OICI;FA;;;{owner})", mark(NEVER));
+        write_raw(&paths[1], &own);
         let refused = starting(&case.profile, &case.project, Some("unwritten"));
         let refused = output(refused, &ENDS);
         let code = refused.status.code();
         assert_eq!(code, Some(i32::from(REFUSED_EXIT)), "{}", ran(&refused));
-        let closed = closes(&paths);
+        let left = without(&read_sddl(&paths[1]), &sid_of(CONTAINER));
+        assert!(!left.contains("ID;"), "it has something from above: {left}");
+        let others = |lists: Vec<String>| {
+            let all = lists.iter().map(|list| without(list, &sid_of(CONTAINER)));
+            all.collect::<Vec<_>>()
+        };
+        let closed = others(closes(&paths));
         release(&case.profile, CONTAINER).unwrap();
-        assert_eq!(lists(&paths), closed, "{guard:?}");
+        assert_eq!(others(lists(&paths)), closed, "{guard:?}");
+        assert!(read_sddl(&paths[1]).starts_with("D:P"), "{guard:?}");
     }
 }
 

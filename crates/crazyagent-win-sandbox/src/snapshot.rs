@@ -14,7 +14,12 @@
 //! has nothing of a guard's on it, whatever the record says, wherever a helper was stopped or a write failed.
 //!
 //! An entry of this kind that was there before the first guard is the owner's and comes back with the list it was
-//! found in. This is the format from version 2.5 on, which the record's first line names ([`HEADER`]).
+//! found in. It proves nothing of that list, which never counts as a guard's ([`Before`]).
+//!
+//! A tool that saved a path's whole list while a guard stood and puts just that list back later puts back a guard's:
+//! when that guard ends, the path has the list from before it again, which lets in whom its owner took off since.
+//!
+//! This is the format from version 2.5 on, which the record's first line names ([`HEADER`]).
 use crate::back::Reach;
 use crate::dacl::{
     INHERITED, SID_BYTES_MAX, entries, explicit, package, spans, without, without_any,
@@ -47,18 +52,55 @@ pub const RECORD_BYTES_MAX: usize =
 
 /// What the boundary keeps for one guarded path, shared by every container that guards it: whether its list was
 /// protected and its explicit entries before the first cut, with the allows the packages had from the folder above,
-/// which a cut makes explicit and narrows, still told as inherited, the list the boundary writes last, the one it
-/// found right before that write until the write is known to be done, and whether the owner changed the list while it
-/// was guarded. The packages' allows that are kept are the ones the owner has after such a change
-/// ([`owned::packages`]).
+/// which a cut makes explicit and narrows, still told as inherited, the list the boundary writes last, what was there
+/// right before that write, and whether the owner changed the list while it was guarded. The packages' allows that are
+/// kept are the ones the owner has after such a change ([`owned::packages`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
     pub path: String,
     pub protected: bool,
     pub original: Vec<u8>,
     pub set: Vec<u8>,
-    pub before: Option<Vec<u8>>,
+    pub before: Before,
     pub changed: bool,
+}
+
+/// What was on a path right before the boundary's last write, until that write is known to be done.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Before {
+    /// The write is done, or there was nothing to write.
+    #[default]
+    Written,
+    /// The owner's list, or one the owner has take from above again. No guard wrote it, whatever entries it has.
+    Owners(Vec<u8>),
+    /// A list that takes nothing from above, as a guard wrote it or its owner changed it since.
+    Guards(Vec<u8>),
+}
+
+impl Before {
+    /// Before a write over a list that a guard wrote. Inputs: that list and the one that replaces it.
+    fn over(list: Vec<u8>, next: &[u8]) -> Self {
+        match list == next {
+            true => Self::Written,
+            false => Self::Guards(list),
+        }
+    }
+
+    const fn list(&self) -> Option<&Vec<u8>> {
+        match self {
+            Self::Owners(list) | Self::Guards(list) => Some(list),
+            Self::Written => None,
+        }
+    }
+
+    /// The same with another list in the place of the one it has.
+    fn with(&self, list: Vec<u8>) -> Self {
+        match self {
+            Self::Written => Self::Written,
+            Self::Owners(_) => Self::Owners(list),
+            Self::Guards(_) => Self::Guards(list),
+        }
+    }
 }
 
 /// Whose the list on a path is ([`Snapshot::whose`]).
@@ -74,9 +116,12 @@ pub enum Whose {
 }
 
 impl Snapshot {
-    /// The lists this names that a guard wrote, each without its entries of [`crate::marks`] and with those apart.
-    fn written_by_guards(&self) -> Result<Vec<(Vec<u8>, Entries)>, &'static str> {
-        let lists = std::iter::once(&self.set).chain(&self.before);
+    /// The lists this names that have entries of [`crate::marks`], each without them and with those apart. Inputs:
+    /// whether it is one that no guard wrote, too.
+    fn marked(&self, owners: bool) -> Result<Vec<(Vec<u8>, Entries)>, &'static str> {
+        let before = self.before.list();
+        let before = before.filter(|_| owners || !matches!(self.before, Before::Owners(_)));
+        let lists = std::iter::once(&self.set).chain(before);
         let mut all = lists
             .map(|list| marks::split(list))
             .collect::<Result<Vec<_>, _>>()?;
@@ -87,7 +132,7 @@ impl Snapshot {
     /// The entries of [`crate::marks`] the boundary put on the path. One that was there before is the owner's.
     fn marks(&self) -> Result<Entries, &'static str> {
         let (_, owners) = marks::split(&self.original)?;
-        let all = self.written_by_guards()?;
+        let all = self.marked(true)?;
         let mut all: Entries = all.into_iter().flat_map(|(_, marks)| marks).collect();
         all.retain(|mark| !owners.contains(mark));
         Ok(all)
@@ -116,7 +161,7 @@ impl Snapshot {
     pub fn whose(&self, list: &[u8], cut: bool, gone: &Gone<'_>) -> Result<Whose, &'static str> {
         let (bare, _) = ways::split(list)?;
         let (rest, here) = marks::split(&bare)?;
-        for (known, marks) in self.written_by_guards()? {
+        for (known, marks) in self.marked(false)? {
             if cut && marks == here && gone.left_of(&known, &rest)? {
                 return Ok(Whose::Guards);
             }
@@ -145,7 +190,7 @@ impl Snapshot {
     /// Of what guards wrote the one counts that the list came from: it has the same entries of [`crate::marks`].
     fn packages(&self, list: &[u8]) -> Result<Entries, &'static str> {
         let (rest, here) = marks::split(list)?;
-        let all = self.written_by_guards()?;
+        let all = self.marked(true)?;
         let same = all.iter().filter(|(_, marks)| *marks == here);
         let mut known: Vec<&[u8]> = same.map(|(list, _)| &list[..]).collect();
         if known.is_empty() {
@@ -178,14 +223,14 @@ impl Snapshot {
     /// The snapshot once its list is known to have been on the path.
     pub fn settled(self) -> Self {
         Self {
-            before: None,
+            before: Before::Written,
             ..self
         }
     }
 
     /// The snapshot, or the refusal when one of its lists is longer than the record keeps.
     fn kept(self) -> Result<Self, &'static str> {
-        let lists = [Some(&self.original), Some(&self.set), self.before.as_ref()];
+        let lists = [Some(&self.original), Some(&self.set), self.before.list()];
         if lists
             .into_iter()
             .flatten()
@@ -326,11 +371,15 @@ pub fn guard(
         if original.len() > LIST_BYTES_MAX {
             return Err(TOO_LONG);
         }
+        let before = match protected && current == target {
+            true => Before::Written,
+            false => Before::Owners(current),
+        };
         return Ok(Snapshot {
             path: path.to_owned(),
             protected,
             original,
-            before: (current != target).then_some(current),
+            before,
             set: target,
             changed: false,
         });
@@ -341,7 +390,7 @@ pub fn guard(
         _ => saved.clone(),
     };
     let noted = Snapshot {
-        before: (current != target).then_some(current),
+        before: Before::over(current, &target),
         set: target,
         ..saved
     };
@@ -416,7 +465,7 @@ pub fn release(
         let (set, _) = ways::split(&left)?;
         let snapshot = Snapshot {
             original,
-            before: (set != bare).then_some(bare),
+            before: Before::over(bare, &set),
             set,
             ..saved.clone()
         };
@@ -473,14 +522,18 @@ pub fn without_container(
         (Some((list, _)), Some(Whose::Guards)) => {
             let (bare, _) = ways::split(list)?;
             match taken_off.taken(&bare)? {
-                Some(left) => (Some(bare), left),
-                None => (None, bare),
+                Some(left) => (Before::Guards(bare), left),
+                None => (Before::Written, bare),
             }
         }
         (current, _) => {
-            let before = saved.before.as_ref().filter(|_| current.is_some());
+            let before = saved.before.list().filter(|_| current.is_some());
             let left = before.map(|before| taken_off.taken(before)).transpose()?;
-            (left.flatten().or(saved.before.clone()), saved.set.clone())
+            let before = left.flatten().map(|left| saved.before.with(left));
+            (
+                before.unwrap_or_else(|| saved.before.clone()),
+                saved.set.clone(),
+            )
         }
     };
     let kept = Snapshot {
@@ -492,8 +545,10 @@ pub fn without_container(
     (kept != *saved).then(|| kept.kept()).transpose()
 }
 
-/// Stands in the record for a list that is not there.
+/// Stands in the record for a list that is not there, as nothing waits for a write.
 const NONE: &str = "-";
+/// Stands in the record before a list that was the owner's.
+const OWNERS: char = '=';
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -523,9 +578,9 @@ fn flag(word: &str) -> Option<bool> {
 }
 
 /// Writes the shared record as text: the header, then one line per path with its protection,
-/// changed flag, original explicit list, last written list and the one found before it in lowercase hex, `-` for
-/// none, and the path last, since a path may hold spaces. Input: the snapshots. Output: the text, or the refusal
-/// when there are more than 256 paths.
+/// changed flag, original explicit list, last written list and the one found before it in lowercase hex, `-` where that
+/// write is done and after a `=` where it was the owner's, and the path last, since a path may hold spaces.
+/// Input: the snapshots. Output: the text, or the refusal when there are more than 256 paths.
 pub fn encode(snapshots: &[Snapshot]) -> Result<String, &'static str> {
     if snapshots.len() > PATHS_MAX {
         return Err("too many guarded paths to record");
@@ -535,15 +590,19 @@ pub fn encode(snapshots: &[Snapshot]) -> Result<String, &'static str> {
         assert_eq!(check_path(&snapshot.path), Ok(()));
         assert!(snapshot.original.len() <= LIST_BYTES_MAX);
         assert!(snapshot.set.len() <= LIST_BYTES_MAX);
-        let before = snapshot.before.as_deref();
-        assert!(before.is_none_or(|before| before.len() <= LIST_BYTES_MAX));
+        let before = match &snapshot.before {
+            Before::Written => NONE.to_owned(),
+            Before::Owners(list) => format!("{OWNERS}{}", hex(list)),
+            Before::Guards(list) => hex(list),
+        };
+        assert!(before.len() <= 2 * LIST_BYTES_MAX + 1);
         text.push_str(&format!(
             "{} {} {} {} {} {}\n",
             u8::from(snapshot.protected),
             u8::from(snapshot.changed),
             hex(&snapshot.original),
             hex(&snapshot.set),
-            before.map_or_else(|| NONE.to_owned(), hex),
+            before,
             snapshot.path
         ));
     }
@@ -615,8 +674,11 @@ fn snapshot(line: &str) -> Result<Snapshot, &'static str> {
     let changed = flag(next()?).ok_or(DAMAGED)?;
     let (original, set) = (list(next()?)?, list(next()?)?);
     let before = match next()? {
-        NONE => None,
-        text => Some(list(text)?),
+        NONE => Before::Written,
+        text => match text.strip_prefix(OWNERS) {
+            Some(text) => Before::Owners(list(text)?),
+            None => Before::Guards(list(text)?),
+        },
     };
     let path = next()?;
     check_path(path).map_err(|_| DAMAGED)?;

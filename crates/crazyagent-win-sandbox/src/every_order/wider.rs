@@ -10,6 +10,7 @@ pub(super) const PLAIN: Own = Own {
     cut: false,
     lets: None,
     marked: None,
+    keeps: false,
 };
 /// The guarded folder lets packaged programs in by entries of its own, and by those of the project.
 pub(super) const LETS_IN: Own = Own {

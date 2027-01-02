@@ -68,20 +68,27 @@ fn an_entry_no_guard_here_wrote_means_nothing() {
 }
 
 /// The folder had the entry of an agent before the first guard came to it, and its owner closes it while a helper is
-/// stopped or a write fails: it stays closed. Where that agent never comes the folder is as its owner has it in the
-/// end, that entry with it.
+/// stopped or a write fails: it stays closed, also where that agent comes and guards nothing. Where it never comes the
+/// folder is as its owner has it in the end, that entry with it. Where the guard is that agent's own nobody is let in
+/// whom the owner never let in. Where nothing comes from above, to close the folder changes none of its entries.
 #[test]
 fn an_entry_from_before_the_first_guard_means_nothing() {
-    let first = two().split_off(10);
+    let first = [
+        Story::of(&[], [&[GUARDS], &[READS], &[]]),
+        Story::of(&[], [&[HIDES, ENDS], &[WRITES], &[]]),
+    ];
+    let both = two().split_off(10);
     let changes = [does(Kind::Close), then(Kind::Close, Kind::TakeOff(&GROUP))];
-    for lets in [PLAIN, LETS_IN, LETS_IN_ABOVE] {
-        for sid in [NEVER, Q, R] {
+    let alone = [PLAIN, LETS_IN].map(|own| Own { keeps: true, ..own });
+    for lets in [PLAIN, LETS_IN_ABOVE].into_iter().chain(alone) {
+        for (stories, sid) in [(&first[..], NEVER), (&first, Q), (&both, NEVER), (&both, R)] {
             let own = Own {
                 marked: Some(sid),
                 ..lets
             };
+            let changes = &changes[..if own.keeps { 1 } else { 2 }];
             for stopped in [(1, 0), (0, 1)] {
-                run("before the first guard", &first, own, &changes, stopped);
+                run("before the first guard", stories, own, changes, stopped);
             }
         }
     }

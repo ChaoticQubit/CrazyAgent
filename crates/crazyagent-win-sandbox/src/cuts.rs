@@ -5,7 +5,7 @@ use crate::marks::converged;
 use crate::others::Standing;
 use crate::places::same_entries;
 use crate::plan::{Access, same};
-use crate::snapshot::{self, Gone, Snapshot, Whose};
+use crate::snapshot::{self, Before, Gone, Snapshot, Whose};
 
 /// The list of a path as it is on the disk, whether it takes nothing from the folder above and whether the
 /// path is a folder.
@@ -224,8 +224,8 @@ fn owners(
 }
 
 /// The change that gives a root its entries for a role that does not cut. On a root whose list a guard wrote the
-/// container's entries come into what is saved, too ([`snapshot::granted`]). Inputs and output: as
-/// [`cutting`].
+/// container's entries come into what is saved, too ([`snapshot::granted`]), and one that takes from above again stays
+/// one its owner changed. Inputs and output: as [`cutting`].
 pub fn giving(
     role: Role<'_>,
     (path, found): (&str, Found<'_>),
@@ -241,8 +241,9 @@ pub fn giving(
         .is_some_and(|whose| whose != Whose::Owners);
     let noted = match (&target, saved.filter(|_| guarded)) {
         (Some(target), Some(saved)) => {
-            let noted =
+            let mut noted =
                 snapshot::guard(Some(saved), path, sid, found.cut, found.list, target, gone)?;
+            noted.changed |= !found.cut;
             Some(snapshot::granted(noted, sid, access, found.folder)?)
         }
         _ => None,
@@ -430,7 +431,7 @@ impl Snapshots {
         for path in written {
             let mut saved = self.0.iter_mut();
             if let Some(saved) = saved.find(|saved| same(&saved.path, path)) {
-                settled |= saved.before.take().is_some();
+                settled |= std::mem::take(&mut saved.before) != Before::Written;
             }
         }
         settled

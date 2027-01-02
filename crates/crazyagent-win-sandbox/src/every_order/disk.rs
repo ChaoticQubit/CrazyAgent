@@ -253,10 +253,9 @@ pub struct Disk {
 }
 
 impl Disk {
-    /// The project as its owner made it. Input: the entries of their own the project, beside its owner's, and the
-    /// guarded folder have.
+    /// The project as its owner made it. Input: the entries of their own the project and the guarded folder have.
     pub fn found(values: &mut Values, top: &[Vec<u8>], own: &[Vec<u8>]) -> Self {
-        let project = list(&[&[entry(0, 3, FULL, &OWNER)], top].concat());
+        let project = list(top);
         let guarded = list(&[own, &parts(&passed(&project))].concat());
         let child = passed(&guarded);
         Self {

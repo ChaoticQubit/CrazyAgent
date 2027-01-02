@@ -101,7 +101,7 @@ fn a_first_guard_keeps_the_explicit_entries_and_protection_it_found() {
             protected: false,
             original: acl(&[ace(0, 0, 0x2, &OWNER)]),
             set: cut(),
-            before: Some(uncut()),
+            before: Before::Owners(uncut()),
             changed: false,
         }
     );
@@ -346,6 +346,7 @@ fn a_record_written_reads_back_the_same_and_damage_is_refused() {
         path: r"C:\Users\mira\Projects\shop\my context".into(),
         protected: true,
         changed: true,
+        before: Before::Guards(cut()),
         ..first.clone()
     };
     let text = encode(&[first.clone(), second.clone()]).unwrap();
@@ -364,6 +365,8 @@ fn a_record_written_reads_back_the_same_and_damage_is_refused() {
         good.replacen(&hex(&uncut()), "", 1),
         good.replacen(&hex(&uncut()), &hex(&OWNER), 1),
         good.replacen("\n0 0 ", "\n2 0 ", 1),
+        good.replacen(" =", " ==", 1),
+        good.replacen(&format!(" ={} ", hex(&uncut())), " = ", 1),
         good.replacen("\n0 0 ", "\n0 x ", 1),
         good.replace(HOOKS, r"Projects\shop\.git\hooks"),
         good.replace('\n', "\r\n"),
@@ -651,7 +654,7 @@ fn a_list_its_owner_closed_beside_a_guard_that_was_never_written_stays_closed() 
     let closed = acl(&[owner.clone(), reads(3, &CONTAINER)]);
     let set = converge(&open, &TEAMMATE, Access::ReadOnly, true);
     let saved = guard(None, HOOKS, &TEAMMATE, false, &open, &set.unwrap().unwrap()).unwrap();
-    assert_eq!(saved.before, Some(open));
+    assert_eq!(saved.before, Before::Owners(open));
     let both = [reach(&CONTAINER), reach(&TEAMMATE)];
     let gone = gone(&both);
     assert_eq!(saved.whose(&closed, true, &gone), Ok(Whose::Owners));
@@ -1130,15 +1133,19 @@ fn an_entry_from_before_the_first_guard_does_not_say_that_a_guard_wrote_the_list
     }
 }
 
-/// The path had the container's own entry before its first guard, and all that guard changes is that the path takes
-/// nothing from above. Until that is known to be done, a closed path is its owner's.
+/// The path had the container's own entry and just the list its first guard wants, which then only has the path take
+/// nothing from above. The path is that guard's as soon as it does, whoever brought that about.
 #[test]
-fn a_path_with_the_entry_of_its_first_guard_is_its_owners_until_that_guard_wrote_it() {
+fn a_path_with_the_list_and_entry_of_its_first_guard_is_that_guards_once_it_is_cut() {
     let open = acl(&[marks::of(&CONTAINER), ace(0, 3, FULL, &OWNER)]);
     let saved = guard(None, HOOKS, &CONTAINER, false, &open, &open).unwrap();
-    let whose = |saved: &Snapshot| saved.whose(&open, true, &GONE_CONTAINER);
-    assert_eq!(whose(&saved), Ok(Whose::Owners));
-    assert_eq!(whose(&saved.settled()), Ok(Whose::Guards));
+    for saved in [saved.clone(), saved.settled()] {
+        assert_eq!(saved.whose(&open, true, &GONE_CONTAINER), Ok(Whose::Guards));
+        assert_ne!(
+            saved.whose(&open, false, &GONE_CONTAINER),
+            Ok(Whose::Guards)
+        );
+    }
 }
 
 /// The owner has a guarded path take from above again, and then something more is noted there: another guard whose
@@ -1168,6 +1175,51 @@ fn a_path_its_owner_opened_and_closed_again_stays_closed() {
     for (saved, closed) in [(failed.unwrap(), cut()), (edit.noted.unwrap(), granted)] {
         let last = release(&saved, (&closed, true), &CONTAINER, &gone(&both), false);
         assert_eq!(last.unwrap().protected, None, "{saved:?}");
+    }
+}
+
+/// The owner has a guarded path take from above again, a guard is noted there whose write fails, and he closes the
+/// path. A packaged program he takes off, as he opens the path or as he closes it, stays off after the last release,
+/// and the path stays closed.
+#[test]
+fn whom_the_owner_takes_off_around_a_failed_write_stays_off() {
+    let all = acl(&[
+        ace(0, 3, FULL, &OWNER),
+        ace(0, 3, READ_EXECUTE, &OTHER),
+        marks::of(&CONTAINER),
+    ]);
+    let less = off(&all, &OTHER);
+    let found = off(&all, &CONTAINER);
+    let cases = [Access::ReadOnly, Access::Hidden]
+        .into_iter()
+        .flat_map(|next| {
+            [
+                (Access::ReadOnly, next, &less),
+                (Access::ReadOnly, next, &all),
+                (Access::Hidden, next, &all),
+            ]
+        });
+    for (first, next, opened) in cases {
+        let wants =
+            |list: &[u8], sid: &[u8], access| converge(list, sid, access, true).unwrap().unwrap();
+        let set = wants(&found, &CONTAINER, first);
+        let saved = guard(None, HOOKS, &CONTAINER, false, &found, &set);
+        let saved = saved.unwrap().settled();
+        let set = wants(opened, &TEAMMATE, next);
+        let failed = guard(Some(&saved), HOOKS, &TEAMMATE, false, opened, &set);
+        let both = [reach(&CONTAINER), reach(&TEAMMATE)];
+        let last = release(
+            &failed.unwrap(),
+            (&less, true),
+            &CONTAINER,
+            &gone(&both),
+            false,
+        );
+        let last = last.unwrap();
+        let left = last.list.unwrap_or_else(|| less.clone());
+        let named = left.windows(OTHER.len()).any(|bytes| bytes == OTHER);
+        assert!(!named, "{first:?} {next:?} lets it in again");
+        assert_eq!(last.protected, None, "{first:?} {next:?}");
     }
 }
 
