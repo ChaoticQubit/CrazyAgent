@@ -379,8 +379,8 @@ mod tests {
         }
     }
 
-    /// A release gave a path its list back and was stopped before it noted that, whether the owner had changed the
-    /// path before or not. What the owner takes off it then stays off when the release is finished.
+    /// A release gave a path its list back and was stopped before it noted that. What the owner takes off the path
+    /// then stays off when the release is finished, also where the owner had changed a path that was only read.
     #[test]
     fn what_its_owner_takes_off_after_a_stopped_release_stays_off() {
         let others = allow(3, MODIFY, &OTHER);
