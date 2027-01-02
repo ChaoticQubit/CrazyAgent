@@ -1442,9 +1442,10 @@ fn a_folder_an_agent_wrote_in_is_read_by_it_with_the_rest_afterwards() {
     let paths = [context.clone(), notes.clone(), notes.join("file.txt")];
     let before = lists(&paths);
     let sid = sid_of(CONTAINER);
-    let all = |right: &str| {
+    let count = |right: &str| {
         let entry = format!("{right};;;{sid})");
-        lists(&paths).iter().all(|list| list.contains(&entry))
+        let lists = lists(&paths);
+        lists.iter().filter(|list| list.contains(&entry)).count()
     };
     let mut profile = case.base.clone();
     profile.guarded.clear();
@@ -1453,7 +1454,7 @@ fn a_folder_an_agent_wrote_in_is_read_by_it_with_the_rest_afterwards() {
     install(&case, &profile);
     succeeds(starting(&case.profile, &case.project, None));
     assert!(
-        all("0x1301bf") && read_sddl(&case.project).contains(&format!("0x1200a9;;;{sid})")),
+        count("0x1301bf") == 3 && read_sddl(&case.project).contains(&format!("0x1200a9;;;{sid})")),
         "the situation is made: it writes there and reads the rest: {:?}",
         lists(&paths)
     );
@@ -1463,9 +1464,10 @@ fn a_folder_an_agent_wrote_in_is_read_by_it_with_the_rest_afterwards() {
     succeeds(starting(&case.profile, &case.project, None));
     let now = lists(&paths);
     assert!(
-        all("0x1200a9") && !all("0x1301bf"),
+        count("0x1200a9") == 3,
         "the agent is locked out of what its profile names: {now:?}"
     );
+    assert_eq!(count("0x1301bf"), 0, "the agent still writes: {now:?}");
     succeeds(starting(&case.profile, &case.project, None));
     assert_eq!(lists(&paths), now);
     release(&case.profile, CONTAINER).unwrap();
