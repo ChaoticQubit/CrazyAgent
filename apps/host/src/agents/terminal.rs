@@ -41,8 +41,11 @@ use shell_launch::{Place, ShellLaunch};
 /// A read in hex, with its fields, fits one reply.
 const _: () = assert!(2 * READ_BYTES_MAX + 256 <= REPLY_BYTES_MAX);
 
-/// The most project shells open at one time.
+/// The most project shells that run at one time, and the most kept with those that ended and were
+/// not closed.
 const SHELLS_MAX: usize = 4;
+pub(super) const SHELLS_HELD_MAX: usize = 12;
+const _: () = assert!(SHELLS_MAX < SHELLS_HELD_MAX);
 
 /// How long a confirmed command waits for the new shell's first output, and how often it
 /// looks.
@@ -736,22 +739,28 @@ impl AgentCaps {
         })
     }
 
-    /// Takes the oldest shell that ended and was not closed off, so that no new one waits for
-    /// it. Input: the turn.
+    /// Makes room for one more shell. Those that ended and were not closed take no open one's
+    /// place; past [`SHELLS_HELD_MAX`] the oldest of them is taken off. Input: the turn.
     ///
     /// # Errors
     ///
-    /// `terminal_shells_full` while every shell runs.
-    fn ended_shell_off(&self, held: &mut super::turn::Turn<'_>) -> Result<(), Refusal> {
-        let ended = held
+    /// `terminal_shells_full` while [`SHELLS_MAX`] of them run.
+    fn room_for_shell(&self, held: &mut super::turn::Turn<'_>) -> Result<(), Refusal> {
+        let ended: Vec<(u64, String)> = held
             .shells
             .iter()
             .filter(|(_, shell)| !self.shell_runs(shell))
-            .min_by_key(|(_, shell)| shell.run.0.0)
-            .map(|(id, _)| id.clone())
-            .ok_or_else(|| rejected("terminal_shells_full"))?;
-        if let Err(refusal) = self.end_shell(held, &ended) {
-            eprintln!("terminal_unclosed id={ended} {refusal:?}");
+            .map(|(id, shell)| (shell.run.0.0, id.clone()))
+            .collect();
+        if held.shells.len() - ended.len() >= SHELLS_MAX {
+            return Err(rejected("terminal_shells_full"));
+        }
+        if held.shells.len() < SHELLS_HELD_MAX {
+            return Ok(());
+        }
+        let (_, oldest) = ended.into_iter().min().expect("more than run have ended");
+        if let Err(refusal) = self.end_shell(held, &oldest) {
+            eprintln!("terminal_unclosed id={oldest} {refusal:?}");
         }
         Ok(())
     }
@@ -777,9 +786,7 @@ impl AgentCaps {
         {
             return Err(rejected("terminal_command_changed"));
         }
-        if held.shells.len() >= SHELLS_MAX {
-            self.ended_shell_off(&mut held)?;
-        }
+        self.room_for_shell(&mut held)?;
         held.owners += 1;
         let owner = Owner(held.owners);
         let choice = paths.policy().network;

@@ -13,7 +13,9 @@ use super::usage::{account, counted, counts};
 use super::{Case, KEEPS_IN_BOX, PLUGIN, git, signed_in_as};
 use crate::agents::Projects;
 use crate::agents::project_move::AtWork;
-use crate::agents::terminal::{Action, Answer, interactive, only_wheel, replied, serve};
+use crate::agents::terminal::{
+    Action, Answer, SHELLS_HELD_MAX, interactive, only_wheel, replied, serve,
+};
 use crate::agents::{Accounts, Picked};
 use crate::poll_support::poll_until;
 use crate::project_policy::LaunchPaths;
@@ -566,27 +568,36 @@ fn shells_that_ended_and_were_not_closed_keep_no_new_one_from_opening() {
         rows: 24,
         cols: 80,
     };
-    let first: Vec<String> = (0..4).map(|_| opened(&case, shell())).collect();
-    refused(case.caps.terminal(shell()), "terminal_shells_full");
-    for ended in &first[1..3] {
-        typed(&case, ended, "exit\r");
-    }
-    assert!(poll_until(
-        Instant::now() + Duration::from_secs(20),
-        || matches!(case.caps.terminal(Action::Shells {}), Ok(Answer::Shells(open)) if open.len() == 2)
-    ));
-    opened(&case, shell());
     let read = |id: &String| {
         case.caps.terminal(Action::Read {
             id: id.clone(),
             from: 0,
         })
     };
-    refused(read(&first[1]), "terminal_unknown");
-    assert!(read(&first[2]).is_ok(), "only the oldest made room");
-    opened(&case, shell());
+    let end = |ids: &[String]| {
+        ids.iter().for_each(|id| typed(&case, id, "exit\r"));
+        let none_left = |open: &[(String, String)]| open.iter().all(|(id, _)| !ids.contains(id));
+        assert!(poll_until(
+            Instant::now() + Duration::from_secs(20),
+            || matches!(case.caps.terminal(Action::Shells {}), Ok(Answer::Shells(open)) if none_left(&open))
+        ));
+    };
+    let mut all: Vec<String> = (0..4).map(|_| opened(&case, shell())).collect();
     refused(case.caps.terminal(shell()), "terminal_shells_full");
-    assert!(read(&first[0]).is_ok() && read(&first[3]).is_ok());
+    let kept = all.remove(0);
+    end(&all);
+    while all.len() + 1 < SHELLS_HELD_MAX {
+        all.push(opened(&case, shell()));
+        end(&all[all.len() - 1..]);
+    }
+    assert!(
+        all.iter().all(|id| read(id).is_ok()),
+        "all of them are kept"
+    );
+    opened(&case, shell());
+    refused(read(&all[0]), "terminal_unknown");
+    assert!(all[1..].iter().all(|id| read(id).is_ok()), "one made room");
+    assert!(read(&kept).is_ok(), "never one that runs");
 }
 
 #[cfg(target_os = "macos")]
