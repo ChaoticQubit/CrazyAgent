@@ -9,7 +9,7 @@
 //! It proves nothing alone, since whoever may write a list can copy it and a folder that is moved keeps its list. The
 //! record of guarded paths says whether a list with it is a guard's ([`crate::snapshot`]). So nothing but what reads
 //! that record takes it off a list again.
-use crate::dacl::{self, ACL_HEADER_BYTES, ace_bytes, list_from, spans};
+use crate::dacl::{self, ACL_HEADER_BYTES, SID_BYTES_MAX, ace_bytes, list_from, spans};
 use crate::plan::{Access, MODIFY};
 use crate::ways::one_container;
 
@@ -25,9 +25,19 @@ pub fn of(sid: &[u8]) -> Vec<u8> {
     ace_bytes(DENIED, 0, RIGHTS, sid)
 }
 
-/// Whether an entry is one of these, whoever put it there. Input: the whole entry.
+/// Whether an entry is one of these, whoever put it there. Input: the whole entry, of any type and size. Output: the
+/// answer, false where anything follows its SID.
 pub fn is(entry: &[u8]) -> bool {
-    entry.len() > SID_AT && one_container(&entry[SID_AT..]) && entry == of(&entry[SID_AT..])
+    let Some((head, sid)) = entry.split_at_checked(SID_AT) else {
+        return false;
+    };
+    let size = usize::from(u16::from_le_bytes([head[2], head[3]]));
+    head[..2] == [DENIED, 0]
+        && size == entry.len()
+        && head[4..] == RIGHTS.to_le_bytes()
+        && one_container(sid)
+        && sid.len() == 8 + 4 * usize::from(sid[1])
+        && sid.len() <= SID_BYTES_MAX
 }
 
 /// Splits a list into these entries and all others. Input: the list. Output: the list without them, its other entries
