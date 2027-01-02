@@ -1,4 +1,5 @@
 use super::*;
+use crate::cuts::{Found, Role, Wanted, cutting, withdrawing};
 use crate::dacl::{ALL_APPLICATION_PACKAGES, with_allow, without_any};
 use crate::places::CAPABILITY;
 use crate::plan::{MODIFY, READ_EXECUTE};
@@ -326,7 +327,6 @@ fn a_list_longer_than_the_record_keeps_is_not_guarded() {
 /// one of its entries many times: taking one container off is refused before that list is saved.
 #[test]
 fn a_list_that_grew_too_long_while_guarded_is_refused_and_not_saved() {
-    const TOO_LONG: Result<(), &str> = Err("a guarded path's access list is too long to keep");
     let both = acl(&[
         ace(0, 3, FULL, &OWNER),
         ace(0, 3, READ_EXECUTE, &CONTAINER),
@@ -347,14 +347,14 @@ fn a_list_that_grew_too_long_while_guarded_is_refused_and_not_saved() {
     let repeated = grown(&|_| ace(0, 3, FULL, &OWNER));
     for list in [&edited, &repeated] {
         let release = release(&saved, (list, true), &CONTAINER, &GONE_CONTAINER, true);
-        assert_eq!(release.map(|_| ()), TOO_LONG);
+        assert_eq!(release.map(|_| ()), Err(TOO_LONG));
         let last = super::release(&saved, (list, true), &CONTAINER, &GONE_CONTAINER, false);
         assert!(last.is_ok(), "the last guard keeps nothing: {last:?}");
     }
     let kept = without_container(&saved, Some(&edited), &GONE_CONTAINER).unwrap();
     assert!(kept.is_none_or(|kept| kept.set.len() < LIST_BYTES_MAX));
     let repeats = without_container(&saved, Some(&repeated), &GONE_CONTAINER);
-    assert_eq!(repeats.map(|_| ()), TOO_LONG);
+    assert_eq!(repeats.map(|_| ()), Err(TOO_LONG));
 }
 
 /// A teammate guards a path this container only has an entry on. Once that entry is off, the
@@ -966,4 +966,129 @@ fn an_entry_that_is_going_may_be_gone_and_none_may_be_new() {
         .collect();
     more.insert(0, ace(1, 3, MODIFY, &CONTAINER));
     assert!(changed(&acl(&more), &leaving));
+}
+
+const TOO_LONG: &str = "a guarded path's access list is too long to keep";
+const OTHER: [u8; 20] = [1, 3, 0, 0, 0, 0, 0, 15, 2, 0, 0, 0, 98, 0, 0, 0, 1, 0, 0, 0];
+
+/// Allows that differ: each for a packaged program of its own, or for the owner with rights of its own.
+fn allows(count: u32, packages: bool) -> Vec<Vec<u8>> {
+    let one = |number: u32| {
+        let mut sid = OTHER;
+        sid[16..].copy_from_slice(&(number + 2).to_le_bytes());
+        match packages {
+            true => ace(0, 3, MODIFY, &sid),
+            false => ace(0, 3, number + 1, &OWNER),
+        }
+    };
+    (0..count).map(one).collect()
+}
+
+const fn found(list: &[u8], cut: bool) -> Found<'_> {
+    Found {
+        list,
+        cut,
+        folder: true,
+    }
+}
+
+/// [`CONTAINER`] starts with a role that guards a path, or is the last one that is released from it. Output: the
+/// snapshot then and the entries the path has, or the refusal, which changes neither.
+fn start(
+    access: Access,
+    (list, cut): (&[u8], bool),
+    saved: Option<&Snapshot>,
+) -> Result<(Snapshot, Vec<u8>), &'static str> {
+    let role = Role {
+        sid: &CONTAINER,
+        access,
+    };
+    let edit = cutting(role, (HOOKS, found(list, cut)), saved, &[])?;
+    let noted = edit.noted.expect("a guard keeps a snapshot");
+    Ok((noted, left(edit.wanted, list)))
+}
+
+fn end(saved: &Snapshot, list: &[u8]) -> Result<(Snapshot, Vec<u8>), &'static str> {
+    let alone = Standing::default();
+    let ended = withdrawing(
+        &CONTAINER,
+        found(list, true),
+        saved,
+        &GONE_CONTAINER,
+        alone,
+        false,
+    );
+    let (edit, _) = ended?;
+    Ok((
+        edit.noted.unwrap_or_else(|| saved.clone()),
+        left(edit.wanted, list),
+    ))
+}
+
+fn left(wanted: Option<Wanted>, before: &[u8]) -> Vec<u8> {
+    match wanted {
+        None => before.to_vec(),
+        Some(Wanted::Same(list) | Wanted::Cut(list) | Wanted::Own(list)) => list,
+    }
+}
+
+/// The owner takes a packaged program off a guarded path and lets so many others in that the record cannot keep
+/// what the path had with them. Nobody starts or ends there beside another guard then, and nothing is written. The
+/// last release leaves the path as the owner made it: the one that was taken off stays off, and the others keep all
+/// their rights.
+#[test]
+fn what_the_owner_changed_is_never_forgotten_for_a_list_too_long_to_keep() {
+    let other = ace(0, 3, MODIFY, &OTHER);
+    let before = acl(&[allows(230, false), vec![other.clone()]].concat());
+    for access in [Access::ReadOnly, Access::Hidden] {
+        let (saved, set) = start(access, (&before, true), None).unwrap();
+        let guard = written(&set).unwrap();
+        let guard = guard.into_iter().filter(|entry| entry[8..] == CONTAINER);
+        let owners = allows(180, true);
+        let changed = acl(&owners.iter().cloned().chain(guard).collect::<Vec<_>>());
+        assert!(before.len().max(changed.len()) < LIST_BYTES_MAX);
+
+        let again = start(access, (&changed, true), Some(&saved));
+        let refused = again.as_ref().err().copied();
+        let (saved, list) = again.unwrap_or((saved, changed.clone()));
+        let (_, last) = end(&saved, &list).unwrap();
+        let last = written(&last).unwrap();
+        assert!(!last.contains(&other), "{access:?}: it was taken off");
+        assert!(last == owners, "{access:?}: the others have fewer rights");
+        assert_eq!(refused, Some(TOO_LONG), "{access:?}");
+        let beside = release(&saved, (&changed, true), &CONTAINER, &GONE_CONTAINER, true);
+        assert_eq!(beside.map(|_| ()), Err(TOO_LONG), "{access:?}");
+    }
+}
+
+/// The owner makes the list of a guarded path too long to keep. The last release, which could not say then whom it
+/// lets in again, is refused and writes nothing, until the list is shorter: one that is stopped would let in again
+/// whom the owner takes off after it. Where nobody else was let in, it takes its agent off.
+#[test]
+fn a_last_release_that_cannot_be_noted_lets_nobody_in_again() {
+    let other = ace(0, 3, MODIFY, &OTHER);
+    for access in [Access::Hidden, Access::ReadOnly] {
+        for others in [vec![other.clone()], vec![]] {
+            let own = [vec![ace(0, 3, FULL, &OWNER)], others.clone()].concat();
+            let (saved, set) = start(access, (&acl(&own), true), None).unwrap();
+            let grown = [allows(420, false), written(&set).unwrap()].concat();
+            let grown = acl(&grown);
+            assert!(grown.len() > LIST_BYTES_MAX);
+
+            let stopped = end(&saved, &grown);
+            let refused = stopped.as_ref().err().copied();
+            let (saved, list) = stopped.unwrap_or((saved, grown.clone()));
+            let mut taken_off = written(&list).unwrap();
+            taken_off.retain(|entry| entry[8..] != OTHER);
+            taken_off.drain(..100);
+            let (_, last) = end(&saved, &acl(&taken_off)).unwrap();
+            let last = written(&last).unwrap();
+            if refused.is_none() {
+                assert!(!last.contains(&other), "{access:?}: it was taken off");
+            }
+            assert!(!last.iter().any(|entry| entry[8..] == CONTAINER));
+            let wanted = (!others.is_empty()).then_some(TOO_LONG);
+            assert_eq!(refused, wanted, "{access:?}");
+        }
+    }
 }

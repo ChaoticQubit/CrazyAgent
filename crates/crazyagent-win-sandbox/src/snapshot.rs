@@ -14,6 +14,7 @@ pub const HEADER: &str = "crazyagent-win-protected 3";
 /// The first lines of older records, which are read still ([`decode`]).
 const HEADER_TWO: &str = "crazyagent-win-protected 2";
 const HEADER_ONE: &str = "crazyagent-win-protected 1";
+const TOO_LONG: &str = "a guarded path's access list is too long to keep";
 /// The most guarded paths one record holds: a few per profile, for every agent on the machine.
 pub const PATHS_MAX: usize = 256;
 /// The longest access list kept for a guarded path; a path with a longer list is not guarded.
@@ -114,16 +115,10 @@ impl Snapshot {
     }
 
     /// The snapshot once the owner's change is seen. Inputs: as [`Self::packages`]. Output: it marked as changed,
-    /// with the packages' allows the owner has now, unless those are more than the boundary keeps.
+    /// with the packages' allows the owner has now, which may be more than the record keeps ([`Self::kept`]).
     fn seen(&self, list: &[u8], cut: bool) -> Result<Self, &'static str> {
-        let original = holding(&self.original, &self.packages(list, cut)?)?;
-        let fits = original.len() <= LIST_BYTES_MAX;
         Ok(Self {
-            original: if fits {
-                original
-            } else {
-                self.original.clone()
-            },
+            original: holding(&self.original, &self.packages(list, cut)?)?,
             changed: true,
             ..self.clone()
         })
@@ -148,7 +143,7 @@ impl Snapshot {
             .flatten()
             .any(|list| list.len() > LIST_BYTES_MAX)
         {
-            return Err("a guarded path's access list is too long to keep");
+            return Err(TOO_LONG);
         }
         Ok(self)
     }
@@ -236,7 +231,7 @@ fn written(list: &[u8]) -> Result<Vec<Vec<u8>>, &'static str> {
 /// takes nothing from above, and a caller that cuts it takes that off. Inputs: the saved snapshot if any, the
 /// path, the container SID, whether its list is protected now, its list now, the list
 /// about to be written and the other containers whose access is being taken back. Output: the snapshot, or the
-/// refusal when a list is malformed or longer than the boundary keeps.
+/// refusal when a list, or what the path had with the owner's change, is malformed or longer than the boundary keeps.
 pub fn guard(
     saved: Option<&Snapshot>,
     path: &str,
@@ -248,7 +243,7 @@ pub fn guard(
 ) -> Result<Snapshot, &'static str> {
     assert_eq!(check_path(path), Ok(()));
     if current.len() > LIST_BYTES_MAX || target.len() > LIST_BYTES_MAX {
-        return Err("a guarded path's access list is too long to keep");
+        return Err(TOO_LONG);
     }
     assert!(package(sid));
     entries(target)?;
@@ -270,7 +265,7 @@ pub fn guard(
             original = holding(&original, &all)?;
         }
         if original.len() > LIST_BYTES_MAX {
-            return Err("a guarded path's access list is too long to keep");
+            return Err(TOO_LONG);
         }
         return Ok(Snapshot {
             path: path.to_owned(),
@@ -293,11 +288,12 @@ pub fn guard(
     } else {
         saved.seen(&current, protected)?
     };
-    Ok(Snapshot {
+    let noted = Snapshot {
         before: (current != target).then_some(current),
         set: target,
         ..saved
-    })
+    };
+    noted.kept()
 }
 
 /// The snapshot to save before a container gets a folder granted that only others guard: the one [`guard`]
@@ -399,8 +395,9 @@ pub fn release(
 /// gone on with from that list, whatever other agents do in between: the list on the path, the one it gets and
 /// whose release it is. Inputs: the saved snapshot, the list on the path, where the owner changed it the one the
 /// path gets and whether that takes nothing from above, and the containers that are gone, first the one that is
-/// released. Output: the snapshot, none when it stays as it is or the owner's list is longer than the boundary
-/// keeps, or why one is malformed.
+/// released. Output: the snapshot, none when it stays as it is or when the owner's list is longer than the boundary
+/// keeps and the saved one lets no packaged program in, or the refusal when one is malformed or when that list is
+/// too long and a release gone on with from the saved one could let in again whom the owner took off since.
 pub fn handing_back(
     saved: &Snapshot,
     current: &[u8],
@@ -416,7 +413,8 @@ pub fn handing_back(
         }
     };
     if bare.len().max(original.len()) > LIST_BYTES_MAX {
-        return Ok(None);
+        let lets_in = !owned::of(&saved.original)?.is_empty();
+        return if lets_in { Err(TOO_LONG) } else { Ok(None) };
     }
     let back = match &saved.back {
         Some(back) if !naming(&bare, back)?.is_empty() => back,
