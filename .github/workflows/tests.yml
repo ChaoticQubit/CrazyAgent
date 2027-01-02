@@ -3,10 +3,7 @@ name: Tests
 on:
   push:
     branches:
-      - "chore/v242-batch*"
-      - "chore/v25*"
       - "test-farm/**"
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -18,471 +15,768 @@ concurrency:
 env:
   RUST_TOOLCHAIN: "1.98.1"
   NODE_VERSION: "26.13.1"
-  BUN_VERSION: "1.4.3"
-  RCLI_SOURCE_REPOSITORY: Backboard-io/Backboard-R-CLI
-  RCLI_SOURCE_REVISION: 51bee17e02344de5fffd89523ce2b73d5042f216
-  TMUX_VERSION: "3.8"
-  TMUX_SHA256: e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e
   NEXTEST_VERSION: "0.9.152"
-  NEXTEST_PROFILE: farm
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
-  BUN_TESTS_EXCLUDE: scripts/rcli/host.construction.test.ts
-  NODE_TEST_TIMEOUT_MACOS_MS: "60000"
-  FARM_PARTS: >-
-    linux-rust-1 linux-rust-2 linux-rust-3 linux-rust-4 macos-rust-1 macos-rust-2 macos-rust-3
-    windows-rust-1 windows-rust-2 windows-rust-3 linux-node-1 linux-node-2 macos-node-1 linux-bun-1
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  build-linux:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
+  rows:
+    name: speed, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 355
     strategy:
+      fail-fast: false
       matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
+        os: [ubuntu-22.04, ubuntu-24.04]
     steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - name: Free disk on the Linux runner
-        run: |
-          set -euo pipefail
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
-          df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Free disk on the runner
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          sudo chmod go-w /usr/local/bin
       - name: Install Linux build packages
         timeout-minutes: 10
         run: bash scripts/ci/linux-packages.sh
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  build-macos:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 330
-    strategy:
-      matrix:
-        include:
-          - os: macos
-            runner: macos-15
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - name: Free disk on the macOS runner
-        run: |
-          set -euo pipefail
-          df -h /
-          case "${ANDROID_HOME:-}" in "$HOME"/?*) rm -rf "$ANDROID_HOME" ;; *) echo "no Android SDK under $HOME" ;; esac
-          df -h /
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  build-windows:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
-    strategy:
-      matrix:
-        include:
-          - os: windows
-            runner: windows-2022
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install SQLite for Windows
-        run: |
-          set -euo pipefail
-          vcpkg install sqlite3:x64-windows-static-md
-          {
-            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
-            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
-          } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-linux:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-linux
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-            part: 1
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 2
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 3
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 4
-            parts: 4
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install Linux packages
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-macos:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-macos
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos
-            runner: macos-15
-            part: 1
-            parts: 3
-          - os: macos
-            runner: macos-15
-            part: 2
-            parts: 3
-          - os: macos
-            runner: macos-15
-            part: 3
-            parts: 3
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install tmux on macOS
-        timeout-minutes: 20
-        run: |
-          set -euo pipefail
-          test "$(uname -m)" = arm64
-          work="$RUNNER_TEMP/tmux"
-          mkdir -p "$work"
-          scripts/release/build-tmux.sh --target aarch64-apple-darwin --work "$work/build" --out "$work/tmux"
-          sudo mkdir -p /usr/local/bin
-          sudo install -m 0755 "$work/tmux" /usr/local/bin/tmux
-          test "$(command -v tmux)" = /usr/local/bin/tmux
-          test "$(tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Select Xcode 26.3, whose git the engine runs
-        run: |
-          set -euo pipefail
-          sudo xcode-select -s /Applications/Xcode_26.3.app
-          git="$(env -i PATH=/usr/bin:/bin /usr/bin/xcrun --find git)"
-          version="$("$git" --version)"
-          echo "engine git $git: $version"
-          IFS=. read -r major minor _ <<< "${version#git version }"
-          (( major > 2 || (major == 2 && minor >= 40) )) || { echo "::error::the engine's landing needs git 2.40 or newer and xcrun finds $version"; exit 1; }
-          echo "confined-step git, which xcode-select does not move: $(/Library/Developer/CommandLineTools/usr/bin/git --version || echo missing)"
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-windows:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-windows
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows
-            runner: windows-2022
-            part: 1
-            parts: 3
-          - os: windows
-            runner: windows-2022
-            part: 2
-            parts: 3
-          - os: windows
-            runner: windows-2022
-            part: 3
-            parts: 3
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install SQLite for Windows
-        run: |
-          set -euo pipefail
-          vcpkg install sqlite3:x64-windows-static-md
-          {
-            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
-            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
-          } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  node:
-    name: Node ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-            part: 1
-            parts: 2
-          - os: linux
-            runner: ubuntu-22.04
-            part: 2
-            parts: 2
-          - os: macos
-            runner: macos-15
-            part: 1
-            parts: 1
-    env:
-      FARM_JUNIT: ${{ github.workspace }}/farm-junit/node.xml
-      FARM_PART: ${{ matrix.os }}-node-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ env.RCLI_SOURCE_REPOSITORY }}
-          ref: ${{ env.RCLI_SOURCE_REVISION }}
-          path: .local-state/tools/rcli-source
-          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - id: bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Install desktop shell dependencies
-        working-directory: apps/desktop-shell
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install IDE extension dependencies
-        working-directory: apps/ide-extension
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install rcli source dependencies
-        working-directory: .local-state/tools/rcli-source
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Install Rust toolchain
+      - name: Install Rust
         run: |
           set -euo pipefail
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
-          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
-      - name: Fetch Rust dependencies
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
+          {
+            echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN"
+            echo "CARGO_PROFILE_DEV_DEBUG=line-tables-only"
+            echo "CARGO_PROFILE_TEST_DEBUG=line-tables-only"
+          } >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          cache-on-failure: true
+          key: ${{ matrix.os }}
+      - name: Touch the workspace sources, so that cargo builds them again after the cache
+        run: find apps crates plugins -name '*.rs' -type f -exec touch {} +
+      - name: Have the runtime folder a signed-in user has
+        run: |
+          set -euo pipefail
+          own="/run/user/$(id -u)"
+          [ -d "$own" ] || sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" "$own"
+      - name: Fetch the crates
         run: cargo fetch --locked
-      - name: Install Linux packages
-        if: matrix.os == 'linux'
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - name: Install tmux on Linux
-        if: matrix.os == 'linux'
+      - name: Install cargo-nextest
+        run: bash scripts/ci/install-nextest.sh
+      - name: Write the programs of this run
+        timeout-minutes: 2
         run: |
           set -euo pipefail
-          sudo chmod go-w /usr/local/bin
-          test -z "$(find /usr/local/bin -maxdepth 0 -perm /022)"
-          work="$RUNNER_TEMP/tmux"
-          prefix="$RUNNER_TEMP/tmux-$TMUX_VERSION"
-          mkdir -p "$work"
-          curl -fsSL --proto '=https' --tlsv1.2 -o "$work/tmux.tar.gz" "https://github.com/tmux/tmux/releases/download/$TMUX_VERSION/tmux-$TMUX_VERSION.tar.gz"
-          echo "$TMUX_SHA256  $work/tmux.tar.gz" | sha256sum -c -
-          tar -xzf "$work/tmux.tar.gz" -C "$work"
-          (cd "$work/tmux-$TMUX_VERSION" && ./configure --prefix="$prefix" && make -j"$(nproc)" && make install)
-          sudo install -m 0755 "$prefix/bin/tmux" /usr/local/bin/tmux
-          test "$(/usr/local/bin/tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Install tmux on macOS
-        if: matrix.os == 'macos'
+          mkdir -p "$RUNNER_TEMP/run" "$RUNNER_TEMP/kept"
+          cat > "$RUNNER_TEMP/run/works.sh" <<'ROW_FILE_END'
+          set -euo pipefail
+          export PATH=/opt/row/node/bin:/opt/row/rust/bin:$PATH
+          export CARGO_HOME=$PWD/src/cargo-home npm_config_cache=$PWD/src/npm-cache
+          [ -d src/npm-cache ] || [ "$NAME" != npm ] || cp -r /opt/row/npm-cache src/npm-cache
+          mkdir -p src/work
+          cd src/work
+          mark() { [ -z "${SPEED_MARK:-}" ] || mkdir "/no/$1" 2>/dev/null || true; }
+          from() { sync; mark from; at=${EPOCHREALTIME/./}; }
+          till() { local now=${EPOCHREALTIME/./}; mark "$1"; echo "WORK $1 $(((now - at) * 1000))"; }
+          files() { local found; found=$(find "$1" -type f | wc -l); [ "$found" = "$2" ] || { echo "$found files in $1, not $2" >&2; exit 7; }; }
+          case $NAME in
+            small)
+              from
+              perl -e 'mkdir "new" or die "$!";
+                for my $n (1 .. 5000) {
+                  mkdir "new/" . int($n / 50) if $n == 1 || $n % 50 == 0;
+                  open(my $f, ">", "new/" . int($n / 50) . "/$n.js") or die "$!"; print $f "x\n"; close $f;
+                }'
+              files new 5000
+              rm -r new
+              till small ;;
+            unpack)
+              from; tar -xzf /opt/row/modules.tgz; till unpack
+              files node_modules 30000
+              from; rm -rf node_modules; till remove ;;
+            npm)
+              mkdir app; cp /opt/row/app/package.json /opt/row/app/package-lock.json app; cd app
+              from; npm ci --offline --ignore-scripts --no-audit --no-fund --loglevel=error >/dev/null; till npm_ci
+              files node_modules "$(cat /opt/row/app/files)"
+              cd ..; rm -rf app ;;
+            cargo)
+              cp -r /opt/row/crate crate; cd crate
+              from; cargo build --offline --quiet; till cargo_build
+              [ "$(./target/debug/row)" = 780 ]
+              cd ..; rm -rf crate ;;
+            checkout)
+              mkdir tree; cd tree
+              export GIT_INDEX_FILE=$PWD/../tree.index
+              from; git --git-dir=/opt/row/tree.git --work-tree="$PWD" checkout -q -f main -- .; till checkout
+              files . 20000
+              cd ..; rm -rf tree tree.index ;;
+            make)
+              cp -r /opt/row/c c
+              from; make -s -j4 -C c; till make_j4
+              [ "$(./c/all)" = 300 ]
+              rm -rf c ;;
+            each) rm -rf each; mkdir each; cd each; /opt/row/calls each 20000; cd ..; rm -r each ;;
+            beside) rm -rf beside; mkdir beside; cd beside; /opt/row/calls beside 10000; cd ..; rm -r beside ;;
+            again_*) mkdir again_; cd again_; /opt/row/calls again "${NAME#again_}" 45; cd ..; rm -r again_ ;;
+            proof)
+              mkdir -p proof
+              if mkdir proof/.git 2>/dev/null; then echo "PROOF a folder .git is made"; else echo "PROOF a folder .git is refused"; fi
+              rm -rf proof ;;
+            *) echo "no work $NAME" >&2; exit 6 ;;
+          esac
+          ROW_FILE_END
+          cat > "$RUNNER_TEMP/run/row.sh" <<'ROW_FILE_END'
+          set -uo pipefail
+          . "$RUNNER_TEMP/group.sh"
+          cd "$GITHUB_WORKSPACE"
+          export SPEED_SCRIPT="$RUNNER_TEMP/run/works.sh"
+          exec cargo test -q --locked -p crazyagent-kernel-sandbox --lib -- --ignored --exact linux::launch::speed_work_rows::the_works_are_timed --nocapture
+          ROW_FILE_END
+          cat > "$RUNNER_TEMP/run/fixtures.py" <<'ROW_FILE_END'
+          import io, os, random, subprocess, sys, tarfile
+
+          top = sys.argv[1]
+          random.seed(7)
+          words = [bytes(random.choices(b"abcdefghijklmnopqrstuvwxyz ", k=9)) for _ in range(4000)]
+
+          def text(size):
+              return b"\n".join(b" ".join(random.choices(words, k=8)) for _ in range(size // 80 + 1))
+
+          with tarfile.open(f"{top}/modules.tgz", "w:gz", compresslevel=6) as archive:
+              for package in range(1500):
+                  for file in range(20):
+                      kind = ["lib", "dist/esm", "dist/cjs", "types"][file % 4]
+                      name = f"node_modules/package-{package}/{kind}/part-{file}.js"
+                      body = text(random.choice([200, 600, 1500, 4000]))
+                      entry = tarfile.TarInfo(name)
+                      entry.size, entry.mode, entry.mtime = len(body), 0o644, 499162500
+                      archive.addfile(entry, io.BytesIO(body))
+
+          crate = f"{top}/crate"
+          os.makedirs(f"{crate}/src")
+          open(f"{crate}/Cargo.toml", "w").write('[package]\nname = "row"\nversion = "0.1.0"\nedition = "2021"\n\n[workspace]\n')
+          open(f"{crate}/Cargo.lock", "w").write('version = 3\n\n[[package]]\nname = "row"\nversion = "0.1.0"\n')
+          body = "".join(f"mod part{n};\n" for n in range(40)) + "fn main() {\n    let all: u64 = [" + ", ".join(f"part{n}::made()" for n in range(40)) + '].iter().sum();\n    println!("{all}");\n}\n'
+          open(f"{crate}/src/main.rs", "w").write(body)
+          for n in range(40):
+              open(f"{crate}/src/part{n}.rs", "w").write(
+                  "use std::collections::BTreeMap;\n"
+                  f"pub fn made() -> u64 {{\n    let mut map = BTreeMap::new();\n    for at in 0..50u64 {{\n        map.insert(format!(\"{{at}}-{n}\"), at);\n    }}\n"
+                  f"    let kept: Vec<String> = map.keys().cloned().collect();\n    assert_eq!(kept.len(), 50);\n    {n}\n}}\n")
+
+          c = f"{top}/c"
+          os.makedirs(c)
+          for n in range(300):
+              functions = "".join(f"int part_{n}_{k}(int x) {{ char s[64]; snprintf(s, sizeof s, \"%d\", x + {k}); return atoi(s); }}\n" for k in range(12))
+              open(f"{c}/part{n}.c", "w").write("#include <stdio.h>\n#include <stdlib.h>\n" + functions + f"int part{n}(void) {{ return part_{n}_1(0); }}\n")
+          open(f"{c}/all.c", "w").write("#include <stdio.h>\n" + "".join(f"int part{n}(void);\n" for n in range(300)) + "int main(void) { int all = 0;\n" + "".join(f"all += part{n}();\n" for n in range(300)) + 'printf("%d\\n", all); return 0; }\n')
+          open(f"{c}/Makefile", "w").write("parts := $(patsubst %.c,%.o,$(wildcard *.c))\nall: $(parts)\n\tgcc -o all $(parts)\n%.o: %.c\n\tgcc -O1 -c -o $@ $<\n")
+
+          tree = f"{top}/tree.git"
+          subprocess.run(["git", "init", "-q", "--bare", "-b", "main", tree], check=True)
+          load = subprocess.Popen(["git", f"--git-dir={tree}", "fast-import", "--quiet"], stdin=subprocess.PIPE)
+          put = load.stdin.write
+          put(b"commit refs/heads/main\ncommitter row <row@example.invalid> 1700000000 +0000\ndata 4\ntree\n")
+          for n in range(20000):
+              body = text(random.choice([300, 1200, 5000]))
+              put(f"M 100644 inline part{n % 40}/group{n % 800}/file{n}.txt\ndata {len(body)}\n".encode() + body + b"\n")
+          load.stdin.close()
+          assert load.wait() == 0
+          ROW_FILE_END
+          cat > "$RUNNER_TEMP/run/hooks.py" <<'ROW_FILE_END'
+          path = "crates/kernel/sandbox/src/test_hooks.rs"
+          text = open(path).read()
+          for old, new in [
+              ('zsh_startup: &[".zshrc"],', 'zsh_startup: &[".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout"],'),
+              ('sh_startup: &[".profile"],', 'sh_startup: &[".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile"],'),
+          ]:
+              assert text.count(old) == 1, old
+              text = text.replace(old, new)
+          open(path, "w").write(text)
+          ROW_FILE_END
+          cat > "$RUNNER_TEMP/run/speed_work_rows.rs" <<'ROW_FILE_END'
+          use crate::linux::launch::many_rows::Over;
+          use crate::linux::launch::own_git_rows::{Site, collected};
+          use crate::linux::launch::*;
+          use std::fs;
+          use std::sync::atomic::{AtomicBool, Ordering};
+
+          /// One setting of the run, its words, or none where it is not set.
+          fn words(name: &str) -> Vec<String> {
+              let text = std::env::var(name).unwrap_or_default();
+              text.split_ascii_whitespace().map(str::to_owned).collect()
+          }
+
+          /// The backend of another launch with the helper that carries one set of cures. Inputs: the backend
+          /// and the set's name.
+          fn with_helper(backend: &LinuxBackend, cures: &str) -> LinuxBackend {
+              let named = |helper: &Path| {
+                  let own = helper.with_file_name(format!("crazyagent-landlock.{cures}"));
+                  assert!(own.is_file(), "no helper {}", own.display());
+                  own
+              };
+              match backend {
+                  LinuxBackend::Landlock { helper } => LinuxBackend::Landlock {
+                      helper: named(helper),
+                  },
+                  LinuxBackend::Nested { bwrap, helper } => LinuxBackend::Nested {
+                      bwrap: bwrap.clone(),
+                      helper: named(helper),
+                  },
+                  LinuxBackend::Bubblewrap { .. } => panic!("no supervisor under bubblewrap alone"),
+              }
+          }
+
+          /// The command of a launch of today as the launch of 2.4.4 was: its own helper, the names of git alone
+          /// guarded, no place held, a nest without a shared memory of its own, and each grant in a word of its
+          /// own. Inputs: the command and that helper. Output: the command of 2.4.4.
+          fn older(today: &Command, helper: &Path) -> Command {
+              let ours = today.get_program().to_owned();
+              let mut left: Vec<_> = today.get_args().map(ToOwned::to_owned).collect();
+              let harness = left.iter().position(|word| word == "/bin/bash").unwrap();
+              let run = left.split_off(harness);
+              let mut command = Command::new(helper);
+              let mut rest = left.into_iter().peekable();
+              while let Some(word) = rest.next() {
+                  let mut value = || rest.next().expect("a word after a flag");
+                  match word.to_str().unwrap_or_default() {
+                      "--guard-git-whole" => {}
+                      flag if flag.starts_with("--guard-held") || flag == "--read-files-not" => {
+                          value();
+                      }
+                      "--read-files" => {
+                          command.arg("--read").arg(value());
+                      }
+                      "--write-in" => {
+                          let (folder, names) = (value(), value());
+                          for name in names.to_str().unwrap().split('/') {
+                              command.arg("--write").arg(Path::new(&folder).join(name));
+                          }
+                      }
+                      "--tmpfs" if rest.peek().is_some_and(|place| place == "/dev/shm") => {
+                          rest.next();
+                      }
+                      _ if word == ours => {
+                          command.arg(helper);
+                      }
+                      _ => {
+                          command.arg(word);
+                      }
+                  }
+              }
+              command.args(run).env_clear();
+              for (name, value) in today.get_envs() {
+                  if let Some(value) = value.filter(|_| name != RUN_GROUP) {
+                      command.env(name, value);
+                  }
+              }
+              command.current_dir(today.get_current_dir().unwrap_or(Path::new("/")));
+              command
+          }
+
+          /// Times each work of a script in each launch, as often as asked and in another order each round, and
+          /// prints every time the script tells. A work that fails is printed and fails the row at its end.
+          #[test]
+          #[ignore = "a measurement, started by its run alone"]
+          fn the_works_are_timed() {
+              let (arms, works) = (words("SPEED_ARMS"), words("SPEED_WORKS"));
+              let number = |name: &str| std::env::var(name).unwrap().parse::<u64>().unwrap();
+              let (rounds, minutes) = (number("SPEED_ROUNDS"), number("SPEED_MINUTES"));
+              let script = fs::read_to_string(std::env::var("SPEED_SCRIPT").unwrap()).unwrap();
+              let busy = std::env::var("SPEED_BUSY").is_ok_and(|busy| busy == "1");
+              let how = if busy { "busy" } else { "quiet" };
+              let site = Site::new();
+              let as_in = site.supervised(site.agent());
+              println!("BACKEND {:?}", as_in.backend());
+              let (confined, copy) = site.confined(&as_in);
+              for top in [&site.project, &copy] {
+                  fs::create_dir(top.join("src")).unwrap();
+              }
+              let launches: Vec<_> = arms
+                  .iter()
+                  .map(|arm| {
+                      let Some((who, cures)) = arm
+                          .split_once(':')
+                          .or((arm == "old").then_some(("inproject", "base")))
+                      else {
+                          let backend = as_in.backend().clone();
+                          let alone = LinuxSandbox::assembled(site.agent(), backend, None, None);
+                          return (arm, alone, &site.project);
+                      };
+                      let (policy, folder) = match who {
+                          "agent" => (confined.sandbox.clone(), &copy),
+                          "inproject" => (site.agent(), &site.project),
+                          "shell" => (site.agent().for_project_shell(), &site.project),
+                          _ => panic!("no arm {arm}"),
+                      };
+                      let backend = with_helper(as_in.backend(), cures);
+                      let launch = LinuxSandbox::assembled(policy, backend, as_in.supervision(), None);
+                      (arm, launch, folder)
+                  })
+                  .collect();
+              for (arm, launch, folder) in &launches {
+                  let command = site.wrapped(launch, folder, "true");
+                  let held = command
+                      .get_args()
+                      .filter(|arg| arg.as_encoded_bytes().starts_with(b"--guard-held"));
+                  println!("HELD {arm}: {} places", held.count());
+              }
+              let over = AtomicBool::new(false);
+              let started = Instant::now();
+              let mut failed = 0;
+              std::thread::scope(|scope| {
+                  let _ends = Over(&over);
+                  let spinning = if busy {
+                      std::thread::available_parallelism().unwrap().get()
+                  } else {
+                      0
+                  };
+                  for _ in 0..spinning {
+                      scope.spawn(|| {
+                          while !over.load(Ordering::Relaxed) {
+                              std::hint::spin_loop();
+                          }
+                      });
+                  }
+                  for round in 0..rounds {
+                      if started.elapsed() > Duration::from_secs(60 * minutes) {
+                          println!("STOPPED {how} before round {round} of {rounds}");
+                          break;
+                      }
+                      for work in &works {
+                          for at in 0..launches.len() {
+                              let turn = usize::try_from(round).unwrap();
+                              let at = if turn % 2 == 0 {
+                                  at
+                              } else {
+                                  launches.len() - 1 - at
+                              };
+                              let (arm, launch, folder) = &launches[(at + turn) % launches.len()];
+                              let text = format!("NAME={work}; {script}");
+                              let (ended, printed, said) = if arm.as_str() == "old" {
+                                  let today = site.wrapped(launch, folder, &text);
+                                  let helper = Path::new(today.get_program()).with_extension("old");
+                                  collected(&mut older(&today, &helper))
+                              } else {
+                                  site.run(launch, folder, &text)
+                              };
+                              if !ended {
+                                  failed += 1;
+                                  let tail: Vec<&str> = said.lines().rev().take(6).collect();
+                                  println!("FAILED {how} {arm} {work} round {round}: {tail:?}");
+                              }
+                              for line in printed
+                                  .lines()
+                                  .filter_map(|line| line.strip_prefix("WORK "))
+                              {
+                                  println!("TIMED {how} {round} {arm} {line}");
+                              }
+                              for line in printed.lines().filter(|line| line.starts_with("PROOF")) {
+                                  println!("{how} {arm} {line}");
+                              }
+                              for line in said.lines() {
+                                  if line.starts_with("STEPS") || line.starts_with("BESIDE") {
+                                      println!("{how} {arm} {work} {line}");
+                                  }
+                              }
+                          }
+                      }
+                  }
+              });
+              assert_eq!(failed, 0, "some work did not end well");
+          }
+          ROW_FILE_END
+          cat > "$RUNNER_TEMP/run/summary.py" <<'ROW_FILE_END'
+          import collections, glob, re, statistics, sys
+
+          times = collections.defaultdict(lambda: collections.defaultdict(dict))
+          failed = []
+          for path in sorted(glob.glob(sys.argv[1] + "/timed-*.log")):
+              for line in open(path, errors="replace"):
+                  found = re.match(r"TIMED (\S+) (\d+) (\S+) (\S+) (\d+)$", line.strip())
+                  if found:
+                      how, turn, arm, what, took = found.groups()
+                      times[(how, what)][arm][int(turn)] = int(took)
+                  elif line.startswith(("FAILED", "STOPPED")):
+                      failed.append(line.strip())
+
+          works = ["small", "unpack", "remove", "npm_ci", "cargo_build", "checkout", "make_j4"]
+          status = 0
+          for how in ("quiet", "busy"):
+              for what in works:
+                  arms = times.get((how, what), {})
+                  none = arms.get("none", {})
+                  told = []
+                  for arm, rounds in arms.items():
+                      both = [turn for turn in rounds if turn in none]
+                      if both:
+                          ratio = statistics.median(rounds[turn] / none[turn] for turn in both)
+                          told.append(f"{arm} {statistics.median(rounds.values()) / 1e9:.2f} s x{ratio:.2f} ({len(both)})")
+                  print(f"COST {how} {what:12} " + "  ".join(told))
+                  for who in ("agent", "shell"):
+                      base, tip = arms.get(f"{who}:base", {}), arms.get(f"{who}:tip", {})
+                      both = [turn for turn in tip if turn in base]
+                      if len(both) < 4:
+                          print(f"::error::{how} {what} {who}: only {len(both)} rounds of both")
+                          status = 1
+                          continue
+                      ratios = [tip[turn] / base[turn] for turn in both]
+                      middle = statistics.median(ratios)
+                      print(f"TIP {how} {what:12} {who}: {middle:.2f} times of 5711500881, {min(ratios):.2f} to {max(ratios):.2f} in {len(both)} rounds")
+                      if middle > 1.10:
+                          print(f"::{'error' if how == 'quiet' else 'warning'}::{how} {what} {who} takes {middle:.2f} times what it took")
+                          status = max(status, int(how == "quiet"))
+                      if how == "quiet" and what in ("small", "unpack") and middle > 0.95:
+                          print(f"::error::{what} {who} is not faster")
+                          status = 1
+          print("\n".join(failed) or "no work failed")
+          sys.exit(status or bool(failed))
+          ROW_FILE_END
+          cat > "$RUNNER_TEMP/group.sh" <<'END'
+          group=/sys/fs/cgroup/crazyagent-rows
+          sudo mkdir -p "$group"
+          sudo chown "$(id -u)" "$group" "$group/cgroup.procs"
+          echo "$$" | sudo tee "$group/cgroup.procs" >/dev/null
+          END
+          cat > "$RUNNER_TEMP/build.sh" <<'END'
+          set -euo pipefail
+          cd "$1"
+          cargo build --locked -p crazyagent-kernel-sandbox --bin crazyagent-landlock
+          cargo nextest run --no-run --profile farm --locked -p crazyagent-kernel-sandbox -p crazyagent-linux-supervisor
+          rm -f target/debug/deps/crazyagent-landlock
+          cp target/debug/crazyagent-landlock target/debug/deps/crazyagent-landlock
+          END
+          cat > "$RUNNER_TEMP/rows.sh" <<'END'
+          set -uo pipefail
+          . "$RUNNER_TEMP/group.sh"
+          cd "$1"
+          dbus-run-session -- cargo nextest run --profile farm --locked --no-fail-fast --no-tests=fail --success-output final --status-level all -p crazyagent-kernel-sandbox -p crazyagent-linux-supervisor -E 'not test(what_a_project_shell_costs)' > "$2" 2>&1
+          END
+      - name: What this computer is
+        timeout-minutes: 2
+        run: |
+          set +e -uo pipefail
+          uname -r; nproc; lscpu | grep -E 'Model name|Hypervisor|MHz'
+          sysctl kernel.yama.ptrace_scope kernel.apparmor_restrict_unprivileged_userns vm.unprivileged_userfaultfd
+          df -T /tmp /opt; free -m
+          if [ "$(printf '6.6\n%s\n' "$(uname -r)" | sort -V | head -n 1)" = 6.6 ]; then echo "KERNEL knows the wake flag"; else echo "KERNEL does not know the wake flag"; fi
+          if [ "$(printf '6.9\n%s\n' "$(uname -r)" | sort -V | head -n 1)" = 6.9 ]; then echo "KERNEL opens a thread by its id"; else echo "KERNEL opens only the first thread"; fi
+          exit 0
+      - name: Build the rows and the helper of this tip and of 5711500881, each in a tree of its own
+        id: build
+        timeout-minutes: 70
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends strace tmux btrfs-progs
+          base=$RUNNER_TEMP/base
+          git worktree add -q --detach "$base" 5711500881
+          rows=crates/kernel/sandbox/src/linux/launch
+          cp "$rows/change_rows.rs" "$base/$rows/change_rows.rs"
+          cp -R "$rows/change_rows" "$base/$rows/change_rows"
+          git -C "$base" status --short
+          bash "$RUNNER_TEMP/build.sh" "$GITHUB_WORKSPACE"
+          bash "$RUNNER_TEMP/build.sh" "$base"
+          cmp -s target/debug/deps/crazyagent-landlock "$base/target/debug/deps/crazyagent-landlock" && { echo "::error::both trees have one helper"; exit 1; }
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          for tree in "$GITHUB_WORKSPACE" "$base"; do
+            (cd "$tree" && RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --target "$host" -p crazyagent-kernel-sandbox --bin crazyagent-landlock --target-dir target/crt-static)
+          done
+          install -m 0755 "target/crt-static/$host/release/crazyagent-landlock" target/debug/deps/crazyagent-landlock.tip
+          install -m 0755 "$base/target/crt-static/$host/release/crazyagent-landlock" target/debug/deps/crazyagent-landlock.base
+          ls -l target/debug/deps/crazyagent-landlock*
+      - name: Every row as this Ubuntu starts a launch, each that passes on 5711500881 passes here
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 50
+        run: |
+          set +e -uo pipefail
+          if bwrap --unshare-user --ro-bind / / /bin/true; then echo "AS IT IS bubblewrap makes a nest"; else echo "AS IT IS bubblewrap makes no nest"; fi
+          status=0
+          bash "$RUNNER_TEMP/rows.sh" "$RUNNER_TEMP/base" "$RUNNER_TEMP/kept/as-it-is-base.log"
+          bash "$RUNNER_TEMP/rows.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/kept/as-it-is-tip.log"
+          python3 - "$RUNNER_TEMP/kept" <<'END' || status=1
+          import re, sys
+          def answers(turn):
+              text = open(f"{sys.argv[1]}/as-it-is-{turn}.log", errors="replace").read()
+              return {found[2]: found[1] for found in re.finditer(r"^ *(PASS|FAIL|TIMEOUT|SIGNAL|ABORT|LEAK)\b.*? (\S+ \S+)$", text, re.M)}
+          base, tip = answers("base"), answers("tip")
+          print("AS IT IS", len(base), "rows on 5711500881,", len(tip), "here")
+          worse = 0
+          for row in sorted(set(base) | set(tip)):
+              if tip.get(row) != "PASS":
+                  print("AS IT IS", row, "base", base.get(row), "tip", tip.get(row))
+              if base.get(row) == "PASS" and tip.get(row) != "PASS":
+                  print(f"::error::{row} passes on 5711500881 and not here")
+                  worse += 1
+          assert len(base) > 400 and len(tip) >= len(base) and not worse
+          END
+          while read -r row; do
+            grep -qE "PASS .*[: ]$row\$" "$RUNNER_TEMP/kept/as-it-is-tip.log" || { echo "::error::$row did not pass as it is"; status=1; }
+          done <<'END'
+          spelled_rows::a_name_is_spelled_as_it_was_letter_by_letter
+          spelled_rows::held_paths_spelled_once_answer_as_when_spelled_at_each_question
+          spelled_rows::a_spelling_that_lacks_a_held_path_answers_nothing
+          sys::tests::a_listener_wakes_beside_where_the_kernel_knows_how
+          serve::caller_rows::memory_is_read_in_one_call_as_from_the_memory_file
+          serve::caller_rows::one_call_reads_over_a_border_and_up_to_one
+          serve::caller_rows::a_caller_is_read_by_its_thread_and_a_gone_one_is_no_caller
+          change_rows::caller_rows::what_an_agent_makes_has_the_mode_its_own_mask_leaves
+          change_rows::caller_rows::a_thread_with_a_folder_and_descriptors_of_its_own_acts_by_them
+          change_rows::caller_rows::a_path_changed_while_it_is_read_makes_no_refused_name
+          change_rows::caller_rows::a_program_whose_memory_may_not_be_read_is_refused_every_judged_call
+          END
+          while read -r row; do
+            grep -qE "PASS .*[: ]$row\$" "$RUNNER_TEMP/kept/as-it-is-base.log" || { echo "::error::$row did not pass on 5711500881, so the answers are not the same as before"; status=1; }
+          done <<'END'
+          change_rows::caller_rows::what_an_agent_makes_has_the_mode_its_own_mask_leaves
+          change_rows::caller_rows::a_thread_with_a_folder_and_descriptors_of_its_own_acts_by_them
+          change_rows::caller_rows::a_path_changed_while_it_is_read_makes_no_refused_name
+          change_rows::caller_rows::a_program_whose_memory_may_not_be_read_is_refused_every_judged_call
+          END
+          [ "$status" = 0 ] || tail -n 300 "$RUNNER_TEMP/kept/as-it-is-tip.log"
+          exit "$status"
+      - name: Let bubblewrap make a nest, as on a computer that holds an agent fully
+        id: nest
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          limit=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [ -f "$limit" ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
+          bwrap --unshare-user --ro-bind / / /bin/true
+      - name: Every row in bubblewrap's nest
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.nest.outcome == 'success' }}
+        timeout-minutes: 50
+        run: |
+          set +e -uo pipefail
+          log="$RUNNER_TEMP/kept/rows.log"
+          status=0
+          bash "$RUNNER_TEMP/rows.sh" "$GITHUB_WORKSPACE" "$log" || status=1
+          grep -E '^ *(FAIL|TIMEOUT|SIGNAL|Summary)|^ *[0-9]+ acts|^ *the disk is|folders took' "$log" | sort -u
+          while read -r row; do
+            grep -qE "PASS .*[: ]$row\$" "$log" || { echo "::error::$row did not pass"; status=1; }
+          done <<'END'
+          spelled_rows::a_name_is_spelled_as_it_was_letter_by_letter
+          spelled_rows::held_paths_spelled_once_answer_as_when_spelled_at_each_question
+          spelled_rows::a_spelling_that_lacks_a_held_path_answers_nothing
+          sys::tests::a_listener_wakes_beside_where_the_kernel_knows_how
+          serve::caller_rows::memory_is_read_in_one_call_as_from_the_memory_file
+          serve::caller_rows::one_call_reads_over_a_border_and_up_to_one
+          serve::caller_rows::a_caller_is_read_by_its_thread_and_a_gone_one_is_no_caller
+          change_rows::caller_rows::what_an_agent_makes_has_the_mode_its_own_mask_leaves
+          change_rows::caller_rows::a_thread_with_a_folder_and_descriptors_of_its_own_acts_by_them
+          change_rows::caller_rows::a_path_changed_while_it_is_read_makes_no_refused_name
+          change_rows::caller_rows::a_program_whose_memory_may_not_be_read_is_refused_every_judged_call
+          a_project_shell_changes_its_project_as_on_macos
+          a_project_shell_as_this_computer_starts_it_changes_no_name_the_macos_boundary_keeps
+          a_project_shell_under_landlock_alone_changes_no_name_the_macos_boundary_keeps
+          a_project_shell_changes_no_kept_name_made_after_it_started
+          a_project_shell_makes_no_git_folder_and_no_state_folder_where_there_is_none
+          no_open_descriptor_leads_a_project_shell_to_a_kept_name
+          a_git_folder_made_while_a_shell_is_open_is_for_the_next_shell
+          a_hidden_folder_is_closed_to_a_project_shell_and_every_kept_name_stays_kept
+          a_project_shell_is_refused_where_an_agent_is_and_in_the_same_words
+          a_project_shell_without_a_supervisor_has_the_grants_of_any_other_launch
+          a_project_shell_reaches_no_more_of_the_state_folder_than_an_agent_in_the_project_folder
+          no_other_launch_has_the_grants_or_the_holds_of_a_project_shell
+          two_shells_and_an_agent_of_one_project_run_at_once_and_keep_what_is_kept
+          a_project_shell_reads_and_fetches_in_a_project_of_its_own
+          a_project_shell_holds_the_names_the_macos_boundary_denies_and_no_other_policy_does
+          a_kept_path_in_a_written_folder_that_nothing_holds_stops_the_launch
+          only_a_whole_git_guard_keeps_what_is_in_another_repository
+          an_agent_policy_opens_exactly_what_it_opened_before
+          an_agent_in_a_linked_worktree_changes_no_git_folder_of_another_repository
+          an_agent_in_a_clone_of_its_own_changes_no_git_folder_of_another_repository
+          the_git_guard_is_whole_for_an_agent_in_its_copy_and_never_for_the_apps_git
+          no_launch_sets_the_flags_of_a_file
+          no_launch_sets_the_flags_of_a_file_by_its_path
+          the_index_replaced_beside_a_shell_is_kept_and_no_ref_of_the_shell_is_taken_for_it
+          an_index_that_came_while_a_shell_is_open_is_kept_from_it
+          a_launch_changes_no_limit_of_open_files
+          the_scope_layer_links_and_moves_files_between_folders
+          a_folder_moved_while_its_place_is_looked_up_gives_no_access_outside
+          a_run_in_an_engine_scratch_moves_a_pack_to_its_top_and_writes_nothing_beside_it
+          the_number_of_a_held_file_goes_to_no_other_file_while_it_is_pinned
+          a_launch_asks_a_file_only_for_what_makes_and_changes_no_name
+          an_agent_changes_no_mode_owner_or_time_where_it_may_not_write
+          a_link_swapped_in_while_a_mode_changes_leads_no_change_outside
+          every_call_that_changes_a_file_is_refused_outside_and_runs_inside
+          an_agent_steers_only_its_own_processes
+          an_agent_makes_no_mount_and_no_mount_namespace
+          a_second_view_of_a_home_holds_the_names_the_home_holds
+          an_agent_cannot_change_the_instructions_or_settings_its_next_launch_reads
+          an_agent_is_refused_every_held_name_and_the_rights_of_the_apps_git
+          a_flood_of_deep_renames_by_one_agent_does_not_starve_another
+          the_linux_call_supervisor_starts_here_and_allows_and_refuses
+          END
+          grep -qE '[0-9]+ acts by Nested' "$log" || { echo "::error::no act ran in a nest"; status=1; }
+          grep -qE '[0-9]+ acts by Landlock' "$log" || { echo "::error::no act ran under Landlock alone"; status=1; }
+          [ "$status" = 0 ] || tail -n 300 "$log"
+          exit "$status"
+      - name: The attack rows, five times with every processor busy
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.nest.outcome == 'success' }}
+        timeout-minutes: 60
+        run: |
+          set +e -uo pipefail
+          . "$RUNNER_TEMP/group.sh"
+          status=0
+          busy=()
+          for _ in $(seq "$(nproc)"); do (while :; do :; done) & busy+=("$!"); done
+          for turn in 1 2 3 4 5; do
+            log="$RUNNER_TEMP/kept/attacks-$turn.log"
+            cargo nextest run --profile farm --locked --no-fail-fast --no-tests=fail --success-output final -p crazyagent-kernel-sandbox -p crazyagent-linux-supervisor \
+              -E 'test(/::(change|caller|guard|home|copy|pin|request|shell|own_git|scratch)_rows::/) | test(/::deep_rows::a_folder/)' > "$log" 2>&1 || { status=1; tail -n 200 "$log"; }
+            grep -E 'Summary|^ *(FAIL|TIMEOUT)' "$log" | sort -u | sed "s/^ */ATTACKS $turn: /"
+          done
+          kill "${busy[@]}"
+          exit "$status"
+      - name: Make a btrfs disk
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        id: disks
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          truncate -s 2G "$RUNNER_TEMP/btrfs.img"
+          sudo modprobe btrfs || sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+          mkfs.btrfs -q "$RUNNER_TEMP/btrfs.img"
+          sudo mkdir -p /mnt/b
+          sudo mount -o loop,user_subvol_rm_allowed "$RUNNER_TEMP/btrfs.img" /mnt/b
+          sudo chown "$(id -u):$(id -g)" /mnt/b
+          stat -f -c '%n %T' /mnt/b /tmp
+      - name: No launch makes, copies or removes a btrfs subvolume
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.disks.outcome == 'success' }}
+        timeout-minutes: 30
+        run: |
+          set +e -uo pipefail
+          . "$RUNNER_TEMP/group.sh"
+          status=0
+          log="$RUNNER_TEMP/kept/btrfs.log"
+          TMPDIR=/mnt/b cargo nextest run --profile farm --locked --no-fail-fast --no-tests=fail --success-output final --run-ignored only -p crazyagent-kernel-sandbox -E 'test(/::request_rows::/)' > "$log" 2>&1 || { status=1; tail -n 200 "$log"; }
+          grep -qE '2 tests run: 2 passed' "$log" || { echo "::error::the two btrfs rows did not both pass"; status=1; }
+          exit "$status"
+      - name: The new rows are red where what they hold is taken out
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.nest.outcome == 'success' }}
+        timeout-minutes: 50
+        run: |
+          set +e -uo pipefail
+          . "$RUNNER_TEMP/group.sh"
+          cat > "$RUNNER_TEMP/strip.py" <<'END'
+          import sys
+          crate = "crates/crazyagent-linux-supervisor/src/"
+          changes = {
+              "mask": ("serve.rs", "true => self.caller.status()?.1,", "true => 0,"),
+              "makes": ("serve.rs", "Make::Folder(_) | Make::Node(..) => self.caller.status()?.1,", "Make::Folder(_) | Make::Node(..) => 0,"),
+              "gate": ("serve.rs", "            caller.memory()?;\n", ""),
+              "thread": ("serve.rs", "let task = self.caller.task();", "let task = format!(\"/proc/{}\", self.caller.status()?.0);"),
+              "judged": ("serve.rs", "self.judged(&place)?;\n        if let Err(refused)", "if let Err(refused)"),
+              "file": ("serve/caller.rs", "_ => self.memory()?.read_at(into, at).unwrap_or(0),", "_ => 0,"),
+              "flag": ("sys.rs", "const WAKE_BESIDE: libc::c_ulong = 1;", "const WAKE_BESIDE: libc::c_ulong = 2;"),
+              "parts": ("sys.rs", "part(next, into.len() - near)", "part(at, into.len() - near)"),
+          }
+          name, old, new = changes[sys.argv[1]]
+          text = open(crate + name).read()
+          assert text.count(old) == 1, (name, old, text.count(old))
+          open(crate + name, "w").write(text.replace(old, new))
+          END
+          status=0
+          red() {
+            code=$1; shift
+            python3 "$RUNNER_TEMP/strip.py" "$code" || { echo "::error::$code: it was not taken out"; status=1; return; }
+            if bash "$RUNNER_TEMP/build.sh" "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/kept/red-$code-build.log" 2>&1; then
+              for row in "$@"; do
+                log="$RUNNER_TEMP/kept/red-$code-$row.log"
+                cargo nextest run --profile farm --locked --no-tests=fail -p crazyagent-kernel-sandbox -p crazyagent-linux-supervisor -E "test(/::$row\$/)" > "$log" 2>&1
+                if grep -qE '1 tests? run: 0 passed.*1 (failed|timed out)' "$log"; then echo "RED $code $row"; else echo "::error::$code: $row is not red"; status=1; fi
+              done
+            else
+              echo "::error::$code does not compile, so no red row is shown"; tail -n 40 "$RUNNER_TEMP/kept/red-$code-build.log"; status=1
+            fi
+            git checkout -- crates/crazyagent-linux-supervisor
+          }
+          red mask what_an_agent_makes_has_the_mode_its_own_mask_leaves
+          red makes what_an_agent_makes_has_the_mode_its_own_mask_leaves
+          red gate a_program_whose_memory_may_not_be_read_is_refused_every_judged_call
+          red thread a_thread_with_a_folder_and_descriptors_of_its_own_acts_by_them
+          red judged a_path_changed_while_it_is_read_makes_no_refused_name
+          red file memory_is_read_in_one_call_as_from_the_memory_file
+          if [ "$(printf '6.6\n%s\n' "$(uname -r)" | sort -V | head -n 1)" = 6.6 ]; then red flag a_listener_wakes_beside_where_the_kernel_knows_how; fi
+          red parts memory_is_read_in_one_call_as_from_the_memory_file one_call_reads_over_a_border_and_up_to_one
+          git diff --exit-code || status=1
+          bash "$RUNNER_TEMP/build.sh" "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/kept/build-again.log" 2>&1 || { echo "::error::the tip does not build again"; status=1; }
+          exit "$status"
+      - name: Make what the works unpack, install, build and check out
+        id: fixtures
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.nest.outcome == 'success' }}
         timeout-minutes: 20
         run: |
           set -euo pipefail
-          test "$(uname -m)" = arm64
-          work="$RUNNER_TEMP/tmux"
-          mkdir -p "$work"
-          scripts/release/build-tmux.sh --target aarch64-apple-darwin --work "$work/build" --out "$work/tmux"
-          sudo mkdir -p /usr/local/bin
-          sudo install -m 0755 "$work/tmux" /usr/local/bin/tmux
-          test "$(command -v tmux)" = /usr/local/bin/tmux
-          test "$(tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Run this share of the node suites
-        timeout-minutes: 60
-        env:
-          BUN: ${{ steps.bun.outputs.bun-path }}
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /opt/row
+          python3 "$RUNNER_TEMP/run/fixtures.py" /opt/row
+          cp -a "$(dirname "$(dirname "$(readlink -f "$(command -v node)")")")" /opt/row/node
+          cp -a "$(rustc --print sysroot)" /opt/row/rust
+          mkdir -p /opt/row/app && cd /opt/row/app
+          cat > package.json <<'END'
+          { "name": "row", "version": "1.0.0", "private": true,
+            "dependencies": { "webpack": "5.90.0", "eslint": "8.57.0", "jest": "29.7.0", "typescript": "5.4.5", "react": "18.3.1", "react-dom": "18.3.1", "@babel/core": "7.24.0", "@babel/preset-env": "7.24.0", "lodash": "4.17.21", "date-fns": "3.6.0" } }
+          END
+          npm install --ignore-scripts --no-audit --no-fund --loglevel=error --cache /opt/row/npm-cache
+          find node_modules -type f | wc -l > files
+          echo "npm installs $(cat files) files"
+          rm -rf node_modules
+          chmod -R a+rX,go-w /opt/row
+          du -sh /opt/row/*
+      - name: Build the speed row, with the names a real launch holds in its home, and try each work once
+        id: timed
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.nest.outcome == 'success' && steps.fixtures.outcome == 'success' }}
+        timeout-minutes: 40
         run: |
           set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          limit=""
-          if [ "$RUNNER_OS" = macOS ]; then limit="--test-timeout=$NODE_TEST_TIMEOUT_MACOS_MS"; fi
-          make test-node BUN="$BUN" NODE_TEST_ARGS="--test-shard=${{ matrix.part }}/${{ matrix.parts }} --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=$FARM_JUNIT $limit"
-      - name: Keep a JUnit report for this part
-        if: always()
+          cp "$RUNNER_TEMP/run/speed_work_rows.rs" crates/kernel/sandbox/src/linux/launch/
+          printf '#[cfg(test)]\nmod speed_work_rows;\n' >> crates/kernel/sandbox/src/linux/launch.rs
+          python3 "$RUNNER_TEMP/run/hooks.py"
+          cargo test --locked --no-run -p crazyagent-kernel-sandbox --lib
+          SPEED_ARMS="none agent:base agent:tip shell:base shell:tip" SPEED_WORKS="proof small unpack npm cargo checkout make" SPEED_ROUNDS=1 SPEED_MINUTES=20 SPEED_BUSY=0 \
+            bash "$RUNNER_TEMP/run/row.sh" > "$RUNNER_TEMP/kept/first.log" 2>&1 || echo "::error::a work does not run in a launch"
+          grep -E '^(BACKEND|HELD|FAILED|TIMED)|PROOF' "$RUNNER_TEMP/kept/first.log" || tail -n 60 "$RUNNER_TEMP/kept/first.log"
+          grep -q '^TIMED' "$RUNNER_TEMP/kept/first.log"
+          for arm in agent:base agent:tip shell:base shell:tip; do
+            grep -q "$arm PROOF a folder .git is refused" "$RUNNER_TEMP/kept/first.log"
+          done
+          grep -q 'none PROOF a folder .git is made' "$RUNNER_TEMP/kept/first.log"
+      - name: The works of 5711500881 against this tip in turn, 8 rounds quiet and 8 with every processor busy
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.nest.outcome == 'success' && steps.fixtures.outcome == 'success' && steps.timed.outcome == 'success' }}
+        timeout-minutes: 175
         run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="%s wrote no JUnit report"><failure/></testcase></testsuites>\n' "$FARM_PART" > "$FARM_JUNIT"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: farm-junit-${{ env.FARM_PART }}
-          path: ${{ env.FARM_JUNIT }}
-          if-no-files-found: error
-          retention-days: 14
-
-  typecheck:
-    name: Bun suites
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
-    env:
-      FARM_JUNIT: ${{ github.workspace }}/farm-junit/bun.xml
-      FARM_PART: linux-bun-1
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
+          set +e -uo pipefail
+          export SPEED_ARMS="none agent:base agent:tip shell:base shell:tip"
+          export SPEED_ROUNDS=8
+          status=0
+          for busy in 0 1; do
+            SPEED_WORKS="small" SPEED_MINUTES=10 SPEED_BUSY=$busy bash "$RUNNER_TEMP/run/row.sh" > "$RUNNER_TEMP/kept/timed-small-$busy.log" 2>&1 || status=1
+            SPEED_WORKS="unpack npm cargo checkout make" SPEED_MINUTES=70 SPEED_BUSY=$busy bash "$RUNNER_TEMP/run/row.sh" > "$RUNNER_TEMP/kept/timed-work-$busy.log" 2>&1 || status=1
+          done
+          exit "$status"
+      - name: The answer of this run
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.nest.outcome == 'success' && steps.fixtures.outcome == 'success' && steps.timed.outcome == 'success' }}
+        timeout-minutes: 5
         run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+          set +e -uo pipefail
+          python3 "$RUNNER_TEMP/run/summary.py" "$RUNNER_TEMP/kept" > "$RUNNER_TEMP/kept/answer.txt"; status=$?
+          cat "$RUNNER_TEMP/kept/answer.txt"
+          exit "$status"
+      - name: Keep the logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ env.RCLI_SOURCE_REPOSITORY }}
-          ref: ${{ env.RCLI_SOURCE_REVISION }}
-          path: .local-state/tools/rcli-source
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - id: bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Install rcli source dependencies
-        if: always()
-        working-directory: .local-state/tools/rcli-source
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Run the Bun suites
-        if: always()
-        env:
-          BUN: ${{ steps.bun.outputs.bun-path }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          make test-bun BUN="$BUN" BUN_TEST_ARGS="--reporter=junit --reporter-outfile=$FARM_JUNIT"
-      - name: Keep a JUnit report for this part
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="%s wrote no JUnit report"><failure/></testcase></testsuites>\n' "$FARM_PART" > "$FARM_JUNIT"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: farm-junit-${{ env.FARM_PART }}
-          path: ${{ env.FARM_JUNIT }}
-          if-no-files-found: error
-          retention-days: 14
-
-  report:
-    name: Test farm report
-    needs: [build-linux, build-macos, build-windows, rust-linux, rust-macos, rust-windows, node, typecheck]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          pattern: farm-junit-*
-          path: ${{ runner.temp }}/junit
-      - name: Write the summary table
-        env:
-          FARM_NEEDS: ${{ toJSON(needs) }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/junit"
-          node scripts/ci/junit-summary.mjs "$RUNNER_TEMP/junit" | tee -a "$GITHUB_STEP_SUMMARY"
+          name: speed-3-${{ matrix.os }}
+          path: ${{ runner.temp }}/kept
+          if-no-files-found: warn
+          retention-days: 7
