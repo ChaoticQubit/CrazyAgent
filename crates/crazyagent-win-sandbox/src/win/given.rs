@@ -8,11 +8,13 @@ use super::turn::Files;
 use super::walk::{Left, Seen, Stopped, Visited, opened, to_list, unless_gone, walked};
 use super::{BoundaryError, Words};
 use crate::back::{Root, Within, goes_in, walks};
+use crate::cuts::lets_more;
 use crate::edit::following;
-use crate::handed::{self, beyond, for_creators, handed, renewed};
+use crate::handed::{self, for_creators, handed, renewed};
 use crate::limit::Limit;
 use crate::plan::same;
 use crate::say::say;
+use crate::snapshot::Snapshot;
 use std::fs::File;
 use std::io;
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SHARING_VIOLATION};
@@ -47,12 +49,14 @@ pub(super) struct Lacking<'a> {
 /// and ends this. What this account may not change stays as it is and is counted in the helper's log, or
 /// ends this below a path that is `strict`. Below a `whole` one that is so for what a program is deleting and is
 /// not done with in time, too; the container alone gets nothing there. Inputs: the container SID, the paths, the
-/// places of single files and what this pass may still do. Output: the paths with something below that lacks what
-/// it gets, or the refusal, also when other agents were in the way all the time or the limit is reached.
+/// places of single files, what finds the snapshot of a guarded path and what this pass may still do. Output: the
+/// paths with something below that lacks what it gets, or the refusal, also when other agents were in the way all
+/// the time or the limit is reached.
 pub(super) fn hand_on<'a>(
     container: &Words,
     below: &[Below<'a>],
     files: &Files,
+    kept: Kept<'_>,
     limit: &mut Limit,
 ) -> Result<Vec<Lacking<'a>>, BoundaryError> {
     let roots: Vec<Root<'a>> = below.iter().map(|one| one.root).collect();
@@ -64,10 +68,13 @@ pub(super) fn hand_on<'a>(
             named.collect()
         };
         let known = walk.iter().map(of).collect();
-        lacking.extend(walk_on(container, &walk, known, files, limit)?);
+        lacking.extend(walk_on(container, &walk, known, (files, kept), limit)?);
     }
     Ok(lacking)
 }
+
+/// Finds what the shared record keeps for an open file or folder, none when no guard cut it.
+pub(super) type Kept<'f> = &'f dyn Fn(&File) -> Result<Option<Snapshot>, BoundaryError>;
 
 /// One walk of [`hand_on`]. Inputs: as there, with the roots of the walk, the first one around the others,
 /// and what is known of each.
@@ -75,7 +82,7 @@ fn walk_on<'a>(
     container: &Words,
     roots: &[Root<'a>],
     below: Vec<Vec<&Below<'_>>>,
-    files: &Files,
+    (files, kept): (&Files, Kept<'_>),
     limit: &mut Limit,
 ) -> Result<Vec<Lacking<'a>>, BoundaryError> {
     assert!(below.len() == roots.len() && below.iter().all(|one| !one.is_empty()));
@@ -91,6 +98,7 @@ fn walk_on<'a>(
     let mut giving = Giving {
         sid: container.bytes(),
         files,
+        kept,
         below,
         lacking: vec![false; roots.len()],
         waits: false,
@@ -160,6 +168,7 @@ struct PassedOn {
 struct Giving<'f> {
     sid: Vec<u8>,
     files: &'f Files,
+    kept: Kept<'f>,
     below: Vec<Vec<&'f Below<'f>>>,
     lacking: Vec<bool>,
     /// Whether the file visited last lacks the container's entry for now and may stay so.
@@ -254,12 +263,14 @@ impl Giving<'_> {
         (whole, strict): (bool, bool),
     ) -> Result<bool, Stopped> {
         let sid = self.sid.clone();
+        let kept = self.kept;
         let bounded = |found: &Found, passed: &[u8]| {
             let Some(list) = found.list.as_deref().filter(|_| strict) else {
                 return if strict { Err(Stopped::Open) } else { Ok(()) };
             };
-            let told = found.cut() || found.marked();
-            let more = beyond(list, passed, &sid, told).map_err(Fault::Unreadable)?;
+            let how = (found.cut(), found.marked());
+            let saved = || kept(held).map_err(drop);
+            let more = lets_more(list, how, passed, &sid, saved).map_err(Fault::Unreadable)?;
             if more { Err(Stopped::Open) } else { Ok(()) }
         };
         let follows = |found: &Found, passed: &[u8]| {

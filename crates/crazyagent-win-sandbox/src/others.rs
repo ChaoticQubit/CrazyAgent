@@ -39,7 +39,27 @@ impl Leaving {
 #[derive(Debug, Clone)]
 pub struct Others {
     guarded: Option<Vec<String>>,
+    /// The ones among them in which nobody makes anything.
+    shut: Vec<String>,
     leaving: Vec<Leaving>,
+}
+
+/// Whether other containers guard a path itself, and whether they guard a folder around it in which nobody makes
+/// anything; both where one of their records cannot be read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Standing {
+    pub here: bool,
+    pub around: bool,
+}
+
+impl From<bool> for Standing {
+    /// How a path stands where only the path itself is asked for.
+    fn from(here: bool) -> Self {
+        Self {
+            here,
+            around: false,
+        }
+    }
 }
 
 impl Default for Others {
@@ -47,6 +67,7 @@ impl Default for Others {
     fn default() -> Self {
         Self {
             guarded: Some(Vec::new()),
+            shut: Vec::new(),
             leaving: Vec::new(),
         }
     }
@@ -67,6 +88,7 @@ impl Others {
                 wrote: of(|entry| entry.access.writes_below()),
             });
         }
+        self.shut.extend(of(|entry| entry.access.shuts()));
         if let Some(guarded) = &mut self.guarded {
             guarded.extend(of(|entry| entry.access.cuts()));
         }
@@ -81,6 +103,16 @@ impl Others {
     pub fn guard(&self, path: &str) -> bool {
         let guards = |paths: &Vec<String>| paths.iter().any(|guarded| same(guarded, path));
         self.guarded.as_ref().is_none_or(guards)
+    }
+
+    /// How other containers still guard a path and the folders around it. Input: the path.
+    pub fn standing(&self, path: &str) -> Standing {
+        let mut shut = self.shut.iter();
+        let around = shut.any(|guarded| within(path, guarded) && !same(path, guarded));
+        Standing {
+            here: self.guard(path),
+            around: self.guarded.is_none() || around,
+        }
     }
 
     /// What the containers leave at a path whose access is being taken back. Input: the path.

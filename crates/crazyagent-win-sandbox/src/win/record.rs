@@ -10,7 +10,7 @@ use crate::back::{Reach, Root, walks};
 use crate::cuts::Snapshots;
 use crate::grants::{self, RECORD_BYTES_MAX, granting};
 use crate::order::{Step, steps};
-use crate::others::Others;
+use crate::others::{Others, Standing};
 use crate::plan::{Access, Ace, same, within};
 use crate::say::say;
 use crate::snapshot::{self, Snapshot};
@@ -345,7 +345,8 @@ impl Record {
         if !handed.is_empty() {
             let through: Vec<&str> = handed.iter().map(|below| below.root.path).collect();
             let files = queue.files(self.saved.declares(&through))?;
-            for one in given::hand_on(container, &handed, &files, &mut limit())? {
+            let kept = |held: &File| snapshot_of(&self.folder, held);
+            for one in given::hand_on(container, &handed, &files, &kept, &mut limit())? {
                 if aces.iter().any(|ace| same(&ace.path, one.path)) {
                     lacking.push(one.path);
                 }
@@ -427,12 +428,13 @@ impl Record {
         let through: Vec<&str> = through.chain(behind.iter().copied()).collect();
         let files = queue.files(self.saved.declares(&through))?;
         let mut limit = limit();
+        let kept = |held: &File| snapshot_of(&self.folder, held);
         let mut done = Vec::new();
         for walk in back.walks() {
             done.extend(cleared(container, &walk, &files, &mut limit, &mut left));
         }
         let followed = follow(&behind, &granting(&recorded))
-            .and_then(|below| given::hand_on(container, &below, &files, &mut limit));
+            .and_then(|below| given::hand_on(container, &below, &files, &kept, &mut limit));
         match followed {
             Ok(lacking) => {
                 behind.clear();
@@ -667,6 +669,40 @@ fn follow<'a>(paths: &[&'a str], granted: &[&str]) -> Result<Vec<Below<'a>>, Bou
     Ok(below)
 }
 
+/// Reads the shared record of guarded paths. Input: its file. Output: the snapshots, none of a missing one, or the
+/// refusal.
+fn snapshots(path: &Path) -> Result<Vec<Snapshot>, BoundaryError> {
+    const UNREADABLE: &str = "the record of guarded paths cannot be read";
+    match File::open(path) {
+        Ok(file) => {
+            let text = text(file, snapshot::RECORD_BYTES_MAX)
+                .map_err(|_| BoundaryError::Refused(UNREADABLE))?;
+            snapshot::decode(&text).map_err(BoundaryError::Refused)
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        Err(_) => Err(BoundaryError::Refused(UNREADABLE)),
+    }
+}
+
+/// The snapshot of an open file or folder, by the record as it is right now: a path is in it before a helper
+/// writes its list. A path is the open one's when it leads to the same, by whatever name. Inputs: the grants
+/// folder and the open one. Output: the snapshot, none when the record does not name it, or the failed step.
+fn snapshot_of(folder: &Path, held: &File) -> Result<Option<Snapshot>, BoundaryError> {
+    for saved in snapshots(&folder.join(SHARED_RECORD))? {
+        if acl::away(&saved.path) {
+            continue;
+        }
+        let Some(spot) = spot::looked_at(&saved.path)?.spot() else {
+            continue;
+        };
+        let is = spot.is(held);
+        if is.map_err(|_| BoundaryError::Refused("a guarded path cannot be looked at"))? {
+            return Ok(Some(saved));
+        }
+    }
+    Ok(None)
+}
+
 /// The snapshots of guarded paths every container on the machine shares, read and written
 /// under the shared lock, which a launch takes after its container's lock (DEC-193 D2).
 struct Shared {
@@ -683,7 +719,6 @@ impl Shared {
     /// does, then reads the shared record; a missing record is empty. Inputs: the grants folder and
     /// the queue. Output: the record, or the refusal.
     fn open(folder: &Path, queue: &Queue) -> Result<Self, BoundaryError> {
-        const UNREADABLE: &str = "the record of guarded paths cannot be read";
         let lock = lock(
             &folder.join(SHARED_LOCK),
             "another agent's launch is still setting access on guarded paths",
@@ -691,15 +726,7 @@ impl Shared {
         )?;
         let turn = queue.take()?;
         let path = folder.join(SHARED_RECORD);
-        let snapshots = match File::open(&path) {
-            Ok(file) => {
-                let text = text(file, snapshot::RECORD_BYTES_MAX)
-                    .map_err(|_| BoundaryError::Refused(UNREADABLE))?;
-                snapshot::decode(&text).map_err(BoundaryError::Refused)?
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
-            Err(_) => return Err(BoundaryError::Refused(UNREADABLE)),
-        };
+        let snapshots = snapshots(&path)?;
         Ok(Self {
             path,
             snapshots: Snapshots::of(snapshots),
@@ -867,11 +894,11 @@ impl Shared {
                 Step::Guard(path) => {
                     let sid = container.bytes();
                     let reaches = others.reaches(path, &sid, wrote_in(path));
-                    let guarded = others.guard(path);
+                    let standing = others.standing(path);
                     let spot = spot::guarded(path, &granted).map(Place::spot);
                     let done = spot.and_then(|spot| {
                         let at = (path, spot.as_ref());
-                        self.guard_back(container, at, planned, &reaches, guarded)
+                        self.guard_back(container, at, planned, &reaches, standing)
                     });
                     (path, done)
                 }
@@ -973,9 +1000,9 @@ impl Shared {
         (path, spot): (&str, Option<&Spot>),
         planned: &[Ace],
         reaches: &[Reach<'_>],
-        guarded_by_others: bool,
+        standing: Standing,
     ) -> Result<(), BoundaryError> {
-        self.withdraw(container, (path, spot), reaches, guarded_by_others)?;
+        self.withdraw(container, (path, spot), reaches, standing)?;
         let Some(spot) = spot else { return Ok(()) };
         if acl::stays(
             container,
@@ -995,7 +1022,7 @@ impl Shared {
         container: &Words,
         at: (&str, Option<&Spot>),
         reaches: &[Reach<'_>],
-        guarded_by_others: bool,
+        standing: Standing,
     ) -> Result<(), BoundaryError> {
         let (path, _) = at;
         let saved = self.find(path).cloned();
@@ -1006,7 +1033,7 @@ impl Shared {
             &leave,
             saved.as_ref(),
             reaches,
-            guarded_by_others,
+            standing,
             |snapshot| self.keep(path, Some(snapshot)),
         )?;
         assert!(saved.is_some() || withdrawal.snapshot.is_none());

@@ -356,7 +356,8 @@ impl<'v, 't> Helper<'v, 't> {
                 self.change(shared, path, |found, wrote| {
                     let given_back =
                         wrote && did.as_ref().is_some_and(|did| did.snapshot.is_none());
-                    let decided = cuts::withdrawing(sid, found, &saved, &gone, guarded, given_back);
+                    let decided =
+                        cuts::withdrawing(sid, found, &saved, &gone, guarded.into(), given_back);
                     let (edit, now) = decided.unwrap();
                     did = Some(now);
                     edit

@@ -5,6 +5,7 @@ use crate::cuts::{self, Edit, Found, Needs, Role, Wanted, Withdrawal};
 use crate::dacl::{ALL_APPLICATION_PACKAGES, converge, reads_root, without};
 use crate::handed::beyond;
 use crate::held::Leave;
+use crate::others::Standing;
 use crate::places::same_entries;
 use crate::plan::{ANCHOR, Ace, KEEP_ENTRIES, MODIFY, READ_EXECUTE};
 use crate::snapshot::{self, Gone, Snapshot};
@@ -174,8 +175,8 @@ fn private_list(folder: Option<bool>) -> Result<Vec<u8>, BoundaryError> {
 /// original list and protection unless the owner changed it. A path that is gone, or is now a link or
 /// junction, holds none of the boundary's entries. Nothing below the path is changed. What the record is to say
 /// while the list is written is kept first. Inputs: the container SID, the path by name and, when it is there,
-/// opened, leave to write its list, its saved snapshot, what is taken off that one, this container's first, whether
-/// another container still guards the path and what keeps a snapshot. Output: the withdrawal, or the refusal or
+/// opened, leave to write its list, its saved snapshot, what is taken off that one, this container's first, how
+/// other containers still guard the path and what keeps a snapshot. Output: the withdrawal, or the refusal or
 /// failed step.
 pub(super) fn withdraw(
     container: &Words,
@@ -183,11 +184,11 @@ pub(super) fn withdraw(
     leave: &Leave,
     saved: Option<&Snapshot>,
     reaches: &[Reach<'_>],
-    guarded_by_others: bool,
+    standing: Standing,
     mut keep: impl FnMut(Snapshot) -> Result<(), BoundaryError>,
 ) -> Result<Withdrawal, BoundaryError> {
     let Some(spot) = spot else {
-        let kept = match saved.filter(|_| guarded_by_others) {
+        let kept = match saved.filter(|_| standing.here) {
             Some(saved) => Some(unnamed(saved, None, reaches)?.unwrap_or_else(|| saved.clone())),
             None => None,
         };
@@ -218,9 +219,8 @@ pub(super) fn withdraw(
                 .as_ref()
                 .is_some_and(|did| did.snapshot.is_none());
         let found = found(list, cut, spot);
-        let (edit, did) =
-            cuts::withdrawing(&sid, found, saved, &gone, guarded_by_others, given_back)
-                .map_err(BoundaryError::Refused)?;
+        let (edit, did) = cuts::withdrawing(&sid, found, saved, &gone, standing, given_back)
+            .map_err(BoundaryError::Refused)?;
         edit.noted.map_or(Ok(()), &mut keep)?;
         withdrawal = Some(did);
         Ok(edit.wanted)

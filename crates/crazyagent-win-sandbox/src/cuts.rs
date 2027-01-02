@@ -1,6 +1,8 @@
 //! What a start and a release write on the list of one path, and what is saved for it first.
 use crate::back::Reach;
 use crate::dacl::{ALL_APPLICATION_PACKAGES, converge, explicit, reads_root, without, without_any};
+use crate::handed::beyond;
+use crate::others::Standing;
 use crate::places::same_entries;
 use crate::plan::{Access, same};
 use crate::snapshot::{self, Gone, Snapshot};
@@ -141,24 +143,31 @@ pub fn giving(
 
 /// The change that takes a container off a path the shared record keeps a snapshot for: the last container
 /// that guards it brings back the original list and protection unless the owner changed it. Inputs: the
-/// container's SID, the path's list, its snapshot, what is taken off that one, this container's first, whether
-/// another container still guards the path, and whether this release gave the path its own list back already
+/// container's SID, the path's list, its snapshot, what is taken off that one, this container's first, how
+/// other containers still guard the path, and whether this release gave the path its own list back already
 /// and finds another one there, which then is the owner's. A path that no guard cut, or that has its own list
-/// back already, keeps the list it has but for the container's entries. Output: the change and what the withdrawal did,
+/// back already, keeps the list it has but for the container's entries, and where others opened it, with the
+/// packages' allows its owner has. Output: the change and what the withdrawal did,
 /// or why a list is malformed.
 pub fn withdrawing(
     sid: &[u8],
     found: Found<'_>,
     saved: &Snapshot,
     gone: &Gone<'_>,
-    guarded_by_others: bool,
+    standing: Standing,
     given_back: bool,
 ) -> Result<(Edit, Withdrawal), &'static str> {
-    let uncut = !found.cut && !saved.protected && !guarded_by_others;
+    let uncut = !found.cut && !standing.here;
     if given_back || uncut {
+        let left = without(found.list, sid)?;
+        let list = left.as_deref().unwrap_or(found.list);
+        let wanted = match given_back {
+            true => left,
+            false => snapshot::opened(saved, list, gone)?.or(left),
+        };
         let edit = Edit {
             noted: None,
-            wanted: without(found.list, sid)?.map(Wanted::Same),
+            wanted: wanted.map(Wanted::Same),
         };
         let withdrawal = Withdrawal {
             snapshot: None,
@@ -166,11 +175,15 @@ pub fn withdrawing(
         };
         return Ok((edit, withdrawal));
     }
-    let release = snapshot::release(saved, found.list, sid, gone, guarded_by_others)?;
-    assert_eq!(guarded_by_others, release.snapshot.is_some());
-    let noted = match &release.snapshot {
-        Some(snapshot) => Some(snapshot.clone()),
-        None => snapshot::without_container(saved, None, gone)?,
+    let release = snapshot::release(saved, found.list, sid, gone, standing)?;
+    assert_eq!(standing.here, release.snapshot.is_some());
+    let changed = release.list.as_ref().filter(|_| release.owner_changed);
+    let noted = match (&release.snapshot, changed) {
+        (Some(snapshot), _) => Some(snapshot.clone()),
+        (None, changed) => {
+            let changed = changed.map(|wanted| (&wanted[..], found.cut));
+            snapshot::handing_back(saved, found.list, changed, gone)?
+        }
     };
     let wanted = release.list.map(|list| match release.protected {
         None => Wanted::Same(list),
@@ -201,6 +214,32 @@ pub fn stays(sid: &[u8], found: Found<'_>, kept_around: bool) -> Result<bool, &'
 /// folder. Output: the answer, or why the list is malformed.
 pub fn may_name(list: &[u8], sid: &[u8], folder: bool) -> Result<bool, &'static str> {
     Ok(without_any(list, sid)?.is_some() || !reads_root(list, &ALL_APPLICATION_PACKAGES, folder))
+}
+
+/// Whether something below a guarded path lets the container do more than its folder passes on, through an entry
+/// for itself or one it did not get from its owner there: inherited from above, or made explicit when another
+/// guard cut it ([`Snapshot::from_above`]). Inputs: its list, whether that takes nothing from above and whether it
+/// says what it inherited, the list its folder passes on, the container's SID and what finds its snapshot, asked
+/// only for a cut one that lets the container do more by any entry. Output: the answer, yes where the
+/// snapshot cannot be told, or why a list is malformed.
+pub fn lets_more(
+    list: &[u8],
+    (cut, marked): (bool, bool),
+    passed: &[u8],
+    sid: &[u8],
+    saved: impl FnOnce() -> Result<Option<Snapshot>, ()>,
+) -> Result<bool, &'static str> {
+    if beyond(list, passed, sid, cut || marked)? {
+        return Ok(true);
+    }
+    if !cut || !beyond(list, passed, sid, false)? {
+        return Ok(false);
+    }
+    match saved() {
+        Ok(None) => Ok(false),
+        Ok(Some(saved)) => beyond(&saved.from_above(list)?, passed, sid, true),
+        Err(()) => Ok(true),
+    }
 }
 
 /// The snapshots of the guarded paths all helpers share, each path once.
@@ -252,5 +291,211 @@ impl Snapshots {
             }
         }
         settled
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dacl::{entries, list_from};
+    use crate::plan::{MODIFY, READ_EXECUTE};
+
+    const PATH: &str = r"C:\mira\shop\keys";
+    const GUARD: [u8; 20] = [1, 3, 0, 0, 0, 0, 0, 15, 2, 0, 0, 0, 7, 0, 0, 0, 9, 0, 0, 0];
+    const OTHER: [u8; 20] = [1, 3, 0, 0, 0, 0, 0, 15, 2, 0, 0, 0, 8, 0, 0, 0, 4, 0, 0, 0];
+    const OWNER: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];
+    const USER: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 4, 0, 0, 0];
+    const FULL: u32 = 0x001f_01ff;
+    const ABOVE: u8 = 0x10;
+    const ALONE: Standing = Standing {
+        here: false,
+        around: false,
+    };
+
+    fn allow(flags: u8, mask: u32, sid: &[u8]) -> Vec<u8> {
+        let length = u16::try_from(8 + sid.len()).unwrap().to_le_bytes();
+        let head = [0, flags, length[0], length[1]];
+        [&head, &mask.to_le_bytes()[..], sid].concat()
+    }
+
+    fn list(entries: &[Vec<u8>]) -> Vec<u8> {
+        list_from(&[2, 0, 8, 0, 0, 0, 0, 0], entries).unwrap()
+    }
+
+    const fn at(list: &[u8], cut: bool) -> Found<'_> {
+        Found {
+            list,
+            cut,
+            folder: true,
+        }
+    }
+
+    /// One agent guards a path. Inputs: its role and the list. Output: the snapshot and the list then.
+    fn guarded(access: Access, found: &[u8]) -> (Snapshot, Vec<u8>) {
+        let role = Role {
+            sid: &GUARD,
+            access,
+        };
+        let edit = cutting(role, (PATH, at(found, false)), None, &[]).unwrap();
+        let Some(Wanted::Cut(set)) = edit.wanted else {
+            panic!("{edit:?}");
+        };
+        (edit.noted.unwrap(), set)
+    }
+
+    fn ended(saved: &Snapshot, found: Found<'_>, standing: Standing) -> (Edit, Withdrawal) {
+        let gone = Gone {
+            reaches: &[Reach {
+                container: &GUARD,
+                wrote: false,
+                own: false,
+            }],
+            private: &[],
+        };
+        withdrawing(&GUARD, found, saved, &gone, standing, false).unwrap()
+    }
+
+    /// What the owner lets another container do, every packaged program, or one with a capability is whole again
+    /// when the last guard of a path its owner changed ends, also what the guard had taken off.
+    #[test]
+    fn a_change_of_the_owners_keeps_what_others_were_let_in_for() {
+        const ABLE: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 15, 3, 0, 0, 0, 78, 0, 0, 0];
+        for sid in [&OTHER[..], &ALL_APPLICATION_PACKAGES, &ABLE] {
+            for flags in [3, 3 | ABOVE] {
+                let found = list(&[allow(3, FULL, &OWNER), allow(flags, MODIFY, sid)]);
+                for access in [Access::ReadOnly, Access::Hidden] {
+                    let (saved, mut set) = guarded(access, &found);
+                    set = list(&[vec![allow(0, READ_EXECUTE, &USER)], all(&set)].concat());
+                    let (edit, did) = ended(&saved, at(&set, true), ALONE);
+                    assert!(did.owner_changed);
+                    let own = [
+                        allow(0, READ_EXECUTE, &USER),
+                        allow(3, FULL, &OWNER),
+                        allow(3, MODIFY, sid),
+                    ];
+                    assert_eq!(edit.wanted, Some(Wanted::Same(list(&own))), "{access:?}");
+                }
+            }
+        }
+    }
+
+    /// A release gave a path its list back and was stopped before it noted that, whether the owner had changed the
+    /// path before or not. What the owner takes off it then stays off when the release is finished.
+    #[test]
+    fn what_its_owner_takes_off_after_a_stopped_release_stays_off() {
+        let others = allow(3, MODIFY, &OTHER);
+        let found = list(&[allow(3, FULL, &OWNER), others.clone()]);
+        let cases = [
+            (Access::ReadOnly, false),
+            (Access::ReadOnly, true),
+            (Access::Hidden, false),
+        ];
+        for (access, changed) in cases {
+            let (saved, set) = guarded(access, &found);
+            let more = changed.then(|| allow(0, READ_EXECUTE, &USER));
+            let set = list(&[more.into_iter().collect(), all(&set)].concat());
+            let (edit, did) = ended(&saved, at(&set, true), ALONE);
+            assert_eq!(did.owner_changed, changed);
+            let saved = edit.noted.unwrap_or(saved);
+            let (back, cut) = match edit.wanted {
+                Some(Wanted::Same(back) | Wanted::Cut(back)) => (back, true),
+                Some(Wanted::Own(back)) => (back, false),
+                None => panic!("{access:?} {changed}"),
+            };
+            let mut left = all(&back);
+            left.retain(|entry| *entry != others);
+            assert_eq!(left.len() + 1, all(&back).len(), "{access:?} {changed}");
+            let left = list(&left);
+            let (edit, _) = ended(&saved, at(&left, cut), ALONE);
+            let last = match edit.wanted {
+                None => left,
+                Some(Wanted::Same(last) | Wanted::Own(last) | Wanted::Cut(last)) => last,
+            };
+            assert!(!all(&last).contains(&others), "{access:?} {changed}");
+        }
+    }
+
+    /// A release was stopped before it gave a path its list back, and its owner lets the path take from above again:
+    /// what the guard had narrowed is whole all the same.
+    #[test]
+    fn what_a_guard_narrowed_is_whole_where_its_owner_opens_the_path_after_a_stopped_release() {
+        let others = allow(3, MODIFY, &OTHER);
+        let found = list(&[allow(3, FULL, &OWNER), others.clone()]);
+        let (saved, set) = guarded(Access::ReadOnly, &found);
+        let (edit, _) = ended(&saved, at(&set, true), ALONE);
+        let (edit, _) = ended(&edit.noted.unwrap(), at(&set, false), ALONE);
+        let Some(Wanted::Same(last)) = edit.wanted else {
+            panic!("{edit:?}");
+        };
+        assert_eq!(all(&last), [allow(3, FULL, &OWNER), others]);
+    }
+
+    /// What a folder another agent still hides passed on once does not come back on a path in it.
+    #[test]
+    fn nothing_from_above_comes_back_while_the_folder_around_is_guarded() {
+        let own = allow(3, MODIFY, &OTHER);
+        let above = allow(3 | ABOVE, MODIFY, &ALL_APPLICATION_PACKAGES);
+        let found = list(&[allow(3, FULL, &OWNER), own.clone(), above]);
+        let (saved, set) = guarded(Access::Hidden, &found);
+        let set = list(&[vec![allow(0, READ_EXECUTE, &USER)], all(&set)].concat());
+        let around = Standing {
+            here: false,
+            around: true,
+        };
+        let (edit, _) = ended(&saved, at(&set, true), around);
+        let left = [allow(0, READ_EXECUTE, &USER), allow(3, FULL, &OWNER), own];
+        assert_eq!(edit.wanted, Some(Wanted::Same(list(&left))));
+    }
+
+    /// A release gave the path its list back and was stopped before it noted that; then the owner cut the path.
+    #[test]
+    fn a_path_its_owner_cut_after_a_stopped_release_stays_cut() {
+        let found = list(&[allow(3, FULL, &USER), allow(3 | ABOVE, FULL, &OWNER)]);
+        let (saved, set) = guarded(Access::ReadOnly, &found);
+        let (edit, _) = ended(&saved, at(&set, true), ALONE);
+        assert!(matches!(edit.wanted, Some(Wanted::Own(_))));
+        let saved = edit.noted.unwrap_or(saved);
+        let closed = list(&[allow(3, FULL, &USER), allow(3, FULL, &OWNER)]);
+        let (edit, did) = ended(&saved, at(&closed, true), ALONE);
+        assert_eq!(edit.wanted, None);
+        assert!(did.owner_changed && did.snapshot.is_none());
+    }
+
+    /// A guard made an entry from above one of the path's own: an agent that is kept out of the folder above gets
+    /// in by it. By an entry its owner made there it was let in, and where nobody can tell, it counts as not.
+    #[test]
+    fn an_entry_a_guard_made_explicit_counts_as_from_above() {
+        let lets = |flags| allow(flags, READ_EXECUTE, &ALL_APPLICATION_PACKAGES);
+        let nothing = list(&[allow(3 | ABOVE, FULL, &OWNER)]);
+        for (flags, more) in [(3 | ABOVE, true), (3, false)] {
+            let found = list(&[allow(3, FULL, &OWNER), lets(flags)]);
+            let (saved, set) = guarded(Access::ReadOnly, &found);
+            let asked = |saved| lets_more(&set, (true, true), &nothing, &OTHER, || saved);
+            assert_eq!(asked(Ok(Some(saved))), Ok(more));
+            assert_eq!(asked(Ok(None)), Ok(false), "no guard cut it");
+            assert_eq!(asked(Err(())), Ok(true));
+        }
+        let none = list(&[allow(3, FULL, &OWNER)]);
+        let asked = lets_more(&none, (true, true), &nothing, &OTHER, || {
+            unreachable!("nothing to ask for")
+        });
+        assert_eq!(asked, Ok(false));
+    }
+
+    /// An entry that gives no more than a root's role leaves, on the root and below it, stays one entry.
+    #[test]
+    fn an_entry_a_root_does_not_narrow_stays_as_it_is() {
+        let lets = allow(3, READ_EXECUTE, &OTHER);
+        let found = list(std::slice::from_ref(&lets));
+        for access in [Access::RootAnchor, Access::RootKeep] {
+            let given = converge(&found, &GUARD, access, true).unwrap().unwrap();
+            assert!(all(&given).contains(&lets), "{access:?}");
+            assert_eq!(entries(&given).unwrap().len(), 3);
+        }
+    }
+
+    fn all(list: &[u8]) -> Vec<Vec<u8>> {
+        let spans = crate::dacl::spans(list).unwrap().into_iter();
+        spans.map(|span| list[span.range].to_vec()).collect()
     }
 }

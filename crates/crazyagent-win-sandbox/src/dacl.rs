@@ -640,19 +640,19 @@ fn own_entries(sid: &[u8], access: Access, folder: bool) -> Vec<Vec<u8>> {
     own
 }
 
-/// Another package's allow entry narrowed to a role's rights: on a file or where the rights
-/// match, one entry with its flags and the rights it keeps; on a folder where they differ, a
-/// part for the folder itself unless the entry is inherit-only, and an inherit-only part when
-/// it is inherited below, each with what it keeps of its side's rights. A part left with no
-/// rights goes. Inputs: the entry with its inherited flag cleared, the rights and whether the
-/// path is a folder. Output: the parts' bytes in order.
+/// Another package's allow entry narrowed to a role's rights: on a file, where the rights match
+/// or where it gives no more than either, one entry with its flags and the rights it keeps; on
+/// a folder where they differ, a part for the folder itself unless the entry is inherit-only,
+/// and an inherit-only part when it is inherited below, each with what it keeps of its side's
+/// rights. A part left with no rights goes. Inputs: the entry with its inherited flag cleared,
+/// the rights and whether the path is a folder. Output: the parts' bytes in order.
 fn narrowed(entry: &Entry<'_>, rights: Rights, folder: bool) -> Vec<Vec<u8>> {
     assert!(entry.allows);
     assert_eq!(entry.flags & INHERITED, 0);
     let mask = specific(entry.mask);
     let inherit = OBJECT_INHERIT | CONTAINER_INHERIT;
     let mut parts: Vec<(u8, u32)> = Vec::with_capacity(2);
-    if !folder || rights.this == rights.below {
+    if !folder || rights.this == rights.below || mask & !(rights.this & rights.below) == 0 {
         parts.push((entry.flags, mask & rights.this));
     } else {
         if entry.flags & INHERIT_ONLY == 0 {
