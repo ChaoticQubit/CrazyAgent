@@ -1249,3 +1249,46 @@ fn what_the_owner_lets_others_do_is_whole_after_the_guards() {
         assert!(last.contains(";;;IU)"), "the owner's change: {last}");
     }
 }
+
+/// An agent reads a project and writes in one folder there, and then may only read that one with the rest. It reads
+/// all in there from its next start on, and a start after that changes nothing.
+#[test]
+fn a_folder_an_agent_wrote_in_is_read_by_it_with_the_rest_afterwards() {
+    const CONTAINER: &str = "crazyagent.test.guarded.narrower";
+    let case = case(CONTAINER);
+    let context = case.project.join("context");
+    let notes = context.join("notes");
+    fs::create_dir(&notes).unwrap();
+    fs::write(notes.join("file.txt"), "x").unwrap();
+    let paths = [context.clone(), notes.clone(), notes.join("file.txt")];
+    let before = lists(&paths);
+    let sid = sid_of(CONTAINER);
+    let all = |right: &str| {
+        let entry = format!("{right};;;{sid})");
+        lists(&paths).iter().all(|list| list.contains(&entry))
+    };
+    let mut profile = case.base.clone();
+    profile.guarded.clear();
+    profile.read_roots = vec![plain(&case.project)];
+    profile.write_roots[0] = plain(&context);
+    install(&case, &profile);
+    succeeds(starting(&case.profile, &case.project, None));
+    assert!(
+        all("0x1301bf") && read_sddl(&case.project).contains(&format!("0x1200a9;;;{sid})")),
+        "the situation is made: it writes there and reads the rest: {:?}",
+        lists(&paths)
+    );
+
+    profile.write_roots.remove(0);
+    install(&case, &profile);
+    succeeds(starting(&case.profile, &case.project, None));
+    let now = lists(&paths);
+    assert!(
+        all("0x1200a9") && !all("0x1301bf"),
+        "the agent is locked out of what its profile names: {now:?}"
+    );
+    succeeds(starting(&case.profile, &case.project, None));
+    assert_eq!(lists(&paths), now);
+    release(&case.profile, CONTAINER).unwrap();
+    assert_eq!(lists(&paths), before);
+}
