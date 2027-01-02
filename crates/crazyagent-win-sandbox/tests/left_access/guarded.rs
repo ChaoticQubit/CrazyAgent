@@ -1055,13 +1055,14 @@ fn a_file_that_lets_an_agent_do_more_than_its_guard_refuses_the_start() {
     assert_eq!(entries(&brief), before);
 }
 
-/// A program is deleting a thousand files while the agent is released from the folder they are in: the release
-/// waits for all of them once and tells how many are there still. They go while it is tried again, and then
-/// nothing is left.
+/// A program is deleting a thousand files while the agent is released from the folder they are in. While it
+/// finishes none of them, the release waits for all of them once and tells how many are there still. Then they
+/// go one after the other for far longer than that wait, and a release beside that names none of them.
 #[test]
 fn a_thousand_files_in_deletion_hold_a_release_up_once() {
     const CONTAINER: &str = "crazyagent.test.guarded.thousand";
     const FILES: usize = 1_000;
+    const PAUSE: Duration = Duration::from_millis(50);
     let case = case(CONTAINER);
     guards(&case, &[]);
     let many = case.project.join("many");
@@ -1073,7 +1074,7 @@ fn a_thousand_files_in_deletion_hold_a_release_up_once() {
         fs::write(file, "x").unwrap();
     }
     succeeds(starting(&case.profile, &case.project, None));
-    let deleting: Vec<Deleting> = files.iter().map(|file| Deleting::of(file)).collect();
+    let mut deleting: Vec<Deleting> = files.iter().map(|file| Deleting::of(file)).collect();
     let began = Instant::now();
     let left = release(&case.profile, CONTAINER);
     let stays = began.elapsed();
@@ -1083,8 +1084,15 @@ fn a_thousand_files_in_deletion_hold_a_release_up_once() {
     );
     let began = Instant::now();
     std::thread::scope(|scope| {
-        scope.spawn(|| drop(deleting));
-        release(&case.profile, CONTAINER).unwrap();
+        scope.spawn(|| {
+            while !deleting.is_empty() {
+                deleting.truncate(deleting.len() - FILES / 40);
+                let never = Wait::lasting(PAUSE).answer(|| Ok::<Option<()>, ()>(None));
+                assert_eq!(never, Ok(None));
+            }
+        });
+        let left = release(&case.profile, CONTAINER);
+        assert!(left.is_ok(), "files that go are told as left: {left:?}");
     });
     let goes = began.elapsed();
     say(&format!(

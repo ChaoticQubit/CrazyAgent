@@ -144,7 +144,7 @@ pub(super) struct Seen<'f, 'a> {
 
 /// What a visit gives: the folder to go into, opened to be listed, with where it is, if any, and what
 /// failed, if anything; neither for something that is gone. What a program is deleting ([`Stopped::Going`]) is
-/// visited once more at the end.
+/// visited again at the end.
 pub(super) type Visited<'a> = (Option<(File, Place<'a>)>, Option<Stopped>);
 
 /// What a walk does with each file and folder it comes to.
@@ -221,7 +221,7 @@ impl<'a> Going<'a> {
 /// agent made nor the length of a path leads elsewhere. A root the walk does not come to, as one
 /// behind a junction, is walked by its own path afterwards, but not through a link below a root the agent
 /// wrote in: what was there is done with where the agent moved it. What a program is deleting when the walk
-/// comes to it is visited once more when all else is done ([`Pass::again`]). What fails is counted and the rest
+/// comes to it is visited again when all else is done ([`Pass::again`]). What fails is counted and the rest
 /// goes on, but for [`Stopped::Busy`] and the limit, which end the walk and count for each of its roots; a
 /// folder is read piece by piece. The limit takes note of the folder that holds the most. Inputs: the
 /// roots, the first one around the others, what the pass may still do and the visit. Output: what is left
@@ -262,7 +262,7 @@ pub(super) fn walked<'a>(
     left
 }
 
-/// The walks of one [`walked`]: the folder that held the most so far, what is to be visited once more and the
+/// The walks of one [`walked`]: the folder that held the most so far, what is to be visited again and the
 /// visit.
 struct Pass<'p, 'v, 'a> {
     most: (String, u64),
@@ -425,14 +425,24 @@ impl<'a> Pass<'_, '_, 'a> {
         (entered, None)
     }
 
-    /// Visits once more what programs were deleting, and gives all of them together up to [`ANSWER_WAIT`] to be
-    /// done. What is gone then is done with, what is there is visited like any other, with all below it, and
-    /// only what is being deleted still counts as left. This helper must hold neither the turn nor the place of
-    /// a file. Inputs: all roots and what is left in each.
+    /// Visits again what programs were deleting, for as long as they go on with it: until all of it is done or
+    /// none of it was for [`ANSWER_WAIT`]. What is gone then is done with, what is there is visited like any
+    /// other, with all below it, and only what was being deleted at each of these visits counts as left. The
+    /// limit of the pass ends this, too. This helper must hold neither the turn nor the place of a file. Inputs:
+    /// all roots and what is left in each.
     fn again(&mut self, roots: &[Root<'a>], left: &mut [Left]) {
-        let began = Instant::now();
         let mut met = vec![true; roots.len()];
-        while let Some(going) = self.going.pop_front() {
+        let mut stay = VecDeque::new();
+        let (mut began, mut went) = (Instant::now(), false);
+        loop {
+            let Some(going) = self.going.pop_front() else {
+                if !went {
+                    break;
+                }
+                std::mem::swap(&mut self.going, &mut stay);
+                (began, went) = (Instant::now(), false);
+                continue;
+            };
             let (entered, stopped) = loop {
                 let done = (self.visit)(going.seen());
                 let waits_on = matches!(done.1, Some(Stopped::Going));
@@ -442,6 +452,11 @@ impl<'a> Pass<'_, '_, 'a> {
                 std::thread::sleep(BETWEEN);
                 waits(BETWEEN);
             };
+            if matches!(stopped, Some(Stopped::Going)) {
+                stay.push_back(going);
+                continue;
+            }
+            went = true;
             let here = if going.of == 0 {
                 0..roots.len()
             } else {
@@ -469,7 +484,11 @@ impl<'a> Pass<'_, '_, 'a> {
                     .zip(ends.each(roots))
                     .for_each(|(left, ended)| *left = ended);
                 self.going.clear();
+                stay.clear();
             }
+        }
+        for going in stay {
+            left[going.of + going.place.root].add(Stopped::Going, || going.path);
         }
     }
 }
@@ -955,6 +974,39 @@ mod tests {
             assert!(looks.get() <= 2 * FILES + 100, "{}", looks.get());
             assert!(took < ANSWER_WAIT * 20, "one wait, not {FILES}: {took:?}");
         }
+    }
+
+    /// Files that go one after the other, the first of the list last, are waited for as long as they go on, also
+    /// when that is far longer than one wait. Only the ones that stay count as left.
+    #[test]
+    fn what_goes_on_being_deleted_is_waited_for() {
+        const FILES: u32 = 30;
+        const STAY: usize = 3;
+        let each = ANSWER_WAIT / 10;
+        let top = tempfile::tempdir().unwrap();
+        for file in 0..FILES {
+            fs::write(top.path().join(format!("{file:02}")), "").unwrap();
+        }
+        for file in 0..STAY {
+            fs::write(top.path().join(format!("stays-{file}")), "").unwrap();
+        }
+        let path = top.path().to_str().unwrap();
+        let roots = [Root { path, wrote: true }];
+        let began = Instant::now();
+        let left = walked(&roots, &mut Limit::default(), &mut |seen| {
+            if seen.top {
+                let (held, _) = opened(seen.above, seen.name).unwrap().unwrap();
+                return (Some((to_list(&held, 0).unwrap(), seen.place)), None);
+            }
+            let file = seen.name.to_str().unwrap().parse::<u32>();
+            let gone = file.is_ok_and(|file| began.elapsed() >= each * (FILES - file));
+            (None, (!gone).then_some(Stopped::Going))
+        });
+        let took = began.elapsed();
+        assert!(took >= each * FILES, "{took:?}");
+        assert_eq!((left[0].count, left[0].going), (STAY, true));
+        let (first, _) = left[0].first.as_ref().unwrap();
+        assert!(first.contains("stays-"), "{first}");
     }
 
     /// The names a listing gave before its folder was removed lead to nothing, though Windows says that they are
