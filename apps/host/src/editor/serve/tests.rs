@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use kernel_storage::fs_home::home;
 
+use kernel_processes::exec::Containment;
 use kernel_sandbox::policy::{AgentAccess, AgentPolicy};
 
 use crate::agents::tests::Case;
@@ -163,10 +164,10 @@ impl Rig {
     }
 }
 
-/// Keeps that a stop of a project's editor was not confirmed. Inputs: the host's editor and the
-/// project.
-pub(crate) fn unconfirm(editor: &EditorHost, project: &str) {
-    crate::editor::server::tests::unconfirm(&editor.servers, project);
+/// Keeps that a stop of a project's editor was not confirmed. Inputs: the host's editor, the
+/// project and what asks again.
+pub(crate) fn unconfirm(editor: &EditorHost, project: &str, ends: Box<dyn Containment>) {
+    crate::editor::server::tests::unconfirm(&editor.servers, project, ends);
 }
 
 /// Puts a stand-in where a state root's editor build is. Inputs: the state root and its text.

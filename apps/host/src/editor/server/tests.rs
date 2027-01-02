@@ -286,24 +286,83 @@ fn at_full_access_a_process_that_left_the_group_ends_too_or_the_stop_says_it_can
         assert_eq!(place.data("secret"), "read");
         let stopped = servers.stop("p1");
         assert!([Ok(()), Err(STOP_UNCONFIRMED)].contains(&stopped));
-        assert_eq!(servers.unconfirmed("p1"), stopped.is_err());
-        assert_eq!(servers.leave(Some("p1")), stopped);
-        assert_eq!(servers.leave(None), stopped);
-        assert_eq!(servers.touch("p1", None, true), stopped.map(|()| false));
-        assert!(stopped.is_err() || gone(grouped) && gone(escaped));
-        stopped.is_ok()
+        assert!(stopped.is_err() || !servers.unconfirmed("p1"));
+        let left = servers.leave(Some("p1"));
+        assert!(stopped.is_err() || left.is_ok());
+        assert!(left.is_err() || gone(grouped) && gone(escaped));
+        left.is_ok() && servers.leave(None).is_ok()
     });
     assert!(confirmed, "no stop was confirmed");
 }
 
-/// Keeps that a stop of a project's editor was not confirmed. Inputs: the editors and the project.
-pub(crate) fn unconfirm(servers: &Servers, project: &str) {
+/// Keeps that a stop of a project's Full access editor was not confirmed. Inputs: the editors, the
+/// project and what asks again.
+pub(crate) fn unconfirm(servers: &Servers, project: &str, ends: Box<dyn Containment>) {
     let left = Left {
         processes: Vec::new(),
         group: None,
-        untold: true,
+        ask: Some(Ask::Followed(Some(ends))),
     };
     let _ = servers.ended(project, Err(left));
+}
+
+/// Ends the warden of a confined run, which would end everything in its sandbox: the one process
+/// that the run's first one started and that leads a session of its own, as the row's own do not.
+/// Inputs: the run's first process and the row's.
+pub(crate) fn end_warden(leader: i32, others: &[i32]) {
+    let leader = crazyagent_macos_fs::process_ids(leader).expect("it runs");
+    let leads = |pid: i32| {
+        let pid = Pid::from_raw(pid);
+        rustix::process::getsid(pid).ok() == pid
+    };
+    let pids = crazyagent_macos_fs::all_pids().expect("the processes");
+    let wardens: Vec<_> = pids
+        .into_iter()
+        .filter_map(|pid| Some((pid, crazyagent_macos_fs::birth(pid)?)))
+        .filter(|(pid, born)| born.ids.forked_from == leader.unique && leads(*pid))
+        .filter(|(pid, _)| !others.contains(pid))
+        .collect();
+    let [(pid, born)] = wardens.as_slice() else {
+        panic!("{wardens:?}");
+    };
+    crazyagent_macos_fs::signal_born(*pid, born, Signal::KILL.as_raw()).expect("its warden");
+}
+
+#[test]
+fn a_confined_editor_ends_whole_without_its_warden_or_is_asked_again_until_it_has() {
+    for told in [true, false] {
+        let place = place(AgentAccess::Sandboxed);
+        let servers = place.servers(Duration::from_secs(60));
+        place.open(&servers).unwrap();
+        let [leader, grouped, escaped] =
+            ["leader", "grouped", "escaped"].map(|name| place.pid(name));
+        let _left = [Reaped(leader), Reaped(grouped), Reaped(escaped)];
+        end_warden(
+            leader.as_raw_nonzero().get(),
+            &[escaped.as_raw_nonzero().get()],
+        );
+        let data = place.folder().join("server-data");
+        let aside = place.folder().join("aside");
+        if !told {
+            fs::rename(&data, &aside).unwrap();
+            fs::write(&data, "").unwrap();
+            assert_eq!(servers.stop("p1"), Err(STOP_UNCONFIRMED));
+            assert!(!gone(escaped), "nothing could tell of it");
+            assert!(servers.unconfirmed("p1"));
+            let left = vec![("p1".to_owned(), Vec::new())];
+            assert_eq!(servers.leave(Some("p1")), Err(left.clone()));
+            assert_eq!(servers.leave(None), Err(left));
+            assert_eq!(servers.touch("p1", None, true), Err(STOP_UNCONFIRMED));
+            fs::remove_file(&data).unwrap();
+            fs::rename(&aside, &data).unwrap();
+        } else {
+            assert_eq!(servers.stop("p1"), Ok(()));
+        }
+        assert_eq!(servers.leave(Some("p1")), Ok(()), "told {told}");
+        assert!(gone(leader) && gone(grouped) && gone(escaped));
+        assert!(!servers.unconfirmed("p1"));
+        assert_eq!(servers.touch("p1", None, true), Ok(false));
+    }
 }
 
 #[test]

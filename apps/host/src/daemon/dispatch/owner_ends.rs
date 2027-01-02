@@ -3,6 +3,7 @@
 //! program left running would reach whatever is at the old path next.
 
 use super::Dispatch;
+use crate::agents::activity::{self, Leaver};
 use crate::agents::project_move::Terminals;
 
 const TERMINALS: &str = "projects_terminals_unended";
@@ -28,15 +29,24 @@ impl Dispatch {
         }
     }
 
-    /// Stops the editor of a project, or every one for none. The store must not be held, since a
-    /// request of an editor that ends may wait for it.
+    /// Stops the editor of a project, or every one for none, and tells in a project's activity of
+    /// each program its editor may have left running. The store must not be held, since a request of
+    /// an editor that ends may wait for it.
     ///
     /// # Errors
     ///
     /// `projects_editor_unended` when something it started may still run.
     pub(super) fn editor_left(&self, project: Option<&str>) -> Result<(), &'static str> {
-        self.editor.leave(project).map_err(|code| {
-            eprintln!("{code}");
+        self.editor.leave(project).map_err(|left| {
+            for (project, programs) in &left {
+                activity::note_left(
+                    &self.state_root,
+                    project,
+                    Leaver::Editor,
+                    programs,
+                    super::now_ms(),
+                );
+            }
             EDITOR
         })
     }

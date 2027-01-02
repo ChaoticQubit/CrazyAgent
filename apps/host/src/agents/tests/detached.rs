@@ -50,6 +50,10 @@ impl Detached {
         Self { pid, unique }
     }
 
+    pub(crate) fn pid(&self) -> i32 {
+        self.pid
+    }
+
     pub(crate) fn running(&self) -> bool {
         crazyagent_macos_fs::process_ids(self.pid).is_some_and(|now| now.unique == self.unique)
     }

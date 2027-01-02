@@ -27,10 +27,12 @@ use super::git_shim::OwnGit;
 use super::workspace::Section;
 use super::{builtin, env, hide, lock, private, proxy, replace, token, workspace};
 
+mod left;
 mod seat;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) mod tests;
 
+use left::{Ask, Left, end_sandboxed, group_there, there};
 use seat::{Found, Holder, Seat};
 
 const LAUNCHER: &str = "bin/codium-server";
@@ -44,6 +46,8 @@ const LOG_BYTES_MAX: usize = 4 * 1024 * 1024;
 const LINE_BYTES_MAX: u64 = 16 * 1024;
 /// The file that names a running Full access server, for the next host to end it.
 const PID_FILE: &str = "server.pid";
+/// The server's data folder, which is the home of a confined one.
+const DATA: &str = "server-data";
 const PORT_FILE: &str = "port";
 
 /// The refusal for a stop that could not confirm every process of the editor ended.
@@ -252,33 +256,9 @@ impl Slot {
     }
 }
 
-/// What a stop could not end.
-#[derive(Debug)]
-struct Left {
-    /// Processes known by their own id.
-    processes: Vec<Pid>,
-    /// The server's group, when it still had a member.
-    group: Option<Pid>,
-    /// Whether what it started was not confirmed ended, which nothing can confirm later.
-    untold: bool,
-}
-
-impl Left {
-    /// Whether any of it may still be there.
-    fn remains(&self) -> bool {
-        self.untold
-            || self.processes.iter().any(|pid| there(*pid))
-            || self.group.is_some_and(group_there)
-    }
-}
-
-fn there(process: Pid) -> bool {
-    rustix::process::test_kill_process(process).is_ok()
-}
-
-fn group_there(group: Pid) -> bool {
-    rustix::process::test_kill_process_group(group).is_ok()
-}
+/// Each project whose editor left something that may still run, with the name and number of each
+/// program that does, none when it cannot be told which or whether one does.
+pub(crate) type Remaining = Vec<(String, Vec<String>)>;
 
 /// The editors of one host: at most one per project, each behind its own proxy, stopped
 /// when idle, when its policy changes and when the host ends.
@@ -631,7 +611,7 @@ impl Servers {
         };
         let mut stage = locked(&slot.stage);
         match &mut *stage {
-            Stage::Idle if self.unconfirmed(project) => Err(STOP_UNCONFIRMED),
+            Stage::Idle if self.asked(project).is_err() => Err(STOP_UNCONFIRMED),
             Stage::Idle | Stage::Ending => Ok(false),
             Stage::Opening(asked) => {
                 if *asked == Asked::Nothing {
@@ -709,20 +689,21 @@ impl Servers {
     ///
     /// # Errors
     ///
-    /// [`STOP_UNCONFIRMED`] when this stop or an earlier one left a process that may still be there.
-    pub fn leave(&self, project: Option<&str>) -> Result<(), &'static str> {
+    /// What this stop or an earlier one left that may still run, asked again just now.
+    pub(crate) fn leave(&self, project: Option<&str>) -> Result<(), Remaining> {
         let all = match project {
             Some(project) => vec![project.to_owned()],
             None => self.all().into_iter().map(|(project, _)| project).collect(),
         };
-        let stopped = all.iter().map(|project| {
-            self.stop(project)?;
-            match self.unconfirmed(project) {
-                true => Err(STOP_UNCONFIRMED),
-                false => Ok(()),
+        let left = all.into_iter().filter_map(|project| {
+            if let Err(code) = self.stop(&project) {
+                eprintln!("{code} project={project}");
             }
+            let left = self.asked_idle(&project).err()?;
+            Some((project, left))
         });
-        stopped.fold(Ok(()), Result::and)
+        let left: Remaining = left.collect();
+        left.is_empty().then_some(()).ok_or(left)
     }
 
     fn known(&self, project: &str) -> Option<Arc<Slot>> {
@@ -765,18 +746,53 @@ impl Servers {
         locked(&self.seats).iter().cloned().collect()
     }
 
-    /// Whether a stop of this project's editor left a process that may still be there.
+    /// Whether a stop of this project's editor left a process that may still be there, asked again
+    /// just now.
     pub fn unconfirmed(&self, project: &str) -> bool {
-        let mut left = locked(&self.left);
-        let Some(stops) = left.get_mut(project) else {
-            return false;
+        self.asked_idle(project).is_err()
+    }
+
+    /// [`Self::asked`] for a project whose editor may run, where nothing is asked and what a stop
+    /// left is not told to have ended.
+    fn asked_idle(&self, project: &str) -> Result<(), Vec<String>> {
+        let Some(slot) = self.known(project) else {
+            return Ok(());
         };
-        stops.retain(Left::remains);
-        let any = !stops.is_empty();
-        if !any {
-            left.remove(project);
+        let stage = locked(&slot.stage);
+        match &*stage {
+            Stage::Idle => self.asked(project),
+            _ if locked(&self.left).contains_key(project) => Err(Vec::new()),
+            _ => Ok(()),
         }
-        any
+    }
+
+    /// Asks whether anything the stops of a project's editor left still runs, and ends what it may
+    /// end. Its stage must be held idle, since asking would end an editor that runs. Input: the
+    /// project.
+    ///
+    /// # Errors
+    ///
+    /// The name and number of each program that still runs, or none when it cannot be told.
+    fn asked(&self, project: &str) -> Result<(), Vec<String>> {
+        let stops = locked(&self.left).remove(project);
+        let mut still = Vec::new();
+        let mut named = Vec::new();
+        for mut left in stops.into_iter().flatten() {
+            if let Err(programs) = left.asked() {
+                named.extend(programs);
+                still.push(left);
+            }
+        }
+        if still.is_empty() {
+            return Ok(());
+        }
+        locked(&self.left)
+            .entry(project.to_owned())
+            .or_default()
+            .extend(still);
+        named.sort();
+        named.dedup();
+        Err(named)
     }
 
     /// Records what a stop left. Output: the stop's own answer.
@@ -852,7 +868,7 @@ impl Servers {
         }
         private(folder).map_err(|_| STATE)?;
         sweep(folder);
-        let server_data = folder.join("server-data");
+        let server_data = folder.join(DATA);
         let extensions = folder.join("extensions");
         private(&extensions).map_err(|_| STATE)?;
         let git = self.git.as_ref().and_then(|git| git.program());
@@ -1154,10 +1170,7 @@ impl Running {
         while (self.alive() || present()) && Instant::now() < grace {
             std::thread::sleep(POLL);
         }
-        let ended = self.ends.take().map_or(Ok(()), Containment::end);
-        if let Err(cause) = ended {
-            eprintln!("editor_not_ended {cause}");
-        }
+        let ask = self.ended();
         let limit = Instant::now() + Duration::from_secs(2);
         while (self.alive() || present()) && Instant::now() < limit {
             let _ = rustix::process::kill_process_group(group, Signal::KILL);
@@ -1169,16 +1182,37 @@ impl Running {
         let left = Left {
             processes: outside.filter(|pid| there(*pid)).collect(),
             group: (self.alive() || present()).then_some(group),
-            untold: ended.is_err(),
+            ask,
         };
         for pid in &left.processes {
             eprintln!("editor_process_left pid={}", pid.as_raw_nonzero());
         }
-        if left.remains() {
+        if left.ask.is_some() || left.group.is_some() || !left.processes.is_empty() {
             return Err(left);
         }
         let _ = fs::remove_dir_all(&self.tmp);
         Ok(())
+    }
+
+    /// Ends what the server started where its group does not reach. Output: what to ask again, none
+    /// once all of it has ended.
+    fn ended(&mut self) -> Option<Ask> {
+        let confined = self.policy.access != AgentAccess::Full;
+        let ends = self.ends.take();
+        if !confined {
+            let (cause, kept) = ends?.end_or_keep().err()?;
+            eprintln!("editor_not_ended {cause}");
+            return Some(Ask::Followed(kept));
+        }
+        let cause = match ends.map(Containment::end) {
+            Some(Ok(())) => return None,
+            Some(Err(cause)) => cause,
+            None => "not_contained",
+        };
+        eprintln!("editor_not_ended {cause}");
+        let home = self.folder.join(DATA);
+        let left = end_sandboxed(&home).is_err();
+        left.then_some(Ask::Sandbox(home))
     }
 }
 
@@ -1245,7 +1279,7 @@ fn sweep(folder: &Path) {
     };
     let arguments = ["-ww", "-o", "command=", "-p", &pid.to_string()];
     let command = said("/bin/ps", &arguments);
-    let data = folder.join("server-data");
+    let data = folder.join(DATA);
     let ours = command
         .zip(data.to_str())
         .is_some_and(|(command, data)| command.contains(data));

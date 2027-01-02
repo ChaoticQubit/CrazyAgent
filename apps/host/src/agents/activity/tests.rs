@@ -327,7 +327,7 @@ fn a_stop_for_lowered_access_says_so() {
 }
 
 #[test]
-fn what_a_terminal_left_running_is_named_once() {
+fn what_a_terminal_or_the_editor_left_running_is_named_once() {
     let held = tempfile::tempdir().expect("a folder");
     let names = |count: usize| -> Vec<String> {
         (1..=count)
@@ -338,8 +338,9 @@ fn what_a_terminal_left_running_is_named_once() {
         (Leaver::Terminal, 1),
         (Leaver::Terminal, 1),
         (Leaver::Terminal, 0),
-        (Leaver::Terminal, 2),
-        (Leaver::Terminal, 5),
+        (Leaver::Editor, 1),
+        (Leaver::Editor, 2),
+        (Leaver::Editor, 5),
     ] {
         note_left(held.path(), "p1", from, &names(count), 7);
     }
@@ -349,8 +350,9 @@ fn what_a_terminal_left_running_is_named_once() {
         told,
         [
             "CrazyAgent found a program that a closed terminal of this project left running: node (process 1). Quit it, then try again",
-            "CrazyAgent found programs that a closed terminal of this project left running: node (process 1), node (process 2). Quit them, then try again",
-            "CrazyAgent found programs that a closed terminal of this project left running: node (process 1), node (process 2), node (process 3) and 2 more. Quit them, then try again",
+            "CrazyAgent found a program that this project's editor may have left running: node (process 1). Quit it, then try again",
+            "CrazyAgent found programs that this project's editor may have left running: node (process 1), node (process 2). Quit them, then try again",
+            "CrazyAgent found programs that this project's editor may have left running: node (process 1), node (process 2), node (process 3) and 2 more. Quit them, then try again",
         ]
     );
     assert!(rows.iter().all(|row| row.kind == "end_unknown"));

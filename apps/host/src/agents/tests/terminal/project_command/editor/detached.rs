@@ -8,6 +8,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use kernel_processes::exec::{Containment, Unconfirmed};
 use kernel_processes::finding::Places;
 use kernel_processes::spawn_gate;
 use serde_json::{Value, json};
@@ -20,6 +21,7 @@ use crate::daemon::dispatch::{Dispatch, Phase, Picking};
 use crate::editor::bridge::tests::{ask, ask_at, session, session_at};
 use crate::editor::bridge::{Bridge, CAPABILITY};
 use crate::editor::serve::tests::{install, unconfirm};
+use crate::editor::server::tests::end_warden;
 use crate::gateway::bundled_grants;
 use crate::layout::{LayoutScope, host_finding_seed};
 use crate::poll_support::poll_until;
@@ -76,13 +78,14 @@ const WAYS: [&str; 4] = ["nohup", "setsid", "double", "again"];
 const DETACHED: [&str; 2] = ["double", "again"];
 
 /// A stand-in editor that starts the program of [`ESCAPE`] named in its data folder's `task`, as a task
-/// of the editor does, writes its temp folder's path into `tmpdir`, and then listens on its
-/// `--port`.
+/// of the editor does, writes its temp folder's path into `tmpdir` and its number into `leader`, and
+/// then listens on its `--port`.
 const EDITOR: &str = r#"#!/usr/bin/perl
 use IO::Socket::INET;
 my %a; $a{$ARGV[$_]} = $ARGV[$_+1] for 0..$#ARGV-1;
 alarm 60;
 open(my $at, '>', 'tmpdir') or die; print $at $ENV{TMPDIR}; close $at;
+open(my $own, '>', 'leader') or die; print $own $$; close $own;
 open(my $task, '<', 'task') or die; chomp(my @task = <$task>);
 if (!fork()) { exec '/usr/bin/perl', @task }
 my $s = IO::Socket::INET->new(LocalAddr=>'127.0.0.1', LocalPort=>$a{'--port'}, Listen=>8) or die;
@@ -290,22 +293,7 @@ impl<'a> Left<'a> {
         assert!(poll_until(Instant::now() + WAIT, || file.exists()));
         let shell = fs::read_to_string(file).expect("its number");
         let shell = shell.trim().parse().expect("a number");
-        let shell = crazyagent_macos_fs::process_ids(shell).expect("the shell runs");
-        let leads = |pid: i32| {
-            let pid = rustix::process::Pid::from_raw(pid);
-            rustix::process::getsid(pid).ok() == pid
-        };
-        let pids = crazyagent_macos_fs::all_pids().expect("the processes");
-        let wardens: Vec<_> = pids
-            .into_iter()
-            .filter_map(|pid| Some((pid, crazyagent_macos_fs::birth(pid)?)))
-            .filter(|(pid, born)| born.ids.forked_from == shell.unique && leads(*pid))
-            .collect();
-        let [(pid, born)] = wardens.as_slice() else {
-            panic!("{wardens:?}");
-        };
-        let kill = rustix::process::Signal::KILL.as_raw();
-        crazyagent_macos_fs::signal_born(*pid, born, kill).expect("its own warden");
+        end_warden(shell, &[]);
         left.starts(place);
         left
     }
@@ -596,7 +584,7 @@ fn a_host_that_is_killed_leaves_nothing_of_a_confined_editor_terminal() {
         host.wait().expect("gone");
         fs::remove_dir_all(sockets).expect("its sockets");
         assert_eq!(living(&place.root).is_empty(), guarded);
-        kept_numbers(&place);
+        kept_numbers(&place, &WAYS);
         let moved = place.host().moved();
         assert_eq!(moved["done"], true, "guarded {guarded}: {moved}");
         let left = living(&place.base.join("numbers"));
@@ -605,10 +593,10 @@ fn a_host_that_is_killed_leaves_nothing_of_a_confined_editor_terminal() {
 }
 
 /// Copies the numbers the programs wrote to where a move of the project does not take them.
-fn kept_numbers(place: &Place) {
+fn kept_numbers(place: &Place, ways: &[&str]) {
     let kept = place.base.join("numbers");
     fs::create_dir_all(&kept).expect("a folder");
-    for way in WAYS {
+    for way in ways {
         let name = format!("{way}.pids");
         fs::copy(place.root.join(&name), kept.join(name)).expect("their numbers");
     }
@@ -623,7 +611,7 @@ fn unended(root: &str) -> (tempfile::TempDir, Place, Host) {
     assert!(!left.close(), "the end was confirmed");
     drop(left);
     assert_eq!(living(&place.root), DETACHED);
-    kept_numbers(&place);
+    kept_numbers(&place, &WAYS);
     (held, place, host)
 }
 
@@ -803,22 +791,83 @@ fn a_move_ends_the_editor_first_with_what_its_tasks_started() {
 }
 
 #[test]
-fn a_project_stays_while_something_of_its_editor_may_still_run() {
+fn a_project_stays_only_while_it_cannot_be_told_what_its_editor_left() {
+    for (name, root, goes) in GOINGS {
+        let held = tempfile::tempdir().expect("a folder");
+        let place = Place::at(held.path(), root);
+        let host = place.host();
+        editing(&place, &host, "own_branch");
+        kept_numbers(&place, &["double"]);
+        let folder = editor_folder(&place, &host);
+        let (data, aside) = (folder.join("server-data"), folder.join("aside"));
+        let leader = fs::read_to_string(data.join("leader")).expect("its number");
+        end_warden(leader.trim().parse().expect("a number"), &[]);
+        fs::rename(&data, &aside).expect("aside");
+        fs::write(&data, "").expect("a file in its place");
+        let stays = goes(&place, &host);
+        let code = "projects_editor_unended";
+        assert!(stays.to_string().contains(code), "{name}: {stays}");
+        assert!(place.root.is_dir(), "{name}");
+        fs::remove_file(&data).expect("removed");
+        fs::rename(&aside, &data).expect("back");
+        let gone = goes(&place, &host);
+        assert!(!refused(&gone), "{name}: {gone}");
+        let left = living(&place.base.join("numbers"));
+        assert!(left.is_empty(), "{name}: {left:?} lives on");
+    }
+}
+
+/// What asks for a program that no stop ends, by its number.
+struct Resisting(crate::agents::tests::detached::Detached);
+
+impl Containment for Resisting {
+    fn end(self: Box<Self>) -> Result<(), &'static str> {
+        (!self.0.running()).then_some(()).ok_or("it runs")
+    }
+
+    fn end_or_keep(self: Box<Self>) -> Result<(), Unconfirmed> {
+        match self.0.running() {
+            true => Err(("it runs", Some(self))),
+            false => Ok(()),
+        }
+    }
+
+    fn named(&self) -> Vec<String> {
+        let named = crazyagent_macos_fs::named(self.0.pid());
+        named.into_iter().collect()
+    }
+}
+
+#[test]
+fn a_program_an_editor_left_is_named_and_the_project_moves_once_it_ended() {
     let held = tempfile::tempdir().expect("a folder");
     let place = Place::at(held.path(), "kept/alpha");
     let host = place.host();
-    let code = "projects_editor_unended";
     editing(&place, &host, "own_branch");
-    unconfirm(&host.dispatch.editor_host(), &host.project);
-    assert_eq!(host.moved()["refused"], code);
-    let input = json!({ "project": host.project });
-    let gone = act(&host.dispatch, "project-ui", "projects.remove", &input);
-    assert_eq!(gone["refusal"]["code"], code, "{gone}");
-    let next = place.base.join("next").display().to_string();
-    let target = json!({ "target": host.pick(Picking::MoveHome, &next)["pick"] });
-    let moved = act(&host.dispatch, "settings-ui", "projects.move_home", &target);
-    assert_eq!(moved["refusal"]["code"], code, "{moved}");
-    assert!(place.root.is_dir());
+    over(&place.root);
+    let mut program = Command::new("/bin/sleep");
+    let mut program = spawn_gate::spawn(program.arg("60")).expect("a program");
+    let pid = program.id().cast_signed();
+    let ends = Box::new(Resisting(crate::agents::tests::detached::Detached::of(pid)));
+    unconfirm(&host.dispatch.editor_host(), &host.project, ends);
+    for _ in 0..2 {
+        assert_eq!(host.moved()["refused"], "projects_editor_unended");
+    }
+    let page = host.caps.activity(PLUGIN, host.project.clone(), 0);
+    let rows = page.expect("the activity").items;
+    let told: Vec<&str> = rows
+        .iter()
+        .filter(|row| row.kind == "end_unknown")
+        .map(|row| row.text.as_str())
+        .collect();
+    let words = format!(
+        "CrazyAgent found a program that this project's editor may have left running: sleep (process {pid}). Quit it, then try again"
+    );
+    assert_eq!(told, [words]);
+    program.kill().expect("quit");
+    program.wait().expect("gone");
+    let moved = host.moved();
+    assert_eq!(moved["done"], true, "{moved}");
 }
 
 #[test]

@@ -263,8 +263,8 @@ impl EditorHost {
     ///
     /// # Errors
     ///
-    /// `editor_stop_unconfirmed` when something one of them started may still run.
-    pub(crate) fn leave(&self, project: Option<&str>) -> Result<(), &'static str> {
+    /// What one of them started that may still run.
+    pub(crate) fn leave(&self, project: Option<&str>) -> Result<(), super::server::Remaining> {
         self.servers.leave(project)
     }
 

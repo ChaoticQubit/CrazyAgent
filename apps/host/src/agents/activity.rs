@@ -541,6 +541,7 @@ pub(super) fn note_unknown_end(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Leaver {
     Terminal,
+    Editor,
 }
 
 /// The most programs a row names.
@@ -562,6 +563,7 @@ pub(crate) fn note_left(
     };
     let (agent, what) = match from {
         Leaver::Terminal => ("terminal", "a closed terminal of this project left running"),
+        Leaver::Editor => ("editor", "this project's editor may have left running"),
     };
     let mut names = programs[..programs.len().min(LEFT_NAMED_MAX)].join(", ");
     if programs.len() > LEFT_NAMED_MAX {
