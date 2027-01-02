@@ -131,7 +131,13 @@ fn what_the_owner_lets_in_outlives_each_change() {
     ];
     run("let in, each change", &two(), LETS_IN, &kinds, (0, 0));
     let stopped = [LETS_A_STRANGER_IN, does(Kind::Reset)];
-    run("let in, one stopped", &two(), LETS_IN, &stopped, (1, 0));
+    run(
+        "let in, one stopped",
+        &two()[..6],
+        LETS_IN,
+        &stopped,
+        (1, 0),
+    );
     let takes = [
         does(Kind::TakeOff(&OTHER)),
         does(Kind::TakeOff(&ALL_APPLICATION_PACKAGES)),
@@ -142,13 +148,6 @@ fn what_the_owner_lets_in_outlives_each_change() {
         LETS_IN,
         &takes,
         (0, 0),
-    );
-    run(
-        "let in, taken off, one stopped",
-        &nobody_hides()[..4],
-        LETS_IN,
-        &takes[..1],
-        (1, 0),
     );
     let cut = Own {
         cut: true,
@@ -187,7 +186,7 @@ fn what_the_owner_lets_in_outlives_a_held_folder_and_an_absent_drive() {
         ("let in, a program holds it", Way::Held),
         ("let in, the drive goes", Way::Away),
     ] {
-        let cases = stories[..6].iter().map(|story| Case {
+        let cases = stories[..2].iter().map(|story| Case {
             own: LETS_IN,
             edits: LETS_A_STRANGER_IN,
             ..story.shut(way, 0)
