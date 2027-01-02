@@ -139,18 +139,18 @@ fn emptied(base: &Path, place: &str, stays: impl Fn(&Path) -> bool) -> io::Resul
 }
 
 /// Leaves in the folder that stands first on a shell's search path only the `git` the host writes
-/// there, where it writes one. Input: the shell's home.
+/// there, where it writes one and no shell changed it. Inputs: the shell's home and the text of the
+/// host's `git`, if it writes one.
 #[cfg(unix)]
-fn clear_programs(home: &Path) -> io::Result<()> {
-    let script = git_script(
-        (HOST_HOOKS.toolchain.sandboxed_git)(),
-        GitCopy::Worker,
-        false,
-    );
+fn clear_programs(home: &Path, git: Option<&str>) -> io::Result<()> {
+    let bytes = git.map(str::as_bytes);
     emptied(&tmp_path(home), GIT_FOLDER, |entry| {
-        script.is_some()
-            && entry.ends_with(GIT_PROGRAM)
-            && fs::symlink_metadata(entry).is_ok_and(|found| found.is_file())
+        let same = |bytes: &[u8]| {
+            fs::symlink_metadata(entry)
+                .is_ok_and(|found| found.is_file() && found.len() == bytes.len() as u64)
+                && fs::read(entry).is_ok_and(|held| held == bytes)
+        };
+        entry.ends_with(GIT_PROGRAM) && bytes.is_some_and(same)
     })
 }
 
@@ -171,13 +171,16 @@ pub(crate) fn remove_shell_startup(home: &Path, state_root: &Path) -> Result<(),
     }
     let cleared = STARTUP.iter().try_for_each(|name| cleared(home, name));
     #[cfg(unix)]
-    let cleared = cleared.and_then(|()| clear_programs(home));
+    let cleared = cleared.and_then(|()| {
+        let real = (HOST_HOOKS.toolchain.sandboxed_git)();
+        clear_programs(home, git_script(real, GitCopy::Worker, false).as_deref())
+    });
     cleared.map_err(|error| stays(&error))
 }
 
 /// Removes from a shell home the settings of [`TOOL_SETTINGS`] and the user's own Python packages,
-/// whatever shell left them, and gives git the settings each shell starts with. Input: the home,
-/// canonical and made by the host.
+/// whatever shell left them, and gives git the settings each shell starts with, one home at a time.
+/// Input: the home, canonical and made by the host.
 ///
 /// # Errors
 ///
@@ -186,6 +189,9 @@ pub(crate) fn remove_shell_startup(home: &Path, state_root: &Path) -> Result<(),
 pub(crate) fn reset_tool_settings(home: &Path) -> Result<(), &'static str> {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
+    use std::sync::{Mutex, PoisonError};
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let python = |entry: &Path| {
         let name = entry.file_name().unwrap_or_default();
         name.as_encoded_bytes().starts_with(PYTHON.as_bytes())
@@ -203,4 +209,45 @@ pub(crate) fn reset_tool_settings(home: &Path) -> Result<(), &'static str> {
         settings.write_all(GIT_SETTINGS.as_bytes())
     };
     reset().map_err(|error| stays(&error))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use kernel_sandbox::toolchains::make_tmp;
+    use std::os::unix::fs::symlink;
+
+    /// The host's `git` stays first on the search path as long as it is a file with the host's text,
+    /// and goes with any other text, as a link and as a folder.
+    #[test]
+    fn a_git_a_shell_changed_does_not_stay_first_on_the_search_path() {
+        let base = tempfile::tempdir().expect("a folder");
+        let home = base.path().canonicalize().expect("a real folder");
+        let bin = make_tmp(HOST_HOOKS.toolchain, &home)
+            .expect("the temp folder")
+            .join(GIT_FOLDER);
+        fs::create_dir_all(&bin).expect("the folder");
+        let (git, own) = (bin.join(GIT_PROGRAM), home.join("own"));
+        fs::write(&own, "host").expect("a file");
+        let cleared = || clear_programs(&home, Some("host")).expect("cleared");
+        let plants: [&dyn Fn(); 4] = [
+            &|| fs::write(&git, "host and more").expect("a file"),
+            &|| fs::write(&git, "post").expect("a file"),
+            &|| symlink(&own, &git).expect("a link"),
+            &|| fs::create_dir(&git).expect("a folder"),
+        ];
+        let _none = fs::remove_file(&git);
+        for (way, plant) in plants.iter().enumerate() {
+            plant();
+            cleared();
+            assert_eq!(kind(&git).expect("read"), None, "way {way}");
+        }
+        fs::write(&git, "host").expect("a file");
+        cleared();
+        assert_eq!(fs::read(&git).expect("kept"), b"host");
+        clear_programs(&home, None).expect("cleared");
+        assert_eq!(kind(&git).expect("read"), None, "the host writes none");
+        assert_eq!(fs::read(&own).expect("kept"), b"host");
+        removed(&tmp_path(&home)).expect("removed");
+    }
 }

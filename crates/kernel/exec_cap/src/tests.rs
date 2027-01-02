@@ -380,8 +380,13 @@ fn a_project_shell_has_its_proxy_and_is_refused_as_any_launch_is() {
         let set = format!("{name}={value}");
         assert!(text.lines().any(|line| line == set), "{set} in {text}");
     }
-    assert!(text.lines().any(|line| line == "LANG=C.UTF-8"), "{text}");
-    assert!(!text.contains("LC_ALL="), "{text}");
+    for lang in ["C.UTF-8", "de_DE.UTF-8", "ca_ES.UTF-8@valencia"] {
+        let text =
+            macos::child_output(confined_shell(installed, project, &shell, lang, None).unwrap());
+        let set = format!("LANG={lang}");
+        assert!(text.lines().any(|line| line == set), "{set} in {text}");
+        assert!(!text.contains("LC_ALL="), "{text}");
+    }
     let mut other = Command::new("/usr/bin/env");
     other
         .current_dir(project)

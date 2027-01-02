@@ -280,11 +280,18 @@ fn a_project_shell_shows_a_name_with_accents_as_it_is() {
     let all = told(
         &case,
         &id,
-        "echo \"all=[${LC_ALL-unset}]\"; echo \"map=[$(locale charmap)]\"; ls; echo listed-$((1+1))",
+        "echo \"lang=[$LANG]\"; echo \"all=[${LC_ALL-unset}]\"; echo \"map=[$(locale charmap)]\"; ls; echo listed-$((1+1))",
         "listed-2",
     );
     for text in ["all=[unset]", "map=[UTF-8]", "Übung é.txt"] {
         assert!(all.contains(text), "{text} in {all}");
+    }
+    let owners = std::env::var("LANG").unwrap_or_default();
+    if let Some(lang) = ["en_US.UTF-8", "C.UTF-8"]
+        .iter()
+        .find(|lang| **lang == owners)
+    {
+        assert!(all.contains(&format!("lang=[{lang}]")), "{lang} in {all}");
     }
     told(&case, &id, "git status --short", "?? \"Übung é.txt\"");
     told(
