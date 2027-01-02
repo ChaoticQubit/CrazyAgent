@@ -66,7 +66,7 @@ const REFUSALS = [
   ["agents_copy_terminal_open", /Close the project's terminals and the editor's/u, "Try again", null],
   ["agents_copy_terminal_unended", /a closed terminal of this project[^]*Restart this computer/u, "Try again", null],
   ["agents_copy_unsafe", /can't make safe for Full access/u, "Try again", null],
-  ["odd_code", /could not open \(odd_code\)/u, "Try again", null],
+  ["odd_code", /could not open\. Try again\. [^()_]+$/u, "Try again", null],
 ];
 
 test("a refusal says what to do, offers one button and is never tried again by itself", async () => {

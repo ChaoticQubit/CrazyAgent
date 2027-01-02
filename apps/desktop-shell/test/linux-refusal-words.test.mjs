@@ -42,7 +42,7 @@ test("a project's shell that did not open says so itself and speaks of no agent,
     assert.ok(editor.includes(`  ${code}: ${JSON.stringify(said)},\n`), `the editor's ${code}`);
   }
   for (const [code, said] of Object.entries(words.SHELL_REFUSED ?? {})) {
-    if (!/^The terminal didn't open\./u.test(said) && code in REFUSED) assert.equal(said, REFUSED[code], code);
+    if (!/^(The terminal didn't open|This terminal has ended)\./u.test(said) && code in REFUSED) assert.equal(said, REFUSED[code], code);
   }
 });
 

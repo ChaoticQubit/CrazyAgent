@@ -110,6 +110,7 @@ export const REFUSED = Object.freeze({
   terminal_connection_lost: "The connection to the app's service was lost.",
   agent_access_unavailable: "The saved access level can't run on this computer. Pick another under Agent access in the project's Settings.",
   terminal_shell_refused: "A terminal could not be opened for this project, so nothing started. Try again.",
+  terminal_unknown: "This terminal has ended. Start the agent again, or open a new shell.",
   terminal_ended: "The program ended. Close the terminal when you have read it.",
 });
 
@@ -121,6 +122,7 @@ const NO_NETWORK_OPENED = "The project's network limit could not be set up, so n
 export const SHELL_REFUSED = Object.freeze({
   ...REFUSED,
   ...UNHELD_SHELL,
+  terminal_unknown: "This terminal has ended. It ends when the project's access settings change or CrazyAgent's service starts again. Press New shell to open another.",
   agents_sandbox_refused: NO_SANDBOX_OPENED,
   exec_wrap_refused: NO_SANDBOX_OPENED,
   terminal_shells_full: "Too many terminals are open. Close one first.",
@@ -130,6 +132,11 @@ export const SHELL_REFUSED = Object.freeze({
   agents_proxy_unavailable: NO_NETWORK_OPENED,
   agents_endpoint_refused: NO_NETWORK_OPENED,
 });
+
+/** What is said of a terminal that stopped, and of one that did not open, for a code with no words of
+ * its own. */
+export const STOPPED = "The terminal stopped working. Close it and open it again. If this happens again, restart CrazyAgent.";
+export const UNOPENED = "The terminal could not open. Try again. If this happens again, restart CrazyAgent.";
 
 const CHANGED = "This command or the project's settings changed. Nothing ran. Open Install & use and press Run again.";
 const NO_SHELL = "A shell could not be opened for this project, so nothing ran.";

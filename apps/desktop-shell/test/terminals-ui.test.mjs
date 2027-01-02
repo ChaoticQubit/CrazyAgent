@@ -77,7 +77,6 @@ test("only a plain terminal action id opens anything", () => {
   assert.equal(sentence("agent_access_unavailable"),
     "The saved access level can't run on this computer. Pick another under Agent access in the project's Settings.");
   assert.match(sentence("terminal_shell_refused"), /nothing started\. Try again\.$/u);
-  assert.equal(sentence("odd_code"), "The terminal stopped (odd_code).");
 });
 
 const settle = () => new Promise((done) => setImmediate(done));
@@ -169,6 +168,64 @@ test("a refused opening says why and lists nothing", async () => {
   assert.equal(terminals.state().message, sentence("agents_already_running"));
   assert.deepEqual(terminals.state().items, []);
   assert.equal(sent("terminal_open").length, 1);
+});
+
+test("no code is ever read in the box, whatever ended or refused a terminal", async () => {
+  const codes = ["terminal_unknown", "terminal_reply_missing", "terminal_refused", "exec_run_unknown", "exec_run_ended", "exec_output_moved",
+    "exec_spawn_failed", "exec_runs_full", "exec_cleanup_unconfirmed", "host_reply_malformed", "agents_host_stopping", "native_terminal_gpu", "odd_code"];
+  for (const id of ["term:shell:p1", "term:agent:a1"]) {
+    for (const code of codes) {
+      const ended = rig();
+      ended.terminals.open(id);
+      await settle();
+      ended.channels[0].onmessage({ type: "ended", code, closed: false });
+      const refused = rig({ refuse: code });
+      refused.terminals.open(id);
+      await settle();
+      for (const { terminals } of [ended, refused]) {
+        assert.match(terminals.state().message, /^[A-Z][^_()]{15,}\.$/u, `${id} ${code}`);
+      }
+    }
+  }
+});
+
+test("a shell its project's settings ended says so and what to do, and closing it leaves an empty box", async () => {
+  const { terminals, channels, sent } = rig();
+  terminals.appear({ project: "p1", tab: "terminals", handle: "shell" });
+  await settle();
+  channels[0].onmessage({ type: "ended", code: "terminal_unknown", closed: false });
+  const { message } = terminals.state();
+  assert.match(message, /^This terminal has ended\. .*access settings change.* Press New shell to open another\.$/u);
+  await terminals.close();
+  await settle();
+  assert.deepEqual([terminals.state().items, terminals.state().selected, terminals.state().message], [[], null, ""]);
+  assert.equal(sent("terminal_open").length, 1, "no other shell opens by itself");
+});
+
+test("closing a shell brings the project's next shell to the front, opened, and never an agent's terminal", async () => {
+  const { terminals, sent, places } = rig();
+  terminals.appear({ project: "p1", tab: "agents", handle: "a1", title: "Agent a1" });
+  await settle();
+  terminals.appear({ project: "p1", tab: "terminals", handle: "shell" });
+  await settle();
+  const first = terminals.state().selected;
+  terminals.open("term:shell:p1");
+  await settle();
+  terminals.appear(null);
+  terminals.appear({ project: "p1", tab: "terminals", handle: "shell" });
+  await settle();
+  const second = terminals.state().selected;
+  assert.notEqual(second, first);
+  const before = sent("terminal_open").length;
+  await terminals.close();
+  await settle();
+  assert.equal(terminals.state().selected, first);
+  assert.deepEqual(sent("terminal_open").slice(before).map((args) => args.target), [{ kind: "open", terminal: first }], "its view was closed, so it opens again");
+  assert.equal(places(sent("terminal_open").length).at(-1).covered, false);
+  await terminals.close();
+  await settle();
+  assert.equal(terminals.state().selected, null, "the agent's terminal stays where it is");
+  assert.deepEqual(sent("terminal_close").map((args) => args.terminal), [second, first]);
 });
 
 test("a shell and an agent refused by the same code each say so for themselves", async () => {

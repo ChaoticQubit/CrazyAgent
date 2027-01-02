@@ -1,4 +1,4 @@
-import { REFUSED, RUN_REFUSED, SHELL_REFUSED } from "./terminal-words.js";
+import { REFUSED, RUN_REFUSED, SHELL_REFUSED, STOPPED, UNOPENED } from "./terminal-words.js";
 
 /** The bundled screens whose terminal node gets a live terminal and whose terminal action ids
  * are obeyed. */
@@ -72,20 +72,22 @@ export function targetForAction(id) {
   return null;
 }
 
-/** The line said for a refusal or end code. Input: the code. */
-export function sentence(code) {
-  const known = Object.hasOwn(REFUSED, code) ? REFUSED[code] : null;
-  return known ?? `The terminal stopped (${String(code).slice(0, 64)}).`;
+/** The words for a code. Inputs: the code, whether it is of a project's shell and what to say for a
+ * code with no words of its own. */
+function worded(code, shell, otherwise) {
+  const words = shell ? SHELL_REFUSED : REFUSED;
+  return Object.hasOwn(words, code) ? words[code] : otherwise;
 }
+
+/** The line said for a refusal or end code. Inputs: the code and whether it ended a project's
+ * shell. */
+export const sentence = (code, shell = false) => worded(code, shell, STOPPED);
 
 /** The sentence and the button for an opening the shell or the host refused. Inputs: the
  * code, whether it was a project's shell and the agent asked for, when one was. Output: `message` and
  * `fix`. */
 function refusal(code, shell, agent) {
-  const words = shell ? SHELL_REFUSED : REFUSED;
-  const message = Object.hasOwn(words, code)
-    ? words[code]
-    : `The terminal could not open (${code.slice(0, 64)}). Try again.`;
+  const message = worded(code, shell, UNOPENED);
   if (code === "agents_not_running" && agent !== undefined) return { message, fix: { label: "Start again", start: agent } };
   return { message, fix: Object.hasOwn(FIXES, code) ? FIXES[code] : RETRY };
 }
@@ -204,7 +206,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
       const current = item.view === view();
       const lost = event.code === LOST_CODE && current;
       item.ended = !item.shell && ENDED.includes(event.code);
-      item.note = item.ended ? AGENT_ENDED : lost ? WAITING : sentence(event.code);
+      item.note = item.ended ? AGENT_ENDED : lost ? WAITING : sentence(event.code, item.shell === true);
       if (lost) {
         leave(item);
         item.gone = false;
@@ -504,18 +506,24 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
       place();
       await launch();
     },
-    /** Ends what runs in the terminal in front and takes it off the list. */
+    /** Ends what runs in the terminal in front and takes it off the list. The next one comes to the
+     * front, where a page shows shells the next shell, and its view opens again when it was closed. */
     async close() {
       const terminal = selected;
-      if (!items.has(terminal)) return;
+      const closing = items.get(terminal);
+      if (closing === undefined) return;
       items.delete(terminal);
-      selected = here()[0]?.terminal ?? null;
+      const next = here().find((item) => wanted?.handle !== "shell" || item.shell === true);
+      selected = null;
       message = "";
       forget();
-      changed();
-      place();
+      if (next === undefined) {
+        changed();
+        place();
+      } else show(next.terminal);
       await invoke("terminal_close", { terminal }).catch((error) => {
-        message = sentence(String(error));
+        if (String(error) === "terminal_unknown") return;
+        message = sentence(String(error), closing.shell === true);
         changed();
       });
     },
