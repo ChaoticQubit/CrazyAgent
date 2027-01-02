@@ -25,6 +25,8 @@ const SESSION_KEY: &str = "shell:terminals";
 
 /// The code of a request that never reached the host, so asking it again starts nothing twice.
 pub const UNSENT: &str = "terminal_request_unsent";
+/// The host's code for an end after which something the terminal started may still run.
+pub const UNCONFIRMED: &str = "agents_stop_unconfirmed";
 /// The code of a request that may have reached the host and whose outcome is not known.
 pub const UNANSWERED: &str = "terminal_reply_missing";
 
@@ -310,6 +312,18 @@ impl Terminals {
         self.held().remove(terminal)
     }
 
+    /// Lists a shell again that was taken out and could not be confirmed ended, with no view.
+    /// An agent's terminal is left out. Input: what was kept of it.
+    pub fn put_back(&self, listed: Listed) {
+        if listed.shell {
+            let listed = Listed {
+                view: None,
+                ..listed
+            };
+            self.held().insert(listed.terminal.clone(), listed);
+        }
+    }
+
     /// Keeps the shells the host still runs that this app does not hold, as after it was
     /// opened again, each under a title no held terminal has. Input: the host's reply to
     /// `shells`. A row of the wrong shape is left out.
@@ -547,13 +561,19 @@ pub(crate) async fn reach_host(
 }
 
 /// Ends what runs in a terminal. A terminal the host no longer knows is closed already.
-pub async fn close_host(session: &Session, terminal: &str) {
-    let _ = ask(
-        session,
-        Phase::Act,
-        &json!({ "do": "close", "id": terminal }),
-    )
-    .await;
+///
+/// # Errors
+///
+/// [`UNCONFIRMED`] when the host can't tell whether everything the terminal started has ended.
+pub async fn close_host(session: &Session, terminal: &str) -> Result<(), &'static str> {
+    let action = json!({ "do": "close", "id": terminal });
+    let reply = ask(session, Phase::Act, &action).await;
+    let unconfirmed = reply.is_ok_and(|reply| reply["refused"] == UNCONFIRMED);
+    if unconfirmed {
+        Err(UNCONFIRMED)
+    } else {
+        Ok(())
+    }
 }
 
 /// Lists again the shells the host still runs. A host that cannot say adds none.

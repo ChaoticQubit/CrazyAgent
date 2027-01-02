@@ -322,7 +322,7 @@ fn an_opening_answers_its_id_or_the_hosts_code_and_is_sent_once() {
             open_host(&session, &action).await.unwrap_err(),
             "agents_already_running"
         );
-        close_host(&session, "shell-1").await;
+        assert_eq!(close_host(&session, "shell-1").await, Ok(()));
         assert_eq!(actions(&stub, "shell").len(), 1);
         assert_eq!(actions(&stub, "close")[0]["id"], "shell-1");
     });
@@ -542,6 +542,44 @@ fn the_shells_the_host_kept_are_listed_again_once_each() {
             row("b", "Shell", "p1"),
             row("c", "Shell 3", "p2"),
         ]
+    );
+}
+
+#[test]
+fn a_close_tells_only_of_an_end_the_host_could_not_confirm() {
+    block_on(async {
+        for (reply, told) in [
+            (r#"{"done":true}"#, Ok(())),
+            (r#"{"refused":"terminal_unknown"}"#, Ok(())),
+            (r#"{"refused":"agents_stop_unconfirmed"}"#, Err(UNCONFIRMED)),
+        ] {
+            let stub = Stub::start(move |_| Reply::Say(reply)).await;
+            assert_eq!(close_host(&stub.session(), "shell-1").await, told);
+        }
+    });
+}
+
+#[test]
+fn a_shell_put_back_keeps_its_title_and_shows_no_view_and_an_agents_terminal_is_gone() {
+    let terminals = Terminals::default();
+    let project = "p".to_owned();
+    let shell = Target::Shell {
+        project: project.clone(),
+    };
+    let agent = Target::Attach {
+        id: "ag-1".to_owned(),
+        project,
+    };
+    for (id, target) in [("shell-1", &shell), ("ag-1", &agent)] {
+        terminals.keep(id, format!("My {id}"), target);
+        terminals.shown(id, 7).unwrap();
+        terminals.put_back(terminals.take(id).unwrap());
+    }
+    let listed = terminals.list();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        (listed[0].title.as_str(), listed[0].view),
+        ("My shell-1", None)
     );
 }
 

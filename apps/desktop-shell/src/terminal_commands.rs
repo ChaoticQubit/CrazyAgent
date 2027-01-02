@@ -245,7 +245,12 @@ pub async fn terminal_send(
     }
 }
 
-/// Ends what runs in a terminal the shell opened and takes its view away.
+/// Ends what runs in a terminal the shell opened and takes its view away. A shell whose end the
+/// host could not confirm stays listed, to be closed again.
+///
+/// # Errors
+///
+/// `terminal_unknown` for a terminal that is not listed, or a code of [`terminals::close_host`].
 #[tauri::command]
 pub async fn terminal_close(
     window: Webview,
@@ -265,8 +270,11 @@ pub async fn terminal_close(
         )
         .await;
     }
-    terminals::close_host(&session, &terminal).await;
-    Ok(())
+    let closed = terminals::close_host(&session, &terminal).await;
+    if closed.is_err() {
+        terminals.put_back(listed);
+    }
+    closed.map_err(str::to_owned)
 }
 
 /// The terminals the shell has open, with the shells the host kept from before the app was
