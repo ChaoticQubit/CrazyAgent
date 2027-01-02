@@ -1157,22 +1157,26 @@ fn a_hidden_folder_lets_nobody_in_by_an_entry_for_every_program() {
     icacls(&case.project, &["/grant", "*S-1-15-2-1:(OI)(CI)(RX)"]);
     let paths = [notes.clone(), notes.join("file.txt"), context.clone()];
     let before = lists(&paths);
-    assert!(before.iter().all(|list| list.contains(EVERY)), "{before:?}");
-
-    let guard = mate(&case, GUARDS, &[(&notes, Guard::ReadOnly)]);
-    succeeds(starting(&guard, &case.project, None));
-    let (inner, outer) = (read_sddl(&notes), read_sddl(&context));
     let own = |list: &str| {
         let mut entries = list.split_inclusive(')');
         entries.any(|entry| entry.contains(EVERY) && !entry.contains("ID"))
     };
     assert!(
+        before.iter().all(|list| list.contains(EVERY) && !own(list)),
+        "the situation is made: everybody is let in from above: {before:?}"
+    );
+
+    let guard = mate(&case, GUARDS, &[(&notes, Guard::ReadOnly)]);
+    succeeds(starting(&guard, &case.project, None));
+    let (inner, outer) = (read_sddl(&notes), read_sddl(&context));
+    assert!(
         inner.starts_with("D:P") && own(&inner),
         "the situation is made: the inner folder lets everybody in by itself: {inner}"
     );
+    let writes = format!("0x1301bf;;;{}", sid_of(GUARDS));
     assert!(
-        !outer.starts_with("D:P") && !own(&outer),
-        "the situation is made: nobody guards the outer folder: {outer}"
+        outer.contains(EVERY) && outer.contains(&writes) && !inner.contains(&writes),
+        "the situation is made: the outer folder lets everybody in and the other agent write: {outer}"
     );
     guards(&case, &[(&context, Guard::Hidden)]);
     let refused = output(starting(&case.profile, &case.project, None), &ENDS);
@@ -1186,7 +1190,8 @@ fn a_hidden_folder_lets_nobody_in_by_an_entry_for_every_program() {
         told.contains("another agent protects it") && told.contains("notes"),
         "{told}"
     );
-    let last = told.trim_end().lines().last().unwrap();
+    let said = String::from_utf8_lossy(&refused.stderr);
+    let last = said.trim_end().lines().last().unwrap();
     assert!(
         last.contains("another agent of this project protects something inside a folder")
             && last.ends_with(&format!("The folder is {}", plain(&context))),
@@ -1217,7 +1222,8 @@ fn a_start_says_once_that_it_narrows_the_project_for_others() {
         let started = output(starting(&case.profile, &case.project, None), &ENDS);
         let told = ran(&started);
         assert!(started.status.success(), "{told}");
-        assert_eq!(told.matches(&line).count(), times, "{told}");
+        let said = String::from_utf8_lossy(&started.stderr);
+        assert_eq!(said.matches(&line).count(), times, "{told}");
     }
     release(&case.profile, GUARDS).unwrap();
 }
