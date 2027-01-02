@@ -290,7 +290,9 @@ impl Record {
             let Some(spot) = spot else { continue };
             let path = ace.path.as_str();
             let ended = grants::has_ended(&before, path);
-            let lacks = grants::unfinished(&before, path) || grants::lacks_below(&left, path);
+            let lacks = grants::unfinished(&before, path)
+                || grants::lacks_below(&left, path)
+                || grants::cleared_below(&back.roots, path);
             let follows = needs.change || ended || lacks;
             giving.push((ace, needs, handed.len(), follows && spot.folder()));
             handed.push(Below {

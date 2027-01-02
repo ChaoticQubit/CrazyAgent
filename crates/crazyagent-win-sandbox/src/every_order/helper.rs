@@ -49,6 +49,25 @@ pub enum Plan {
     HidesIn,
     /// It writes in the guarded folder and may only read the one in it.
     InsideGuardsDeep,
+    /// It writes in the guarded folder and reads the whole project.
+    WritesInsideAndReads,
+}
+
+impl Plan {
+    /// Every plan.
+    pub const ALL: [Self; 11] = [
+        Self::Writes,
+        Self::Reads,
+        Self::Guards,
+        Self::Hides,
+        Self::WritesInside,
+        Self::Nothing,
+        Self::GuardsDeep,
+        Self::HidesDeep,
+        Self::HidesIn,
+        Self::InsideGuardsDeep,
+        Self::WritesInsideAndReads,
+    ];
 }
 
 impl Plan {
@@ -81,6 +100,7 @@ impl Plan {
                 vec![on(&guarded, Guard::ReadOnly), on(&deep, Guard::Hidden)],
             ),
             Self::InsideGuardsDeep => (vec![guarded], vec![], vec![on(&deep, Guard::ReadOnly)]),
+            Self::WritesInsideAndReads => (vec![guarded], vec![project], vec![]),
         };
         writes.push(r"C:\mira\home".into());
         let profile = BoundaryProfile {
@@ -642,7 +662,9 @@ impl<'v, 't> Helper<'v, 't> {
         for (ace, needs) in opened {
             let path = ace.path.as_str();
             let ended = grants::has_ended(&before, path);
-            let lacks = grants::unfinished(&before, path) || grants::lacks_below(&left, path);
+            let lacks = grants::unfinished(&before, path)
+                || grants::lacks_below(&left, path)
+                || grants::cleared_below(&back.roots, path);
             let follows = needs.change || ended || lacks;
             giving.push((ace, needs, handed.len(), follows));
             handed.push(Below {

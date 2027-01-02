@@ -223,3 +223,25 @@ fn a_folder_its_owner_cuts_stays_cut() {
     );
     run("the owner cuts, let in", &alone, LETS_IN, &closes, (1, 0));
 }
+
+/// An agent starts with any profile, then with any other and with any third one, where one of its helpers may be
+/// stopped at every step: it can do what the last profile names each time.
+#[test]
+fn an_agent_has_what_its_profile_names_whatever_it_had_before() {
+    let mut stories = Vec::new();
+    for first in Plan::ALL {
+        for second in Plan::ALL {
+            for third in Plan::ALL {
+                let [first, second, third] = [first, second, third].map(Act::Start);
+                stories.push(Story::of(&[(R, first)], [&[second, third], &[], &[]]));
+            }
+        }
+    }
+    run(
+        "one agent, any profiles",
+        &stories,
+        PLAIN,
+        &[NO_EDIT],
+        (1, 0),
+    );
+}

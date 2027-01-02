@@ -193,6 +193,14 @@ pub fn given_again(planned: &[Ace], root: &Clearing) -> bool {
     nearest.is_some_and(|plan| plan.access.rights().below & may_have == may_have)
 }
 
+/// Whether a start takes the container's entries off something below a path of its plan, those that came from the
+/// path, too, so that all below is gone through again though the path itself has all it gets. What is in a guard that
+/// ends is given on with that one. Inputs: the roots the start clears and the path. Output: the answer, no for a start
+/// that takes nothing back.
+pub fn cleared_below(roots: &[Root<'_>], path: &str) -> bool {
+    roots.iter().any(|root| within(root.path, path))
+}
+
 /// Whether what an earlier helper cleared and did not come to the end of lies in a path or around it, so that
 /// the container's entries may lack below the path. Inputs: the roots that one left and the path.
 pub fn lacks_below(left: &[Clearing], path: &str) -> bool {
@@ -598,6 +606,22 @@ mod tests {
             assert_eq!(lacks_below(&left[..1], path), lacks, "{path}");
         }
         assert!(lacks_below(&[clears(CONTEXT, false)], PROJECT));
+    }
+
+    /// A start that clears a folder in a path gives all below that path again, and one that clears nothing walks
+    /// nowhere.
+    #[test]
+    fn what_is_cleared_in_a_path_comes_again_with_it() {
+        let root = |path| Root { path, wrote: true };
+        for (cleared, again) in [
+            (&[root(TOOLS)][..], false),
+            (&[root(TOOLS), root(CONTEXT)], true),
+            (&[root(PROJECT)], true),
+            (&[], false),
+        ] {
+            assert_eq!(cleared_below(cleared, PROJECT), again, "{cleared:?}");
+        }
+        assert!(!cleared_below(&[root(PROJECT)], CONTEXT));
     }
 
     #[test]
