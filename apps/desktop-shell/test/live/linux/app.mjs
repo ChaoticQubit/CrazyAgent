@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { standIn } from "../stand-in.mjs";
 import { settled, until } from "../steps.mjs";
-import { click, copy, differs, inside, key, move, picture, plug, screen, still, sway, type, unplug } from "./desk.mjs";
+import { click, copy, differs, inside, key, move, picture, plug, screen, smaller, still, sway, type, unplug } from "./desk.mjs";
 import { close, installStandIn, keepMessages, kept, logged, processes, start } from "./harness.mjs";
-import { SESSION, account, agent, answered, clear, front, project as projectOf, supervisor } from "./help.mjs";
+import { SESSION, account, agent, answered, ask, clear, front, project as projectOf, supervisor } from "./help.mjs";
 import { holding } from "./record.mjs";
-import { LEAST, addAccount, addProject, agreeIfAsked, band, box, connected, firstQuestions, folders, intoTerminal, openAgent, pressOn, startAgent } from "./way.mjs";
+import { LEAST, addAccount, addProject, agreeIfAsked, answers, band, box, connected, firstQuestions, folders, intoTerminal, openAgent, pressOn, repository, shell, staged, startAgent } from "./way.mjs";
 
 /** The whole way of a person through the installed app on Linux, from the first start to the last
  * process gone, with a stand-in for the harness and for its model. Each step is tried even when
@@ -22,6 +22,8 @@ const PASTE = 2;
 const TASK = "count the files";
 const TYPED = "hello from the keys";
 const PASTED = "a word from the clipboard";
+const SHELL_SAYS = "shell-42";
+const LESS = [240, 200];
 const said = (words) => [...words].reverse().join("").toUpperCase();
 
 const results = [];
@@ -72,6 +74,18 @@ async function spoken() {
   worded = true;
   return "the words typed into the agent's terminal";
 }
+/** The project's shell in front, which knows a word by a name of its own. */
+const withShell = [...withProject, () => supervisor("on"), async () => {
+  await shell(app, project);
+  await answers(app, "MINE=mine; echo known-$((1+1))", /known-2/u);
+  return "a shell of the project";
+}];
+/** Starts two programs from the shell in front, one of which leaves its session. */
+async function leavePrograms() {
+  await answers(app, "sleep 4321 & setsid --fork sleep 4322; echo left-$((1+1))", /left-2/u);
+  await until("both programs at work", () => sleeping() === 2);
+}
+const sleeping = () => processes().filter(({ name }) => name === "sleep").length;
 /** The window closed over an agent whose terminal has the pasted words. */
 async function closed() {
   if (app?.ended() && worded) return null;
@@ -236,12 +250,87 @@ await step("no menu of the web view over the page", withProject, async () => {
   key("Escape");
   assert.equal(opened, null, `a right press on the page changed ${JSON.stringify(opened)}`);
 });
-await step("the Terminals tab says what does not run here and what does", withAccount, async () => {
+await step("the Terminals tab opens by itself with a shell", [...withProject, () => supervisor("on")], async () => {
   await app.go(`#/project/${project}/terminals`);
-  await app.shows("Project terminals run only on macOS in this version.");
-  assert.deepEqual(await buttons(), ["Open Agents"]);
-  await app.picture("terminals-tab");
-  await app.press("Open Agents", ".frame-main", "Start agent");
+  await app.terminalSays("$");
+  const offered = await buttons();
+  assert.ok(offered.includes("New shell") && offered.includes("Close terminal") && !offered.includes("Open Agents"), offered.join(", "));
+  assert.ok(!await app.sees("macOS"), "the tab names no other system");
+});
+await step("a command typed in the shell is answered", withShell, async () => {
+  await shell(app, project);
+  await answers(app, "MINE=mine; echo shell-$((6*7))", new RegExp(SHELL_SAYS, "u"));
+  await answers(app, `[ "$PWD" = '${folder}' ] && echo here-$((1+1)) $TERM`, /here-2 xterm-256color/u);
+  assert.ok(!(await app.terminal()).text.includes("no job control"), "the shell stops and resumes programs");
+});
+await step("a file made and removed at the top of the project", withShell, async () => {
+  await shell(app, project);
+  await answers(app, "clear; echo hello > made.txt && echo made-$((1+1))", /made-2/u);
+  assert.ok(existsSync(join(folder, "made.txt")));
+  await answers(app, "rm made.txt && echo gone-$((1+1))", /gone-2/u);
+  assert.ok(!existsSync(join(folder, "made.txt")));
+});
+await step("the shell follows the size of the window", withShell, async () => {
+  await shell(app, project);
+  const grid = async (name) => (await answers(app, `echo "${name} $(stty size) cells"`, new RegExp(`${name} (\\d+) (\\d+) cells`, "u"))).slice(1).map(Number);
+  const first = await grid("first");
+  const less = await smaller(app.shell.pid, LESS, async () => {
+    const found = await until("fewer cells", async () => {
+      const now = await grid(`try${Date.now() % 1000}`);
+      return now[0] < first[0] && now[1] < first[1] ? now : null;
+    });
+    await app.picture("shell-in-a-smaller-window");
+    return found;
+  });
+  const again = await until("the cells of before", async () => {
+    const now = await grid(`back${Date.now() % 1000}`);
+    return now.join() === first.join() ? now : null;
+  });
+  console.log(`rows and columns: ${first}, in a smaller window ${less}, then ${again}`);
+});
+await step("git status works in the shell and git add is refused", withShell, async () => {
+  await shell(app, project);
+  await answers(app, "clear; echo new > new.txt; git status --short", /\?\? new\.txt/u);
+  await answers(app, "git add new.txt || echo unstaged-$((1+1))", /Unable to create[^]*unstaged-2/u);
+  assert.equal(staged(folder), "");
+});
+await step("the shell writes no hook of git", withShell, async () => {
+  await shell(app, project);
+  await answers(app, "clear; echo x > .git/hooks/pre-commit || echo unhooked-$((1+1))", /unhooked-2/u);
+  assert.ok(!existsSync(join(folder, ".git/hooks/pre-commit")));
+});
+await step("a hidden folder is closed to a shell, which the tab tells", [...ready, () => supervisor("on")], async () => {
+  const closes = repository("second");
+  mkdirSync(join(closes, "private"));
+  writeFileSync(join(closes, "private/note.txt"), "hidden-value\n");
+  const { id } = projectOf(closes, "second");
+  await shell(app, id);
+  await answers(app, "cat private/note.txt", /hidden-value/u);
+  await answers(app, "echo top > top.txt && echo made-$((1+1))", /made-2/u);
+  await app.go("#/home");
+  const { policy, read_paths, version } = ask("project-ui", "project_policy.get", { project: id });
+  ask("project-ui", "project_policy.save", { project: id, policy, read_paths, hidden_paths: [join(closes, "private")], version });
+  await shell(app, id);
+  await app.shows("This project hides a folder, so a terminal can't make, rename or delete anything right beside that folder");
+  await answers(app, "clear; cat private/note.txt || echo unread-$((1+1))", /unread-2/u);
+  await answers(app, "echo x > beside.txt || echo unmade-$((1+1))", /unmade-2/u);
+  await answers(app, "echo more >> top.txt && echo edited-$((1+1))", /edited-2/u);
+  assert.ok(!(await app.terminal()).text.includes("hidden-value"));
+  assert.ok(!existsSync(join(closes, "beside.txt")));
+  await app.picture("shell-beside-a-hidden-folder");
+  await app.tap("Close terminal", ".frame-main");
+});
+await step("a closed terminal ends what it started", withShell, async () => {
+  await shell(app, project);
+  await answers(app, "clear; echo older-$((1+1))", /older-2/u);
+  await app.tap("New shell", ".frame-main");
+  await until("a new shell in front", async () => /^(?![^]*older-2)[^]*\$/u.test((await app.terminal())?.text ?? ""));
+  await intoTerminal(app);
+  await leavePrograms();
+  await app.tap("Close terminal", ".frame-main");
+  await until("its programs ended", () => sleeping() === 0);
+  await shell(app, project);
+  await answers(app, "clear; echo first-$MINE", /first-mine/u);
 });
 await step("an access level that does not run here is not offered", withProject, async () => {
   await app.go(`#/project/${project}/settings-access`);
@@ -255,6 +344,10 @@ await step("a refused sandbox says why and what to do", withAccount, async () =>
   await startAgent(app, "this one is refused");
   await app.shows("Open Settings, Sandbox, set Linux call supervisor to On");
   await app.picture("sandbox-refused");
+  await app.go(`#/project/${project}/terminals`);
+  await app.tap("New shell", ".frame-main");
+  await app.shows("Open Settings, Sandbox, set Linux call supervisor to On");
+  await app.picture("shell-refused");
 });
 await step("the sandbox setting put back", [...ready, () => supervisor("off")], () => supervise("On (recommended)"));
 await step("no byte of a terminal in the page's messages", [...withAgent, spoken], async () => {
@@ -267,7 +360,7 @@ await step("no byte of a terminal in the page's messages", [...withAgent, spoken
   if (seen.task) assert.notDeepEqual(holding(messages, TASK).filter((each) => each.startsWith("from-page")), [], "the page's own task is found on its way in");
   assert.notDeepEqual(holding(messages, TASK).filter((each) => each.startsWith("to-page")), [], "the task is found on its way to the page");
   if (seen.menu) assert.ok(messages.some(({ way, body }) => way === "to-page" && /type\\?":\\?"menu/u.test(body.toString("latin1"))), "a word on a terminal's own channel is found");
-  for (const secret of ["stand-in ready", "bypass permissions on", `x${TYPED.slice(1)}`, said(`x${TYPED.slice(1)}`), said(TASK), PASTED, said(`${PASTED}y`)]) {
+  for (const secret of ["stand-in ready", "bypass permissions on", `x${TYPED.slice(1)}`, said(`x${TYPED.slice(1)}`), said(TASK), PASTED, said(`${PASTED}y`), SHELL_SAYS, "first-mine", "hidden-value"]) {
     assert.deepEqual(holding(messages, secret), [], `"${secret}" passed through the page's messages`);
   }
 });
@@ -290,6 +383,10 @@ await step("the window opens again with the terminal still there", [closed], asy
   type("again\r");
   await app.terminalSays(said("again"));
 });
+await step("the shell is still there in the window that opened again", withShell, async () => {
+  await shell(app, project);
+  await answers(app, "clear; echo still-$MINE", /still-mine/u);
+});
 if (sway) await step("the menu's place under a title bar the app draws", withAccount, async () => {
   await close(app);
   app = await start({ bar: true });
@@ -305,6 +402,11 @@ if (sway) await step("the menu's place under a title bar the app draws", withAcc
   await menu("menu-under-a-drawn-bar");
   key("Escape");
 });
+await step("the shell closes from the page", withShell, async () => {
+  await shell(app, project);
+  await app.tap("Close terminal", ".frame-main");
+  await app.shows("No terminal is open.");
+});
 await step("the agents stop from the page", withAgent, async () => {
   await app.go(`#/project/${project}/agents`);
   await openAgent(app, TASK);
@@ -316,6 +418,21 @@ await step("the agents stop from the page", withAgent, async () => {
   await intoTerminal(app);
   type("/exit\r");
   await until("no agent running", () => !processes().some(({ name }) => /perl|claude|landlock|bwrap/u.test(name)));
+});
+await step("a killed host leaves no program of its shell", withShell, async () => {
+  await shell(app, project);
+  await leavePrograms();
+  const host = processes().find(({ name }) => name.endsWith("/crazyagent-host"));
+  process.kill(host.pid, "SIGKILL");
+  await until("the shell and its programs ended", () => !processes().some(({ name }) => /sleep|landlock|bwrap|perl|bash/u.test(name)));
+  await close(app);
+  app = await start();
+  await connected(app);
+  assert.equal(sleeping(), 0);
+});
+await step("a shell with programs it left, open as the app quits", withShell, async () => {
+  await shell(app, project);
+  await leavePrograms();
 });
 await step("the app quits and the host ends, with nothing left", [open], async () => {
   await close(app);

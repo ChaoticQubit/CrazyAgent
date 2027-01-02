@@ -184,6 +184,24 @@ export async function copy(text) {
   }, (found) => found === text, DESK_MS);
 }
 
+/** Makes the app's window smaller while some work runs, then puts it back. Inputs: the app's process
+ * id, how much less it is wide and high and the work. */
+export async function smaller(pid, [less, lower], work) {
+  const window = windows(pid).find((each) => each.name === "CrazyAgent");
+  const [, , width, height] = inside(window);
+  const sized = (wide, high) => (sway
+    ? swaymsg(`[con_id=${window.id}]`, `resize set width ${wide} px height ${high} px`)
+    : run("xdotool", ["windowsize", "--sync", window.id, String(wide), String(high)]));
+  if (sway) swaymsg(`[con_id=${window.id}]`, "floating enable");
+  sized(width - less, height - lower);
+  try {
+    return await work();
+  } finally {
+    sized(width, height);
+    if (sway) swaymsg(`[con_id=${window.id}]`, "floating disable");
+  }
+}
+
 /** Asks the desk to close the app's window: the key for it on X11, its own command on sway. */
 export function closeWindow(pid) {
   if (!sway) return key("F4", "alt");

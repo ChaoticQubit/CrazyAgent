@@ -7,18 +7,22 @@ import { createInterface } from "node:readline";
 import { once } from "node:events";
 import { standIn } from "../stand-in.mjs";
 import { settled, until } from "../steps.mjs";
-import { picture, sway, type } from "./desk.mjs";
+import { coloured, picture, screen, sway, type } from "./desk.mjs";
 import { close, installStandIn, keepMessages, kept, logged, processes, start } from "./harness.mjs";
 import { account, answered, clear, project as projectOf } from "./help.mjs";
-import { addAccount, addProject, agreeIfAsked, bandAt, box, connected, firstQuestions, folders, intoTerminal, openAgent, startAgent } from "./way.mjs";
+import { addAccount, addProject, agreeIfAsked, bandAt, box, connected, firstQuestions, folders, intoTerminal, openAgent, shell, startAgent } from "./way.mjs";
 
 /** How long the installed app takes, on the runner as it is and with every processor kept busy:
  * from its start to a connected page, from Start agent to the first line drawn in the agent's
- * terminal, from a key to its echo on the screen, and how fast it takes output. `eyes.c` presses
- * and sees by one clock. Nothing is copied from the page's messages here. X11 only, as sway tells no
+ * terminal, from New shell to the first line drawn by a project's shell, from a key to its echo on
+ * the screen, and how fast it takes output. `eyes.c` presses
+ * and sees by one clock. Nothing is copied from the page's messages here. A login shell of this computer
+ * must draw the stand-in's red band first, from `/etc/profile.d`, where a shell of a project reads
+ * it as the owner's own does. X11 only, as sway tells no
  * program when a pixel changed. `desk.sh x11 <folder> node speed.mjs`. */
 const STARTS = 7;
 const AGENTS = 7;
+const SHELLS = 7;
 const KEYS = 150;
 const FLOODS = 5;
 const LINES = 200_000;
@@ -182,6 +186,17 @@ await both("output", async (load) => {
   keep(`output of ${LINES} lines, ${megabytes.toFixed(1)} MB, until drawn`, load, readings, "MB/s", true);
 });
 
+/** Where a button of the page is on the screen. Input: its label. */
+async function buttonAt(label) {
+  const at = await until(label, () => app.page(`
+    const found = [...document.querySelectorAll(".frame-main button")].find((one) => one.innerText.trim() === ${JSON.stringify(label)} && !one.disabled);
+    if (found === undefined) return null;
+    found.scrollIntoView({ block: "center" });
+    const { left, top, width, height } = found.getBoundingClientRect();
+    return [left + width / 2, top + height / 2]`));
+  return (await app.onScreen(at)).map(Math.round);
+}
+
 await both("agent", async (load) => {
   const readings = [];
   for (let each = 0; each < AGENTS; each += 1) {
@@ -192,13 +207,7 @@ await both("agent", async (load) => {
     assert.equal(name, "green", "the session's band is not the new agent's");
     const task = `time ${load} ${each}`;
     await startAgent(app, task, async () => {
-      const at = await until("Start agent", () => app.page(`
-        const found = [...document.querySelectorAll(".frame-main button")].find((one) => one.innerText.trim() === "Start agent" && !one.disabled);
-        if (found === undefined) return null;
-        found.scrollIntoView({ block: "center" });
-        const { left, top, width, height } = found.getBoundingClientRect();
-        return [left + width / 2, top + height / 2]`));
-      const [ax, ay] = (await app.onScreen(at)).map(Math.round);
+      const [ax, ay] = await buttonAt("Start agent");
       readings.push(await saw(`click ${ax} ${ay} ${x} ${y} ${RED.join(" ")} ${LONGEST_MS}`));
     });
     await app.terminalSays(task.toUpperCase().split("").reverse().join(""));
@@ -209,6 +218,23 @@ await both("agent", async (load) => {
   }
   keep("Start agent to the first line drawn", load, readings, "ms");
 }).finally(() => box(app).then((at) => console.log(`the terminal is ${at.slice(2).map(Math.round).join("x")} points`)).catch(() => {}));
+
+await both("shell", async (load) => {
+  await shell(app, project);
+  const [ax, ay] = await buttonAt("New shell");
+  const { at: [x, y] } = await bandAt(app);
+  await intoTerminal(app);
+  type("clear\r");
+  const readings = [];
+  for (let each = 0; each < SHELLS; each += 1) {
+    await until("no band of the shell before", async () => coloured(screen(), await box(app), RED) === null);
+    readings.push(await saw(`click ${ax} ${ay} ${x} ${y} ${RED.join(" ")} ${LONGEST_MS}`));
+    await app.terminalSays("$");
+    await app.tap("Close terminal", ".frame-main");
+  }
+  keep("New shell to its first line drawn", load, readings, "ms");
+  await app.tap("Close terminal", ".frame-main");
+});
 
 writeFileSync(join(kept, "speed.json"), JSON.stringify({ numbers, failed }, null, 1));
 writeFileSync(join(kept, "host.log"), logged());

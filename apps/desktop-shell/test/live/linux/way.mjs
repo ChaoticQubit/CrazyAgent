@@ -17,17 +17,39 @@ const git = (folder, ...words) => execFileSync("/usr/bin/git", ["-C", folder, "-
   env: { HOME: home, PATH: "/usr/bin:/bin", GIT_AUTHOR_NAME: "Made Up", GIT_AUTHOR_EMAIL: "made@up.invalid", GIT_COMMITTER_NAME: "Made Up", GIT_COMMITTER_EMAIL: "made@up.invalid" },
 });
 
-/** Makes the folder projects go in and one that holds a repository with one commit. Output: the
- * second. */
-export function folders() {
-  mkdirSync(join(home, "Projects"));
-  const folder = join(home, "code/first");
+/** Makes a folder that holds a repository with one commit. Input: its name. Output: the folder. */
+export function repository(name) {
+  const folder = join(home, "code", name);
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, "notes.txt"), "a file\n");
   git(folder, "init", "-q");
   git(folder, "add", "notes.txt");
   git(folder, "commit", "-qm", "start");
   return folder;
+}
+
+/** Makes the folder projects go in and a repository. Output: the repository. */
+export function folders() {
+  mkdirSync(join(home, "Projects"));
+  return repository("first");
+}
+
+/** The names git has staged in a repository. Input: its folder. */
+export const staged = (folder) => git(folder, "diff", "--cached", "--name-only").toString().trim();
+
+/** Types a line into the terminal that has the keyboard and waits for its answer. Inputs: the app,
+ * the line and the pattern of the answer, which the line itself does not match. Output: the match. */
+export async function answers(app, line, pattern) {
+  type(`${line}\r`);
+  return until(`${pattern} in the terminal`, async () => pattern.exec((await app.terminal())?.text ?? ""));
+}
+
+/** A project's shell in front with the keyboard in it, opened by its page when none is open. Inputs:
+ * the app and the project's id. */
+export async function shell(app, project) {
+  await app.go(`#/project/${project}/terminals`);
+  await app.terminalSays("$");
+  await intoTerminal(app);
 }
 
 /** Waits until the page says that it is connected. */
