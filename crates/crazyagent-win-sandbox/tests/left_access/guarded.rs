@@ -1183,7 +1183,13 @@ fn a_hidden_folder_lets_nobody_in_by_an_entry_for_every_program() {
         "the agent reads what is hidden from it: {told}"
     );
     assert!(
-        told.contains("do more than it may") && told.contains("notes"),
+        told.contains("another agent protects it") && told.contains("notes"),
+        "{told}"
+    );
+    let last = told.trim_end().lines().last().unwrap();
+    assert!(
+        last.contains("another agent of this project protects something inside a folder")
+            && last.ends_with(&format!("The folder is {}", plain(&context))),
         "{told}"
     );
 

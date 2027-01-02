@@ -5,10 +5,10 @@ use super::name::dos_name;
 use super::private::info;
 use super::spot::Spot;
 use super::turn::Files;
-use super::walk::{Left, Seen, Stopped, Visited, opened, to_list, unless_gone, walked};
+use super::walk::{Seen, Stopped, Visited, opened, to_list, unless_gone, walked};
 use super::{BoundaryError, Words};
 use crate::back::{Root, Within, goes_in, walks};
-use crate::cuts::lets_more;
+use crate::cuts::{Lets, lets};
 use crate::edit::following;
 use crate::handed::{self, for_creators, handed, renewed};
 use crate::limit::Limit;
@@ -110,7 +110,8 @@ fn walk_on<'a>(
         *lacks |= left.going;
     }
     for ((root, left), (whole, strict)) in roots.iter().zip(left).zip(modes) {
-        let Left { count, first, .. } = left;
+        let (count, by_guards) = (left.count, left.guarded == left.count);
+        let first = left.first;
         match first {
             None => {}
             Some((_, Stopped::Busy)) => {
@@ -131,7 +132,10 @@ fn walk_on<'a>(
                      more than it may, the first is {first} ({why})",
                     root.path
                 ));
-                return Err(BoundaryError::Kept { count, first });
+                return Err(match by_guards {
+                    true => BoundaryError::Guarded(root.path.to_owned()),
+                    false => BoundaryError::Kept { count, first },
+                });
             }
             Some((path, why)) if whole => say(format_args!(
                 "crazyagent-win-boundary: {count} files and folders in {} do not follow its access \
@@ -271,8 +275,11 @@ impl Giving<'_> {
             };
             let how = (found.cut(), found.marked());
             let saved = || kept(held).map_err(drop);
-            let more = lets_more(list, how, passed, &sid, saved).map_err(Fault::Unreadable)?;
-            if more { Err(Stopped::Open) } else { Ok(()) }
+            match lets(list, how, passed, &sid, saved).map_err(Fault::Unreadable)? {
+                Lets::NoMore => Ok(()),
+                Lets::More => Err(Stopped::Open),
+                Lets::MoreByAGuard => Err(Stopped::Guarded),
+            }
         };
         let follows = |found: &Found, passed: &[u8]| {
             let Some(list) = &found.list else {

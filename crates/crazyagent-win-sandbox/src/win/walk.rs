@@ -48,6 +48,8 @@ pub(super) struct Left {
     pub(super) first: Option<(String, Stopped)>,
     /// Whether a program was deleting one of them still when the walk ended.
     pub(super) going: bool,
+    /// How many of them let the agent do more only since another agent guards them.
+    pub(super) guarded: usize,
 }
 
 /// Why one file or folder was left as it is.
@@ -73,6 +75,8 @@ pub(super) enum Stopped {
     Moved,
     /// It lets the agent do more than it may.
     Open,
+    /// It does so only since another agent guards it.
+    Guarded,
     /// A program is deleting it, and may still take that back.
     Going,
     /// The folder told is a link on the way to it that an agent may have put there.
@@ -92,6 +96,10 @@ impl fmt::Display for Stopped {
             Self::Endless => write!(f, "going through its files came to no end"),
             Self::Moved => write!(f, "another folder came in its place meanwhile"),
             Self::Open => write!(f, "it lets this agent do more than it may"),
+            Self::Guarded => write!(
+                f,
+                "another agent protects it, and it lets this agent do more than it may"
+            ),
             Self::Going => write!(f, "a program is deleting it and has not finished"),
             Self::Linked(link) => {
                 write!(
@@ -494,6 +502,7 @@ impl Ends {
                 },
             )),
             going: false,
+            guarded: 0,
         });
         left.collect()
     }
@@ -729,6 +738,7 @@ impl Left {
     fn add(&mut self, stopped: Stopped, path: impl FnOnce() -> String) {
         self.count += 1;
         self.going |= matches!(stopped, Stopped::Going);
+        self.guarded += usize::from(matches!(stopped, Stopped::Guarded));
         if self.first.is_none() {
             self.first = Some((path(), stopped));
         }

@@ -48,6 +48,7 @@ pub use tree::ProcessTree;
 pub use turn::access_lock;
 pub use ways::Blocked;
 
+use crate::cuts::beside_a_guard;
 use crate::limit::Reached;
 use crate::plan::{nested_read_roots, plan, ways as ways_to};
 use crate::profile::{BoundaryProfile, ProfileError};
@@ -71,7 +72,8 @@ use windows_sys::Win32::Foundation::GetLastError;
 /// release while a helper runs the agent. `Stays` says how many files and folders still let in an
 /// agent that ended, the first of them, whether all of them are on drives that are not there and where
 /// going through them ended when that came to its limit; `Kept` says the first two of a start, where the
-/// agent had or has more access than it may have now, and `Endless` the last one.
+/// agent had or has more access than it may have now, `Guarded` the folder in which it has that only since another
+/// agent guards something there, and `Endless` the last one.
 /// `Ended` alone means the agent ran: the boundary ended it for a plain reason.
 #[derive(Debug)]
 pub enum BoundaryError {
@@ -110,6 +112,7 @@ pub enum BoundaryError {
         count: usize,
         first: String,
     },
+    Guarded(String),
     Ended(Cow<'static, str>),
 }
 
@@ -197,6 +200,9 @@ impl fmt::Display for BoundaryError {
                 "agent not started: {count} files or folders still let this agent do more than it may \
                  now, the first is {first}; close the programs that use them and start this agent again"
             ),
+            Self::Guarded(folder) => {
+                write!(f, "agent not started: {}", beside_a_guard(folder))
+            }
             Self::Ended(reason) => write!(f, "agent ended: {reason}"),
         }
     }

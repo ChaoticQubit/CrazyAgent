@@ -246,6 +246,47 @@ pub fn lets_more(
     }
 }
 
+/// What something below a guarded path lets the container do beyond what its folder passes on ([`lets_more`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lets {
+    NoMore,
+    More,
+    /// More, by nothing but an entry from above that another agent's guard made one of the path's own.
+    MoreByAGuard,
+}
+
+/// [`lets_more`] with the cause. Inputs: as there. Output: the answer, or why a list is malformed.
+pub fn lets(
+    list: &[u8],
+    how: (bool, bool),
+    passed: &[u8],
+    sid: &[u8],
+    saved: impl FnOnce() -> Result<Option<Snapshot>, ()>,
+) -> Result<Lets, &'static str> {
+    let mut guarded = false;
+    let more = lets_more(list, how, passed, sid, || {
+        let saved = saved()?;
+        guarded = saved.as_ref().is_some_and(|saved| saved.back.is_none());
+        Ok(saved)
+    })?;
+    Ok(match (more, guarded) {
+        (false, _) => Lets::NoMore,
+        (true, false) => Lets::More,
+        (true, true) => Lets::MoreByAGuard,
+    })
+}
+
+/// What keeps an agent from starting when another one guards something inside a folder this one may only read or
+/// is kept out of ([`Lets::MoreByAGuard`]), and what helps. The folder comes last, so that a long one cuts nothing
+/// else off. Input: the folder. Output: the words, on one line.
+pub fn beside_a_guard(folder: &str) -> String {
+    format!(
+        "another agent of this project protects something inside a folder that this agent may not change, and \
+         there this agent could still do more than it may. End the other agent and start this one again. To run \
+         both, start this one first and then the other one. The folder is {folder}"
+    )
+}
+
 /// The snapshots of the guarded paths all helpers share, each path once.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Snapshots(Vec<Snapshot>);
@@ -484,6 +525,56 @@ mod tests {
             unreachable!("nothing to ask for")
         });
         assert_eq!(asked, Ok(false));
+    }
+
+    /// Only an entry from above that a guard made one of the path's own is told as that: not one for the agent itself,
+    /// nor one on a path whose snapshot cannot be read or whose last guard has ended.
+    #[test]
+    fn what_lets_an_agent_do_more_is_told_apart() {
+        let above = allow(3 | ABOVE, READ_EXECUTE, &ALL_APPLICATION_PACKAGES);
+        let nothing = list(&[allow(3 | ABOVE, FULL, &OWNER)]);
+        let found = list(&[allow(3, FULL, &OWNER), above.clone()]);
+        let (saved, set) = guarded(Access::ReadOnly, &found);
+        let own = list(&[all(&set), vec![allow(3, MODIFY, &OTHER)]].concat());
+        let ended = Snapshot {
+            back: Some(GUARD.to_vec()),
+            ..saved.clone()
+        };
+        let asked = |list: &[u8], cut, saved| lets(list, (cut, true), &nothing, &OTHER, || saved);
+        for (list, cut, saved, told) in [
+            (&set, true, Ok(Some(saved.clone())), Lets::MoreByAGuard),
+            (&set, true, Ok(Some(ended)), Lets::More),
+            (&set, true, Ok(None), Lets::NoMore),
+            (&set, true, Err(()), Lets::More),
+            (&own, true, Ok(Some(saved.clone())), Lets::More),
+            (&found, false, Ok(Some(saved)), Lets::More),
+        ] {
+            assert_eq!(asked(list, cut, saved), Ok(told));
+        }
+    }
+
+    /// The host keeps 1024 bytes of what a helper says for a refused start: one line of plain words, with a long
+    /// folder in it, and with the longest one all but the end of that.
+    #[test]
+    fn what_helps_beside_a_guard_is_told_whole() {
+        const KEPT: usize = 1024 - "agent not started: ".len();
+        let long = format!(r"C:\{}", "a".repeat(600));
+        let told = beside_a_guard(&long);
+        assert!(
+            told.len() <= KEPT && told.ends_with(&long),
+            "{}",
+            told.len()
+        );
+        for words in [
+            "another agent of this project",
+            "End the other agent",
+            "start this one first",
+        ] {
+            assert!(told.contains(words), "{words}");
+        }
+        let words = beside_a_guard("");
+        assert!(words.len() <= KEPT / 2 && words.chars().all(|c| c.is_ascii() && !c.is_control()));
+        assert!(!words.contains('-') && !words.contains("  "));
     }
 
     /// An entry that gives no more than a root's role leaves, on the root and below it, stays one entry.
