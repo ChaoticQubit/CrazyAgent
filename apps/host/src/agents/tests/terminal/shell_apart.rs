@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write as _};
@@ -6,7 +5,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use kernel_processes::exec::{Containment, Runs};
@@ -106,14 +105,16 @@ fn a_call_is_answered_while_a_project_shells_profile_installs() {
 /// Tells that a start reached its spawn, and waits to be let through.
 type Door = (mpsc::Sender<()>, mpsc::Receiver<()>);
 
-thread_local! {
-    static DOOR: RefCell<Option<Door>> = const { RefCell::new(None) };
-}
+/// The door the next start through [`behind_a_door`] waits at, whichever thread it spawns on, and
+/// the turn of the row that set it.
+static DOOR: Mutex<Option<Door>> = Mutex::new(None);
+static TURN: Mutex<()> = Mutex::new(());
 
-/// Spawns as the agents' table does, after the door the calling thread was given opens. A door
-/// whose opener is gone opens.
+/// Spawns as the agents' table does, after the door a row set opens. A door whose opener is gone
+/// opens.
 fn behind_a_door(command: &mut Command) -> io::Result<(Child, Option<Box<dyn Containment>>)> {
-    if let Some((reached, go)) = DOOR.take() {
+    let door = DOOR.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some((reached, go)) = door {
         let _ = reached.send(());
         let _ = go.recv();
     }
@@ -128,12 +129,13 @@ fn while_it_waits<'scope, T: Send + 'scope>(
     start: impl FnOnce() -> T + Send + 'scope,
     meanwhile: impl FnOnce(mpsc::Sender<()>),
 ) -> T {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let (reached, waits) = mpsc::channel();
     let (go, gone) = mpsc::channel();
     let (answered, answer) = mpsc::channel();
+    *DOOR.lock().unwrap_or_else(PoisonError::into_inner) = Some((reached, gone));
     scope.spawn(move || {
         let _scope = LayoutScope::enter(&layout_of(env));
-        DOOR.set(Some((reached, gone)));
         let _ = answered.send(start());
     });
     waits

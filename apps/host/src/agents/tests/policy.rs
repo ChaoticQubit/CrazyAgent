@@ -456,6 +456,7 @@ fn a_project_shell_opened_during_a_save_gets_the_saved_access() {
     std::thread::scope(|scope| {
         let caps = &case.caps;
         scope.spawn(move || {
+            let _scope = crate::layout::LayoutScope::enter(&caps.layout);
             let shell = crate::agents::terminal::Action::Shell {
                 project: "p1".into(),
                 rows: 24,

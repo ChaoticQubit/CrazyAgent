@@ -47,7 +47,32 @@ pub(super) fn opened(case: &Case, action: Action) -> String {
     }
 }
 
-/// Reads a terminal until it shows a text. Output: all it showed.
+/// What a terminal's output says, without its sequences for colour, cursor and title.
+fn said(output: &[u8]) -> String {
+    let text = String::from_utf8_lossy(output);
+    let mut rest = text.chars();
+    let mut said = String::new();
+    while let Some(next) = rest.next() {
+        match next {
+            '\u{1b}' => match rest.next() {
+                Some('[') => drop(rest.find(|last| ('\u{40}'..='\u{7e}').contains(last))),
+                Some(']') => drop(rest.find(|last| matches!(last, '\u{7}' | '\u{1b}'))),
+                _ => {}
+            },
+            next => said.push(next),
+        }
+    }
+    said
+}
+
+/// What git says is read whatever colour it is in, and nothing a program prints is lost.
+#[test]
+fn a_coloured_answer_is_read_as_its_words() {
+    let told = "\u{1b}[?2004l\r\u{1b}[31m??\u{1b}[m new.txt\r\n\u{1b}]0;title\u{7}done [1]";
+    assert_eq!(said(told.as_bytes()), "\r?? new.txt\r\ndone [1]");
+}
+
+/// Reads a terminal until it says a text, its sequences left out. Output: all it said.
 fn shown(case: &Case, id: &str, text: &str) -> String {
     let mut all = String::new();
     let reached = poll_until(Instant::now() + Duration::from_secs(60), || {
@@ -58,7 +83,7 @@ fn shown(case: &Case, id: &str, text: &str) -> String {
         let Ok(Answer::Output { data, .. }) = read else {
             panic!("{read:?}");
         };
-        all = String::from_utf8_lossy(&data).into_owned();
+        all = said(&data);
         all.contains(text)
     });
     assert!(reached, "no {text:?} in {all:?}");
