@@ -1,12 +1,18 @@
 use super::super::{Case, case, entries, icacls, output, plain, ran, read_sddl};
-use super::guarded::{guards, stops};
+use super::guarded::{guards, mate, stops};
 use super::sid_of;
 use super::started::{ENDS, starting, succeeds};
 use super::told::names;
 use crazyagent_win_sandbox::profile::Guard;
 use crazyagent_win_sandbox::release;
 use crazyagent_win_sandbox::request::REFUSED_EXIT;
+use std::fs;
 use std::path::{Path, PathBuf};
+
+const RECORD: &str = "protected.dacls";
+/// What the log says of a list that no guard wrote, and of one that an older build left.
+const OWNERS: &str = "has an access list that no guard of CrazyAgent wrote";
+const OLDER: &str = "was guarded by an older build of CrazyAgent";
 
 /// A case whose agent has one folder of its project guarded. Output: the case, and a file in the folder and the
 /// folder.
@@ -42,8 +48,153 @@ fn owned(folder: &Path) -> Vec<String> {
     all
 }
 
+/// The entry by which the list of a folder a container guards is told.
+fn mark(container: &str) -> String {
+    format!("(D;;0x100000;;;{})", sid_of(container))
+}
+
+/// Starts an agent, which has to end well. Output: what the helper said.
+fn starts(profile: &Path, case: &Case) -> String {
+    let started = output(starting(profile, &case.project, None), &ENDS);
+    assert!(started.status.success(), "{}", ran(&started));
+    String::from_utf8_lossy(&started.stderr).into_owned()
+}
+
+/// Whether one line of what a helper said has some words, names a path and ends with how to open it again.
+fn says(told: &str, words: &str, path: &Path) -> bool {
+    let path = plain(path);
+    told.lines().any(|line| {
+        line.contains(words) && names(line, &path) && line.trim_end().ends_with("/inheritance:e")
+    })
+}
+
+/// The list of a folder has one entry for each agent that guards it, at its head and for the folder alone, which goes
+/// with that agent's guard. What is in the folder has none.
+#[test]
+fn a_guarded_folder_has_an_entry_for_each_agent_that_guards_it() {
+    const ONE: &str = "crazyagent.test.changed.entry";
+    const TWO: &str = "crazyagent.test.changed.entry.two";
+    for guard in [Guard::Hidden, Guard::ReadOnly] {
+        let (case, paths) = guarding(ONE, guard);
+        let before = lists(&paths);
+        let other = mate(&case, TWO, &[(&paths[1], guard)]);
+        for (profile, here) in [(&case.profile, &[ONE][..]), (&other, &[ONE, TWO])] {
+            starts(profile, &case);
+            let now = lists(&paths);
+            for container in here {
+                assert_eq!(now[1].matches(&mark(container)).count(), 1, "{now:?}");
+            }
+            let first = now[1].find("(A;").unwrap();
+            assert_eq!(now[1][..first].matches("(D;;0x100000;").count(), here.len());
+            assert!(!now[0].contains("(D;"), "{now:?}");
+        }
+        release(&case.profile, ONE).unwrap();
+        let left = read_sddl(&paths[1]);
+        assert!(
+            !left.contains(&mark(ONE)) && left.contains(&mark(TWO)),
+            "{left}"
+        );
+        release(&other, TWO).unwrap();
+        assert_eq!(lists(&paths), before, "{guard:?}");
+    }
+}
+
+/// A release is stopped after a folder has its own list again and before the record forgets it. The owner then leaves
+/// the folder, takes another container off it or closes it: that is so still when the next agent that guards it ends,
+/// and the log names a folder whose list is another one than was found.
+#[test]
+fn what_the_owner_does_after_a_stopped_release_stays() {
+    const CONTAINER: &str = "crazyagent.test.changed.release";
+    const OTHER: &str = "crazyagent.test.changed.release.other";
+    for guard in [Guard::Hidden, Guard::ReadOnly] {
+        for change in ["", "/remove:g", "/inheritance:d"] {
+            let (case, paths) = guarding(CONTAINER, guard);
+            let (context, other) = (&paths[1], format!("*{}", sid_of(OTHER)));
+            icacls(context, &["/grant", &format!("{other}:(OI)(CI)(RX)")]);
+            let before = lists(&paths);
+            starts(&case.profile, &case);
+            let record = case.grants.join(RECORD);
+            let noted = fs::read(&record).unwrap();
+            release(&case.profile, CONTAINER).unwrap();
+            assert_eq!(lists(&paths), before);
+            fs::write(&record, noted).unwrap();
+            match change {
+                "" => {}
+                "/remove:g" => icacls(context, &[change, &other]),
+                _ => icacls(context, &[change]),
+            }
+            let owners = lists(&paths);
+            assert_eq!(owners == before, change.is_empty(), "{owners:?}");
+            let told = starts(&case.profile, &case);
+            assert_eq!(says(&told, OWNERS, context), !change.is_empty(), "{told}");
+            release(&case.profile, CONTAINER).unwrap();
+            assert_eq!(lists(&paths), owners, "{guard:?} {change}");
+        }
+    }
+}
+
+/// A guarded folder is moved and another one made in its place. The new one keeps the list it was made with, and the
+/// moved one stays closed with the entry it was moved with, also once another agent guarded it there.
+#[test]
+fn a_guarded_folder_that_is_moved_keeps_its_list_and_gives_the_new_one_nothing() {
+    const CONTAINER: &str = "crazyagent.test.changed.moved";
+    const LATER: &str = "crazyagent.test.changed.moved.later";
+    let (case, [_, context]) = guarding(CONTAINER, Guard::ReadOnly);
+    let before = entries(&context);
+    starts(&case.profile, &case);
+    let moved = case.project.join("moved");
+    fs::rename(&context, &moved).unwrap();
+    fs::create_dir(&context).unwrap();
+    assert!(entries(&moved).contains(&mark(CONTAINER)));
+    release(&case.profile, CONTAINER).unwrap();
+    assert_eq!(entries(&context), before);
+    let left = entries(&moved);
+    assert!(
+        left.starts_with("D:P") && left.contains(&mark(CONTAINER)),
+        "{left}"
+    );
+    assert!(
+        !left
+            .replace(&mark(CONTAINER), "")
+            .contains(&sid_of(CONTAINER)),
+        "{left}"
+    );
+
+    let later = mate(&case, LATER, &[(&moved, Guard::Hidden)]);
+    starts(&later, &case);
+    let both = entries(&moved);
+    for container in [CONTAINER, LATER] {
+        assert!(both.contains(&mark(container)), "{both}");
+    }
+    release(&later, LATER).unwrap();
+    assert_eq!(entries(&moved), left);
+    assert_eq!(entries(&context), before);
+}
+
+/// A record of an older build names a folder that is closed. The next start says so once and how to open it, and the
+/// folder stays closed when its agent ends.
+#[test]
+fn a_folder_an_older_build_left_closed_stays_closed_and_is_named_once() {
+    const CONTAINER: &str = "crazyagent.test.changed.older";
+    const EMPTY: &str = "0200080000000000";
+    for (version, more) in [(1, ""), (2, " -"), (3, " - -")] {
+        let (case, paths) = guarding(CONTAINER, Guard::ReadOnly);
+        let closed = closes(&paths);
+        let line = format!("1 0 {EMPTY} {EMPTY}{more} {}", plain(&paths[1]));
+        let text = format!("crazyagent-win-protected {version}\n{line}\n");
+        fs::write(case.grants.join(RECORD), text).unwrap();
+        for again in [false, true] {
+            let told = starts(&case.profile, &case);
+            assert_eq!(says(&told, OLDER, &paths[1]), !again, "{told}");
+            assert!(!told.contains(OWNERS), "{told}");
+        }
+        release(&case.profile, CONTAINER).unwrap();
+        assert_eq!(lists(&paths), closed, "{version}");
+    }
+}
+
 /// A start that guards a folder cannot write its list. The owner closes the folder after it, and it stays closed when
-/// the agent is released, with nothing said of whose the list is.
+/// the agent is released. The next start names the folder and how to open it again.
 #[test]
 fn a_folder_its_owner_closes_after_a_write_that_failed_stays_closed() {
     const CONTAINER: &str = "crazyagent.test.changed.failed";
@@ -58,10 +209,8 @@ fn a_folder_its_owner_closes_after_a_write_that_failed_stays_closed() {
             assert_eq!(lists(&paths), before, "nothing is written");
             let closed = closes(&paths);
             if again {
-                let started = output(starting(&case.profile, &case.project, None), &ENDS);
-                assert!(started.status.success(), "{}", ran(&started));
-                let told = String::from_utf8_lossy(&started.stderr).into_owned();
-                assert!(!told.contains("nobody can tell"), "{told}");
+                let told = starts(&case.profile, &case);
+                assert!(says(&told, OWNERS, &paths[1]), "{told}");
             }
             release(&case.profile, CONTAINER).unwrap();
             assert_eq!(lists(&paths), closed, "{guard:?} {again}");
@@ -70,8 +219,8 @@ fn a_folder_its_owner_closes_after_a_write_that_failed_stays_closed() {
 }
 
 /// A helper is stopped after it noted what it writes on a folder and before it did. The owner closes the folder, which
-/// for an agent that is kept out makes the very list the helper noted. It stays closed, and the next start says that
-/// nobody can tell who closed it and names it.
+/// for an agent that is kept out makes the very list the helper noted but for its entry. It stays closed, and the next
+/// start names it and how to open it again.
 #[test]
 fn a_folder_its_owner_closes_after_a_stopped_start_stays_closed() {
     const CONTAINER: &str = "crazyagent.test.changed.stopped";
@@ -83,12 +232,8 @@ fn a_folder_its_owner_closes_after_a_stopped_start_stays_closed() {
             assert_eq!(lists(&paths), before, "nothing is written");
             let closed = closes(&paths);
             if again {
-                let started = output(starting(&case.profile, &case.project, None), &ENDS);
-                assert!(started.status.success(), "{}", ran(&started));
-                let told = String::from_utf8_lossy(&started.stderr).into_owned();
-                let says = told.lines().find(|line| line.contains("nobody can tell"));
-                let named = says.is_some_and(|line| names(line, &plain(&paths[1])));
-                assert_eq!(named, guard == Guard::Hidden, "{told}");
+                let told = starts(&case.profile, &case);
+                assert!(says(&told, OWNERS, &paths[1]), "{told}");
             }
             release(&case.profile, CONTAINER).unwrap();
             assert_eq!(lists(&paths), closed, "{guard:?} {again}");
