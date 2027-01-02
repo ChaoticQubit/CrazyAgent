@@ -1195,11 +1195,12 @@ fn a_thousand_files_in_deletion_hold_a_release_up_once() {
         say(&format!(
             "a release beside {FILES} files in deletion: {stays:?}, {goes:?} as they go, paused {paused:?}"
         ));
+        assert!(stays < SOON / 6, "{stays:?}");
         if paused >= ANSWER_WAIT {
             continue;
         }
         assert!(left.is_ok(), "files that go are told as left: {left:?}");
-        assert!(stays < SOON / 6 && goes < SOON / 6, "{stays:?} {goes:?}");
+        assert!(goes < SOON / 6, "{goes:?}");
         return;
     }
     panic!("the files paused for {ANSWER_WAIT:?} or longer in each of {ROUNDS} rounds");
