@@ -88,6 +88,7 @@ mod starting;
 pub(crate) mod terminal;
 #[cfg(test)]
 pub(crate) mod tests;
+mod trashing;
 mod turn;
 mod typing;
 mod unended;
@@ -280,6 +281,8 @@ pub struct AgentCaps {
     runs: Arc<Runs>,
     /// The runs of the owner's shells, whose places nothing else can take.
     shell_table: Arc<Runs>,
+    /// The projects whose folder may be on its way to the Trash.
+    trashing: trashing::Trashing,
     projects: Box<dyn Projects>,
     accounts: Arc<dyn Accounts>,
     search: harness_file::Search,
@@ -330,6 +333,7 @@ impl AgentCaps {
             layout,
             runs: Arc::new(Runs::contained(kernel_sandbox::profile::warden::contained)),
             shell_table: Arc::new(Runs::contained(kernel_sandbox::profile::warden::contained)),
+            trashing: trashing::Trashing::default(),
             projects,
             accounts: accounts.into(),
             desk: None,

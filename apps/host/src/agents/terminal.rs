@@ -800,6 +800,7 @@ impl AgentCaps {
         size: Size,
     ) -> Result<String, Refusal> {
         let mut held = self.held_to_start()?;
+        self.stays(project)?;
         let saved = self.projects.launch_paths(project)?;
         let paths = match wanted.editor {
             None => saved,

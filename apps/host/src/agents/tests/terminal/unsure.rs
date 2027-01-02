@@ -38,7 +38,7 @@ fn listed(case: &Case) -> Vec<String> {
 /// Checks that a shell counts as open: it is listed, and its project stays where it is.
 fn counts(case: &Case, id: &str) {
     assert_eq!(case.caps.at_work("p1"), Some(AtWork::Shell));
-    let taken = case.caps.while_closed("p1", || ());
+    let taken = case.caps.while_closed("p1", |_| ());
     assert_eq!(taken, Err(AtWork::Shell));
     assert_eq!(listed(case), [id]);
 }

@@ -2,6 +2,7 @@ use super::{Step, landed, record};
 use crate::agents::AgentCaps;
 use crate::agents::terminal::{Action, Answer};
 use crate::agents::tests::{Case, PLUGIN};
+use crate::daemon::dispatch::owner_trash::within;
 use crate::daemon::dispatch::tests::{logged, over};
 use crate::daemon::dispatch::{Dispatch, Phase, Picking};
 use crate::poll_support::poll_until;
@@ -539,12 +540,12 @@ fn no_shell_opens_while_the_trash_takes_a_project() {
     let value = json!(["p1", folder]).to_string();
     let asked = std::thread::scope(|scope| {
         let mut asked = None;
-        let done = rig.dispatch.trash_by(&value, |at| {
+        let done = rig.dispatch.trash_by(&value, |at, _| {
             assert!(rig.agents.working().is_none(), "a shell could start");
             asked = Some(scope.spawn(|| rig.agents.terminal(shell())));
             let listed = rig.agents.terminal(Action::Shells {});
             assert_eq!(listed, Ok(Answer::Shells(Vec::new())));
-            fs::rename(at, &away).is_ok()
+            Some(fs::rename(at, &away).is_ok())
         });
         assert_eq!(done, Ok(()));
         asked.expect("the command ran").join().expect("answered")
@@ -553,6 +554,53 @@ fn no_shell_opens_while_the_trash_takes_a_project() {
     assert!(!folder.exists() && away.is_dir());
     let working = rig.agents.working().expect("nothing holds the agents");
     assert!(working.iter().all(|(_, count)| *count == 0), "{working:?}");
+}
+
+/// A Trash command that outlasts its answer leaves the agents free, and nothing starts in its project,
+/// which neither moves nor goes to the Trash again, until the command ended.
+#[test]
+fn a_trash_command_that_goes_on_holds_only_its_own_project_back() {
+    let rig = rig();
+    if rig.pick(Picking::PlanTrash, "p1")["refused"] == "projects_trash_unsupported" {
+        return;
+    }
+    let mut db = rig.db();
+    let tx = db.transaction().unwrap();
+    home::set_home(&tx, rig.kept.parent().unwrap()).unwrap();
+    tx.commit().unwrap();
+    let shell = Action::Shell {
+        project: "p1".into(),
+        rows: 24,
+        cols: 80,
+    };
+    let (end, ends) = std::sync::mpsc::channel::<()>();
+    let value = json!(["p1", rig.kept]).to_string();
+    let put = rig.dispatch.trash_by(&value, |_, taken| {
+        within(Duration::from_millis(50), taken, move || {
+            ends.recv_timeout(Duration::from_secs(60)).is_err()
+        })
+    });
+    assert_eq!(put, Err("projects_trash_unfinished"));
+    assert!(rig.agents.working().is_some(), "the agents are free");
+    let refused = format!("{:?}", rig.agents.terminal(shell));
+    assert!(refused.contains("agents_project_trashing"), "{refused}");
+    let agent = || {
+        rig.agents
+            .start(PLUGIN, "p1".into(), "claude-code".into(), "work".into())
+    };
+    let refused = format!("{:?}", agent().unwrap_err());
+    assert!(refused.contains("agents_project_trashing"), "{refused}");
+    let again = rig.pick(Picking::PlanTrash, "p1");
+    assert_eq!(again["refused"], "projects_trash_unfinished");
+    assert_eq!(
+        rig.agents.at_work("p1"),
+        Some(crate::agents::project_move::AtWork::Trash)
+    );
+    drop(end);
+    let free = || rig.agents.at_work("p1").is_none();
+    assert!(poll_until(Instant::now() + Duration::from_secs(60), free));
+    open_shell(&rig);
+    agent().expect("started");
 }
 
 #[test]

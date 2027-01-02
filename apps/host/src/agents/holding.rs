@@ -40,6 +40,7 @@ impl AgentCaps {
         if let Some(code) = self.unheld {
             return Err(failed(code));
         }
+        self.stays(project)?;
         if !cfg!(target_os = "linux") {
             return Ok(());
         }

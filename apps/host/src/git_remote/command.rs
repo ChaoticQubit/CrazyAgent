@@ -105,7 +105,7 @@ pub(crate) fn reach(command: &mut Command, helper: &str, none: &Path, scheme: &s
 
 /// Starts a program that reads nothing and leads a process group of its own. Input: the
 /// command, its output already set. Output: the child, or none.
-pub(super) fn start(command: &mut Command) -> Option<Child> {
+pub(crate) fn start(command: &mut Command) -> Option<Child> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;

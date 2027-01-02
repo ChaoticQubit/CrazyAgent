@@ -4,11 +4,13 @@
 use super::activity::{self, Told};
 use super::records::State;
 use super::terminal::Shell;
+use super::trashing::Taken;
 use super::turn::Turn;
-use super::{AgentCaps, aside, discarded_git, now_ms};
+use super::{AgentCaps, aside, discarded_git, failed, now_ms};
 use crate::plain_file;
 use kernel_common::names::CRAZYAGENT_DIRECTORY;
 use kernel_storage::folder::moved;
+use sdk::Refusal;
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -27,6 +29,8 @@ pub(crate) enum AtWork {
     Agent,
     /// A shell is open there, or that can't be told.
     Shell,
+    /// A Trash command that outlasted its call may still move the folder.
+    Trash,
 }
 
 impl AgentCaps {
@@ -38,7 +42,8 @@ impl AgentCaps {
 
     /// Runs `work` while nothing is at work in a project and no agent or shell of any project
     /// starts. What is open can be looked at and typed into meanwhile. Inputs: the project id and
-    /// the work, which asks nothing of the agents. Output: what the work answers.
+    /// the work, which asks nothing of the agents and gets what keeps every start in this project
+    /// refused for as long as it is held. Output: what the work answers.
     ///
     /// # Errors
     ///
@@ -46,16 +51,35 @@ impl AgentCaps {
     pub(crate) fn while_closed<T>(
         &self,
         project: &str,
-        work: impl FnOnce() -> T,
+        work: impl FnOnce(Taken) -> T,
     ) -> Result<T, AtWork> {
         let mut held = self.held();
         match self.working_in(&mut held, project) {
             Some(at_work) => Err(at_work),
-            None => Ok(held.apart(work)),
+            None => {
+                let taken = self.trashing.take(project);
+                Ok(held.apart(|| work(taken)))
+            }
+        }
+    }
+
+    /// Refuses a start in a project whose folder may still be on its way to the Trash. Input: the
+    /// project id.
+    ///
+    /// # Errors
+    ///
+    /// `agents_project_trashing`.
+    pub(super) fn stays(&self, project: &str) -> Result<(), Refusal> {
+        match self.trashing.has(project) {
+            true => Err(failed("agents_project_trashing")),
+            false => Ok(()),
         }
     }
 
     fn working_in(&self, held: &mut Turn<'_>, project: &str) -> Option<AtWork> {
+        if self.trashing.has(project) {
+            return Some(AtWork::Trash);
+        }
         let agent = held.records.all().any(|record| {
             let closed = matches!(record.state, State::Accepted | State::Discarded);
             record.project == project && !closed
