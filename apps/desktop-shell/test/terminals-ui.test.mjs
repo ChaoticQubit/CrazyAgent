@@ -9,7 +9,7 @@ const { isCovered, screenHeight } = await import("../frontend/terminal-box.js");
 
 const project = { page: "terminals", target: { kind: "project", id: "p1" } };
 
-const answers = (unserved, hidden_shuts_folder = false) => ({ "project_policy.shell": ok({ unserved, hidden_shuts_folder }) });
+const answers = (unserved, hidden_shuts_folder = false, git_reads_only = true, editor_runs = true) => ({ "project_policy.shell": ok({ unserved, hidden_shuts_folder, git_reads_only, editor_runs }) });
 const served = answers(null);
 const shellNode = (page) => page.nodes.some((node) => node.component.kind === "desktop_only" && node.component.feature === "terminal");
 
@@ -28,9 +28,17 @@ test("a project that hides a folder is told what a terminal cannot do beside it,
   const { desktop } = await plugin.renderBoth(project);
   assert.deepEqual(actions(desktop.page), ["term:shell:p1"]);
   assert.ok(shellNode(desktop.page));
-  assert.deepEqual(told(desktop.page), ["This project hides a folder, so a terminal can't make, rename or delete anything right beside that folder or directly in the folders above it. What is already there can still be edited."]);
+  assert.deepEqual(told(desktop.page), ["This project hides a folder, so a terminal can't make, rename or delete anything right beside that folder or directly in the folders above it. It can still change the files that were there when it opened, but not with a program that saves by replacing the file. To change files that came later, open a new shell."]);
   const plain = await loadPlugin("terminals-ui", served);
   assert.deepEqual(told((await plain.renderBoth(project)).desktop.page), []);
+});
+
+test("the tab says what Git cannot do in a shell and where to do it, unless the shell may", async () => {
+  const told = async (reply) => texts((await (await loadPlugin("terminals-ui", reply)).renderBoth(project)).desktop.page).filter((words) => /\bGit\b/u.test(words));
+  assert.deepEqual(await told(served), ["Git can't stage, commit or switch branches in a terminal here. Do that in the IDE tab, under Source Control, or in a terminal outside CrazyAgent."]);
+  assert.deepEqual(await told(answers(null, false, true, false)), ["Git can't stage, commit or switch branches in a terminal here. Do that in a terminal outside CrazyAgent."]);
+  assert.deepEqual(await told(answers(null, false, false)), []);
+  assert.deepEqual(await told(answers("terminal_unserved")), []);
 });
 
 test("where no project shell runs the tab says so and offers nothing that cannot work", async () => {

@@ -22,7 +22,7 @@ const open = (fixtures = {}) => loadPlugin("project-ui", {
   "projects.setup": ok({ about: "", tech_stack: [], platforms: [], research: [], pool: null }),
   "projects.overview": ok({ tabs: TAB_IDS.map(tab), refresh: { overview: "after_landing", apply: "always_ask", roadmap: "off" } }),
   "projects.roadmap": ok({ text: wireBytes(""), version: "0", edited: false, proposal: null, proposal_version: "0" }),
-  "project_policy.shell": ok({ unserved: null, hidden_shuts_folder: false }),
+  "project_policy.shell": ok({ unserved: null, hidden_shuts_folder: false, git_reads_only: true, editor_runs: true }),
   "agent_desk.activity": ok({ items: [], more: false }),
   ...fixtures,
 });
@@ -97,7 +97,7 @@ test("with commands off there is no Run and the reason is said once", async () =
 test("where no shell can open there is no Run and the reason is said once", async () => {
   const said = "Run is not offered: a project shell cannot open on this computer.";
   for (const code of ["terminal_unserved", "something_new"]) {
-    const shell = ok({ unserved: code, hidden_shuts_folder: false });
+    const shell = ok({ unserved: code, hidden_shuts_folder: false, git_reads_only: true, editor_runs: true });
     const { pages } = await onInstall(listed([line("make"), line("make test")]), { "project_policy.shell": shell });
     assert.deepEqual(runs(pages.desktop.page), [], code);
     assert.equal(drawn(pages.desktop.page).filter((each) => each === said).length, 1, code);

@@ -227,6 +227,8 @@ fn a_save_is_checked_versioned_and_read_back() {
         assert_eq!(save(None, &[], &[], 1), Ok(2));
         let shell = policies.shell("project-ui", PROJECT.to_owned()).unwrap();
         assert!(!shell.hidden_shuts_folder, "nothing is hidden");
+        assert!(shell.git_reads_only);
+        assert_eq!(shell.editor_runs, cfg!(target_os = "macos"));
         assert_eq!(save(None, &[], hidden, 2), Ok(3));
         let launched = launch_paths(storage, PROJECT);
         match AgentAccess::Sandboxed.refusal() {
@@ -413,6 +415,10 @@ fn a_launch_takes_the_saved_choices_and_refuses_what_it_cannot_hold() {
                 1,
             )
         };
+        let git_reads_only = || {
+            let shell = policies.shell("project-ui", PROJECT.to_owned());
+            shell.unwrap().git_reads_only
+        };
         let code = "project_policy_warning_missing".into();
         assert_eq!(warned("yes", full), Err(Refusal::Rejected { code }));
         let code = "project_policy_not_full".into();
@@ -421,7 +427,9 @@ fn a_launch_takes_the_saved_choices_and_refuses_what_it_cannot_hold() {
         assert_eq!(launched().unwrap().access, AgentAccess::Sandboxed);
         match AgentAccess::Full.refusal() {
             None => {
+                assert!(git_reads_only(), "a sandboxed shell only reads");
                 warned(super::FULL_ACCESS_WARNING, full).unwrap();
+                assert!(!git_reads_only(), "a Full access shell may write");
                 assert_eq!(launched().unwrap().access, AgentAccess::Full);
             }
             Some((_, code)) => {

@@ -414,7 +414,13 @@ const { actionable, button, el, heading, reply, row, stack, text } = __m2;
 
 const NO_TERMINALS = "Project terminals are not available on this system yet.";
 
-const BESIDE_HIDDEN = "This project hides a folder, so a terminal can't make, rename or delete anything right beside that folder or directly in the folders above it. What is already there can still be edited.";
+const BESIDE_HIDDEN = "This project hides a folder, so a terminal can't make, rename or delete anything right beside that folder or directly in the folders above it. It can still change the files that were there when it opened, but not with a program that saves by replacing the file. To change files that came later, open a new shell.";
+
+const GIT_READS = "Git can't stage, commit or switch branches in a terminal here.";
+
+const GIT_WRITES = "Do that in the IDE tab, under Source Control, or in a terminal outside CrazyAgent.";
+
+const GIT_WRITES_OUTSIDE = "Do that in a terminal outside CrazyAgent.";
 
 async function render(host      , input             )                       {
   const target = input.target;
@@ -428,6 +434,7 @@ async function render(host      , input             )                       {
     project === null ? heading("Terminals")
       : row(heading("Terminals"), button("New shell", `term:shell:${project}`, [], { icon: "plus" })),
     text("A login shell confined to the project. It keeps running while you look elsewhere.", "muted"),
+    ...(told?.git_reads_only ? [text(`${GIT_READS} ${told.editor_runs ? GIT_WRITES : GIT_WRITES_OUTSIDE}`, "muted")] : []),
     ...(told?.hidden_shuts_folder ? [text(BESIDE_HIDDEN, "muted")] : []),
     el({ kind: "desktop_only", feature: "terminal", title: "Terminal", handle: "shell" }),
   ));

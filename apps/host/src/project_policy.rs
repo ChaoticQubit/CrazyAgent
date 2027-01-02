@@ -418,6 +418,14 @@ pub(crate) fn new_project_policy() -> AgentPolicy {
     }
 }
 
+/// Whether a project's editor can run on this system.
+fn editor_runs() -> bool {
+    #[cfg(unix)]
+    return kernel_sandbox::editor::qualified();
+    #[cfg(not(unix))]
+    false
+}
+
 /// The policy a record holds, checked again. Input: its JSON, none when nothing was saved,
 /// which is the most limited level with every folder shared read-only. A saved shared folders
 /// choice that names no scope shares none.
@@ -857,10 +865,15 @@ impl project_policy::Provide for PolicyCaps<'_> {
         project: String,
     ) -> Result<project_policy::ProjectShell, Refusal> {
         project_folder(self.storage, self.state, &project)?;
-        let hides = !record(self.storage, &project)?.hidden_paths.is_empty();
+        let held = record(self.storage, &project)?;
+        let hides = !held.hidden_paths.is_empty();
+        let full = launch_policy(held.policy.as_deref())
+            .is_ok_and(|policy| policy.access == AgentAccess::Full);
         Ok(project_policy::ProjectShell {
             unserved: crate::layout::shell_unserved().map(str::to_owned),
             hidden_shuts_folder: hides && HIDDEN_SHUTS_ITS_FOLDER,
+            git_reads_only: !full,
+            editor_runs: editor_runs(),
         })
     }
 

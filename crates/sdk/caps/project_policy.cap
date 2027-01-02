@@ -30,7 +30,7 @@ capability project_policy.instruction_file(project: text, name: text) -> Instruc
   needs: project_policy.read
   access: read
   words: "Read an instruction file in your project's folder"
-type ProjectShell { unserved: option<text>, hidden_shuts_folder: bool }
+type ProjectShell { unserved: option<text>, hidden_shuts_folder: bool, git_reads_only: bool, editor_runs: bool }
 capability project_policy.shell(project: text) -> ProjectShell
   tier: kernel
   needs: project_policy.read

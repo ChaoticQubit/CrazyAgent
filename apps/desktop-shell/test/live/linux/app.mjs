@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { standIn } from "../stand-in.mjs";
 import { settled, until } from "../steps.mjs";
@@ -299,6 +299,15 @@ await step("the shell writes no hook of git", withShell, async () => {
   await answers(app, "clear; echo x > .git/hooks/pre-commit || echo unhooked-$((1+1))", /unhooked-2/u);
   assert.ok(!existsSync(join(folder, ".git/hooks/pre-commit")));
 });
+await step("the shell shows a name with accents as it is, and the tab says what git cannot do there", withShell, async () => {
+  const accents = join(folder, "Übung é.txt");
+  writeFileSync(accents, "one\n");
+  await shell(app, project);
+  await app.shows("Git can't stage, commit or switch branches in a terminal here. Do that in a terminal outside CrazyAgent.");
+  await answers(app, "clear; ls; git status --short", /Übung é\.txt[^]*\?\? "Übung é\.txt"/u);
+  await app.picture("shell-names-with-accents");
+  rmSync(accents);
+});
 await step("a hidden folder is closed to a shell, which the tab tells", [...ready, () => supervisor("on")], async () => {
   const closes = repository("second");
   mkdirSync(join(closes, "private"));
@@ -346,6 +355,7 @@ await step("a refused sandbox says why and what to do", withAccount, async () =>
   await app.picture("sandbox-refused");
   await app.go(`#/project/${project}/terminals`);
   await app.tap("New shell", ".frame-main");
+  await app.shows("The terminal didn't open.");
   await app.shows("Open Settings, Sandbox, set Linux call supervisor to On");
   await app.picture("shell-refused");
 });

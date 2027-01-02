@@ -207,7 +207,12 @@ fn the_confirmed_line_is_typed_into_a_new_shell_of_the_project_and_run() {
         None,
     );
     let served: Value = serde_json::from_slice(&served).expect("a reply");
-    let told = json!({ "unserved": null, "hidden_shuts_folder": false });
+    let told = json!({
+        "unserved": null,
+        "hidden_shuts_folder": false,
+        "git_reads_only": true,
+        "editor_runs": cfg!(target_os = "macos"),
+    });
     assert_eq!(served, json!({ "output": told }));
     let opened = fixture.run(version, 0, &plan["digest"]);
     let id = opened["terminal"].as_str().expect("a terminal").to_owned();

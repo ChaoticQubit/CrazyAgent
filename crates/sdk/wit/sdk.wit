@@ -2825,6 +2825,8 @@ interface project-policy-types {
   record project-shell {
     unserved: option<string>,
     hidden-shuts-folder: bool,
+    git-reads-only: bool,
+    editor-runs: bool,
   }
 
   record readme {
