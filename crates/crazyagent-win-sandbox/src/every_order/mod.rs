@@ -7,8 +7,8 @@ mod wider;
 use crate::dacl::{ALL_APPLICATION_PACKAGES, entries, reaches, specific};
 use crate::plan::{same, within};
 use disk::{
-    AGENTS, Ask, Disk, FULL, GUARDED, Map, NOBODY, NONE, PATHS, Told, Values, Way, entry, list,
-    parts, passed, rights,
+    AGENTS, Ask, CHILD, Disk, FULL, GUARDED, Map, NOBODY, NONE, PATHS, Told, Values, Way, entry,
+    list, parts, passed, rights,
 };
 use helper::{Act, Ended, Helper, Plan};
 
@@ -104,7 +104,8 @@ struct Own {
 /// Where an agent's helper is: which one of its acts, what that one was told, which plan the agent runs by and
 /// whether an act was stopped or left something and none came to its end since. How many changes of the owner's there were when the
 /// act began goes with it, and with the plan, where one lets a packaged program in. What guards of others that stood
-/// since the agent runs leave to everybody in each folder goes with it, too, nothing where one stood before.
+/// since the agent runs leave to everybody in each folder goes with it, too, nothing where one stood before. So does
+/// whether it started beside a deletion ([`Ended::Misses`]) since it was released last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Actor {
     act: u8,
@@ -113,6 +114,7 @@ struct Actor {
     runs: Option<(Plan, u8)>,
     left: [u32; 3],
     stopped: bool,
+    misses: bool,
 }
 
 /// How many changes the owner has made, and a bit for each of them that came while its folder took nothing from
@@ -391,6 +393,8 @@ impl Orders<'_> {
                     }
                     then.runs = runs(*act, ended).map(|plan| (plan, then.began));
                     then.stopped = matches!(ended, Ended::Left | Ended::Lacks);
+                    then.misses |= ended == Ended::Misses;
+                    then.misses &= ended != Ended::Over;
                     self.advance(me, &mut then);
                     self.trace
                         .push(format!("{me} is done with {act:?}: {ended:?}"));
@@ -406,7 +410,8 @@ impl Orders<'_> {
             }
             let mut next = State { disk, ..state };
             next.actors[usize::from(me)] = then;
-            let begins = matches!(asked, Ok(Ended::Runs | Ended::Lacks)).then_some(me);
+            let begins = asked.is_ok_and(|ended| runs(Act::Start(Plan::Nothing), ended).is_some());
+            let begins = begins.then_some(me);
             self.leaves(&mut next, begins);
             orders += self.walk(next);
             self.trace.pop();
@@ -548,7 +553,8 @@ impl Orders<'_> {
                         "agent {me} can do more in {path} by an entry that is not its own"
                     );
                 }
-                if quiet && whole && !closed {
+                let misses = at == CHILD && state.actors[me].misses;
+                if quiet && whole && !closed && !misses {
                     let left = match guarded {
                         true => wanted & state.actors[me].left[at],
                         false => wanted,
@@ -702,7 +708,9 @@ impl Case<'_> {
 /// The plan an agent runs by once an act ended.
 fn runs(act: Act, ended: Ended) -> Option<Plan> {
     match act {
-        Act::Start(plan) if matches!(ended, Ended::Runs | Ended::Lacks) => Some(plan),
+        Act::Start(plan) if matches!(ended, Ended::Runs | Ended::Lacks | Ended::Misses) => {
+            Some(plan)
+        }
         _ => None,
     }
 }
@@ -832,6 +840,7 @@ fn walked(known: &mut Known, case: Case<'_>) -> (u128, usize) {
             runs: before[usize::from(me)].map(|(plan, _)| (plan, 0)),
             left: before[usize::from(me)].map_or(ALL, |(_, left)| left),
             stopped: false,
+            misses: false,
         }
     });
     let count = orders.walk(State {
@@ -1075,6 +1084,65 @@ fn a_program_takes_a_deletion_back_at_any_step() {
         })
         .collect();
     every_order_of("a program takes a deletion back", &cases);
+}
+
+/// An agent starts while a program is deleting the folder in the guarded one. Output: what it can do in there once
+/// the program took that back, and then after each of some more acts.
+fn beside_a_deletion(start: Act, then: &[Act]) -> Vec<u32> {
+    let story = Story::of(&[], [&[start], &[], &[]]);
+    let mut known = Known::default();
+    let mut disk = project(&mut known.values, Own::default());
+    let mut orders = Orders {
+        case: story.shut(Way::Deleting, 0),
+        known: &mut known,
+        owners: Vec::new(),
+        counted: Map::default(),
+        ends: Map::default(),
+        trace: Vec::new(),
+    };
+    disk.way = Way::Deleting;
+    assert_eq!(orders.whole(&mut disk, R, start), Ended::Misses, "it runs");
+    disk.way = Way::Free;
+    let mut has = vec![orders.known.has(disk.folders[CHILD].0, 0).0];
+    for act in then {
+        assert!(matches!(
+            orders.whole(&mut disk, R, *act),
+            Ended::Runs | Ended::Over
+        ));
+        has.push(orders.known.has(disk.folders[CHILD].0, 0).0);
+    }
+    has
+}
+
+/// An agent starts while a program is deleting a folder its profile lets it in, and the program takes that back: the
+/// agent is locked out of that folder, also when it starts again, until it is released. Its next start after that
+/// lets it in.
+#[test]
+fn an_agent_that_starts_beside_a_deletion_lacks_that_folder_until_it_is_released() {
+    for (start, all) in [(WRITES, MODIFY), (INSIDE, MODIFY), (READS, READ)] {
+        let has = beside_a_deletion(start, &[start, ENDS, start]);
+        assert_eq!(has, [0, 0, 0, all], "{start:?}");
+    }
+}
+
+/// An agent starts while a program is deleting the folder in the guarded one, at any moment, and the program takes
+/// that back at any later one or at the end, also beside a guard and while a helper is stopped. But for that folder
+/// ([`an_agent_that_starts_beside_a_deletion_lacks_that_folder_until_it_is_released`]) it has all its profile names.
+#[test]
+fn an_agent_starts_beside_a_deletion_at_any_step() {
+    let stories = [
+        Story::of(&[], [&[WRITES, WRITES], &[], &[]]),
+        Story::of(&[], [&[READS, ENDS, READS], &[], &[]]),
+        Story::of(&[(R, READS)], [&[WRITES], &[], &[]]),
+        Story::of(&[(R, WRITES)], [&[ENDS, INSIDE], &[], &[]]),
+        Story::of(&[], [&[WRITES], &[GUARDS, ENDS], &[]]),
+        Story::of(&[(Q, GUARDS)], [&[WRITES], &[ENDS], &[]]),
+        Story::of(&[(Q, HIDES)], [&[INSIDE], &[ENDS], &[]]),
+    ];
+    let cases = stories
+        .iter()
+        .flat_map(|story| [0, 1].map(|kills| story.shut(Way::Deleting, kills)));
+    every_order_of("a start beside a deletion", &cases.collect::<Vec<_>>());
 }
 
 /// The drive of all folders goes before, between or after what helpers do, and comes back or does not.

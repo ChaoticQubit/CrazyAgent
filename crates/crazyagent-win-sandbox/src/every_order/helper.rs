@@ -23,6 +23,9 @@ pub enum Ended {
     Runs,
     /// The agent runs, and what is in a folder that could not be listed waits for the next start.
     Lacks,
+    /// The agent runs, and lacks a folder that a program was deleting while it started, should that one take the
+    /// deletion back. Nothing is noted for the next start.
+    Misses,
     /// The agent is released.
     Over,
     /// The start was refused, or the release left something for the next one.
@@ -536,13 +539,13 @@ impl<'v, 't> Helper<'v, 't> {
         Ok(done)
     }
 
-    /// `given::hand_on`. Output: whether the agent may start, and the paths with something below that lacks what
-    /// it gets.
-    fn hand_on<'a>(&mut self, below: &[Below<'a>]) -> Goes<(bool, Vec<&'a str>)> {
+    /// `given::hand_on`. Output: whether the agent may start, the paths with something below that lacks what
+    /// it gets, and whether a folder in deletion did not get the agent's entry.
+    fn hand_on<'a>(&mut self, below: &[Below<'a>]) -> Goes<(bool, Vec<&'a str>, bool)> {
         let through: Vec<&str> = below.iter().map(|one| one.root.path).collect();
         let files = self.saved.declares(&through);
         let roots: Vec<Root<'a>> = below.iter().map(|one| one.root).collect();
-        let (mut strict_holds, mut lacking) = (true, Vec::new());
+        let (mut strict_holds, mut lacking, mut misses) = (true, Vec::new(), false);
         for walk in walks(&roots, &[]) {
             files.covers(walk[0].path);
             let mut inside = vec![walk[0].path];
@@ -570,6 +573,8 @@ impl<'v, 't> Helper<'v, 't> {
                         if whole || told != Told::Going {
                             strict_holds &= !around.iter().any(|one| one.strict);
                             lacking.push(within_root);
+                        } else {
+                            misses = true;
                         }
                         continue;
                     }
@@ -583,7 +588,7 @@ impl<'v, 't> Helper<'v, 't> {
                 }
             }
         }
-        Ok((strict_holds, lacking))
+        Ok((strict_holds, lacking, misses))
     }
 
     /// `Record::begin` and `Record::reconcile`.
@@ -731,7 +736,7 @@ impl<'v, 't> Helper<'v, 't> {
                 handed.remove(*at);
             }
         }
-        let (holds, lacks) = self.hand_on(&handed)?;
+        let (holds, lacks, misses) = self.hand_on(&handed)?;
         if !holds {
             return Ok(Ended::Left);
         }
@@ -745,10 +750,10 @@ impl<'v, 't> Helper<'v, 't> {
         let done = grants::union(aces, &grants::undone(&before, &back.away));
         let done = grants::ended(&grants::begun(&done, &lacking), &behind);
         self.save(grants::with_roots(&before, done), away)?;
-        Ok(if lacking.is_empty() && behind.is_empty() {
-            Ended::Runs
-        } else {
-            Ended::Lacks
+        Ok(match (lacking.is_empty() && behind.is_empty(), misses) {
+            (false, _) => Ended::Lacks,
+            (true, true) => Ended::Misses,
+            (true, false) => Ended::Runs,
         })
     }
 
@@ -814,8 +819,11 @@ impl<'v, 't> Helper<'v, 't> {
             left_over |= here.len() < walk.len();
             done.extend(here);
         }
-        let (followed, behind) = self.hand_on(&ended_guards(&behind))?;
-        assert!(followed, "nothing is strict at a release");
+        let (followed, behind, misses) = self.hand_on(&ended_guards(&behind))?;
+        assert!(
+            followed && !misses,
+            "nothing is strict or the agent's alone at a release"
+        );
         left_over |= !behind.is_empty();
         if !walked.is_empty() {
             let mut shared = self.take()?;

@@ -6,7 +6,6 @@ const DEEP: Act = Act::Start(Plan::GuardsDeep);
 const HIDES_DEEP: Act = Act::Start(Plan::HidesDeep);
 const HIDES_IN: Act = Act::Start(Plan::HidesIn);
 const INSIDE_DEEP: Act = Act::Start(Plan::InsideGuardsDeep);
-const CHILD: usize = disk::CHILD;
 const PLAIN: Own = Own {
     cut: false,
     lets: None,
