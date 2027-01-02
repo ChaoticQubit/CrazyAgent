@@ -13,6 +13,7 @@ const TRASH: Readonly<Record<string, string>> = {
   projects_trash_owner: "This folder belongs to another user, so it stays where it is.",
   projects_trash_unsupported: "Moving a folder to the Trash isn't available on this computer. Remove the project and delete the folder yourself.",
   projects_trash_changed: "The folder changed since you were asked. Nothing was moved.",
+  projects_trash_unfinished: "The folder isn't in the Trash yet. The move goes on by itself, and nothing starts in this project until it ends. Look again in a minute.",
   projects_trash_failed: "The folder couldn't be moved to the Trash. It is still where it was.",
 };
 

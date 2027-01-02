@@ -70,6 +70,8 @@ const WORDS: { readonly [code: string]: string } = {
   agents_repository_too_many_files: "This folder holds too many files for a first commit. Add them to .gitignore and try again.",
   agents_harness_unserved: "This build can't run that harness yet.",
   agents_running_full: "Too many agents are running. Stop one and try again.",
+  exec_runs_full: "Too many programs are running or kept at once, so nothing started. Accept or discard an agent that ended, or stop one, then try again.",
+  agents_project_trashing: "This project's folder is on its way to the Trash, so nothing started. Try again in a minute.",
   agents_terminal_unserved: "This build can't start an agent in a terminal yet.",
   agents_task_invalid: "Write what the agent should do, in 8 KB or less.",
   agents_message_invalid: "Write a message of 8 KB or less.",

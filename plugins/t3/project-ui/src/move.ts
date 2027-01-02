@@ -20,6 +20,7 @@ const WORDS: Readonly<Record<string, string>> = {
   projects_move_stopped: "CrazyAgent closed before the folder was moved or copied, so the project stays where it was.",
   projects_move_agents: "An agent works in this project, or its work isn't accepted yet. Accept or discard it first.",
   projects_move_agents_unknown: "CrazyAgent can't tell whether agents are working, so nothing was moved.",
+  projects_move_trashing: "This project's folder is on its way to the Trash. Try again in a minute.",
   projects_move_terminals: "Close this project's terminals first, those in its editor too.",
   projects_move_exists: "Your projects folder already has a folder with this name. Nothing was moved.",
   projects_move_cross_volume: "This folder is on another disk, so it can't be moved. Use Copy.",

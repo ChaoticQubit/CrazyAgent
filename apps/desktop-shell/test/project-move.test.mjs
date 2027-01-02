@@ -70,6 +70,10 @@ test("a refused move says why, and a declined one says nothing", async () => {
   await page(busy);
   await busy.act("move-project");
   assert.ok(texts(await page(busy)).includes("Close this project's terminals first, those in its editor too."));
+  const leaving = await open({ "owner.move_project": refused("projects_move_trashing") });
+  await page(leaving);
+  await leaving.act("move-project");
+  assert.ok(texts(await page(leaving)).includes("This project's folder is on its way to the Trash. Try again in a minute."));
   const declined = await open({ "owner.move_project": refused("owner_declined") });
   await page(declined);
   const before = texts(await page(declined));
@@ -224,4 +228,14 @@ test("a project with an open terminal stays when its folder should go to the Tra
   await busy.act("trash");
   assert.ok(!busy.calls.some(([name]) => name === "projects.remove"));
   assert.ok(texts((await busy.render(at)).page).includes("Close this project's terminals first, those in its editor too."));
+});
+
+test("a folder still on its way to the Trash keeps its project, and the page says so", async () => {
+  const remove = { ...AT, page: "settings-remove" };
+  const plugin = await open({ "owner.trash_project": refused("projects_trash_unfinished") });
+  await plugin.render(remove);
+  await plugin.act("trash");
+  assert.ok(!plugin.calls.some(([name]) => name === "projects.remove"));
+  assert.ok(texts((await plugin.render(remove)).page).includes(
+    "The folder isn't in the Trash yet. The move goes on by itself, and nothing starts in this project until it ends. Look again in a minute."));
 });

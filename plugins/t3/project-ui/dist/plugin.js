@@ -4218,6 +4218,8 @@ const WORDS                                      = {
   agents_repository_too_many_files: "This folder holds too many files for a first commit. Add them to .gitignore and try again.",
   agents_harness_unserved: "This build can't run that harness yet.",
   agents_running_full: "Too many agents are running. Stop one and try again.",
+  exec_runs_full: "Too many programs are running or kept at once, so nothing started. Accept or discard an agent that ended, or stop one, then try again.",
+  agents_project_trashing: "This project's folder is on its way to the Trash, so nothing started. Try again in a minute.",
   agents_terminal_unserved: "This build can't start an agent in a terminal yet.",
   agents_task_invalid: "Write what the agent should do, in 8 KB or less.",
   agents_message_invalid: "Write a message of 8 KB or less.",
@@ -4578,6 +4580,7 @@ const WORDS                                   = {
   projects_move_stopped: "CrazyAgent closed before the folder was moved or copied, so the project stays where it was.",
   projects_move_agents: "An agent works in this project, or its work isn't accepted yet. Accept or discard it first.",
   projects_move_agents_unknown: "CrazyAgent can't tell whether agents are working, so nothing was moved.",
+  projects_move_trashing: "This project's folder is on its way to the Trash. Try again in a minute.",
   projects_move_terminals: "Close this project's terminals first, those in its editor too.",
   projects_move_exists: "Your projects folder already has a folder with this name. Nothing was moved.",
   projects_move_cross_volume: "This folder is on another disk, so it can't be moved. Use Copy.",
@@ -4905,6 +4908,7 @@ const TRASH                                   = {
   projects_trash_owner: "This folder belongs to another user, so it stays where it is.",
   projects_trash_unsupported: "Moving a folder to the Trash isn't available on this computer. Remove the project and delete the folder yourself.",
   projects_trash_changed: "The folder changed since you were asked. Nothing was moved.",
+  projects_trash_unfinished: "The folder isn't in the Trash yet. The move goes on by itself, and nothing starts in this project until it ends. Look again in a minute.",
   projects_trash_failed: "The folder couldn't be moved to the Trash. It is still where it was.",
 };
 

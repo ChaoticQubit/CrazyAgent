@@ -65,6 +65,8 @@ const SENTENCES = {
     terminal_input_invalid: "CrazyAgent could not read what was typed.",
     agents_project_unknown: "The project's folder could not be found.",
     agents_project_missing: "The project's folder is missing. Put it back, then try again.",
+    agents_project_trashing: "This project's folder is on its way to the Trash, so nothing started. Try again in a minute.",
+    exec_runs_full: "Too many programs are running or kept at once, so nothing started. Accept or discard an agent that ended, or stop one, then try again.",
     agents_network_unavailable: NO_NETWORK,
     agents_proxy_unavailable: NO_NETWORK,
     agents_endpoint_refused: NO_NETWORK,
