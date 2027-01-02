@@ -203,8 +203,8 @@ fn written(list: &[u8]) -> Result<Vec<Vec<u8>>, &'static str> {
 /// that takes from above again counts as seen for the first time, with the packages' allows its owner had. A path already guarded is marked
 /// changed when its list is neither the boundary's own ([`Snapshot`]) nor its uncut original, as when the
 /// owner edited it. A container's way through the path is no
-/// such edit and is never kept ([`split`]). That a release began to give the path back stays noted, which a caller
-/// that cuts the path takes off. Inputs: the saved snapshot if any, the
+/// such edit and is never kept ([`split`]). That a release began to give the path back stays noted while the path
+/// takes nothing from above, and a caller that cuts it takes that off. Inputs: the saved snapshot if any, the
 /// path, the container SID, whether its list is protected now, its list now, the list
 /// about to be written and the other containers whose access is being taken back. Output: the snapshot, or the
 /// refusal when a list is malformed or longer than the boundary keeps.
@@ -250,7 +250,7 @@ pub fn guard(
             before: (current != target).then_some(current),
             set: target,
             changed: false,
-            back: saved.and_then(|saved| saved.back.clone()),
+            back: None,
         });
     };
     assert!(same(&saved.path, path));

@@ -251,6 +251,16 @@ fn a_folder_its_owner_cuts_beside_another_agent_stays_cut() {
     );
 }
 
+/// A folder is hidden and lets others in. Its last release is stopped before it gives the folder its list back, and
+/// the owner has the folder take from above again while another agent finishes that. What the guard took off is there
+/// again: it is not what the owner took off.
+#[test]
+fn a_folder_its_owner_opens_beside_another_agent_lets_the_same_in() {
+    let all = [ENDS, WRITES].map(|act| Story::of(&[(R, HIDES)], [&[act], &[INSIDE], &[]]));
+    let opens = [does(Kind::Open)];
+    run("opened beside another", &all, LETS_IN, &opens, (1, 0));
+}
+
 /// The owner changes a folder that is guarded, the last release is stopped, and another agent may end before it is
 /// finished. What the owner sees on the folder and takes off then does not come back.
 #[test]
