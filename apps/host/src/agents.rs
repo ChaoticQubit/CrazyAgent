@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crazyagent_plugin_harnesses::launch::Account;
 use crazyagent_plugin_harnesses::spec::harness as known_harness;
 use kernel_processes::exec::{
-    End, KEPT_BYTES_MAX, Owner, READ_BYTES_MAX, RunId, Runs, WRITE_BYTES_MAX,
+    End, KEPT_BYTES_MAX, Owner, READ_BYTES_MAX, RUNS_MAX, RunId, Runs, WRITE_BYTES_MAX,
 };
 use kernel_processes::finding::Places;
 use kernel_sandbox::model_proxy::ModelProxy;
@@ -116,6 +116,11 @@ pub const TASK_BYTES_MAX: usize = 32 * 1024;
 
 /// The most agents running at once.
 pub const RUNNING_MAX: usize = 8;
+
+/// The most agents whose run is kept, those that ended included, so that git, a sign-in and a graph
+/// always find a place beside them.
+const LIVE_MAX: usize = RUNS_MAX - 12;
+const _: () = assert!(RUNNING_MAX < LIVE_MAX);
 
 /// The folder of the agent records under the host's state folder.
 const RECORDS_FOLDER: &str = "agent-records";
@@ -271,6 +276,8 @@ pub struct AgentCaps {
     layout: HostLayout,
     exec: Arc<ExecCaps>,
     runs: Arc<Runs>,
+    /// The runs of the owner's shells, whose places nothing else can take.
+    shell_table: Arc<Runs>,
     projects: Box<dyn Projects>,
     accounts: Arc<dyn Accounts>,
     search: harness_file::Search,
@@ -320,6 +327,7 @@ impl AgentCaps {
             exec: Arc::new(ExecCaps::new(layout.clone(), places)),
             layout,
             runs: Arc::new(Runs::contained(kernel_sandbox::profile::warden::contained)),
+            shell_table: Arc::new(Runs::contained(kernel_sandbox::profile::warden::contained)),
             projects,
             accounts: accounts.into(),
             desk: None,
@@ -619,14 +627,14 @@ impl AgentCaps {
     /// is still to be read. One that ended and was not closed is not open.
     fn shell_runs(&self, shell: &terminal::Shell) -> bool {
         let (owner, run) = shell.run;
-        let read = self.runs.read(owner, run, 0);
+        let read = self.shell_table.read(owner, run, 0);
         read.is_ok_and(|read| read.ending.is_none())
     }
 
     /// Keeps how every open project shell that ended by itself did.
     fn settle_shells(&self, held: &mut Held) {
         for (id, shell) in &held.shells {
-            let end = self.runs.end(shell.run.0, shell.run.1);
+            let end = self.shell_table.end(shell.run.0, shell.run.1);
             if end != Ok(End::Open) {
                 held.unended.ended(id, end == Ok(End::Whole));
             }
@@ -730,12 +738,12 @@ impl AgentCaps {
         ended
     }
 
-    /// Stops a run of the agents' table and takes it off. Inputs: its owner and id. Output:
+    /// Stops a run and takes it off its table. Inputs: the table, the run's owner and id. Output:
     /// what is known of everything it started, nothing for a run already gone.
-    fn end_run(&self, owner: Owner, run: RunId) -> End {
+    fn end_run(runs: &Runs, owner: Owner, run: RunId) -> End {
         land::steps::did("end");
-        let end = self.runs.kill(owner, run).unwrap_or(End::Untold);
-        let _ = self.runs.stop(owner, run);
+        let end = runs.kill(owner, run).unwrap_or(End::Untold);
+        let _ = runs.stop(owner, run);
         end
     }
 
@@ -744,7 +752,7 @@ impl AgentCaps {
     /// is waited for. Inputs: the turn and the id of an open shell. Output: as for [`stopped`].
     fn end_shell(&self, held: &mut turn::Turn<'_>, id: &str) -> Result<(), Refusal> {
         let shell = held.shells.remove(id).expect("an open shell");
-        let end = held.apart(|| self.end_run(shell.run.0, shell.run.1));
+        let end = held.apart(|| Self::end_run(&self.shell_table, shell.run.0, shell.run.1));
         held.unended.ended(id, end == End::Whole);
         stopped(end)
     }
@@ -795,7 +803,7 @@ impl AgentCaps {
             }
             drop(live.channel);
             land::steps::at("run ends");
-            let end = self.end_run(live.leaves.owner, live.run);
+            let end = Self::end_run(&self.runs, live.leaves.owner, live.run);
             if let Some(usage) = &live.usage {
                 usage.collect();
             }
@@ -1382,7 +1390,7 @@ impl Drop for AgentCaps {
                 usage.collect();
             }
             drop(live.channel);
-            let end = self.end_run(live.leaves.owner, live.run);
+            let end = Self::end_run(&self.runs, live.leaves.owner, live.run);
             let ended = end == End::Whole;
             if let Ok(mut record) = Self::record(&held, &id)
                 && Self::written_by(&mut held, &mut record, |writer| writer.ended(ended)).is_err()

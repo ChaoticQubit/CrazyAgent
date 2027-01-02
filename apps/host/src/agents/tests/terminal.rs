@@ -547,7 +547,7 @@ fn a_shell_the_host_ended_is_told_of_as_gone_also_by_a_read_that_was_under_way()
     let run = case.caps.held.look().shells[&id].run;
     let taken = case.caps.held().shells.remove(&id);
     assert!(taken.is_some());
-    assert_ne!(case.caps.runs.kill(run.0, run.1), Ok(End::Open));
+    assert_ne!(case.caps.shell_table.kill(run.0, run.1), Ok(End::Open));
     let Ok(Answer::Output {
         data, next, ended, ..
     }) = case.caps.read_on(&id, run, 0)
@@ -556,7 +556,7 @@ fn a_shell_the_host_ended_is_told_of_as_gone_also_by_a_read_that_was_under_way()
     };
     assert!(said(&data).contains("last") && !ended, "{}", said(&data));
     refused(case.caps.read_on(&id, run, next), "terminal_unknown");
-    case.caps.runs.stop(run.0, run.1).expect("taken off");
+    case.caps.shell_table.stop(run.0, run.1).expect("taken off");
     refused(case.caps.read_on(&id, run, next), "terminal_unknown");
 }
 

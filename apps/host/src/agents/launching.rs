@@ -111,6 +111,7 @@ impl AgentCaps {
         }
         let spec = known_harness(&record.harness).map_err(rejected)?;
         self.make_room(held)?;
+        self.make_place(held);
         if held
             .live
             .values()
@@ -196,7 +197,7 @@ impl AgentCaps {
                     Ok(usage) => Some(usage),
                     Err(code) => {
                         let end = held.apart(|| {
-                            let end = self.end_run(owner, run);
+                            let end = Self::end_run(&self.runs, owner, run);
                             drop(credential);
                             home_caches::leave(&self.layout, carried, end, &leaves);
                             end
@@ -616,7 +617,7 @@ impl AgentCaps {
                 key_files,
             }),
             Err(code) => {
-                let end = self.end_run(leaves.owner, run);
+                let end = Self::end_run(&self.runs, leaves.owner, run);
                 Err(Unstarted {
                     refusal: given_up(end, code),
                     end,

@@ -13,7 +13,7 @@ use super::records::{Record, State};
 use super::starting::{Asked, Born};
 use super::terminal::{Answer, SESSION_TASK};
 use super::turn::Turn;
-use super::{AgentCaps, Driver, Held, Picked, RUNNING_MAX, failed, rejected};
+use super::{AgentCaps, Driver, Held, LIVE_MAX, Picked, RUNNING_MAX, failed, rejected};
 use crate::sdk_exec::PROGRAM_MISSING;
 use crate::start_checks::{PROGRAM_REPLACEABLE, PROGRAM_SECOND_NAME};
 
@@ -247,6 +247,25 @@ impl AgentCaps {
         match oldest {
             Some(id) => self.halt_untouched(held, &id),
             None => Ok(()),
+        }
+    }
+
+    /// Lets go of what the agents that ended longest ago printed once [`LIVE_MAX`] are kept. Each is
+    /// still read, accepted and discarded as after a host start.
+    pub(super) fn make_place(&self, held: &mut super::turn::Turn<'_>) {
+        while held.live.len() >= LIVE_MAX {
+            let ended = held
+                .live
+                .iter()
+                .filter(|(id, live)| live.account.is_none() && held.deciding.as_ref() != Some(*id))
+                .min_by_key(|(_, live)| live.leaves.owner.0)
+                .map(|(id, _)| id.clone());
+            let Some(id) = ended else {
+                return;
+            };
+            if let Err(refusal) = self.halt_for(held, &id, None) {
+                eprintln!("agents_ended_let_go id={id} {refusal:?}");
+            }
         }
     }
 

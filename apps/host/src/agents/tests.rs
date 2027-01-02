@@ -59,6 +59,7 @@ mod keyed;
 mod message;
 #[cfg(target_os = "macos")]
 mod owners_own;
+mod places;
 pub(in crate::agents) mod policy;
 mod question_tasks;
 #[cfg(target_os = "macos")]
@@ -284,9 +285,10 @@ impl Case {
         &self.caps
     }
 
-    /// Has every run started from here spawned so.
+    /// Has every agent and every shell started from here spawned so.
     pub(crate) fn spawning(&mut self, spawn: kernel_processes::exec::Spawn) {
-        self.caps.runs = Arc::new(kernel_processes::exec::Runs::contained(spawn));
+        let table = || Arc::new(kernel_processes::exec::Runs::contained(spawn));
+        (self.caps.runs, self.caps.shell_table) = (table(), table());
     }
 
     pub(crate) fn restarted(&self) -> AgentCaps {

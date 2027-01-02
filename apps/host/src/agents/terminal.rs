@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use bus_gateway::listener::REPLY_BYTES_MAX;
 use kernel_processes::exec::{
-    CLEANUP_UNCONFIRMED, End, Owner, READ_BYTES_MAX, RunId, Size, TERMINAL_SHIM,
+    CLEANUP_UNCONFIRMED, End, Owner, READ_BYTES_MAX, RUNS_MAX, RunId, Runs, Size, TERMINAL_SHIM,
 };
 use sdk::Refusal;
 use sdk::generated::projects::CommandMode;
@@ -45,7 +45,10 @@ const _: () = assert!(2 * READ_BYTES_MAX + 256 <= REPLY_BYTES_MAX);
 /// not closed.
 const SHELLS_MAX: usize = 4;
 pub(super) const SHELLS_HELD_MAX: usize = 12;
-const _: () = assert!(SHELLS_MAX < SHELLS_HELD_MAX);
+const _: () = assert!(SHELLS_MAX < SHELLS_HELD_MAX && SHELLS_HELD_MAX < RUNS_MAX);
+
+/// What the id of every project shell begins with, and no agent's.
+const SHELL_ID: &str = "shell-";
 
 /// How long a confirmed command waits for the new shell's first output, and how often it
 /// looks.
@@ -454,7 +457,9 @@ impl AgentCaps {
             Action::Reply { id, data_hex } => self.type_in(&id, &data_hex, false),
             Action::Resize { id, rows, cols } => {
                 let (owner, run) = self.opened(&self.held.look(), &id)?;
-                self.runs.resize(owner, run, rows, cols).map_err(rejected)?;
+                self.table(&id)
+                    .resize(owner, run, rows, cols)
+                    .map_err(rejected)?;
                 Ok(Answer::Done)
             }
             Action::Opening { id } => self.openings.answer(&id, self.answer_within),
@@ -490,7 +495,7 @@ impl AgentCaps {
             self.renewed(&mut held, id)?;
         }
         let (owner, run) = self.opened(&held, id)?;
-        self.runs.write(owner, run, &data).map_err(failed)?;
+        self.table(id).write(owner, run, &data).map_err(failed)?;
         if let Some(typed) = typed.as_mut().filter(|_| types) {
             typed.owner(run, Instant::now());
         }
@@ -510,6 +515,14 @@ impl AgentCaps {
             .collect()
     }
 
+    /// The table that holds the run behind a terminal. Input: the terminal's id.
+    fn table(&self, id: &str) -> &Runs {
+        match id.starts_with(SHELL_ID) {
+            true => &self.shell_table,
+            false => &self.runs,
+        }
+    }
+
     /// Reads a terminal from a position on. One the host took off since its run was looked up is
     /// unknown once all it printed is read, and never one that ended by itself: that is how its
     /// owner is told why. Inputs: the id, the run behind it and the position.
@@ -519,7 +532,7 @@ impl AgentCaps {
         run: (Owner, RunId),
         from: u64,
     ) -> Result<Answer, Refusal> {
-        let read = self.runs.follow(run.0, run.1, from);
+        let read = self.table(id).follow(run.0, run.1, from);
         let gone = self.opened(&self.held.look(), id) != Ok(run);
         if gone && read.as_ref().map_or(true, |read| read.data.is_empty()) {
             return Err(rejected("terminal_unknown"));
@@ -710,7 +723,7 @@ impl AgentCaps {
         let (owner, run) = self.opened(&self.held.look(), id)?;
         let deadline = Instant::now() + FIRST_OUTPUT;
         while self
-            .runs
+            .table(id)
             .read(owner, run, 0)
             .is_ok_and(|read| read.data.is_empty() && !read.ended)
             && Instant::now() < deadline
@@ -731,7 +744,7 @@ impl AgentCaps {
         (owner, run): (Owner, RunId),
         keys: &[u8],
     ) -> Result<(), Refusal> {
-        self.runs.write(owner, run, keys).map_err(|code| {
+        self.table(id).write(owner, run, keys).map_err(|code| {
             if let Err(refusal) = self.terminal(Action::Close { id: id.to_owned() }) {
                 eprintln!("terminal_unclosed id={id} {refusal:?}");
             }
@@ -809,7 +822,7 @@ impl AgentCaps {
         let launch = held
             .apart(|| ShellLaunch::prepared(&place, reach.network, proxy))
             .map_err(failed)?;
-        let id = format!("shell-{}", SEQ.fetch_add(1, super::Ordering::Relaxed));
+        let id = format!("{SHELL_ID}{}", SEQ.fetch_add(1, super::Ordering::Relaxed));
         if began.confined() {
             held.unended
                 .begun(&id, project)
@@ -817,14 +830,14 @@ impl AgentCaps {
         }
         let started = held.apart(|| {
             super::openings::hold_a_start();
-            launch.start(&self.runs, owner, size)
+            launch.start(&self.shell_table, owner, size)
         });
         let run = started.map_err(|code| {
             held.unended.ended(&id, code != CLEANUP_UNCONFIRMED);
             unstarted(code)
         })?;
         if self.projects.removed(project) {
-            let end = self.end_run(owner, run);
+            let end = Self::end_run(&self.shell_table, owner, run);
             held.unended.ended(&id, end == End::Whole);
             return Err(rejected("agents_project_unknown"));
         }
