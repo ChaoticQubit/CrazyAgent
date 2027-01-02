@@ -117,7 +117,8 @@ pub(crate) fn project_shell(
 /// policy lets its agents read and reaches only `network`. It is installed as an agent's is, under
 /// the owner's Linux settings, and for the same missing parts of this computer it is refused as an
 /// agent is. Inputs: the layout, the project's id and folder, the owner's shell when there is one,
-/// the saved choices and the network. Output: the boundary and the shell, or the refusal.
+/// the saved choices and the network. Output: the boundary and the shell with what its terminal says
+/// of it, or the refusal.
 #[cfg(target_os = "linux")]
 pub(crate) fn project_shell(
     layout: &HostLayout,
@@ -126,7 +127,7 @@ pub(crate) fn project_shell(
     owners: Option<PathBuf>,
     paths: &LaunchPaths,
     network: SandboxNetwork,
-) -> Result<(InstalledSandbox, PathBuf), SandboxError> {
+) -> Result<(InstalledSandbox, Started), SandboxError> {
     assert_eq!(
         hook_layout().as_ref(),
         Some(layout),
@@ -207,31 +208,68 @@ fn listed_shells() -> Vec<PathBuf> {
         .collect()
 }
 
+/// The shell a project's terminal starts and, when that is not the owner's own, the line that says
+/// so there.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Started {
+    pub(crate) shell: PathBuf,
+    pub(crate) notice: Option<String>,
+}
+
 /// The shell a project's terminal starts: the first of the owner's that the system lists as a
-/// login shell and that the sandbox opens, else the first of [`FALLBACK_SHELLS`] it opens, which
-/// the log then names. Inputs: the owner's shells, best first, the listed ones and whether the
-/// sandbox opens a real file. Output: the shell, or none.
+/// login shell and that the sandbox opens, else the first of [`FALLBACK_SHELLS`] it opens. Inputs:
+/// the owner's shells, best first, the listed ones and whether the sandbox opens a real file.
+/// Output: the shell, with a line that names it and says why the owner's first one did not start,
+/// or none.
 #[cfg(any(target_os = "linux", all(test, unix)))]
 pub(super) fn shell_that_runs(
     owners: impl IntoIterator<Item = PathBuf>,
     listed: &[PathBuf],
     opens: impl Fn(&Path) -> bool,
-) -> Option<PathBuf> {
-    let runs = |shell: &Path| {
-        shell.is_absolute()
-            && shell
-                .canonicalize()
-                .is_ok_and(|real| real.is_file() && opens(&real))
+) -> Option<Started> {
+    let real = |shell: &Path| {
+        let real = shell.canonicalize().ok().filter(|real| real.is_file());
+        real.filter(|_| shell.is_absolute())
     };
+    let runs = |shell: &Path| real(shell).is_some_and(|real| opens(&real));
     let owners: Vec<PathBuf> = owners.into_iter().collect();
-    if let Some(own) = owners
+    let own = owners
         .iter()
-        .find(|shell| listed.contains(shell) && runs(shell))
-    {
-        return Some(own.clone());
+        .find(|shell| listed.contains(shell) && runs(shell));
+    let shell = own.cloned().or_else(|| {
+        let mut fallback = FALLBACK_SHELLS.iter().map(PathBuf::from);
+        fallback.find(|shell| runs(shell))
+    })?;
+    let first = owners.first();
+    if first == Some(&shell) {
+        return Some(Started {
+            shell,
+            notice: None,
+        });
     }
-    let fallback = FALLBACK_SHELLS.map(PathBuf::from);
-    let found = fallback.into_iter().find(|shell| runs(shell));
-    eprintln!("terminal_shell_fallback owners={owners:?} started={found:?}");
-    found
+    let why = first.map(|first| {
+        let why = match (real(first), listed.contains(first)) {
+            (None, _) => "there is no such program. Choose another login shell for your account",
+            (_, false) => {
+                "it isn't in /etc/shells, the list of this computer's login shells. Add it there"
+            }
+            _ => "the sandbox can't open it. Use one that your system installed",
+        };
+        format!("not your own {}, because {why}", plain(first))
+    });
+    let why = why.unwrap_or_else(|| "because your account names no login shell".to_owned());
+    let notice = format!("This terminal runs {}, {why}.", plain(&shell));
+    eprintln!("terminal_shell_fallback {notice}");
+    Some(Started {
+        shell,
+        notice: Some(notice),
+    })
+}
+
+/// A path as a terminal may print it, with a question mark for each control character.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn plain(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    text.replace(char::is_control, "?")
 }

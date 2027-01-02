@@ -232,9 +232,10 @@ pub fn confined(
 }
 
 /// Wraps the owner's own shell of a project as [`confined`] does, with the same checks in the
-/// same order, then sets the variables that send its traffic through a proxy on a copy of the
-/// command. Inputs: the installed boundary, the caller's granted folder, the shell's command and
-/// the proxy's port, none when the sandbox reaches no proxy.
+/// same order, then sets its language, which nothing else overrides, and the variables that send its
+/// traffic through a proxy on a copy of the command. Inputs: the installed boundary, the caller's
+/// granted folder, the shell's command, its `LANG` and the proxy's port, none when the sandbox
+/// reaches no proxy.
 ///
 /// # Errors
 ///
@@ -243,10 +244,12 @@ pub fn confined_shell(
     installed: &InstalledSandbox,
     granted: &Path,
     shell: &Command,
+    lang: &str,
     proxy: Option<u16>,
 ) -> Result<ConfinedLaunch, &'static str> {
     let folder = checked(installed, granted, shell)?;
     let mut shell = copied(shell);
+    shell.env("LANG", lang).env_remove("LC_ALL");
     if let Some(port) = proxy {
         shell.envs(kernel_sandbox::model_proxy::variables(port));
     }

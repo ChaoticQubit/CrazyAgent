@@ -1345,6 +1345,7 @@ fn a_project_terminal_starts_the_owners_shell_or_a_named_one() {
     let picked = |owners: &[&PathBuf], listed: &[PathBuf]| {
         let owners = owners.iter().map(|shell| (*shell).clone());
         super::shell::shell_that_runs(owners, listed, |real| !real.ends_with("closed"))
+            .map(|started| started.shell)
     };
 
     assert_eq!(picked(&[&own, &account], &listed), Some(own.clone()));
@@ -1363,4 +1364,62 @@ fn a_project_terminal_starts_the_owners_shell_or_a_named_one() {
     });
     assert!(only_sh.is_some());
     assert_eq!(super::shell::shell_that_runs([], &listed, |_| false), None);
+}
+
+/// A terminal that starts another shell than the owner's says which one and why, on one line, and
+/// one that starts the owner's says nothing.
+#[cfg(unix)]
+#[test]
+fn a_terminal_names_a_shell_that_is_not_the_owners_with_the_reason() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().canonicalize().unwrap();
+    let made = |name: &str| {
+        let shell = folder.join(name);
+        fs::write(&shell, "").unwrap();
+        shell
+    };
+    let (own, unlisted, closed) = (made("own"), made("unlisted"), made("closed"));
+    let gone = folder.join("gone\u{1b}[2J");
+    let listed = [&own, &closed, &gone].map(Clone::clone);
+    let said = |owners: &[&PathBuf]| {
+        let owners = owners.iter().map(|shell| (*shell).clone());
+        super::shell::shell_that_runs(owners, &listed, |real| !real.ends_with("closed"))
+            .expect("a shell")
+            .notice
+    };
+    assert_eq!(said(&[&own]), None);
+    assert_eq!(said(&[&own, &closed]), None);
+    let at = |name: &str| folder.join(name).display().to_string();
+    for (first, why) in [
+        (
+            &unlisted,
+            format!(
+                "not your own {}, because it isn't in /etc/shells, the list of this computer's \
+                 login shells. Add it there.",
+                at("unlisted")
+            ),
+        ),
+        (
+            &gone,
+            format!(
+                "not your own {}, because there is no such program. Choose another login shell \
+                 for your account.",
+                at("gone?[2J")
+            ),
+        ),
+        (
+            &closed,
+            format!(
+                "not your own {}, because the sandbox can't open it. Use one that your system \
+                 installed.",
+                at("closed")
+            ),
+        ),
+    ] {
+        let line = |shell: &str| Some(format!("This terminal runs {shell}, {why}"));
+        assert_eq!(said(&[first]), line("/bin/bash"));
+        assert_eq!(said(&[first, &own]), line(&at("own")));
+    }
+    let unnamed = "This terminal runs /bin/bash, because your account names no login shell.";
+    assert_eq!(said(&[]).as_deref(), Some(unnamed));
 }

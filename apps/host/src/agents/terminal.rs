@@ -28,6 +28,8 @@ use kernel_sandbox::profile::command::{PANE_SHIM, SANDBOX_EXEC};
 
 use super::reach;
 
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod lang;
 mod leftovers;
 mod shell_launch;
 

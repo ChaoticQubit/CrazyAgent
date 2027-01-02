@@ -1,3 +1,5 @@
+#[cfg(any(target_os = "linux", all(test, unix)))]
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 #[cfg(not(target_os = "linux"))]
 use std::process::Command;
@@ -22,9 +24,29 @@ const REFUSED: &str = "terminal_shell_refused";
 #[cfg(not(target_os = "linux"))]
 const DEFAULT_SHELL: &str = "/bin/sh";
 
-/// What makes a login shell of the program after it.
-#[cfg(target_os = "linux")]
+/// What makes a login shell of the program before it.
+#[cfg(any(target_os = "linux", all(test, unix)))]
 const LOGIN: &str = "-l";
+
+/// The words that print the one after them and become the program after that.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+const SAYS_THEN_STARTS: [&str; 4] = [
+    "/bin/sh",
+    "-c",
+    "printf '%s\\n\\n' \"$1\"; shift; exec \"$@\"",
+    "sh",
+];
+
+/// The words that start a login shell, after a line when there is one to say first. Inputs: the
+/// shell and the line.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn login_words(shell: &Path, notice: Option<&str>) -> Vec<OsString> {
+    let says = notice.into_iter().flat_map(|line| {
+        let words = SAYS_THEN_STARTS.into_iter().chain([line]);
+        words.map(OsString::from)
+    });
+    says.chain([shell.into(), LOGIN.into()]).collect()
+}
 
 /// Where a shell opens and what it may reach.
 pub(super) struct Place<'a> {
@@ -120,9 +142,12 @@ impl ShellLaunch {
         let (installed, shell) =
             project_shell(layout, project, root, owners_shell(), paths, network)
                 .map_err(|error| refused(&error))?;
-        let mut command = super::shimmed(&shell);
-        command.arg(LOGIN).current_dir(root);
-        let launch = kernel_exec_cap::confined_shell(&installed, root, &command, proxy);
+        let words = login_words(&shell.shell, shell.notice.as_deref());
+        let (program, arguments) = words.split_first().expect("a shell is a word");
+        let mut command = super::shimmed(program);
+        command.args(arguments).current_dir(root);
+        let lang = super::lang::of_shell();
+        let launch = kernel_exec_cap::confined_shell(&installed, root, &command, &lang, proxy);
         launch
             .map(|launch| Self { launch })
             .map_err(|code| match code {
@@ -150,5 +175,29 @@ impl ShellLaunch {
             let launcher = PathBuf::from(command.get_program());
             runs.start_terminal(owner, &mut command, &launcher, true, size)
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+
+    /// What a login shell started by [`login_words`] shows when it is a program that prints its words.
+    fn shown(notice: Option<&str>) -> String {
+        let words = login_words(Path::new("/bin/echo"), notice);
+        let mut command = Command::new(&words[0]);
+        command.args(&words[1..]);
+        let shown = kernel_processes::spawn_gate::collected(&mut command).expect("it runs");
+        assert!(shown.status.success());
+        String::from_utf8(shown.stdout).expect("text")
+    }
+
+    #[test]
+    fn a_login_shell_starts_after_the_line_it_has_to_say() {
+        assert_eq!(shown(None), "-l\n");
+        let line = "It's \"$HOME\" `id` %s \\n é";
+        assert_eq!(shown(Some(line)), format!("{line}\n\n-l\n"));
     }
 }

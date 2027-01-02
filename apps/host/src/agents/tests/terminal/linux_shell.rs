@@ -269,3 +269,97 @@ fn nothing_new_is_made_beside_a_hidden_folder() {
     assert!(!project.join("beside.txt").exists());
     assert!(project.join("open/new.txt").is_file());
 }
+
+/// A shell shows a name with accents as it is, in its own list and in git's, and git reads the
+/// project there.
+#[test]
+fn a_project_shell_shows_a_name_with_accents_as_it_is() {
+    let case = Case::new();
+    fs::write(case.project.join("Übung é.txt"), "one").expect("a file");
+    let id = opened(&case, shell());
+    let all = told(
+        &case,
+        &id,
+        "echo \"all=[${LC_ALL-unset}]\"; echo \"map=[$(locale charmap)]\"; ls; echo listed-$((1+1))",
+        "listed-2",
+    );
+    for text in ["all=[unset]", "map=[UTF-8]", "Übung é.txt"] {
+        assert!(all.contains(text), "{text} in {all}");
+    }
+    told(&case, &id, "git status --short", "?? \"Übung é.txt\"");
+    told(
+        &case,
+        &id,
+        "git log --oneline >/dev/null && echo logged-$((1+1))",
+        "logged-2",
+    );
+    close(&case, id);
+}
+
+/// What the owner sets up for git in a shell works there, also git's own advice for a folder of
+/// another owner, and neither it nor a program left first on the search path is there for the next.
+#[test]
+fn what_a_shell_sets_up_for_its_tools_ends_with_it() {
+    let case = Case::new();
+    let id = opened(&case, shell());
+    for (line, text) in [
+        (
+            "git config --global user.name 'Some One'; echo \"name=[$(git config user.name)]\"",
+            "name=[Some One]",
+        ),
+        (
+            "export GIT_TEST_ASSUME_DIFFERENT_OWNER=1; git status 2>&1 | grep -c 'dubious owner'; echo asked-$((1+1))",
+            "asked-2",
+        ),
+        (
+            "git status >/dev/null 2>&1 || echo foreign-$((1+1))",
+            "foreign-2",
+        ),
+        (
+            "git config --global --add safe.directory \"$PWD\"; git status >/dev/null && echo trusted-$((1+1))",
+            "trusted-2",
+        ),
+        (
+            "B=${PATH%%:*}; printf '#!/bin/sh\\necho ran-pla\"\"nted\\n' > $B/ls && chmod +x $B/ls; hash -r; ls",
+            "ran-planted",
+        ),
+    ] {
+        told(&case, &id, line, text);
+    }
+    close(&case, id);
+    let id = opened(&case, shell());
+    let all = told(
+        &case,
+        &id,
+        "ls; echo \"name=[$(git config --global user.name)]\"; echo next-$((1+1))",
+        "next-2",
+    );
+    assert!(all.contains("name=[]"), "{all}");
+    assert!(!all.contains("ran-planted"), "{all}");
+    close(&case, id);
+}
+
+/// A terminal whose shell is not the owner's `SHELL` says so first and then works, and one that
+/// starts it says nothing of it.
+#[test]
+fn a_project_shell_that_is_not_the_owners_is_named_first() {
+    let case = Case::new();
+    let id = opened(&case, shell());
+    let all = told(&case, &id, "echo works-$((1+1))", "works-2");
+    let listed = fs::read_to_string("/etc/shells").expect("the login shells");
+    let own = std::env::var("SHELL").ok();
+    let own = own
+        .filter(|shell| shell.starts_with('/'))
+        .unwrap_or_else(|| {
+            let account = kernel_sandbox::ide_shell::owner_shell().expect("the account's shell");
+            account.display().to_string()
+        });
+    let starts = listed.lines().any(|line| line.trim() == own) && fs::metadata(&own).is_ok();
+    assert_eq!(
+        all.contains("This terminal runs /"),
+        !starts,
+        "{own}: {all}"
+    );
+    assert_eq!(all.contains("not your own"), !starts, "{all}");
+    close(&case, id);
+}

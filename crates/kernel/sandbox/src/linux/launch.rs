@@ -7,15 +7,14 @@ use crate::linux::places::{Bound, bound_args, bound_roots};
 use crate::net::{SandboxNetwork, SandboxRemote};
 use crate::own_git::{self, OwnGit};
 use crate::paths::clean_absolute;
-use crate::ports::BRIDGE_PORT_MIN;
-use crate::ports::{OWNER_PORTS, PROXY_PORTS, RELAY_PORTS, REMOTES_MAX};
+use crate::ports::{BRIDGE_PORT_MIN, OWNER_PORTS, PROXY_PORTS, RELAY_PORTS, REMOTES_MAX};
 use crate::profile::consts::{
     ADMIN_LINKS, ADMIN_STATE, ADMIN_WRITES, GIT_FALLBACK, GIT_STATE_FILES, GIT_STATE_TREES,
     LINUX_HARNESS_UNCHECKED, LINUX_HELPER_MISSING, LINUX_LIMITED_NETWORK_OFF, LINUX_NO_BOUNDARY,
     LINUX_OPEN_NETWORK_NEEDS_LANDLOCK, LINUX_PORTS_NEED_LANDLOCK, LINUX_RESOLVER_NEEDS_UDP,
     MULTI_PACK_INDEX, STORE_ALTERNATES,
 };
-use crate::profile::env::{Handed, Routed, agent_process_env, agent_process_env_handing};
+use crate::profile::env::{self, Handed, Routed};
 use crate::profile::home_names::SKILLS;
 use crate::profile::{ProjectSandbox, command::Sandbox, linux_holds_fully};
 use crate::project_shell::{self, ShellHolds};
@@ -26,8 +25,7 @@ use crazyagent_linux_supervisor::rules::{GitOwn, Held, is_git};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::fs::DirBuilderExt;
-use std::os::unix::process::CommandExt;
+use std::os::unix::{fs::DirBuilderExt, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
@@ -696,9 +694,11 @@ impl LinuxSandbox {
         if self.sandbox.resolves_over_tcp() {
             base.push(("RES_OPTIONS", OsStr::new(DNS_OVER_TCP)));
         }
+        let set = harness.get_envs();
         let env = match handed {
-            Some(handed) => agent_process_env_handing(&base, harness.get_envs(), handed)?,
-            None => agent_process_env(&base, harness.get_envs())?,
+            Some(handed) => env::agent_process_env_handing(&base, set, handed)?,
+            None if self.sandbox.is_project_shell() => env::owner_terminal_env(&base, set)?,
+            None => env::agent_process_env(&base, set)?,
         };
         command
             .arg("--")
