@@ -48,7 +48,7 @@ const SENTENCES = Object.freeze({
   editor_server_port_taken: "Another program took the editor's place on this computer.",
   editor_port_unavailable: "No free port was found for the editor.",
   editor_token_entropy: "A new sign-in key for the editor could not be made.",
-  editor_stop_unconfirmed: "The old editor could not be confirmed as stopped.",
+  editor_stop_unconfirmed: "CrazyAgent can't tell whether everything this project's editor started has ended. Try again in a moment. If this stays, restart CrazyAgent.",
   editor_address_refused: "The editor gave an address CrazyAgent will not open.",
   editor_token_unreadable: "The editor's sign-in key could not be read.",
   editor_workspace_refused: "The editor's list of folders is not where it should be, so it was not opened.",

@@ -84,7 +84,7 @@ fn a_lowered_access_tells_of_each_agent_and_terminal_whose_end_is_not_known() {
     assert_eq!(
         closed,
         &format!(
-            "The project's access was lowered, so CrazyAgent closed a terminal of the project, {rest} CrazyAgent looks for it again, and ends it, before the project moves or is removed"
+            "The project's access was lowered, so CrazyAgent closed a terminal of the project, {rest} If you see it, quit it. CrazyAgent looks again for what a sandboxed terminal left, and ends it, before the project moves or is removed"
         )
     );
 }

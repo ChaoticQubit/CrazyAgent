@@ -500,8 +500,7 @@ pub(super) fn note(state_root: &Path, record: &Record, event: Event, at_ms: u64)
 /// What ends a program an agent left running.
 const RESTART: &str = "Restart this computer to end it for sure";
 /// What ends a program a terminal left running.
-const LOOKS_AGAIN: &str =
-    "CrazyAgent looks for it again, and ends it, before the project moves or is removed";
+const LOOKS_AGAIN: &str = "If you see it, quit it. CrazyAgent looks again for what a sandboxed terminal left, and ends it, before the project moves or is removed";
 
 /// Adds a row on an agent or a terminal that was stopped as its project's access was lowered,
 /// whose end is not known. Inputs: the host's state folder, the project, the id of what was
