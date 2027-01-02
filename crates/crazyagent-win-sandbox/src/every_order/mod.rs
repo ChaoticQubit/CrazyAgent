@@ -166,6 +166,8 @@ struct Known {
 #[derive(Debug, Clone, Copy)]
 struct Named {
     rights: [u32; 3],
+    /// What it gives the agent in all that is below each folder and takes from above.
+    passes: [u32; 3],
     guards: bool,
     /// What no program may do more there while the plan's guards stand, with the place of the folder whose guard
     /// says so.
@@ -175,6 +177,10 @@ struct Named {
 impl Named {
     fn of(plan: Plan) -> Self {
         let roles = plan.roles();
+        let passes = PATHS.map(|path| {
+            let role = roles.iter().find(|role| same(&role.path, path));
+            role.map_or(0, |role| role.access.rights().below)
+        });
         let mut around = None;
         let bounds = [0, 1, 2].map(|at| {
             let role = roles.iter().find(|role| same(&role.path, PATHS[at]));
@@ -187,6 +193,7 @@ impl Named {
         });
         Self {
             rights: plan.rights(),
+            passes,
             guards: roles.iter().any(|role| role.access.cuts()),
             bounds,
         }
@@ -374,7 +381,7 @@ impl Orders<'_> {
             let asked = self.known.next(actor.node);
             let mut disk = state.disk;
             let mut then = actor;
-            if self.known.nodes[actor.node as usize].told.is_empty() && self.case.lets_in() {
+            if self.known.nodes[actor.node as usize].told.is_empty() && self.case.looks_back() {
                 then.began = state.owner.done;
             }
             match asked {
@@ -498,7 +505,8 @@ impl Orders<'_> {
     /// more than its guards leave to everybody by any other entry that counts for it, unless the owner made that one
     /// since or put it on something below the guard. And while every helper came to its end, each has all its
     /// profile names where nobody guards, and where others do, what those leave to everybody of it, unless their
-    /// guard stood before it began.
+    /// guard stood before it began. Where the owner has a folder take from above since, an agent can do there and
+    /// below what it can do in the folders above, too, and nothing else is told of it.
     fn look(&mut self, state: &State) {
         let idle =
             |actor: &Actor| !actor.stopped && self.known.nodes[actor.node as usize].told.is_empty();
@@ -514,22 +522,24 @@ impl Orders<'_> {
         let guarded = running.iter().flatten().any(|(named, _)| named.guards);
         let done = self.case.edits[..usize::from(state.owner.done)].iter();
         let done: Vec<Edit> = done.copied().flatten().collect();
-        let opened = done
-            .iter()
-            .any(|edit| matches!(edit.kind, Kind::Open | Kind::Reset));
         let closed = done.iter().any(|edit| edit.kind == Kind::Close);
         let whole = state.fails == self.case.fails && state.owner.cut == 0 && !self.case.own.cut;
         for (me, runs) in running.iter().enumerate() {
             let Some((named, began)) = runs else { continue };
             let record = state.disk.records[me];
             assert!(!self.known.clears(record), "agent {me} is being cleared");
+            let since = done[usize::from(*began)..].iter();
+            let opened = since.filter(|edit| edit.opens()).map(|edit| edit.at).min();
             for (at, path) in PATHS.iter().enumerate() {
                 let (has, by_others) = self.known.has(state.disk.folders[at].0, me);
-                if opened {
+                let wanted = named.rights[at];
+                let open = opened.is_some_and(|opened| at >= opened);
+                let above = named.passes[..at].iter().filter(|_| open);
+                let passed = above.fold(wanted, |all, rights| all | rights);
+                assert_eq!(has & !passed, 0, "agent {me} can do more in {path}");
+                if open {
                     continue;
                 }
-                let wanted = named.rights[at];
-                assert_eq!(has & !wanted, 0, "agent {me} can do more in {path}");
                 if let Some((bound, guard)) = named.bounds[at] {
                     let owners = done.iter().any(|edit| edit.at > guard && edit.lets_in());
                     let since = self.case.lets_in() && *began != state.owner.done;
@@ -664,6 +674,11 @@ impl Orders<'_> {
 }
 
 impl Edit {
+    /// Whether it has its folder take from above, where that lets an agent do more.
+    const fn opens(&self) -> bool {
+        matches!(self.kind, Kind::Open | Kind::Reset)
+    }
+
     /// Whether it lets packaged programs in that an agent may count as.
     fn lets_in(&self) -> bool {
         let Kind::Add(true, sid) = self.kind else {
@@ -674,6 +689,11 @@ impl Edit {
 }
 
 impl Case<'_> {
+    /// Whether it counts which changes of the owner's came since an agent's start began.
+    fn looks_back(&self) -> bool {
+        self.lets_in() || self.edits.iter().flatten().any(Edit::opens)
+    }
+
     fn lets_in(&self) -> bool {
         self.edits.iter().flatten().any(Edit::lets_in)
     }
