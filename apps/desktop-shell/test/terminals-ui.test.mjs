@@ -202,6 +202,23 @@ test("a shell its project's settings ended says so and what to do, and closing i
   assert.equal(sent("terminal_open").length, 1, "no other shell opens by itself");
 });
 
+test("a shell seen again after its tab was left is still told of as a shell", async () => {
+  const { terminals, channels, sent } = rig();
+  const tab = { project: "p1", tab: "terminals", handle: "shell" };
+  terminals.appear(tab);
+  await settle();
+  terminals.appear(null);
+  await settle();
+  terminals.appear(tab);
+  await settle();
+  assert.equal(sent("terminal_open").length, 2);
+  assert.equal(sent("terminal_open")[1].target.kind, "open");
+  channels[1].onmessage({ type: "ended", code: "terminal_unknown", closed: false });
+  assert.match(terminals.state().message, /^This terminal has ended\. It ends when the project's access settings change/u);
+  channels[1].onmessage({ type: "ended", code: "terminal_ended", closed: false });
+  assert.match(terminals.state().message, /^The program ended\./u);
+});
+
 test("closing a shell brings the project's next shell to the front, opened, and never an agent's terminal", async () => {
   const { terminals, sent, places } = rig();
   terminals.appear({ project: "p1", tab: "agents", handle: "a1", title: "Agent a1" });
