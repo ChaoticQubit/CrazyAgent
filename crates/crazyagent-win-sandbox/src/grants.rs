@@ -723,6 +723,13 @@ mod tests {
         assert_eq!(shut(std::slice::from_ref(&root), &plan), wrote());
         let stopped = union(std::slice::from_ref(&root), &plan);
         assert_eq!(shut(&stopped, &plan), wrote(), "after a start was stopped");
+        let refused = begun(&union(&[], &plan), &[CONTEXT, PROJECT]);
+        let first = shut(&refused, &plan);
+        assert_eq!(
+            first,
+            comes(CONTEXT, false),
+            "after the first start was refused"
+        );
         assert!(shut(&plan, &plan).is_empty(), "a guard that was there");
         assert!(shut(&[], &plan).is_empty(), "the first start");
         let reads = ace(PROJECT, Access::ReadExecute);

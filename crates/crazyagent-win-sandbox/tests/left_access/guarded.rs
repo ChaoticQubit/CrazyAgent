@@ -1328,8 +1328,10 @@ fn a_start_says_once_that_it_narrows_the_project_for_others() {
 }
 
 /// The list of a protected folder is too long to keep: the agent is refused, every list stays as it is, and nothing
-/// is said to be narrowed. With a shorter list the project is narrowed, which is said, and a file the start cannot
-/// finish with refuses it all the same. The next start has nothing more to say.
+/// is said to be narrowed. The next start goes through that folder before it changes the project: with a file in
+/// there that it cannot finish with it is refused, and still says nothing. Once released, the agent starts as a new
+/// one: it narrows the project, which is said, and the same file refuses it after that. The next start has nothing
+/// more to say.
 #[test]
 fn a_start_that_is_refused_tells_only_what_it_narrowed() {
     const GUARDS: &str = "crazyagent.test.guarded.refused";
@@ -1349,7 +1351,7 @@ fn a_start_that_is_refused_tells_only_what_it_narrowed() {
         let (code, narrows, told) = start();
         assert_eq!(code, Some(i32::from(REFUSED_EXIT)), "{told}");
         assert!(names(&told, why), "{told}");
-        narrows
+        (narrows, told)
     };
 
     let short = read_sddl(&context).replacen("D:AI", "D:ARAI", 1);
@@ -1359,16 +1361,25 @@ fn a_start_that_is_refused_tells_only_what_it_narrowed() {
     write_raw(&context, &format!("{}{many}{}", &short[..at], &short[at..]));
     let paths = [context.clone(), case.project.clone()];
     let before = lists(&paths);
-    let said = refused("too long to keep");
+    let (said, told) = refused("too long to keep");
     assert_eq!(lists(&paths), before, "a refused start changes a list");
-    assert_eq!(said, 0, "it tells what it did not do");
+    assert_eq!(said, 0, "it tells what it did not do: {told}");
 
     write_raw(&context, &short);
     let brief = context.join("brief.md");
     let deleting = Deleting::of(&brief);
-    assert_eq!(refused(&plain(&brief)), 1, "it narrowed the project");
+    let (said, told) = refused(&plain(&brief));
+    assert_eq!(read_sddl(&case.project), before[1], "{told}");
+    assert_eq!(said, 0, "it did not come to the project: {told}");
     deleting.taken_back();
-    assert_ne!(read_sddl(&case.project), before[1]);
+
+    release(&case.profile, GUARDS).unwrap();
+    assert_eq!(read_sddl(&case.project), before[1]);
+    let deleting = Deleting::of(&brief);
+    let (said, told) = refused(&plain(&brief));
+    assert_ne!(read_sddl(&case.project), before[1], "{told}");
+    assert_eq!(said, 1, "it narrowed the project: {told}");
+    deleting.taken_back();
     let (code, narrows, told) = start();
     assert_eq!((code, narrows), (Some(0), 0), "{told}");
     release(&case.profile, GUARDS).unwrap();
