@@ -133,7 +133,7 @@ fn an_owner_edit_while_guarded_is_remembered_until_release() {
         kept.changed,
         "the mark stays after the boundary writes again"
     );
-    let released = release(&kept, &cut(), &CONTAINER, &GONE_CONTAINER, false).unwrap();
+    let released = release(&kept, (&cut(), true), &CONTAINER, &GONE_CONTAINER, false).unwrap();
     assert_eq!(
         released,
         Release {
@@ -150,7 +150,14 @@ fn an_owner_edit_while_guarded_is_remembered_until_release() {
 fn the_last_release_restores_an_untouched_path() {
     let snapshot = guard(None, HOOKS, &CONTAINER, false, &uncut(), &cut()).unwrap();
     assert_eq!(
-        release(&snapshot, &cut(), &CONTAINER, &GONE_CONTAINER, false).unwrap(),
+        release(
+            &snapshot,
+            (&cut(), true),
+            &CONTAINER,
+            &GONE_CONTAINER,
+            false
+        )
+        .unwrap(),
         Release {
             list: Some(acl(&[ace(0, 0, 0x2, &OWNER)])),
             protected: Some(false),
@@ -159,7 +166,14 @@ fn the_last_release_restores_an_untouched_path() {
         }
     );
     let edited = acl(&[ace(0, 0x3, 0x001f_01ff, &OWNER)]);
-    let after_edit = release(&snapshot, &edited, &CONTAINER, &GONE_CONTAINER, false).unwrap();
+    let after_edit = release(
+        &snapshot,
+        (&edited, true),
+        &CONTAINER,
+        &GONE_CONTAINER,
+        false,
+    )
+    .unwrap();
     assert!(after_edit.owner_changed);
     assert_eq!(
         after_edit.list, None,
@@ -175,7 +189,7 @@ fn a_release_while_a_teammate_guards_takes_only_its_own_entries() {
     let first = guard(None, HOOKS, &CONTAINER, false, &uncut(), &cut()).unwrap();
     let shared = guard(Some(&first), HOOKS, &TEAMMATE, true, &cut(), &both).unwrap();
     assert!(!shared.changed);
-    let released = release(&shared, &both, &CONTAINER, &GONE_CONTAINER, true).unwrap();
+    let released = release(&shared, (&both, true), &CONTAINER, &GONE_CONTAINER, true).unwrap();
     let left = without(&both, &CONTAINER).unwrap().unwrap();
     assert_eq!(released.list, Some(left.clone()));
     assert_eq!(released.protected, None, "the path stays cut");
@@ -184,7 +198,7 @@ fn a_release_while_a_teammate_guards_takes_only_its_own_entries() {
     assert_eq!(kept.set, left);
     assert_eq!(kept.original, first.original);
     assert_eq!(
-        release(&kept, &left, &TEAMMATE, &GONE_TEAMMATE, false)
+        release(&kept, (&left, true), &TEAMMATE, &GONE_TEAMMATE, false)
             .unwrap()
             .protected,
         Some(false),
@@ -200,14 +214,14 @@ fn a_teammates_way_through_a_guarded_path_is_no_change_and_outlives_the_release(
     let again = guard(Some(&first), HOOKS, &CONTAINER, true, &opened, &opened).unwrap();
     assert_eq!(again, settled(first.clone()), "nobody edited the list");
     let original = acl(&[ace(0, 0, 0x2, &OWNER)]);
-    let released = release(&first, &opened, &CONTAINER, &GONE_CONTAINER, false).unwrap();
+    let released = release(&first, (&opened, true), &CONTAINER, &GONE_CONTAINER, false).unwrap();
     assert!(!released.owner_changed);
     assert_eq!(released.list, Some(way(&original)), "the way stays open");
     let held = way(&uncut());
     let target = way(&cut());
     let late = guard(None, HOOKS, &CONTAINER, false, &held, &target).unwrap();
     assert_eq!(late, first, "a way is never kept to come back");
-    let closed = release(&late, &cut(), &CONTAINER, &GONE_CONTAINER, false).unwrap();
+    let closed = release(&late, (&cut(), true), &CONTAINER, &GONE_CONTAINER, false).unwrap();
     assert_eq!(closed.list, Some(original));
 }
 
@@ -332,9 +346,9 @@ fn a_list_that_grew_too_long_while_guarded_is_refused_and_not_saved() {
     let edited = grown(&|one| ace(0, 3, u32::from(one) + 1, &OWNER));
     let repeated = grown(&|_| ace(0, 3, FULL, &OWNER));
     for list in [&edited, &repeated] {
-        let release = release(&saved, list, &CONTAINER, &GONE_CONTAINER, true);
+        let release = release(&saved, (list, true), &CONTAINER, &GONE_CONTAINER, true);
         assert_eq!(release.map(|_| ()), TOO_LONG);
-        let last = super::release(&saved, list, &CONTAINER, &GONE_CONTAINER, false);
+        let last = super::release(&saved, (list, true), &CONTAINER, &GONE_CONTAINER, false);
         assert!(last.is_ok(), "the last guard keeps nothing: {last:?}");
     }
     let kept = without_container(&saved, Some(&edited), &GONE_CONTAINER).unwrap();
@@ -354,7 +368,7 @@ fn a_container_that_goes_first_leaves_the_others_guard_whole() {
     let set = acl(&[own.clone(), reads, guards.clone()]);
     let saved = guard(None, HOOKS, &TEAMMATE, false, &before, &set).unwrap();
     let now = without(&set, &CONTAINER).unwrap().unwrap();
-    let stale = release(&saved, &now, &TEAMMATE, &GONE_TEAMMATE, false).unwrap();
+    let stale = release(&saved, (&now, true), &TEAMMATE, &GONE_TEAMMATE, false).unwrap();
     assert!(stale.owner_changed, "what an old snapshot leads to");
 
     let kept = without_container(&saved, Some(&now), &GONE_CONTAINER)
@@ -364,7 +378,7 @@ fn a_container_that_goes_first_leaves_the_others_guard_whole() {
         without_container(&kept, Some(&now), &GONE_CONTAINER),
         Ok(None)
     );
-    let freed = release(&kept, &now, &TEAMMATE, &GONE_TEAMMATE, false).unwrap();
+    let freed = release(&kept, (&now, true), &TEAMMATE, &GONE_TEAMMATE, false).unwrap();
     assert_eq!((freed.protected, freed.owner_changed), (Some(false), false));
     assert_eq!(freed.list, Some(saved.original.clone()));
 
@@ -388,7 +402,7 @@ fn one_after_the_other(entry: &[u8], role: Access, whole: bool, both: bool) -> R
         let set = converge(&now, &CONTAINER, role, true).unwrap();
         let set = set.unwrap_or(now.clone());
         saved = guard(Some(&saved), HOOKS, &CONTAINER, true, &now, &set).unwrap();
-        let first = release(&saved, &set, &CONTAINER, &GONE_CONTAINER, true).unwrap();
+        let first = release(&saved, (&set, true), &CONTAINER, &GONE_CONTAINER, true).unwrap();
         now = first.list.unwrap_or(set);
         saved = first.snapshot.unwrap();
     }
@@ -403,7 +417,7 @@ fn one_after_the_other(entry: &[u8], role: Access, whole: bool, both: bool) -> R
         let kept = without_container(&saved, Some(&now), &GONE_CONTAINER).unwrap();
         saved = kept.unwrap_or(saved);
     }
-    release(&saved, &now, &TEAMMATE, &GONE_TEAMMATE, false).unwrap()
+    release(&saved, (&now, true), &TEAMMATE, &GONE_TEAMMATE, false).unwrap()
 }
 
 #[test]
@@ -443,7 +457,14 @@ fn a_released_containers_entry_never_comes_back_with_the_list_it_was_found_in() 
         original: odd,
         ..guard(None, HOOKS, &TEAMMATE, false, &uncut(), &cut()).unwrap()
     };
-    let last = release(&saved, &saved.set, &CONTAINER, &GONE_CONTAINER, false).unwrap();
+    let last = release(
+        &saved,
+        (&saved.set, true),
+        &CONTAINER,
+        &GONE_CONTAINER,
+        false,
+    )
+    .unwrap();
     assert_eq!(last.list, before.list, "also one a program wrote itself");
 }
 
@@ -509,11 +530,11 @@ fn a_list_that_held_only_what_is_gone_never_becomes_one_that_lets_nobody_in() {
         };
         let kept = without_container(&saved, None, &gone).unwrap();
         assert_eq!(&kept.unwrap_or(saved.clone()).original, wanted);
-        let last = release(&saved, &saved.set, &CONTAINER, &gone, false).unwrap();
+        let last = release(&saved, (&saved.set, true), &CONTAINER, &gone, false).unwrap();
         assert_eq!(last.list.as_ref(), Some(wanted));
     }
     let own = guard(None, HOOKS, &CONTAINER, true, &only, &cut()).unwrap();
-    let last = release(&own, &cut(), &CONTAINER, &gone, false).unwrap();
+    let last = release(&own, (&cut(), true), &CONTAINER, &gone, false).unwrap();
     assert_eq!((last.list, last.protected), (Some(private), Some(true)));
 }
 
@@ -532,7 +553,7 @@ fn a_last_release_puts_nobody_back_who_is_being_released_beside_it() {
         (gone(&both), vec![own.clone()]),
         (GONE_CONTAINER, vec![own, other]),
     ] {
-        let last = release(&saved, &set, &CONTAINER, &gone, false).unwrap();
+        let last = release(&saved, (&set, true), &CONTAINER, &gone, false).unwrap();
         assert_eq!(last.list, Some(acl(&left)));
     }
 }
@@ -567,14 +588,14 @@ fn a_list_without_a_repeated_entry_is_still_the_one_that_was_set() {
         "two are the same"
     );
     let held = acl(&entries);
-    let last = release(&saved, &held, &TEAMMATE, &GONE_TEAMMATE, false).unwrap();
+    let last = release(&saved, (&held, true), &TEAMMATE, &GONE_TEAMMATE, false).unwrap();
     assert!(!last.owner_changed);
     assert_eq!(last.protected, Some(false));
     let beside = guard(Some(&saved), HOOKS, &CONTAINER, true, &held, &held).unwrap();
     assert!(!beside.changed, "nor for an agent that guards it, too");
     entries.reverse();
     let moved = acl(&entries);
-    let last = release(&saved, &moved, &TEAMMATE, &GONE_TEAMMATE, false).unwrap();
+    let last = release(&saved, (&moved, true), &TEAMMATE, &GONE_TEAMMATE, false).unwrap();
     assert!(last.owner_changed, "another order is a change");
 }
 
@@ -589,12 +610,12 @@ fn what_a_release_takes_off_beside_the_last_guard_is_not_the_owners_change() {
         reaches: &both,
         ..GONE_TEAMMATE
     };
-    let last = release(&saved, &held, &TEAMMATE, &gone, false).unwrap();
+    let last = release(&saved, (&held, true), &TEAMMATE, &gone, false).unwrap();
     assert!(!last.owner_changed);
     assert_eq!(last.protected, Some(false));
     let list = last.list.unwrap();
     assert_eq!(without_any(&list, &CONTAINER).unwrap(), None);
-    let alone = release(&saved, &held, &TEAMMATE, &GONE_TEAMMATE, false).unwrap();
+    let alone = release(&saved, (&held, true), &TEAMMATE, &GONE_TEAMMATE, false).unwrap();
     assert!(alone.owner_changed, "nobody is known to have taken it off");
 }
 
@@ -769,7 +790,7 @@ impl Place {
             return done;
         }
         let others = self.guards.len() > 1;
-        let last = release(&saved, &self.list, sid, &gone, others).unwrap();
+        let last = release(&saved, (&self.list, true), sid, &gone, others).unwrap();
         let noted = match &last.snapshot {
             Some(snapshot) => Some(snapshot.clone()),
             None => without_container(&saved, None, &gone).unwrap(),

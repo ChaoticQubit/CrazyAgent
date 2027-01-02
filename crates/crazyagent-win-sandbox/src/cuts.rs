@@ -201,7 +201,7 @@ pub fn withdrawing(
         };
         return Ok((edit, withdrawal));
     }
-    let release = snapshot::release(saved, found.list, sid, gone, standing)?;
+    let release = snapshot::release(saved, (found.list, found.cut), sid, gone, standing)?;
     assert_eq!(standing.here, release.snapshot.is_some());
     let noted = match (&release.snapshot, &release.list) {
         (Some(snapshot), _) => Some(snapshot.clone()),

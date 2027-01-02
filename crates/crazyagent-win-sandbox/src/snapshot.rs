@@ -315,12 +315,12 @@ pub fn granted(
 /// them, but for those from above while another container guards a folder around the path.
 /// The ways other containers have through the path stay open and count as no change. What is kept
 /// for the path names no container that is gone once the list is written. Inputs: the snapshot, the path's list
-/// now, the container SID, the containers that are gone, this one among them, and how other containers'
+/// now and whether that takes nothing from above, the container SID, the containers that are gone, this one among them, and how other containers'
 /// records still guard the path. Output: the release, or the refusal when a list is malformed or longer than the
 /// boundary keeps.
 pub fn release(
     saved: &Snapshot,
-    current: &[u8],
+    (current, cut): (&[u8], bool),
     sid: &[u8],
     gone: &Gone<'_>,
     standing: impl Into<Standing>,
@@ -337,7 +337,7 @@ pub fn release(
     };
     let seen = match ours {
         true => None,
-        false => Some(saved.seen(&bare, true)?),
+        false => Some(saved.seen(&bare, cut)?),
     };
     let saved = seen.as_ref().unwrap_or(saved);
     let (set, ways) = split(withdrawn.as_deref().unwrap_or(current))?;
@@ -455,7 +455,11 @@ pub fn without_container(
             Some(left) => (Some(bare), left),
             None => (None, bare),
         },
-        _ => (saved.before.clone(), saved.set.clone()),
+        bare => {
+            let before = saved.before.as_ref().filter(|_| bare.is_some());
+            let left = before.map(|before| taken_off.taken(before)).transpose()?;
+            (left.flatten().or(saved.before.clone()), saved.set.clone())
+        }
     };
     let kept = Snapshot {
         original: gone.original(saved)?,
@@ -464,6 +468,14 @@ pub fn without_container(
         ..saved.clone()
     };
     (kept != *saved).then(|| kept.kept()).transpose()
+}
+
+/// Whether the list on a path is the boundary's own, so that what the path had before may be forgotten once
+/// containers that are gone are taken off it. Another list is the owner's, and what a stopped helper saved tells
+/// what the owner changed still. Inputs: the saved snapshot, the list and the containers that are gone. Output:
+/// the answer, or why a list is malformed.
+pub fn settles(saved: &Snapshot, list: &[u8], gone: &Gone<'_>) -> Result<bool, &'static str> {
+    saved.wrote(&split(list)?.0, gone)
 }
 
 /// Stands in the record for a list that is not there.

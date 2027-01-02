@@ -596,8 +596,13 @@ impl Orders<'_> {
                 for at in [0, GUARDED] {
                     let (list, cut) = disk.folders[at];
                     let held = parts(&self.known.values.lists.get(list));
-                    let owners = parts(&self.known.values.lists.get(self.owners[done][at].0));
-                    assert!(!cut && held == owners, "{} waits: {held:02x?}", PATHS[at]);
+                    let (owners, own_cut) = self.owners[done][at];
+                    let owners = parts(&self.known.values.lists.get(owners));
+                    assert!(
+                        cut == own_cut && held == owners,
+                        "{} waits: {held:02x?}",
+                        PATHS[at]
+                    );
                 }
             }
             disk.way = Way::Free;

@@ -149,19 +149,26 @@ pub(super) fn stands(container: &Words, ace: &Ace, spot: &Spot) -> Result<bool, 
 /// The snapshot of a path that only other containers guard, without what some leave there, to save before the
 /// first of them is taken off the path ([`snapshot::without_container`]). Inputs: the saved snapshot, the path,
 /// none when nothing is there, and what is taken off. Output: the snapshot to save, none when it stays as it is,
-/// or the refusal or failed step.
+/// and whether what the path had before may be forgotten then ([`snapshot::settles`]), or the refusal or failed
+/// step.
 pub(super) fn unnamed(
     saved: &Snapshot,
     spot: Option<&Spot>,
     reaches: &[Reach<'_>],
-) -> Result<Option<Snapshot>, BoundaryError> {
+) -> Result<(Option<Snapshot>, bool), BoundaryError> {
     let current = spot.map(|spot| spot.read(&saved.path)).transpose()?;
+    let current = current.as_ref().map(|(list, _)| &list[..]);
     let gone = Gone {
         reaches,
         private: &private_list(spot.map(Spot::folder))?,
     };
-    snapshot::without_container(saved, current.as_ref().map(|(list, _)| &list[..]), &gone)
-        .map_err(BoundaryError::Refused)
+    let settles = current.map(|list| snapshot::settles(saved, list, &gone));
+    let settles = settles.transpose().map_err(BoundaryError::Refused)?;
+    let kept = snapshot::without_container(saved, current, &gone);
+    Ok((
+        kept.map_err(BoundaryError::Refused)?,
+        settles.unwrap_or(false),
+    ))
 }
 
 /// The private list of a path, as of a folder where it is not there to tell.
@@ -189,7 +196,11 @@ pub(super) fn withdraw(
 ) -> Result<Withdrawal, BoundaryError> {
     let Some(spot) = spot else {
         let kept = match saved.filter(|_| standing.here) {
-            Some(saved) => Some(unnamed(saved, None, reaches)?.unwrap_or_else(|| saved.clone())),
+            Some(saved) => Some(
+                unnamed(saved, None, reaches)?
+                    .0
+                    .unwrap_or_else(|| saved.clone()),
+            ),
             None => None,
         };
         return Ok(Withdrawal {

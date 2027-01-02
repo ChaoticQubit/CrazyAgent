@@ -251,7 +251,7 @@ fn a_shared_record_that_names_a_list_twice_says_that_the_path_is_given_back() {
         assert_eq!(old[0].back.is_some(), !comes_back);
         assert_eq!(snapshot::decode(&snapshots(&old)).unwrap(), old);
         let now = list(&[own.to_vec(), vec![entry(1, 3, READ, &GROUP)]].concat());
-        let last = snapshot::release(&old[0], &now, R, &gone, false).unwrap();
+        let last = snapshot::release(&old[0], (&now, true), R, &gone, false).unwrap();
         let held = last.list.unwrap_or(now);
         assert_eq!(parts(&held).contains(&other), comes_back);
     }

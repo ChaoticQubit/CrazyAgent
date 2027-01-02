@@ -261,6 +261,42 @@ fn a_folder_its_owner_opens_beside_another_agent_lets_the_same_in() {
     run("opened beside another", &all, LETS_IN, &opens, (1, 0));
 }
 
+/// A program is deleting the folder in the guarded one, so the agent whose guard ended goes on with its release
+/// later, while another one comes and a helper is stopped. What the owner does to the guarded folder meanwhile
+/// stays: what it cut, whom it let in and whom it took off.
+#[test]
+fn what_the_owner_does_outlives_a_guard_that_ends_beside_a_deletion() {
+    let story = |guard, act| Story::of(&[(R, guard)], [&[ENDS], &[act], &[]]);
+    let pairs = [
+        (GUARDS, GUARDS),
+        (GUARDS, HIDES),
+        (HIDES, GUARDS),
+        (HIDES, HIDES),
+    ];
+    let mut all = pairs.map(|(guard, act)| story(guard, act)).to_vec();
+    let few = [story(GUARDS, HIDES), ends(GUARDS, GUARDS)];
+    all.extend(few.clone());
+    let (closes, lets_in) = (does(Kind::Close), [Some(EDITS[8]), None]);
+    let takes_off = does(Kind::TakeOffSeen(&OTHER));
+    let sets = [
+        (&all[..], PLAIN, closes, 0),
+        (&all, PLAIN, lets_in, 0),
+        (&all, LETS_IN, closes, 0),
+        (&all, LETS_IN, takes_off, 0),
+        (&all, LETS_IN_ABOVE, lets_in, 0),
+        (&few, LETS_IN, takes_off, 1),
+        (&few, LETS_IN_ABOVE, lets_in, 1),
+    ];
+    let cases = sets.iter().flat_map(|(stories, own, edits, kills)| {
+        stories.iter().map(|story| Case {
+            own: *own,
+            edits: *edits,
+            ..story.shut(Way::Deleting, *kills)
+        })
+    });
+    every_order_of("beside a deletion", &cases.collect::<Vec<_>>());
+}
+
 /// The owner changes a folder that is guarded, the last release is stopped, and another agent may end before it is
 /// finished. What the owner sees on the folder and takes off then does not come back.
 #[test]

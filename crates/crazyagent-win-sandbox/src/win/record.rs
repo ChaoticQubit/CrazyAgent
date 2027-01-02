@@ -811,16 +811,17 @@ impl Shared {
         let sid = container.bytes();
         let without = match self.find(path) {
             Some(saved) => acl::unnamed(saved, spot, &others.reaches(path, &sid, wrote)),
-            None => Ok(None),
+            None => Ok((None, false)),
         };
-        let kept = without.and_then(|without| match without {
+        let settles = matches!(without, Ok((_, true)));
+        let kept = without.and_then(|(without, _)| match without {
             Some(snapshot) => self.keep(path, Some(snapshot)),
             None => Ok(()),
         });
         let taken = spot.map_or(Ok(()), |spot| {
             spot.without(&self.turn.leave(), container, wrote)
         });
-        if spot.is_some() && taken.is_ok() && kept.is_ok() {
+        if settles && taken.is_ok() && kept.is_ok() {
             self.written.push(path.to_owned());
         }
         (taken, kept)

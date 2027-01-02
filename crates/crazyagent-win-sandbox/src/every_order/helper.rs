@@ -345,12 +345,14 @@ impl<'v, 't> Helper<'v, 't> {
     ) -> Goes<bool> {
         let sid = self.sid();
         let reaches = others.reaches(path, sid, wrote);
+        let mut settles = true;
         if let Some(saved) = shared.snapshots.find(path).cloned() {
             let (_, list) = self.folder(path)?;
             let gone = Gone {
                 reaches: &reaches,
                 private: &[],
             };
+            settles = snapshot::settles(&saved, &list, &gone).unwrap();
             let kept = snapshot::without_container(&saved, Some(&list), &gone).unwrap();
             if kept.is_some() {
                 self.keep(shared, path, kept)?;
@@ -360,7 +362,7 @@ impl<'v, 't> Helper<'v, 't> {
             noted: None,
             wanted: reaches[0].without(found.list, 1).unwrap().map(Wanted::Same),
         })?;
-        if taken.is_ok() {
+        if taken.is_ok() && settles {
             shared.written.push(path.to_owned());
         }
         Ok(taken.is_ok())
