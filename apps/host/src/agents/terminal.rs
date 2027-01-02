@@ -26,6 +26,7 @@ use kernel_sandbox::model_proxy::{self, ModelProxy};
 use kernel_sandbox::policy::AgentAccess;
 #[cfg(target_os = "macos")]
 use kernel_sandbox::profile::command::{PANE_SHIM, SANDBOX_EXEC};
+use kernel_sandbox::profile::warden;
 
 use super::reach;
 
@@ -171,9 +172,21 @@ pub(super) struct Shell {
     pub(super) project: String,
     pub(super) began: super::Began,
     pub(super) run: (Owner, RunId),
-    /// Whether the project's editor shows it, and no tab of the app does.
-    editor: bool,
+    /// The level it was opened at when the project's editor shows it, and no tab of the app does.
+    editor: Option<AgentAccess>,
     _proxy: Option<ModelProxy>,
+}
+
+impl Shell {
+    /// Whether it holds more than one opened in its place would get now. Inputs: what the project's
+    /// saved choices launch with and its folder.
+    pub(super) fn wider_than(&self, now: LaunchPaths, root: &Path) -> bool {
+        let now = match self.editor {
+            Some(level) => now.in_editor(level),
+            None => Some(now),
+        };
+        now.is_none_or(|now| self.began.wider_than(&super::Began::shell(&now, root)))
+    }
 }
 
 /// What a new project shell must be: at the choices the owner confirmed, when there are such,
@@ -541,7 +554,7 @@ impl AgentCaps {
         let running = held
             .shells
             .iter()
-            .filter(|(_, shell)| !shell.editor && self.shell_runs(shell));
+            .filter(|(_, shell)| shell.editor.is_none() && self.shell_runs(shell));
         running
             .map(|(id, shell)| (id.clone(), shell.project.clone()))
             .collect()
@@ -804,15 +817,26 @@ impl AgentCaps {
         let mut command = on_terminal(&command);
         let launcher = PathBuf::from(command.get_program());
         let id = format!("shell-{}", SEQ.fetch_add(1, super::Ordering::Relaxed));
-        if began.confined() {
+        let confined = began.confined();
+        if confined {
             held.unended
                 .begun(&id, project)
                 .map_err(|_| failed("agents_record_write_failed"))?;
         }
         let started = held.apart(|| {
             super::openings::hold_a_start();
-            self.runs
-                .start_terminal(owner, &mut command, &launcher, true, size)
+            let (runs, command) = (&self.runs, &mut command);
+            match wanted.editor.is_some() && !confined {
+                true => runs.start_terminal_by(
+                    Some(warden::followed),
+                    owner,
+                    command,
+                    &launcher,
+                    true,
+                    size,
+                ),
+                false => runs.start_terminal(owner, command, &launcher, true, size),
+            }
         });
         let run = started.map_err(|code| {
             held.unended.ended(&id, code != CLEANUP_UNCONFIRMED);
@@ -827,7 +851,7 @@ impl AgentCaps {
             project: project.to_owned(),
             began,
             run: (owner, run),
-            editor: wanted.editor.is_some(),
+            editor: wanted.editor,
             _proxy: reach.proxy,
         };
         held.shells.insert(id.clone(), shell);

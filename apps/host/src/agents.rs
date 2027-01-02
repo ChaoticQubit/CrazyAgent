@@ -1309,23 +1309,24 @@ impl AgentCaps {
     /// network, or a toolchain, its project no longer allows, or whose project's saved access
     /// no longer launches, and every agent holding a shared folder or secret its project has
     /// since taken away or made read-only, and both for a folder hidden or a read folder
-    /// removed since. What a Full access shell detached is left alone. The project's activity
-    /// tells of each one whose end is not known.
+    /// removed since. What a Full access shell of the app's own tab detached is left alone. The
+    /// project's activity tells of each one whose end is not known.
     pub(crate) fn enforce_access(&self) {
         let mut held = self.held();
-        let over = |project: &str, began: &Began, reads: fn(&LaunchPaths, &Path) -> Began| {
-            let now = self.projects.launch_paths(project);
-            match (now, self.projects.root(project)) {
-                (Ok(paths), Some(root)) => began.wider_than(&reads(&paths, &root)),
-                _ => true,
-            }
+        let now = |project: &str| {
+            let paths = self.projects.launch_paths(project).ok();
+            paths.zip(self.projects.root(project))
         };
         let agents: Vec<String> = held
             .live
             .iter()
             .filter(|(id, live)| {
-                Self::record(&held, id)
-                    .is_ok_and(|record| over(&record.project, &live.began, Began::under))
+                let record = Self::record(&held, id);
+                record.is_ok_and(|record| {
+                    now(&record.project).is_none_or(|(paths, root)| {
+                        live.began.wider_than(&Began::under(&paths, &root))
+                    })
+                })
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -1339,7 +1340,9 @@ impl AgentCaps {
         let shells: Vec<(String, String)> = held
             .shells
             .iter()
-            .filter(|(_, shell)| over(&shell.project, &shell.began, Began::shell))
+            .filter(|(_, shell)| {
+                now(&shell.project).is_none_or(|(paths, root)| shell.wider_than(paths, &root))
+            })
             .map(|(id, shell)| (id.clone(), shell.project.clone()))
             .collect();
         for (id, project) in shells {

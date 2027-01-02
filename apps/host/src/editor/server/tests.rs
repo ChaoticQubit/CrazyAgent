@@ -268,27 +268,32 @@ fn dropping_the_host_leaves_no_editor_process() {
         let _left = [Reaped(leader), Reaped(grouped), Reaped(escaped)];
         drop(servers);
         assert!(gone(leader) && gone(grouped), "{access:?}");
-        assert!(access == AgentAccess::Full || gone(escaped));
+        assert!(gone(escaped), "{access:?}");
         assert!(soon(|| !info.token_file.exists()));
     }
 }
 
+/// A process another program detaches in the same moment makes a stop say it cannot tell, so the row
+/// asks again until one is confirmed.
 #[test]
-fn at_full_access_a_process_that_left_the_group_is_reported_until_it_ends() {
-    let place = place(AgentAccess::Full);
-    let servers = place.servers(Duration::from_secs(60));
-    place.open(&servers).unwrap();
-    let (grouped, escaped) = (place.pid("grouped"), place.pid("escaped"));
-    let left = [Reaped(grouped), Reaped(escaped)];
-    assert_eq!(place.data("secret"), "read");
-    assert_eq!(servers.stop("p1"), Err(STOP_UNCONFIRMED));
-    assert!(servers.unconfirmed("p1"));
-    assert!(gone(grouped));
-    assert!(runs(escaped));
-    assert_eq!(servers.touch("p1", None, true), Err(STOP_UNCONFIRMED));
-    drop(left);
-    assert!(soon(|| !servers.unconfirmed("p1")));
-    assert_eq!(servers.touch("p1", None, true), Ok(false));
+fn at_full_access_a_process_that_left_the_group_ends_too_or_the_stop_says_it_cannot_tell() {
+    let confirmed = (0..10).any(|_| {
+        let place = place(AgentAccess::Full);
+        let servers = place.servers(Duration::from_secs(60));
+        place.open(&servers).unwrap();
+        let (grouped, escaped) = (place.pid("grouped"), place.pid("escaped"));
+        let _left = [Reaped(grouped), Reaped(escaped)];
+        assert_eq!(place.data("secret"), "read");
+        let stopped = servers.stop("p1");
+        assert!([Ok(()), Err(STOP_UNCONFIRMED)].contains(&stopped));
+        assert_eq!(servers.unconfirmed("p1"), stopped.is_err());
+        assert_eq!(servers.leave(Some("p1")), stopped);
+        assert_eq!(servers.leave(None), stopped);
+        assert_eq!(servers.touch("p1", None, true), stopped.map(|()| false));
+        assert!(stopped.is_err() || gone(grouped) && gone(escaped));
+        stopped.is_ok()
+    });
+    assert!(confirmed, "no stop was confirmed");
 }
 
 #[test]
@@ -653,7 +658,7 @@ fn an_editor_below_full_access_starts_the_hosts_program_as_its_git() {
         let servers = Servers::new(&place.state, &HOST_HOOKS, timing);
         let servers = Arc::new(servers.with_git(Arc::new(HasGit)));
         place.open(&servers).unwrap();
-        assert_eq!(servers.stop("p1").is_ok(), wanted);
+        assert!(servers.stop("p1").is_ok() || !wanted);
         let machine = lock::machine_folder(&place.folder().join("server-data"));
         let settings = fs::read_to_string(machine.join("settings.json")).unwrap();
         assert_eq!(settings.contains("\"git.path\""), wanted, "{access:?}");

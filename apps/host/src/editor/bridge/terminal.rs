@@ -159,8 +159,7 @@ impl Served {
             "close" => {
                 let One { terminal } = read(args)?;
                 self.own(&terminal)?;
-                self.shut(&terminal);
-                Ok(Value::Null)
+                self.shut(&terminal).map(|()| Value::Null)
             }
             "close_all" => {
                 let Nothing {} = read(args)?;
@@ -182,7 +181,7 @@ impl Served {
         let id = self.shells()?.open(&self.project, level, confirmed, size)?;
         locked(&self.shown.0).insert(id.clone(), Instant::now());
         if self.grant().ended {
-            self.shut(&id);
+            let _ = self.shut(&id);
             return Err("ide_capability_refused".to_owned());
         }
         Ok(id)
@@ -232,16 +231,22 @@ impl Served {
     }
 
     /// Ends a shell of this launch. One that is already gone is no error.
-    fn shut(&self, id: &str) {
+    ///
+    /// # Errors
+    ///
+    /// The code of an end that failed, after which the shell is no longer shown.
+    fn shut(&self, id: &str) -> Result<(), String> {
         let known = locked(&self.shown.0).remove(id).is_some();
         if known && let Ok(shells) = self.shells() {
             match shells.put(id, Use::Close) {
                 Err(code) if code != "terminal_unknown" => {
                     eprintln!("editor_terminal_unclosed id={id} {code}");
+                    return Err(code);
                 }
                 _ => {}
             }
         }
+        Ok(())
     }
 
     /// Ends the shells nobody has read for longer than a lease. Input: the time.
@@ -261,7 +266,7 @@ impl Served {
             .map(|(id, _)| id.clone())
             .collect();
         for id in ids {
-            self.shut(&id);
+            let _ = self.shut(&id);
         }
     }
 
@@ -284,7 +289,7 @@ impl Served {
             Err(code) => Err(code.to_owned()),
         };
         if typed.is_err() {
-            self.shut(&id);
+            let _ = self.shut(&id);
         }
         typed.map(|()| id)
     }

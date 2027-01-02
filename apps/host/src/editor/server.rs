@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
+use kernel_processes::exec::Containment;
 use kernel_sandbox::editor::{self, Grants};
 use kernel_sandbox::net::SandboxNetwork;
 use kernel_sandbox::policy::{
@@ -18,7 +19,7 @@ use kernel_sandbox::policy::{
 use kernel_sandbox::profile::ProfileHooks;
 use kernel_sandbox::profile::command::{SANDBOX_EXEC, SESSION_SHIM};
 use kernel_sandbox::profile::env::{LINEAGE_VARIABLE, LineageToken};
-use kernel_sandbox::profile::warden::{self, FIRE_TIME, Warden};
+use kernel_sandbox::profile::warden;
 use rustix::process::{Pid, Signal};
 
 use super::bridge::{self, Bridge};
@@ -28,7 +29,7 @@ use super::{builtin, env, hide, lock, private, proxy, replace, token, workspace}
 
 mod seat;
 #[cfg(all(test, target_os = "macos"))]
-mod tests;
+pub(crate) mod tests;
 
 use seat::{Found, Holder, Seat};
 
@@ -159,7 +160,9 @@ struct Proxy {
 
 struct Running {
     child: Child,
-    warden: Option<Warden>,
+    /// What ends everything it started, sessions of their own included.
+    ends: Option<Box<dyn Containment>>,
+    /// What marks the processes of a Full access server where `ends` cannot follow them.
     lineage: Option<LineageToken>,
     proxy: Option<Proxy>,
     bridge: Option<Bridge>,
@@ -256,14 +259,14 @@ struct Left {
     processes: Vec<Pid>,
     /// The server's group, when it still had a member.
     group: Option<Pid>,
-    /// Whether the sandbox was not confirmed empty, which nothing can confirm later.
-    sandbox: bool,
+    /// Whether what it started was not confirmed ended, which nothing can confirm later.
+    untold: bool,
 }
 
 impl Left {
     /// Whether any of it may still be there.
     fn remains(&self) -> bool {
-        self.sandbox
+        self.untold
             || self.processes.iter().any(|pid| there(*pid))
             || self.group.is_some_and(group_there)
     }
@@ -701,6 +704,27 @@ impl Servers {
         Ok(())
     }
 
+    /// [`Self::stop`] for a folder that is about to change. Input: the project, none for every
+    /// one.
+    ///
+    /// # Errors
+    ///
+    /// [`STOP_UNCONFIRMED`] when this stop or an earlier one left a process that may still be there.
+    pub fn leave(&self, project: Option<&str>) -> Result<(), &'static str> {
+        let all = match project {
+            Some(project) => vec![project.to_owned()],
+            None => self.all().into_iter().map(|(project, _)| project).collect(),
+        };
+        let stopped = all.iter().map(|project| {
+            self.stop(project)?;
+            match self.unconfirmed(project) {
+                true => Err(STOP_UNCONFIRMED),
+                false => Ok(()),
+            }
+        });
+        stopped.fold(Ok(()), Result::and)
+    }
+
     fn known(&self, project: &str) -> Option<Arc<Slot>> {
         locked(&self.slots).get(project).cloned()
     }
@@ -936,15 +960,18 @@ impl Servers {
                 .env(bridge::SOCKET_VARIABLE, bridge.socket())
                 .env(bridge::CAPABILITY_VARIABLE, bridge.capability());
         }
-        let lineage = if confined {
+        let lineage = if confined || cfg!(target_os = "macos") {
             None
         } else {
             let lineage = LineageToken::new().ok_or(START)?;
             command.env(LINEAGE_VARIABLE, lineage.as_str());
             Some(lineage)
         };
-
-        let (mut child, warden) = warden::spawn(&mut command).map_err(|_| START)?;
+        let spawn = match confined {
+            true => warden::contained,
+            false => warden::followed,
+        };
+        let (mut child, ends) = spawn(&mut command).map_err(|_| START)?;
         keep_log(&mut child, folder, &token);
         let taken = Arc::new(AtomicBool::new(false));
         let info = Info {
@@ -956,7 +983,7 @@ impl Servers {
         };
         let mut running = Box::new(Running {
             child,
-            warden,
+            ends,
             lineage,
             proxy: None,
             bridge,
@@ -969,7 +996,7 @@ impl Servers {
             taken,
             grace: self.timing.grace,
         });
-        let ready = if confined && running.warden.is_none() {
+        let ready = if confined && running.ends.is_none() {
             Err("editor_not_contained")
         } else {
             running
@@ -1041,7 +1068,7 @@ impl Running {
     }
 
     fn record(&self) -> Result<(), &'static str> {
-        if self.lineage.is_none() {
+        if self.policy.access != AgentAccess::Full {
             return Ok(());
         }
         let text = format!("{}\n", self.child.id());
@@ -1105,9 +1132,9 @@ impl Running {
         })
     }
 
-    /// Ends the editor: its proxy first, then its server with a grace, then everything left
-    /// in its sandbox, sessions of their own included. At Full access, which has no sandbox,
-    /// a process that left the group is named, never signalled.
+    /// Ends the editor: its proxy first, then its server with a grace, then everything it
+    /// started, sessions of their own included. Where nothing follows what a Full access server
+    /// starts, a process that left the group is named, never signalled.
     fn stop(mut self) -> Result<(), Left> {
         drop(self.bridge.take());
         if let Some(proxy) = self.proxy.take() {
@@ -1127,10 +1154,10 @@ impl Running {
         while (self.alive() || present()) && Instant::now() < grace {
             std::thread::sleep(POLL);
         }
-        let emptied = match self.warden.take() {
-            Some(warden) => warden.fire(FIRE_TIME).is_ok(),
-            None => true,
-        };
+        let ended = self.ends.take().map_or(Ok(()), Containment::end);
+        if let Err(cause) = ended {
+            eprintln!("editor_not_ended {cause}");
+        }
         let limit = Instant::now() + Duration::from_secs(2);
         while (self.alive() || present()) && Instant::now() < limit {
             let _ = rustix::process::kill_process_group(group, Signal::KILL);
@@ -1142,7 +1169,7 @@ impl Running {
         let left = Left {
             processes: outside.filter(|pid| there(*pid)).collect(),
             group: (self.alive() || present()).then_some(group),
-            sandbox: !emptied,
+            untold: ended.is_err(),
         };
         for pid in &left.processes {
             eprintln!("editor_process_left pid={}", pid.as_raw_nonzero());
