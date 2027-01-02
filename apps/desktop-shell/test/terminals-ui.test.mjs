@@ -62,7 +62,8 @@ test("only a plain terminal action id opens anything", () => {
   }
   assert.equal(sentence("terminal_unserved"), "Terminals are not available on this system yet.");
   assert.match(sentence("agents_project_no_pool"), /has no account pool/u);
-  assert.match(sentence("terminal_shell_unserved"), /only on macOS.*start an agent/u);
+  assert.equal(sentence("agent_access_unavailable"),
+    "The saved access level can't run on this computer. Pick another under Agent access in the project's Settings.");
   assert.match(sentence("terminal_shell_refused"), /nothing started\. Try again\.$/u);
   assert.equal(sentence("odd_code"), "The terminal stopped (odd_code).");
 });
@@ -403,7 +404,8 @@ test("a changed line that cannot be shown again says where to look, with no retr
 
 test("every refusal of a run is said in plain words and shows no code", async () => {
   const codes = ["terminal_command_changed", "terminal_command_unknown", "terminal_command_refused",
-    "terminal_command_off", "terminal_shell_unserved", "terminal_shell_refused", "terminal_shells_full",
+    "terminal_command_off", "agent_access_unavailable", "agents_supervisor_off", "linux_limited_network_off",
+    "linux_hidden_needs_namespaces", "terminal_shell_refused", "terminal_shells_full",
     "terminal_limit", "terminal_unserved", "terminal_refused", "terminal_target_invalid",
     "terminal_action_invalid", "host_reply_malformed", "agents_project_unknown", "agents_project_missing",
     "agents_network_unavailable", "agents_proxy_unavailable", "agents_endpoint_refused",

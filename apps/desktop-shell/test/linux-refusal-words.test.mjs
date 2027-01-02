@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { REFUSED } from "../frontend/terminal-words.js";
+import { REFUSED, RUN_REFUSED } from "../frontend/terminal-words.js";
 import { loadPlugin, ok, texts } from "./fake-host.mjs";
 
 const read = (path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
@@ -20,6 +20,7 @@ test("every reason an agent is not started on Linux says what to do next, the sa
   for (const code of [...CODES, "agents_sandbox_refused", "exec_wrap_refused"]) {
     const said = REFUSED[code];
     assert.equal(PAGE.get(code), said, code);
+    if (CODES.includes(code)) assert.equal(RUN_REFUSED[code], said, code);
     assert.match(said ?? "", /didn't start/u, code);
     assert.match(said.slice(said.search(/[:.]/u)), DOES, `${code}: ${said}`);
     assert.doesNotMatch(said, INSIDER, code);

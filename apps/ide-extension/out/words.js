@@ -47,7 +47,6 @@ const SENTENCES = {
     hidden_path_tracked: "A hidden folder holds files git tracks, so nothing started. Fix the list in the project's settings.",
     hidden_path_unchecked: "CrazyAgent couldn't check this project's hidden folders against Git, so nothing started. Try again.",
     hidden_paths_too_many: "This project hides more than 8 folders, so nothing started. Fix the list in the project's settings.",
-    terminal_shell_unserved: NO_SHELL,
     terminal_unserved: NO_SHELL,
     terminal_input_invalid: "CrazyAgent could not read what was typed.",
     agents_project_unknown: "The project's folder could not be found.",
