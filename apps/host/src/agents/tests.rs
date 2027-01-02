@@ -155,8 +155,11 @@ impl Accounts for Counted {
     }
 }
 
+/// Runs git in a folder as a fixture does, with none of its own upkeep behind it, which would change
+/// the folder after the answer. Inputs: the folder and the words. Output: what it printed.
 pub(super) fn git(folder: &Path, args: &[&str]) -> String {
     let out = Command::new("/usr/bin/git")
+        .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
         .args(args)
         .current_dir(folder)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
