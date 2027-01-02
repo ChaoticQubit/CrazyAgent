@@ -171,6 +171,8 @@ pub(super) type Shells = std::collections::BTreeMap<String, Shell>;
 pub(super) struct Shell {
     pub(super) project: String,
     pub(super) was: Was,
+    /// The project's saved choices when it was opened.
+    pub(super) under: LaunchPaths,
     pub(super) run: (Owner, RunId),
     _proxy: Option<ModelProxy>,
 }
@@ -758,6 +760,7 @@ impl AgentCaps {
     ) -> Result<String, Refusal> {
         let mut held = self.held_to_start()?;
         let saved = self.projects.launch_paths(project)?;
+        let under = saved.clone();
         let paths = match wanted.editor {
             None => saved,
             Some(level) => saved
@@ -825,6 +828,7 @@ impl AgentCaps {
         let shell = Shell {
             project: project.to_owned(),
             was,
+            under,
             run: (owner, run),
             _proxy: reach.proxy,
         };

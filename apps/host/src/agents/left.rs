@@ -5,10 +5,12 @@ use std::sync::Arc;
 
 use super::activity::{self, Leaver};
 use super::project_move::Terminals;
+use super::terminal::Shell;
 use super::turn::Turn;
 use super::unended::Left;
 use super::{AgentCaps, now_ms};
 use crate::confined;
+use kernel_processes::exec::End;
 
 impl AgentCaps {
     /// Ends what the closed sandboxed terminals of a project, or of every one for none, left running,
@@ -73,8 +75,9 @@ impl AgentCaps {
 
     /// Ends, once the access of a project was lowered, whatever its closed sandboxed terminals left
     /// running. The ones still open where something left has more than the project allows now are
-    /// closed first, since it can only be ended together with them. The project's activity tells of
-    /// that, and of what is not known to have ended.
+    /// closed first, since it can only be ended together with them, but not when the project's choices
+    /// are still those each of them was opened under. The project's activity tells of that, and of what
+    /// is not known to have ended.
     pub(super) fn end_lowered(&self, held: &mut Turn<'_>) {
         let state_root = self.layout.state_root();
         let wider = held.unended.wider(state_root, |project, was| {
@@ -84,20 +87,22 @@ impl AgentCaps {
                 .is_none_or(|((paths, root), was)| was.wider_than(paths, &root))
         });
         for project in &wider {
-            let open: Vec<String> = held
-                .shells
-                .iter()
-                .filter(|(_, shell)| shell.project == *project && shell.was.confined())
-                .map(|(id, _)| id.clone())
-                .collect();
+            let now = self.projects.launch_paths(project).ok();
+            let confined = |shell: &Shell| shell.project == *project && shell.was.confined();
+            let shells = held.shells.iter().filter(|(_, shell)| confined(shell));
+            if shells
+                .clone()
+                .all(|(_, shell)| now.as_ref() == Some(&shell.under))
+            {
+                continue;
+            }
+            let open: Vec<String> = shells.map(|(id, _)| id.clone()).collect();
             for id in &open {
                 if let Err(refusal) = self.end_shell(held, id) {
                     eprintln!("agents_lowered_stop_failed id={id} {refusal:?}");
                 }
             }
-            if !open.is_empty() {
-                activity::note_closed_terminals(state_root, project, now_ms());
-            }
+            activity::note_closed_terminals(state_root, project, now_ms());
         }
         for (project, programs) in self.terminals_ended(held, None).err().into_iter().flatten() {
             if wider.contains(&project) {
@@ -108,15 +113,20 @@ impl AgentCaps {
     }
 
     /// What the terminals of a project, or of any for none, with those of its editor, leave as far as
-    /// is known, with nothing asked. Input: the project. Output: none when no terminal is open and
-    /// everything the sandboxed ones started is known to have ended.
+    /// is known, with nothing asked. One whose shell ended by itself is not open. Input: the project.
+    /// Output: none when no terminal is open and everything the sandboxed ones started is known to have
+    /// ended.
     pub(crate) fn terminals_known(&self, project: Option<&str>) -> Option<Terminals> {
-        Self::known(&self.held(), project)
+        self.known(&mut self.held(), project)
     }
 
-    fn known(held: &Turn<'_>, project: Option<&str>) -> Option<Terminals> {
-        let mut shells = held.shells.values();
-        if shells.any(|shell| project.is_none_or(|named| shell.project == named))
+    fn known(&self, held: &mut Turn<'_>, project: Option<&str>) -> Option<Terminals> {
+        self.settle_shells(held);
+        let of = |shell: &Shell| project.is_none_or(|named| shell.project == named);
+        if held
+            .shells
+            .values()
+            .any(|shell| of(shell) && self.runs.end(shell.run.0, shell.run.1) == Ok(End::Open))
             || held.unended.opens(project)
         {
             return Some(Terminals::Open);
@@ -130,7 +140,7 @@ impl AgentCaps {
     /// project, none for every one.
     pub(crate) fn terminals_left(&self, project: Option<&str>) -> Option<Terminals> {
         let mut held = self.held();
-        match Self::known(&held, project)? {
+        match self.known(&mut held, project)? {
             Terminals::Open => Some(Terminals::Open),
             Terminals::Unended => {
                 let ended = self.terminals_ended_or_told(&mut held, project);

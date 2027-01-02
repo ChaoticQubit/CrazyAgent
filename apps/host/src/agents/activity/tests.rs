@@ -359,13 +359,15 @@ fn what_a_terminal_or_the_editor_left_running_is_named_once() {
 }
 
 #[test]
-fn what_may_keep_the_access_from_before_is_named_or_said_to_be_untold_each_time() {
+fn what_may_keep_the_access_from_before_is_named_or_said_to_be_untold_once() {
     let held = tempfile::tempdir().expect("a folder");
     let names = ["node (process 1)".to_owned(), "perl (process 2)".to_owned()];
     for (from, count) in [
         (Leaver::Terminal, 0),
         (Leaver::Terminal, 0),
         (Leaver::Editor, 0),
+        (Leaver::Terminal, 1),
+        (Leaver::Terminal, 0),
         (Leaver::Terminal, 1),
         (Leaver::Editor, 2),
     ] {
@@ -377,7 +379,6 @@ fn what_may_keep_the_access_from_before_is_named_or_said_to_be_untold_each_time(
     assert_eq!(
         told,
         [
-            untold,
             untold,
             "CrazyAgent can't tell whether everything that this project's editor started has ended, so a program may still be running with the access the project had before. Restart this computer to end it for sure",
             "CrazyAgent found a program that a closed terminal of this project left running: node (process 1). It may still have the access the project had before. Quit it, or restart this computer to end it for sure",

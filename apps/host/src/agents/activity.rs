@@ -576,9 +576,10 @@ fn found(from: Leaver, programs: &[String]) -> (String, &'static str, &'static s
 }
 
 /// Adds a row on what a closed terminal or a stopped editor of a project started, which is not known
-/// to have ended though the project allows less now. Inputs: the host's state folder, the project,
-/// what started it, the name and number of each program that still runs, none when it cannot be told
-/// whether one does, and when. A row that cannot be written is reported and left out.
+/// to have ended though the project allows less now, once for the same words. Inputs: the host's state
+/// folder, the project, what started it, the name and number of each program that still runs, none
+/// when it cannot be told whether one does, and when. A row that cannot be written is reported and
+/// left out.
 pub(crate) fn note_keeps_access(
     state_root: &Path,
     project: &str,
@@ -598,7 +599,7 @@ pub(crate) fn note_keeps_access(
             )
         }
     };
-    put(state_root, project, agent, "end_unknown", text, at_ms);
+    put_once(state_root, project, agent, "end_unknown", text, at_ms);
 }
 
 /// Adds a row on the open sandboxed terminals of a project, closed since something one of them had
@@ -614,6 +615,21 @@ pub(super) fn note_closed_terminals(state_root: &Path, project: &str, at_ms: u64
         text.to_owned(),
         at_ms,
     );
+}
+
+/// [`put`] for a row the project's file does not hold yet.
+fn put_once(
+    state_root: &Path,
+    project: &str,
+    agent: &str,
+    kind: &'static str,
+    text: String,
+    at_ms: u64,
+) {
+    let held = |file: PathBuf| holds(&file, agent, kind, Some(&text));
+    if !file_of(state_root, project).is_some_and(held) {
+        put(state_root, project, agent, kind, text, at_ms);
+    }
 }
 
 /// Adds a row on no agent's task.
@@ -651,24 +667,13 @@ pub(crate) fn note_left(
     programs: &[String],
     at_ms: u64,
 ) {
-    let Some(file) = file_of(state_root, project).filter(|_| !programs.is_empty()) else {
+    if programs.is_empty() {
         return;
-    };
+    }
     let (agent, _) = from.named();
     let (found, _, quit) = found(from, programs);
-    let row = Row {
-        at_ms,
-        agent,
-        kind: "end_unknown",
-        text: format!("CrazyAgent found {found}. {quit}, then try again"),
-        goal: String::new(),
-    };
-    if holds(&file, row.agent, row.kind, Some(&row.text)) {
-        return;
-    }
-    if let Err(error) = append(&file, &row) {
-        eprintln!("agents_activity_write_failed {}", error.kind());
-    }
+    let text = format!("CrazyAgent found {found}. {quit}, then try again");
+    put_once(state_root, project, agent, "end_unknown", text, at_ms);
 }
 
 /// Keeps when a project last had changes accepted. Inputs: the host's state folder, the

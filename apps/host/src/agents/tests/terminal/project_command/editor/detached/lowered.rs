@@ -1,6 +1,3 @@
-//! What a program of a project's terminals or editor does after the project's access was lowered, and
-//! after the next start of the host.
-
 use super::*;
 
 /// The project's activity rows of a kind, newest first.
@@ -139,6 +136,59 @@ fn a_lowering_that_cannot_tell_says_that_the_old_access_may_go_on_and_the_next_s
     saved(&host, "sandboxed", 3);
     assert_eq!(living(&place.root), [""; 0]);
     assert_eq!(rows(&host, "end_unknown"), [TERMINAL_UNTOLD]);
+}
+
+#[test]
+fn a_terminal_opened_since_the_lowering_stays_open_until_the_access_changes_again() {
+    let held = tempfile::tempdir().expect("a folder");
+    let place = Place::at(held.path(), "kept/alpha");
+    let host = place.host();
+    let _left = Left::unguarded(&host, &place);
+    let hidden = Hidden::of(shell_folder(&place, &host));
+    for version in 2..5 {
+        saved(&host, "sandboxed", version);
+        assert_eq!(rows(&host, "end_unknown"), [TERMINAL_UNTOLD], "{version}");
+    }
+    hidden.back();
+    let other = tab(&host);
+    saved(&host, "sandboxed", 5);
+    assert!(open(&host, &other), "a save that changes nothing closed it");
+    assert_eq!(rows(&host, "stopped"), [""; 0]);
+    assert_eq!(living(&place.root), DETACHED);
+    let policy = json!({ "access": "sandboxed", "toolchains": [], "network": "none" });
+    let input = json!({
+        "project": host.project, "policy": policy.to_string(),
+        "read_paths": [], "hidden_paths": [], "version": "6",
+    });
+    let lower = act(&host.dispatch, "project-ui", "project_policy.save", &input);
+    assert!(lower["output"].is_string(), "{lower}");
+    assert!(!open(&host, &other));
+    assert_eq!(living(&place.root), [""; 0]);
+}
+
+#[test]
+fn a_terminal_whose_shell_ended_by_itself_holds_no_move_back() {
+    for (root, goes) in [
+        ("kept/alpha", (|_, host| host.moved()) as Going),
+        ("projects/alpha", home_moved),
+    ] {
+        for shown in [Shown::Tab, Shown::Editor] {
+            let held = tempfile::tempdir().expect("a folder");
+            let place = Place::at(held.path(), root);
+            let host = place.host();
+            let left = Left::open(&host, &place, "own_branch", shown);
+            let stays = goes(&place, &host);
+            assert!(refused(&stays), "{root} {shown:?}: {stays}");
+            left.typed("exit\r");
+            let mut gone = Value::Null;
+            let went = poll_until(Instant::now() + WAIT / 3, || {
+                gone = goes(&place, &host);
+                !refused(&gone)
+            });
+            assert!(went, "{root} {shown:?}: {gone}");
+            assert!(open(&host, &left.terminal), "its output can still be read");
+        }
+    }
 }
 
 /// Ends the warden of the project's running editor. Output: the editor's data folder.
