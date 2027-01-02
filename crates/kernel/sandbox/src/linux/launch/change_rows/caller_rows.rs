@@ -3,7 +3,7 @@ use super::super::own_git_rows::Site;
 use crate::linux::launch::*;
 
 /// Makes a file, a folder, a pipe, a program and a file by a name in `/proc` under three file mode
-/// masks, and opens the first again. It prints the mode of each.
+/// masks, a file with no name too, and opens the first again. It prints the mode of each.
 const MASKS: &str = r#"
 set -e
 for mask in 077 027 000; do
@@ -11,8 +11,12 @@ for mask in 077 027 000; do
     echo x > "$d/file"; mkdir "$d/folder"; mkfifo "$d/pipe"
     perl -MFcntl -e 'sysopen(my $f, $ARGV[0], O_WRONLY | O_CREAT | O_EXCL, 0777) or die "$!"' "$d/program"
     echo x > "/proc/self/root$d/rooted"
+    nameless=$(python3 -c '
+import os, sys
+file = os.open(sys.argv[1], os.O_TMPFILE | os.O_RDWR, 0o777)
+print("%o" % (os.fstat(file).st_mode & 0o777))' "$d")
     umask 000; echo y >> "$d/file"
-    echo "$mask $(cd "$d" && stat -c %a file folder pipe program rooted | tr '\n' ' ')"
+    echo "$mask $(cd "$d" && stat -c %a file folder pipe program rooted | tr '\n' ' ')$nameless"
 done
 "#;
 
@@ -21,9 +25,9 @@ fn what_an_agent_makes_has_the_mode_its_own_mask_leaves() {
     let site = Site::new();
     for launch in both(&site) {
         let (ended, printed, said) = site.run(&launch, &site.project, MASKS);
-        let expected = "077 600 700 600 700 600 \n\
-                        027 640 750 640 750 640 \n\
-                        000 666 777 666 777 666 \n";
+        let expected = "077 600 700 600 700 600 700\n\
+                        027 640 750 640 750 640 750\n\
+                        000 666 777 666 777 666 777\n";
         assert!(ended && printed == expected, "{printed}{said}");
         for mask in ["077", "027", "000"] {
             fs::remove_dir_all(site.root.join("home").join(mask)).unwrap();

@@ -2,6 +2,7 @@ use super::*;
 use crate::sys::pages::Pages;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
+use std::sync::mpsc::channel;
 
 /// This thread as a caller, with its memory as a file.
 fn own() -> (Caller, File) {
@@ -120,4 +121,68 @@ fn a_caller_is_read_by_its_thread_and_a_gone_one_is_no_caller() {
     assert_eq!(gone.status(), Err(Errno::SRCH));
     assert_eq!(gone.text(4096), Err(Errno::SRCH));
     assert_eq!(gone.bytes(4096, 4), Err(Errno::SRCH));
+}
+
+/// A supervisor for a listener of this process, with no worker of its own.
+pub(super) fn serving(listener: OwnedFd, config: Supervised) -> Arc<Server> {
+    Arc::new(Server {
+        config,
+        nodes: None,
+        _pins: Vec::new(),
+        calls: Calls::host().unwrap(),
+        own: rustix::process::getpid().as_raw_nonzero().get(),
+        leads: false,
+        listener,
+        names: RwLock::new(()),
+    })
+}
+
+/// Traps the calls of some guards on this thread and every thread it starts later. Output: the
+/// listener.
+pub(super) fn trapped(guards: Guards) -> OwnedFd {
+    rustix::thread::set_no_new_privs(true).unwrap();
+    let program = filter::program(&Calls::host().unwrap(), guards);
+    sys::install(&sys::Program::new(&program)).unwrap()
+}
+
+/// A thread is taken a descriptor from, leads to a folder and stands for its program while its call
+/// waits, and none of it once the call has ended, though the thread lives on under its number.
+#[test]
+fn a_thread_whose_call_has_ended_gives_no_descriptor_no_folder_and_no_standing() {
+    let config = Supervised {
+        signals: true,
+        ..Supervised::default()
+    };
+    let guards = Guards {
+        signal: true,
+        ..Guards::default()
+    };
+    let ((give, take), (tell, told), (end, ended)) = (channel(), channel(), channel::<()>());
+    let thread = std::thread::spawn(move || {
+        give.send(trapped(guards)).unwrap();
+        let own = rustix::process::getpid();
+        tell.send(rustix::process::test_kill_process(own)).unwrap();
+        ended.recv().unwrap_err();
+    });
+    let server = serving(take.recv().unwrap(), config);
+    let notice = sys::receive(server.listener.as_fd()).unwrap();
+    let caller = Caller::of(notice.tid).unwrap();
+    let job = Job {
+        server: &server,
+        notice: &notice,
+        caller: &caller,
+    };
+    let file = File::open("/dev/null").unwrap();
+    let given = || {
+        let taken = job.taken(file.as_raw_fd() as u64).map(drop);
+        let place = job.place(&Base::Here, b"name").map(drop);
+        (taken, place, job.inside(Target::One(notice.tid)))
+    };
+    assert_eq!(given(), (Ok(()), Ok(()), true));
+    sys::respond(server.listener.as_fd(), notice.id, Ok(0)).unwrap();
+    assert_eq!(told.recv().unwrap(), Ok(()));
+    let gone = Err(Errno::NOENT);
+    assert_eq!(given(), (gone, gone, false));
+    drop(end);
+    thread.join().unwrap();
 }

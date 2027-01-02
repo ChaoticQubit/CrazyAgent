@@ -96,7 +96,7 @@ pub fn sizes_fit() -> io::Result<()> {
 /// has a call the supervisor already took finish before a signal handler runs. It makes
 /// only system calls, so a forked child may call it. Input: the program. Output: the
 /// listener, closed by the kernel when the thread starts another program.
-fn install(program: &Program) -> io::Result<OwnedFd> {
+pub(crate) fn install(program: &Program) -> io::Result<OwnedFd> {
     let filter = libc::sock_fprog {
         len: program.0.len() as libc::c_ushort,
         filter: program.0.as_ptr().cast_mut(),
