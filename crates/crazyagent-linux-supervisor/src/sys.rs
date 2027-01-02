@@ -159,15 +159,27 @@ pub fn take_listener(socket: BorrowedFd<'_>) -> io::Result<OwnedFd> {
     Ok(listener)
 }
 
-/// Holds off, on the calling thread and every thread it starts later, the signals a launch
-/// is stopped with, so they end the harness and the supervisor then ends with it. Output:
-/// the signals the thread held off before.
+/// The signals a launch is ended with, and those a terminal stops a process group with, which cut
+/// what every thread of a process waits for where only one of its threads takes them.
+const STOPS: [libc::c_int; 7] = [
+    libc::SIGTERM,
+    libc::SIGINT,
+    libc::SIGHUP,
+    libc::SIGQUIT,
+    libc::SIGTSTP,
+    libc::SIGTTIN,
+    libc::SIGTTOU,
+];
+
+/// Holds off [`STOPS`] on the calling thread and every thread it starts later, so the first ones
+/// end the harness and the supervisor then ends with it, and none cuts an answer of the
+/// supervisor. Output: the signals the thread held off before.
 fn block_stops() -> io::Result<libc::sigset_t> {
     let mut stops = MaybeUninit::<libc::sigset_t>::uninit();
     let mut before = MaybeUninit::<libc::sigset_t>::uninit();
     let told = unsafe {
         libc::sigemptyset(stops.as_mut_ptr());
-        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
+        for signal in STOPS {
             libc::sigaddset(stops.as_mut_ptr(), signal);
         }
         libc::pthread_sigmask(libc::SIG_BLOCK, stops.as_ptr(), before.as_mut_ptr())

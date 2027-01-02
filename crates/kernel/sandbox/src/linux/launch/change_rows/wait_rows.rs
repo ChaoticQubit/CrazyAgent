@@ -410,3 +410,30 @@ print(os.path.getsize("leased"))
     let expected = "waits 6\nleased opened\nas asked True\n0\n";
     same_everywhere(&Site::new(), script, expected);
 }
+
+/// Every thread of the supervisor holds off the signals a terminal stops a process group with, one
+/// that waits for an open too, and the agent's own program holds off none of them.
+#[test]
+fn every_thread_of_the_supervisor_holds_off_a_stop_from_the_terminal() {
+    let script = r#"
+stops = [signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU]
+def held(status):
+    with open(status) as lines:
+        mask = int(next(line.split()[1] for line in lines if line.startswith("SigBlk:")), 16)
+    return [bool(mask >> stop - 1 & 1) for stop in stops]
+os.mkfifo("pipe")
+one = beside(writes("pipe"))
+print(waits(one))
+tasks = "/proc/%s/task" % os.environ["OVER"]
+threads = [held("%s/%s/status" % (tasks, thread)) for thread in os.listdir(tasks)]
+print(len(threads) > 10, all(map(all, threads)), any(held("/proc/self/status")), flush=True)
+reads("pipe")()
+os.waitpid(one, 0)
+"#;
+    let site = Site::new();
+    for launch in supervised(&site) {
+        let (ended, printed, said) = site.run(&launch, &site.project, &python(script));
+        let expected = "waits\nTrue True False\nread pipe\n";
+        assert!(ended && printed == expected, "{printed}{said}");
+    }
+}
