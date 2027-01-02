@@ -3,10 +3,7 @@ name: Tests
 on:
   push:
     branches:
-      - "chore/v242-batch*"
-      - "chore/v25*"
       - "test-farm/**"
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -18,471 +15,1031 @@ concurrency:
 env:
   RUST_TOOLCHAIN: "1.98.1"
   NODE_VERSION: "26.13.1"
-  BUN_VERSION: "1.4.3"
-  RCLI_SOURCE_REPOSITORY: Backboard-io/Backboard-R-CLI
-  RCLI_SOURCE_REVISION: 51bee17e02344de5fffd89523ce2b73d5042f216
+  NEXTEST_VERSION: "0.9.152"
   TMUX_VERSION: "3.8"
   TMUX_SHA256: e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e
-  NEXTEST_VERSION: "0.9.152"
-  NEXTEST_PROFILE: farm
   CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
   CARGO_TERM_COLOR: never
-  BUN_TESTS_EXCLUDE: scripts/rcli/host.construction.test.ts
-  NODE_TEST_TIMEOUT_MACOS_MS: "60000"
-  FARM_PARTS: >-
-    linux-rust-1 linux-rust-2 linux-rust-3 linux-rust-4 macos-rust-1 macos-rust-2 macos-rust-3
-    windows-rust-1 windows-rust-2 windows-rust-3 linux-node-1 linux-node-2 macos-node-1 linux-bun-1
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  build-linux:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
+  entries:
+    name: entries that give nothing, on ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - name: Free disk on the Linux runner
-        run: |
-          set -euo pipefail
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
-          df -h /
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install Linux build packages
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  build-macos:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 330
-    strategy:
-      matrix:
-        include:
-          - os: macos
-            runner: macos-15
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - name: Free disk on the macOS runner
-        run: |
-          set -euo pipefail
-          df -h /
-          case "${ANDROID_HOME:-}" in "$HOME"/?*) rm -rf "$ANDROID_HOME" ;; *) echo "no Android SDK under $HOME" ;; esac
-          df -h /
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  build-windows:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
-    strategy:
-      matrix:
-        include:
-          - os: windows
-            runner: windows-2022
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install SQLite for Windows
-        run: |
-          set -euo pipefail
-          vcpkg install sqlite3:x64-windows-static-md
-          {
-            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
-            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
-          } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-linux:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-linux
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-            part: 1
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 2
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 3
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 4
-            parts: 4
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
     steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Install Linux packages
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-macos:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-macos
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos
-            runner: macos-15
-            part: 1
-            parts: 3
-          - os: macos
-            runner: macos-15
-            part: 2
-            parts: 3
-          - os: macos
-            runner: macos-15
-            part: 3
-            parts: 3
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
+      - name: Install Rust
+        timeout-minutes: 25
         run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install tmux on macOS
-        timeout-minutes: 20
-        run: |
-          set -euo pipefail
-          test "$(uname -m)" = arm64
-          work="$RUNNER_TEMP/tmux"
-          mkdir -p "$work"
-          scripts/release/build-tmux.sh --target aarch64-apple-darwin --work "$work/build" --out "$work/tmux"
-          sudo mkdir -p /usr/local/bin
-          sudo install -m 0755 "$work/tmux" /usr/local/bin/tmux
-          test "$(command -v tmux)" = /usr/local/bin/tmux
-          test "$(tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Select Xcode 26.3, whose git the engine runs
-        run: |
-          set -euo pipefail
-          sudo xcode-select -s /Applications/Xcode_26.3.app
-          git="$(env -i PATH=/usr/bin:/bin /usr/bin/xcrun --find git)"
-          version="$("$git" --version)"
-          echo "engine git $git: $version"
-          IFS=. read -r major minor _ <<< "${version#git version }"
-          (( major > 2 || (major == 2 && minor >= 40) )) || { echo "::error::the engine's landing needs git 2.40 or newer and xcrun finds $version"; exit 1; }
-          echo "confined-step git, which xcode-select does not move: $(/Library/Developer/CommandLineTools/usr/bin/git --version || echo missing)"
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-windows:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-windows
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows
-            runner: windows-2022
-            part: 1
-            parts: 3
-          - os: windows
-            runner: windows-2022
-            part: 2
-            parts: 3
-          - os: windows
-            runner: windows-2022
-            part: 3
-            parts: 3
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install SQLite for Windows
-        run: |
-          set -euo pipefail
-          vcpkg install sqlite3:x64-windows-static-md
-          {
-            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
-            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
-          } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  node:
-    name: Node ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-            part: 1
-            parts: 2
-          - os: linux
-            runner: ubuntu-22.04
-            part: 2
-            parts: 2
-          - os: macos
-            runner: macos-15
-            part: 1
-            parts: 1
-    env:
-      FARM_JUNIT: ${{ github.workspace }}/farm-junit/node.xml
-      FARM_PART: ${{ matrix.os }}-node-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ env.RCLI_SOURCE_REPOSITORY }}
-          ref: ${{ env.RCLI_SOURCE_REVISION }}
-          path: .local-state/tools/rcli-source
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - id: bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Install desktop shell dependencies
-        working-directory: apps/desktop-shell
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install IDE extension dependencies
-        working-directory: apps/ide-extension
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install rcli source dependencies
-        working-directory: .local-state/tools/rcli-source
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Install Rust toolchain
-        run: |
-          set -euo pipefail
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --component rustfmt
           echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
-      - name: Fetch Rust dependencies
-        run: cargo fetch --locked
-      - name: Install Linux packages
-        if: matrix.os == 'linux'
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - name: Install tmux on Linux
-        if: matrix.os == 'linux'
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          cache-on-failure: true
+      - name: Put the row into the crate
         run: |
           set -euo pipefail
-          sudo chmod go-w /usr/local/bin
-          test -z "$(find /usr/local/bin -maxdepth 0 -perm /022)"
-          work="$RUNNER_TEMP/tmux"
-          prefix="$RUNNER_TEMP/tmux-$TMUX_VERSION"
-          mkdir -p "$work"
-          curl -fsSL --proto '=https' --tlsv1.2 -o "$work/tmux.tar.gz" "https://github.com/tmux/tmux/releases/download/$TMUX_VERSION/tmux-$TMUX_VERSION.tar.gz"
-          echo "$TMUX_SHA256  $work/tmux.tar.gz" | sha256sum -c -
-          tar -xzf "$work/tmux.tar.gz" -C "$work"
-          (cd "$work/tmux-$TMUX_VERSION" && ./configure --prefix="$prefix" && make -j"$(nproc)" && make install)
-          sudo install -m 0755 "$prefix/bin/tmux" /usr/local/bin/tmux
-          test "$(/usr/local/bin/tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Install tmux on macOS
-        if: matrix.os == 'macos'
-        timeout-minutes: 20
+          crate=crates/crazyagent-win-sandbox/src/win
+          cat > "$crate/nothing_probe.rs" <<'PROBE'
+          use super::launch::{Screen, begin, finish};
+          use super::list::{read, set};
+          use super::private::user_sid;
+          use super::{Words, container, job, wide};
+          use crate::dacl::{converge, entries, list_from, spans};
+          use crate::held::Leave;
+          use crate::plan::Access;
+          use crate::request::Request;
+          use std::collections::BTreeMap;
+          use std::ffi::OsString;
+          use std::fs::{self, File, OpenOptions};
+          use std::os::windows::fs::OpenOptionsExt;
+          use std::os::windows::io::AsRawHandle;
+          use std::path::{Path, PathBuf};
+          use std::process::{Command, Output};
+          use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+          use windows_sys::Wdk::Storage::FileSystem::NtOpenFile;
+          use windows_sys::Win32::Foundation::{
+              CloseHandle, GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ, GENERIC_WRITE, LocalFree,
+              OBJ_CASE_INSENSITIVE, UNICODE_STRING, WAIT_FAILED, WAIT_OBJECT_0,
+          };
+          use windows_sys::Win32::Security::Authorization::{
+              ACCESS_MODE, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, REVOKE_ACCESS,
+              SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_W,
+          };
+          use windows_sys::Win32::Security::{
+              ACL, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+              UNPROTECTED_DACL_SECURITY_INFORMATION,
+          };
+          use windows_sys::Win32::Storage::FileSystem::{
+              FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, READ_CONTROL, WRITE_DAC,
+          };
+          use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+          use windows_sys::Win32::System::Threading::{
+              CREATE_NO_WINDOW, CreateProcessWithLogonW, LOGON_WITH_PROFILE, PROCESS_INFORMATION,
+              STARTUPINFOW, WaitForSingleObject,
+          };
+          use windows_sys::Win32::UI::Shell::{
+              FO_COPY, FO_MOVE, FOF_NO_UI, SHFILEOPSTRUCTW, SHFileOperationW,
+          };
+
+          const ALL: u32 = 0x001F_01FF;
+          const READS: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+          const BELOW: u8 = 0x03;
+          const READS_AND_WRITES: u32 = 0x0013_01BF;
+          const SYNCHRONIZE: u32 = 0x0010_0000;
+          const SYSTEM: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];
+          const ADMINS: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 32, 2, 0, 0];
+          const USERS: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 33, 2, 0, 0];
+          const GUESTS: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 34, 2, 0, 0];
+          const INTERACTIVE: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 4, 0, 0, 0];
+          const PACKAGES: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 15, 2, 0, 0, 0, 1, 0, 0, 0];
+          const CHILD: &str = "win::nothing_probe::looks_at_what_its_task_names";
+          const TASK: &str = "task.txt";
+          const ANSWER: &str = "answer.txt";
+
+          /// One entry that gives nothing: its name, its type, its flags and its mask.
+          #[derive(Clone, Copy)]
+          struct Shape(&'static str, u8, u8, u32);
+
+          const SHAPES: [Shape; 4] = [
+              Shape("without", 0, 0, 0),
+              Shape("deny-write-owner", 1, 0, 0x0008_0000),
+              Shape("deny-write-dac", 1, 0, WRITE_DAC),
+              Shape("deny-synchronize", 1, 0, SYNCHRONIZE),
+          ];
+
+          fn entry(kind: u8, flags: u8, mask: u32, sid: &[u8]) -> Vec<u8> {
+              let size = u16::try_from(8 + sid.len()).unwrap();
+              let mut bytes = vec![kind, flags];
+              bytes.extend(size.to_le_bytes());
+              bytes.extend(mask.to_le_bytes());
+              bytes.extend(sid);
+              bytes
+          }
+
+          fn sid_text(sid: &[u8]) -> String {
+              let parts = sid[8..].as_chunks::<4>().0.iter();
+              let parts = parts.map(|part| format!("-{}", u32::from_le_bytes(*part)));
+              format!("S-1-{}{}", sid[7], parts.collect::<String>())
+          }
+
+          /// What an owner has on a path a guard closed, for a folder or a file, and who else is let in.
+          fn closed(folder: bool, more: &[(&[u8], u32)]) -> Vec<Vec<u8>> {
+              let flags = if folder { BELOW } else { 0 };
+              let user = user_sid().unwrap();
+              let mut all: Vec<Vec<u8>> = [&user[..], &SYSTEM, &ADMINS]
+                  .iter()
+                  .map(|sid| entry(0, flags, ALL, sid))
+                  .collect();
+              all.extend([&USERS[..], &GUESTS].map(|sid| entry(0, flags, READS, sid)));
+              all.extend(more.iter().map(|(sid, mask)| entry(0, flags, *mask, sid)));
+              all
+          }
+
+          /// A whole list of the given entries with one of the shape for each container: a deny goes first, an allow last.
+          fn listed(mut entries: Vec<Vec<u8>>, shape: Shape, containers: &[Vec<u8>]) -> Vec<u8> {
+              let Shape(name, kind, flags, mask) = shape;
+              if name != "without" {
+                  let made = containers.iter().map(|sid| entry(kind, flags, mask, sid));
+                  let at = if kind == 1 { 0 } else { entries.len() };
+                  entries.splice(at..at, made);
+              }
+              list_from(&[2, 0, 0, 0, 0, 0, 0, 0], &entries).unwrap()
+          }
+
+          fn opened(path: &Path, access: u32) -> std::io::Result<File> {
+              OpenOptions::new()
+                  .access_mode(access)
+                  .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                  .open(path)
+          }
+
+          fn made(path: &Path, folder: bool, list: &[u8]) -> String {
+              fs::create_dir_all(path.parent().unwrap()).unwrap();
+              if folder {
+                  fs::create_dir(path).unwrap();
+              } else {
+                  fs::write(path, "file").unwrap();
+              }
+              let held = opened(path, READ_CONTROL | WRITE_DAC).unwrap();
+              let first = format!("{:?}", set(&held, &Leave::apart(), list, (true, true)));
+              if folder {
+                  fs::write(path.join("before.txt"), "before").unwrap();
+              }
+              first
+          }
+
+          fn said(output: std::io::Result<Output>) -> Option<String> {
+              match output {
+                  Err(error) => Some(error.to_string()),
+                  Ok(output) if output.status.success() => None,
+                  Ok(output) => Some(format!(
+                      "exit {:?} {} {}",
+                      output.status.code(),
+                      String::from_utf8_lossy(&output.stdout).trim(),
+                      String::from_utf8_lossy(&output.stderr).trim()
+                  )),
+              }
+          }
+
+          fn icacls(path: &Path, args: &[&str]) -> Option<String> {
+              said(Command::new("icacls.exe").arg(path).args(args).output())
+          }
+
+          /// Copies or moves with robocopy, whose exit codes below 8 say that it went well.
+          fn robocopy(from: &Path, to: &Path, moves: bool) -> Option<String> {
+              let mut command = Command::new("robocopy.exe");
+              if from.is_dir() {
+                  command.arg(from).arg(to).arg("/E");
+              } else {
+                  command
+                      .arg(from.parent().unwrap())
+                      .arg(to.parent().unwrap());
+                  command.arg(from.file_name().unwrap());
+              }
+              command.args(["/COPY:DATS", "/R:1", "/W:1"]);
+              if moves {
+                  command.arg("/MOVE");
+              }
+              match command.output() {
+                  Ok(output) if output.status.code().is_some_and(|code| code < 8) => None,
+                  other => said(other).or(Some("no exit code".into())),
+              }
+          }
+
+          /// Copies or moves as the Explorer does, without a window.
+          fn shell(what: u32, from: &Path, to: &Path) -> Option<String> {
+              let twice = |path: &Path| {
+                  let mut text = wide(path.to_str().unwrap());
+                  text.push(0);
+                  text
+              };
+              let (from, to) = (twice(from), twice(to));
+              let mut asked = SHFILEOPSTRUCTW {
+                  wFunc: what,
+                  pFrom: from.as_ptr(),
+                  pTo: to.as_ptr(),
+                  fFlags: FOF_NO_UI as u16,
+                  ..Default::default()
+              };
+              // SAFETY: both names end with two nulls, and they and the request outlive the call.
+              let code = unsafe { SHFileOperationW(&mut asked) };
+              (code != 0 || asked.fAnyOperationsAborted != 0).then(|| format!("shell code {code}"))
+          }
+
+          /// Reads a list by the path, merges one change into it if any and writes it by the path, as the security page does.
+          fn named(path: &Path, change: Option<(ACCESS_MODE, &[u8])>, cut: bool) -> Option<String> {
+              let name = wide(path.to_str().unwrap());
+              let (mut list, mut held): (*mut ACL, _) = (std::ptr::null_mut(), std::ptr::null_mut());
+              let none: *mut *mut ACL = std::ptr::null_mut();
+              let what = DACL_SECURITY_INFORMATION;
+              // SAFETY: the name ends with a null, and both answers outlive the call.
+              let code = unsafe {
+                  let (owner, group) = (std::ptr::null_mut(), std::ptr::null_mut());
+                  let name = name.as_ptr();
+                  GetNamedSecurityInfoW(
+                      name,
+                      SE_FILE_OBJECT,
+                      what,
+                      owner,
+                      group,
+                      &mut list,
+                      none,
+                      &mut held,
+                  )
+              };
+              if code != 0 {
+                  return Some(format!("read by the path: {code}"));
+              }
+              let mut merged: *mut ACL = std::ptr::null_mut();
+              if let Some((mode, sid)) = change {
+                  let sid = Words::from_bytes(sid);
+                  let asked = EXPLICIT_ACCESS_W {
+                      grfAccessPermissions: READS,
+                      grfAccessMode: mode,
+                      grfInheritance: if path.is_dir() { u32::from(BELOW) } else { 0 },
+                      Trustee: TRUSTEE_W {
+                          TrusteeForm: TRUSTEE_IS_SID,
+                          ptstrName: sid.words.as_ptr().cast_mut().cast(),
+                          ..Default::default()
+                      },
+                  };
+                  // SAFETY: the identifier, the request and the list that was read outlive the call.
+                  let code = unsafe { SetEntriesInAclW(1, &asked, list, &mut merged) };
+                  if code != 0 {
+                      return Some(format!("merge: {code}"));
+                  }
+              }
+              let wanted = if merged.is_null() { list } else { merged };
+              let how = if cut {
+                  PROTECTED_DACL_SECURITY_INFORMATION
+              } else {
+                  UNPROTECTED_DACL_SECURITY_INFORMATION
+              };
+              // SAFETY: the name ends with a null, the list is whole, and what Windows gave is freed once, after its last use.
+              let code = unsafe {
+                  let (owner, group) = (std::ptr::null_mut(), std::ptr::null_mut());
+                  let name = name.as_ptr();
+                  let code = SetNamedSecurityInfoW(
+                      name,
+                      SE_FILE_OBJECT,
+                      what | how,
+                      owner,
+                      group,
+                      wanted,
+                      std::ptr::null(),
+                  );
+                  LocalFree(merged.cast());
+                  LocalFree(held);
+                  code
+              };
+              (code != 0).then(|| format!("write by the path: {code}"))
+          }
+
+          /// Writes the list with one more entry through the crate's own write.
+          fn own_edit(path: &Path) -> Option<String> {
+              let held = opened(path, READ_CONTROL | WRITE_DAC).unwrap();
+              let change = super::list::change(&held, &Leave::apart(), |list| {
+                  crate::dacl::with_allow(list, &INTERACTIVE, READS)
+              });
+              (change != Ok(true)).then(|| format!("{change:?}"))
+          }
+
+          const SCRIPT: &str = r"param([string]$List, [string]$What)
+          $ErrorActionPreference = 'Stop'
+          Write-Output ('VERSION ' + $PSVersionTable.PSVersion)
+          foreach ($path in Get-Content -LiteralPath $List -Encoding UTF8) {
+            try {
+              $acl = Get-Acl -LiteralPath $path
+              $below = if (Test-Path -LiteralPath $path -PathType Container) { 'ContainerInherit,ObjectInherit' } else { 'None' }
+              $one = New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-4'
+              $off = New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-32-546'
+              if ($What -eq 'add') { $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule $one, 'ReadAndExecute', $below, 'None', 'Allow')) }
+              if ($What -eq 'remove') { $acl.PurgeAccessRules($off) }
+              if ($What -eq 'inherit') { $acl.SetAccessRuleProtection($false, $true) }
+              Set-Acl -LiteralPath $path -AclObject $acl
+            } catch { Write-Output ('FAILED ' + $path + ' ' + $_.Exception.Message) }
+          }
+          ";
+
+          /// Has one PowerShell read and write the list of every path. Output: what it said of each path it failed on.
+          fn powershell(
+              program: &str,
+              what: &str,
+              root: &Path,
+              all: &[PathBuf],
+          ) -> BTreeMap<PathBuf, String> {
+              let (script, list) = (root.join("lists.ps1"), root.join("paths.txt"));
+              fs::write(&script, SCRIPT).unwrap();
+              let text: Vec<&str> = all.iter().map(|path| path.to_str().unwrap()).collect();
+              fs::write(&list, text.join("\r\n")).unwrap();
+              let ran = Command::new(program)
+                  .args([
+                      "-NoProfile",
+                      "-NonInteractive",
+                      "-ExecutionPolicy",
+                      "RemoteSigned",
+                      "-File",
+                  ])
+                  .arg(&script)
+                  .arg(&list)
+                  .arg(what)
+                  .env_remove("PSModulePath")
+                  .output();
+              let Ok(output) = ran else {
+                  let error = format!("{program} did not start");
+                  return all
+                      .iter()
+                      .map(|path| (path.clone(), error.clone()))
+                      .collect();
+              };
+              let text = String::from_utf8_lossy(&output.stdout).into_owned();
+              let version = text.lines().find(|line| line.starts_with("VERSION"));
+              println!(
+                  "TOOL | {program} {what} | {version:?} | exit {:?}",
+                  output.status.code()
+              );
+              let errors = String::from_utf8_lossy(&output.stderr);
+              if !errors.trim().is_empty() {
+                  println!("TOOL | {program} {what} | {}", errors.trim());
+              }
+              let failed = |path: &PathBuf| {
+                  let start = format!("FAILED {} ", path.display());
+                  let line = text.lines().find_map(|line| line.strip_prefix(&start))?;
+                  Some((path.clone(), line.to_owned()))
+              };
+              all.iter().filter_map(failed).collect()
+          }
+
+          /// The other top folders an act may use: one whose list lets others in, and one on another drive if there is one.
+          struct Places {
+              root: PathBuf,
+              other: Option<PathBuf>,
+          }
+
+          /// Does one act to one path. Output: where the thing is afterwards, and what the act said if it failed.
+          fn act(name: &str, path: &Path, places: &Places) -> (PathBuf, Option<String>) {
+              let leaf = path.file_name().unwrap();
+              let near = path.parent().unwrap().join("moved").join(leaf);
+              let far = |places: &Places| {
+                  let other = places.other.as_ref()?;
+                  let to = other.join(path.parent().unwrap().strip_prefix(&places.root).ok()?);
+                  fs::create_dir_all(&to).ok()?;
+                  Some(to.join(leaf))
+              };
+              if name.contains("near") {
+                  fs::create_dir_all(near.parent().unwrap()).unwrap();
+                  let guests = if path.is_dir() {
+                      "(OI)(CI)(RX)"
+                  } else {
+                      "(OI)(RX)"
+                  };
+                  let grant = format!("*{}:{guests}", sid_text(&INTERACTIVE));
+                  icacls(near.parent().unwrap(), &["/grant", &grant, "/Q"]);
+              }
+              let to_far = |run: &dyn Fn(&Path) -> Option<String>| match far(places) {
+                  None => (path.to_owned(), Some("there is no second drive".into())),
+                  Some(to) => {
+                      let said = run(&to);
+                      (to, said)
+                  }
+              };
+              let rights = if path.is_dir() {
+                  "(OI)(CI)(RX)"
+              } else {
+                  "(RX)"
+              };
+              let here = |said| (path.to_owned(), said);
+              match name {
+                  "own write and read back" => here(None),
+                  "own write of one more entry" => here(own_edit(path)),
+                  "icacls /grant" => here(icacls(path, &["/grant", &format!("*S-1-5-4:{rights}")])),
+                  "icacls /remove" => here(icacls(path, &["/remove", "*S-1-5-32-546"])),
+                  "icacls /inheritance:e" => here(icacls(path, &["/inheritance:e"])),
+                  "icacls /inheritance:d" => here(icacls(path, &["/inheritance:d"])),
+                  "icacls /inheritance:r" => here(icacls(path, &["/inheritance:r"])),
+                  "icacls /inheritance:e then d" => {
+                      let first = icacls(path, &["/inheritance:e"]);
+                      here(first.or_else(|| icacls(path, &["/inheritance:d"])))
+                  }
+                  "icacls /inheritance:e then r" => {
+                      let first = icacls(path, &["/inheritance:e"]);
+                      here(first.or_else(|| icacls(path, &["/inheritance:r"])))
+                  }
+                  "icacls /reset" => here(icacls(path, &["/reset"])),
+                  "icacls /save then /restore" => {
+                      let kept = path.parent().unwrap().join("saved.txt");
+                      let first = icacls(path, &["/save", kept.to_str().unwrap()]);
+                      let above = path.parent().unwrap();
+                      here(first.or_else(|| icacls(above, &["/restore", kept.to_str().unwrap()])))
+                  }
+                  "icacls /grant on the folder above" => {
+                      let above = path.parent().unwrap();
+                      here(icacls(above, &["/grant", "*S-1-5-4:(OI)(CI)(RX)"]))
+                  }
+                  "icacls /reset /T on the folder above" => {
+                      here(icacls(path.parent().unwrap(), &["/reset", "/T"]))
+                  }
+                  "SetNamedSecurityInfo, the same list" => here(named(path, None, true)),
+                  "SetNamedSecurityInfo, one entry more" => {
+                      here(named(path, Some((GRANT_ACCESS, &INTERACTIVE)), true))
+                  }
+                  "SetNamedSecurityInfo, a group off" => {
+                      here(named(path, Some((REVOKE_ACCESS, &GUESTS)), true))
+                  }
+                  "SetNamedSecurityInfo, inheriting again" => here(named(path, None, false)),
+                  "SetNamedSecurityInfo on the folder above" => {
+                      let above = path.parent().unwrap();
+                      here(named(above, Some((GRANT_ACCESS, &INTERACTIVE)), true))
+                  }
+                  "rename, near" => {
+                      let said = fs::rename(path, &near).err().map(|error| error.to_string());
+                      (near, said)
+                  }
+                  "Explorer's move, near" => {
+                      let said = shell(FO_MOVE, path, &near);
+                      (near, said)
+                  }
+                  "Explorer's copy, near" => {
+                      let said = shell(FO_COPY, path, &near);
+                      (near, said)
+                  }
+                  "robocopy with security, near" => {
+                      let said = robocopy(path, &near, false);
+                      (near, said)
+                  }
+                  "Explorer's move, another drive" => to_far(&|to| shell(FO_MOVE, path, to)),
+                  "robocopy move with security, another drive" => to_far(&|to| robocopy(path, to, true)),
+                  _ => unreachable!("{name}"),
+              }
+          }
+
+          const ACTS: [&str; 24] = [
+              "own write and read back",
+              "own write of one more entry",
+              "icacls /grant",
+              "icacls /remove",
+              "icacls /inheritance:e",
+              "icacls /inheritance:d",
+              "icacls /inheritance:r",
+              "icacls /inheritance:e then d",
+              "icacls /inheritance:e then r",
+              "icacls /reset",
+              "icacls /save then /restore",
+              "icacls /grant on the folder above",
+              "icacls /reset /T on the folder above",
+              "SetNamedSecurityInfo, the same list",
+              "SetNamedSecurityInfo, one entry more",
+              "SetNamedSecurityInfo, a group off",
+              "SetNamedSecurityInfo, inheriting again",
+              "SetNamedSecurityInfo on the folder above",
+              "rename, near",
+              "Explorer's move, near",
+              "Explorer's copy, near",
+              "robocopy with security, near",
+              "Explorer's move, another drive",
+              "robocopy move with security, another drive",
+          ];
+          const SCRIPTS: [(&str, &str, &str); 8] = [
+              ("PowerShell 5.1 Get-Acl, Set-Acl", "powershell.exe", "same"),
+              ("PowerShell 5.1, one entry more", "powershell.exe", "add"),
+              ("PowerShell 5.1, a group off", "powershell.exe", "remove"),
+              (
+                  "PowerShell 5.1, inheriting again",
+                  "powershell.exe",
+                  "inherit",
+              ),
+              ("PowerShell 7 Get-Acl, Set-Acl", "pwsh.exe", "same"),
+              ("PowerShell 7, one entry more", "pwsh.exe", "add"),
+              ("PowerShell 7, a group off", "pwsh.exe", "remove"),
+              ("PowerShell 7, inheriting again", "pwsh.exe", "inherit"),
+          ];
+
+          /// What a path's list is now: the entries of the containers, those of everybody else and whether it takes none from above.
+          struct Seen {
+              ours: Vec<(usize, Vec<u8>)>,
+              rest: Vec<Vec<u8>>,
+              cut: bool,
+              below: bool,
+          }
+
+          fn seen(path: &Path, containers: &[Vec<u8>]) -> Result<Seen, String> {
+              let of = |path: &Path| -> Result<_, String> {
+                  let held = opened(path, READ_CONTROL).map_err(|error| error.to_string())?;
+                  let found = read(&held).map_err(|fault| format!("{fault:?}"))?;
+                  let cut = found.cut();
+                  let list = found.list.ok_or("it has no list")?;
+                  let all = spans(&list)?;
+                  let all: Vec<Vec<u8>> = all
+                      .iter()
+                      .map(|one| list[one.range.clone()].to_vec())
+                      .collect();
+                  Ok((all, cut))
+              };
+              let named = |one: &[u8]| containers.iter().any(|sid| one.ends_with(sid));
+              let (all, cut) = of(path)?;
+              let mut below = false;
+              if path.is_dir() {
+                  fs::write(path.join("after.txt"), "after").map_err(|error| error.to_string())?;
+                  for name in ["before.txt", "after.txt"] {
+                      below |= of(&path.join(name))?.0.iter().any(|one| named(one));
+                  }
+              }
+              let (ours, rest): (Vec<_>, Vec<_>) =
+                  all.into_iter().enumerate().partition(|(_, one)| named(one));
+              let rest = rest.into_iter().map(|(_, one)| one).collect();
+              Ok(Seen {
+                  ours,
+                  rest,
+                  cut,
+                  below,
+              })
+          }
+
+          fn told(one: &[u8]) -> String {
+              let mask = u32::from_le_bytes(one[4..8].try_into().unwrap());
+              let sid = sid_text(&one[8..]);
+              format!(
+                  "[type {} flags {:#x} mask {mask:#x} {}]",
+                  one[0],
+                  one[1],
+                  &sid[..sid.len().min(18)]
+              )
+          }
+
+          fn listing(all: &[Vec<u8>]) -> String {
+              all.iter().map(|one| told(one)).collect()
+          }
+
+          /// One line on a path after an act: each container's entry, the others beside those of the path without any, and what is below.
+          fn cell(
+              shape: Shape,
+              now: &Result<Seen, String>,
+              twin: &Result<Seen, String>,
+              sids: &[Vec<u8>],
+          ) -> String {
+              let now = match now {
+                  Ok(now) => now,
+                  Err(error) => return format!("not read: {error}"),
+              };
+              let each: Vec<String> = sids
+                  .iter()
+                  .map(|sid| {
+                      let whole = entry(shape.1, shape.2, shape.3, sid);
+                      let of: Vec<_> = now
+                          .ours
+                          .iter()
+                          .filter(|(_, one)| one.ends_with(sid))
+                          .collect();
+                      match of.as_slice() {
+                          [] => "gone".into(),
+                          [(at, one)] if *one == whole => format!("whole at {at}"),
+                          _ => of
+                              .iter()
+                              .map(|(at, one)| format!("other at {at} {}", told(one)))
+                              .collect(),
+                      }
+                  })
+                  .collect();
+              let rest = match twin {
+                  Ok(twin) if twin.rest == now.rest && twin.cut == now.cut => "rest as without".into(),
+                  Ok(twin)
+                      if twin.rest.len() == now.rest.len()
+                          && now.rest.iter().all(|one| twin.rest.contains(one)) =>
+                  {
+                      format!("rest in another order, cut {} beside {}", now.cut, twin.cut)
+                  }
+                  _ => format!("rest differs, cut {}: {}", now.cut, listing(&now.rest)),
+              };
+              let below = if now.below { ", HELD BELOW" } else { "" };
+              format!("{}, {rest}{below}", each.join(" and "))
+          }
+
+          /// Prints one line for each act and shape: what became of the entries on a folder and on a file.
+          fn survives(root: &Path, other: Option<PathBuf>, sids: &[Vec<u8>]) {
+              let places = Places {
+                  root: root.to_owned(),
+                  other,
+              };
+              let each = ACTS.iter().map(|name| (*name, None));
+              let scripts = SCRIPTS
+                  .iter()
+                  .map(|(name, program, what)| (*name, Some((*program, *what))));
+              for (at, (name, script)) in each.chain(scripts).enumerate() {
+                  let mut paths = Vec::new();
+                  for (number, shape) in SHAPES.iter().enumerate() {
+                      for folder in [true, false] {
+                          let kind = if folder { "folder" } else { "file" };
+                          let path = root.join(format!("a{at}-{number}-{kind}")).join("thing");
+                          let list = listed(closed(folder, &[]), *shape, sids);
+                          let first = made(&path, folder, &list);
+                          if first != "Ok(true)" {
+                              println!("SET | {} | {kind} | {first}", shape.0);
+                          }
+                          paths.push(path);
+                      }
+                  }
+                  let after: Vec<(PathBuf, Option<String>)> = match script {
+                      None => paths.iter().map(|path| act(name, path, &places)).collect(),
+                      Some((program, what)) => {
+                          let mut failed = powershell(program, what, root, &paths);
+                          paths
+                              .iter()
+                              .map(|path| (path.clone(), failed.remove(path)))
+                              .collect()
+                      }
+                  };
+                  let now: Vec<_> = after.iter().map(|(path, _)| seen(path, sids)).collect();
+                  for (kind, twin) in ["folder", "file"].iter().zip(&now) {
+                      match twin {
+                          Ok(twin) => println!(
+                              "WITHOUT | {name} | {kind} | cut {} {}",
+                              twin.cut,
+                              listing(&twin.rest)
+                          ),
+                          Err(error) => println!("WITHOUT | {name} | {kind} | not read: {error}"),
+                      }
+                  }
+                  for (number, shape) in SHAPES.iter().enumerate() {
+                      let parts: Vec<String> = ["folder", "file"]
+                          .iter()
+                          .enumerate()
+                          .map(|(kind, text)| {
+                              let at = 2 * number + kind;
+                              let state = if number == 0 {
+                                  "no entry".into()
+                              } else {
+                                  cell(*shape, &now[at], &now[kind], sids)
+                              };
+                              let said = after[at]
+                                  .1
+                                  .as_ref()
+                                  .map(|said| format!(" (it said: {})", said.replace(['\r', '\n'], " ")));
+                              format!("{text}: {state}{}", said.unwrap_or_default())
+                          })
+                          .collect();
+                      if number > 0 || parts.iter().any(|part| part.contains("it said")) {
+                          println!("KEEPS | {} | {name} | {}", shape.0, parts.join(" | "));
+                      }
+                  }
+              }
+          }
+
+          /// Opens a path with one exact access and closes it again. Output: whether Windows allowed it.
+          fn opens(path: &str, access: u32) -> bool {
+              let mut text: Vec<u16> = format!(r"\??\{path}").encode_utf16().collect();
+              let bytes = u16::try_from(2 * text.len()).unwrap();
+              let name = UNICODE_STRING {
+                  Length: bytes,
+                  MaximumLength: bytes,
+                  Buffer: text.as_mut_ptr(),
+              };
+              let what = OBJECT_ATTRIBUTES {
+                  Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+                  ObjectName: &name,
+                  Attributes: OBJ_CASE_INSENSITIVE,
+                  ..Default::default()
+              };
+              let (mut handle, mut status) = (std::ptr::null_mut(), IO_STATUS_BLOCK::default());
+              // SAFETY: the name, the request and both answers outlive the call, and a handle it gives is closed once.
+              unsafe {
+                  let code = NtOpenFile(&mut handle, access, &what, &mut status, 7, 0);
+                  if code >= 0 {
+                      CloseHandle(handle);
+                  }
+                  code >= 0
+              }
+          }
+
+          /// What the running program can do with a path: each right by itself, no right at all, the most it may have, plain file
+          /// calls, and whether it opens the path for each common use and then waits on it.
+          fn powers(path: &str) -> String {
+              const MOST: u32 = 0x0200_0000;
+              let rights = (0..21)
+                  .map(|bit| 1_u32 << bit)
+                  .filter(|bit| opens(path, *bit));
+              let rights = rights.fold(0, |all, bit| all | bit);
+              let here = Path::new(path);
+              let inner = here.join("before.txt");
+              let fresh = here.join(format!("new-{}.txt", std::process::id()));
+              let waits = |access: u32| {
+                  opened(here, access).is_ok_and(|file| {
+                      // SAFETY: the handle is open until the file is dropped, after the call, which ends at once.
+                      let waited = unsafe { WaitForSingleObject(file.as_raw_handle(), 0) };
+                      waited != WAIT_FAILED
+                  })
+              };
+              let whole = [
+                  ("read", GENERIC_READ),
+                  ("write", GENERIC_WRITE),
+                  ("run", GENERIC_EXECUTE),
+                  ("read and write", GENERIC_READ | GENERIC_WRITE),
+                  ("everything", GENERIC_ALL),
+                  ("the most", MOST),
+                  ("wait", SYNCHRONIZE),
+              ];
+              let whole = whole
+                  .map(|(name, access)| format!("{name} {} {}", opened(here, access).is_ok(), waits(access)));
+              let folder = opens(inner.to_str().unwrap(), 0) || here.is_dir();
+              let writes = fs::write(&fresh, "new").is_ok();
+              if writes {
+                  fs::remove_file(&fresh).ok();
+              }
+              format!(
+                  "rights {rights:#08x} none {} most {} stat {} list {} read {} inner {} makes {writes} folder {folder} opens and waits: {}",
+                  opens(path, 0),
+                  opens(path, MOST),
+                  fs::metadata(here).is_ok(),
+                  fs::read_dir(here).is_ok(),
+                  fs::read(here).is_ok(),
+                  fs::read(&inner).is_ok(),
+                  whole.join(", ")
+              )
+          }
+
+          /// The started half of the row below: writes what it can do with each path its task names, one line each. Without a
+          /// task beside the program, as in a normal run, it does nothing.
+          #[test]
+          fn looks_at_what_its_task_names() {
+              let beside = std::env::current_exe()
+                  .unwrap()
+                  .parent()
+                  .unwrap()
+                  .to_owned();
+              let Ok(task) = fs::read_to_string(beside.join(TASK)) else {
+                  return;
+              };
+              let lines: Vec<String> = task.lines().map(powers).collect();
+              fs::write(beside.join(ANSWER), lines.join("\n")).unwrap();
+          }
+
+          /// Who looks at the paths.
+          enum Who<'a> {
+              Owner,
+              Container(&'a [u8]),
+              Account(&'a str, &'a str),
+          }
+
+          /// Starts this program as somebody else with a task and waits for it. Output: its lines, or why there are none.
+          fn looked(
+              root: &Path,
+              number: usize,
+              who: &Who<'_>,
+              paths: &[PathBuf],
+          ) -> Result<Vec<String>, String> {
+              let tools = root.join(format!("tools-{number}"));
+              fs::create_dir(&tools).unwrap();
+              let account = match who {
+                  Who::Owner => None,
+                  Who::Container(sid) => Some(format!("*{}:(OI)(CI)(M)", sid_text(sid))),
+                  Who::Account(name, _) => Some(format!("{name}:(OI)(CI)(M)")),
+              };
+              if let Some(said) = account.and_then(|grant| icacls(&tools, &["/grant", &grant])) {
+                  return Err(said);
+              }
+              let program = tools.join("looks.exe");
+              fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+              let text: Vec<&str> = paths.iter().map(|path| path.to_str().unwrap()).collect();
+              fs::write(tools.join(TASK), text.join("\n")).unwrap();
+              let args = ["--exact", CHILD, "--test-threads", "1"];
+              let started = match who {
+                  Who::Owner => said(Command::new(&program).args(args).output()),
+                  Who::Container(sid) => {
+                      let request = Request {
+                          profile: PathBuf::new(),
+                          terminal: None,
+                          pipes_checked: true,
+                          program: program.to_str().unwrap().into(),
+                          args: args.iter().map(OsString::from).collect(),
+                      };
+                      std::env::set_current_dir(&tools).unwrap();
+                      let job = job::Job::new(8).unwrap();
+                      let sid = Words::from_bytes(sid);
+                      let ended = begin(&request, &sid, &[], &job, Screen::Nothing);
+                      let ended = ended.and_then(|process| finish(&process));
+                      std::env::set_current_dir(root).unwrap();
+                      (!matches!(ended, Ok(0))).then(|| format!("{ended:?}"))
+                  }
+                  Who::Account(name, word) => {
+                      let line = format!("\"{}\" {}", program.display(), args.join(" "));
+                      as_account(name, word, &line, &tools)
+                  }
+              };
+              let answer = fs::read_to_string(tools.join(ANSWER));
+              let answer = answer.map_err(|error| format!("no answer: {error}, {started:?}"))?;
+              Ok(answer.lines().map(str::to_owned).collect())
+          }
+
+          /// Starts a command line as another account and waits for two minutes at most. Output: what went wrong, if anything.
+          fn as_account(name: &str, word: &str, line: &str, cwd: &Path) -> Option<String> {
+              let (name, here, word) = (wide(name), wide("."), wide(word));
+              let (mut line, cwd) = (wide(line), wide(cwd.to_str().unwrap()));
+              let startup = STARTUPINFOW {
+                  cb: size_of::<STARTUPINFOW>() as u32,
+                  ..Default::default()
+              };
+              let mut info = PROCESS_INFORMATION::default();
+              // SAFETY: every text ends with a null, all of them outlive the call, and both handles are closed once.
+              unsafe {
+                  let started = CreateProcessWithLogonW(
+                      name.as_ptr(),
+                      here.as_ptr(),
+                      word.as_ptr(),
+                      LOGON_WITH_PROFILE,
+                      std::ptr::null(),
+                      line.as_mut_ptr(),
+                      CREATE_NO_WINDOW,
+                      std::ptr::null(),
+                      cwd.as_ptr(),
+                      &startup,
+                      &mut info,
+                  );
+                  if started == 0 {
+                      return Some(std::io::Error::last_os_error().to_string());
+                  }
+                  let ended = WaitForSingleObject(info.hProcess, 120_000);
+                  CloseHandle(info.hThread);
+                  CloseHandle(info.hProcess);
+                  (ended != WAIT_OBJECT_0).then(|| format!("wait {ended}"))
+              }
+          }
+
+          /// Prints one line for each shape and reader: what the reader can do beside what it can without the entries.
+          fn changes_nothing(root: &Path, sids: &[Vec<u8>], third: &[u8]) {
+              let mut paths = Vec::new();
+              let mut names = Vec::new();
+              for above in ["readable", "private"] {
+                  let top = root.join(above);
+                  fs::create_dir(&top).unwrap();
+                  if above == "readable" {
+                      for sid in [&sids[0][..], &sids[1], third, &USERS] {
+                          let said = icacls(
+                              &top,
+                              &["/grant", &format!("*{}:(OI)(CI)(RX)", sid_text(sid))],
+                          );
+                          assert_eq!(said, None);
+                      }
+                  }
+                  for (lets, more) in [
+                      ("nobody else", &[][..]),
+                      ("every package", &[(&PACKAGES[..], READS)][..]),
+                      (
+                          "the container itself, to read",
+                          &[(&sids[0][..], READS)][..],
+                      ),
+                      (
+                          "the container itself, to read and write",
+                          &[(&sids[0][..], READS_AND_WRITES)][..],
+                      ),
+                      (
+                          "the container itself, to do everything",
+                          &[(&sids[0][..], ALL)][..],
+                      ),
+                  ] {
+                      for folder in [true, false] {
+                          let kind = if folder { "folder" } else { "file" };
+                          let let_in = Shape("CHECK, let in", 0, if folder { BELOW } else { 0 }, READS);
+                          for (number, shape) in SHAPES.iter().chain([&let_in]).enumerate() {
+                              let leaf = format!("{}-{kind}-{number}", lets.replace([' ', ','], "-"));
+                              let path = top.join(leaf);
+                              let first = made(&path, folder, &listed(closed(folder, more), *shape, sids));
+                              if first != "Ok(true)" {
+                                  println!("SET | {} | {kind} | {first}", shape.0);
+                              }
+                              names.push((
+                                  format!("{kind}, above {above}, lets in {lets}"),
+                                  number,
+                                  shape.0,
+                              ));
+                              paths.push(path);
+                          }
+                      }
+                  }
+              }
+              let other = (std::env::var("OTHER_NAME"), std::env::var("OTHER_WORD"));
+              let mut readers = vec![
+                  ("the container named", Who::Container(&sids[0])),
+                  ("another container", Who::Container(third)),
+                  ("the owner", Who::Owner),
+              ];
+              if let (Ok(name), Ok(word)) = &other {
+                  readers.push(("another account", Who::Account(name, word)));
+              }
+              assert_eq!(readers.len(), 4, "the other account is set");
+              for (at, (reader, who)) in readers.iter().enumerate() {
+                  let lines = match looked(root, at, who, &paths) {
+                      Ok(lines) => lines,
+                      Err(error) => {
+                          println!("POWERS | {reader} | NOT LOOKED: {error}");
+                          continue;
+                      }
+                  };
+                  assert_eq!(lines.len(), names.len(), "{reader}");
+                  for (line, (place, number, shape)) in names.iter().enumerate() {
+                      let twin = &lines[line - number];
+                      let text = &lines[line];
+                      let verdict = match (*number, text == twin) {
+                          (0, _) => "itself",
+                          (_, true) => "AS WITHOUT",
+                          (_, false) => "DIFFERS",
+                      };
+                      let text = if verdict == "AS WITHOUT" { "" } else { text };
+                      println!("POWERS | {shape} | {reader} | {place} | {verdict} {text}");
+                  }
+              }
+          }
+
+          /// How the crate itself reads each shape, and what its plan for a hidden path makes of a list with it.
+          fn read_by_the_crate(sids: &[Vec<u8>]) {
+              for shape in SHAPES {
+                  let list = listed(closed(true, &[]), shape, sids);
+                  let count = entries(&list).map(|all| all.len());
+                  let hides = converge(&list, &sids[0], Access::Hidden, true);
+                  let left = hides.map(|wanted| wanted.map(|list| entries(&list).map(|all| all.len())));
+                  println!(
+                      "CRATE | {} | entries {count:?} | a plan that hides it writes {left:?}",
+                      shape.0
+                  );
+              }
+          }
+
+          /// Says of entries that give nothing which shapes stay on a path whatever its owner does there with the tools of
+          /// Windows, and that nobody can do more or less there because of them. It judges nothing and prints every answer.
+          #[test]
+          fn entries_that_give_nothing_are_looked_at() {
+              let home = tempfile::tempdir().unwrap();
+              let root = home.path().to_owned();
+              let here = root
+                  .to_str()
+                  .unwrap()
+                  .chars()
+                  .next()
+                  .unwrap()
+                  .to_ascii_uppercase();
+              let drive = ['C', 'D', 'E']
+                  .into_iter()
+                  .find(|one| *one != here && fs::create_dir_all(format!(r"{one}:\entries-probe")).is_ok());
+              let other = drive.map(|one| PathBuf::from(format!(r"{one}:\entries-probe")));
+              println!("PLACE | {} | {other:?}", root.display());
+              let names = ["one", "two", "three"].map(|name| format!("crazyagent.test.nothing.{name}"));
+              let sids: Vec<Vec<u8>> = names
+                  .iter()
+                  .map(|name| container::open(name).unwrap().bytes())
+                  .collect();
+              read_by_the_crate(&sids[..2]);
+              survives(&root, other, &sids[..2]);
+              changes_nothing(&root, &sids[..2], &sids[2]);
+              for name in &names {
+                  container::delete(name).unwrap();
+              }
+              println!(
+                  "LOOKED at {} shapes and {} acts",
+                  SHAPES.len() - 1,
+                  ACTS.len() + SCRIPTS.len()
+              );
+          }
+          PROBE
+          printf '#[cfg(test)]\nmod nothing_probe;\n' >> "$crate/mod.rs"
+          tail -n 3 "$crate/mod.rs"
+      - name: Make a second account
+        shell: powershell
         run: |
-          set -euo pipefail
-          test "$(uname -m)" = arm64
-          work="$RUNNER_TEMP/tmux"
-          mkdir -p "$work"
-          scripts/release/build-tmux.sh --target aarch64-apple-darwin --work "$work/build" --out "$work/tmux"
-          sudo mkdir -p /usr/local/bin
-          sudo install -m 0755 "$work/tmux" /usr/local/bin/tmux
-          test "$(command -v tmux)" = /usr/local/bin/tmux
-          test "$(tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Run this share of the node suites
+          $ErrorActionPreference = 'Stop'
+          $word = [guid]::NewGuid().ToString('N') + 'aA1!'
+          Write-Output "::add-mask::$word"
+          New-LocalUser -Name plain -Password (ConvertTo-SecureString $word -AsPlainText -Force) | Out-Null
+          Add-LocalGroupMember -SID 'S-1-5-32-545' -Member plain
+          Add-Content -Path $env:GITHUB_ENV -Value "OTHER_NAME=plain", "OTHER_WORD=$word"
+          [Environment]::OSVersion.VersionString
+      - name: Entries that give nothing, each shape and each act
         timeout-minutes: 60
-        env:
-          BUN: ${{ steps.bun.outputs.bun-path }}
         run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          limit=""
-          if [ "$RUNNER_OS" = macOS ]; then limit="--test-timeout=$NODE_TEST_TIMEOUT_MACOS_MS"; fi
-          make test-node BUN="$BUN" NODE_TEST_ARGS="--test-shard=${{ matrix.part }}/${{ matrix.parts }} --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=$FARM_JUNIT $limit"
-      - name: Keep a JUnit report for this part
-        if: always()
+          set -uo pipefail
+          code=0
+          cargo test -p crazyagent-win-sandbox --locked --lib -- --exact win::nothing_probe::entries_that_give_nothing_are_looked_at --test-threads 1 --nocapture 2>&1 | tee "$RUNNER_TEMP/entries.log" || code=1
+          grep -qE '^test result: ok\. 1 passed' "$RUNNER_TEMP/entries.log" || { echo "::error::the row did not run to its end"; code=1; }
+          grep -qE '^LOOKED at 3 shapes and 32 acts' "$RUNNER_TEMP/entries.log" || { echo "::error::not every shape and act was looked at"; code=1; }
+          ! grep -q 'NOT LOOKED' "$RUNNER_TEMP/entries.log" || { echo "::error::a reader did not look"; code=1; }
+          exit "$code"
+      - name: The entries that did not stay, and what differs
+        if: ${{ !cancelled() }}
         run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="%s wrote no JUnit report"><failure/></testcase></testsuites>\n' "$FARM_PART" > "$FARM_JUNIT"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
+          grep -E '^KEEPS' "$RUNNER_TEMP/entries.log" | grep -E 'gone|other at|not read|HELD|it said|differs' || echo "all stayed"
+          grep -E '^POWERS .*(DIFFERS|CHECK, let in)' "$RUNNER_TEMP/entries.log" || echo "no power line differs"
+      - name: Keep every line
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: farm-junit-${{ env.FARM_PART }}
-          path: ${{ env.FARM_JUNIT }}
-          if-no-files-found: error
-          retention-days: 14
-
-  typecheck:
-    name: Bun suites
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
-    env:
-      FARM_JUNIT: ${{ github.workspace }}/farm-junit/bun.xml
-      FARM_PART: linux-bun-1
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ env.RCLI_SOURCE_REPOSITORY }}
-          ref: ${{ env.RCLI_SOURCE_REVISION }}
-          path: .local-state/tools/rcli-source
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - id: bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Install rcli source dependencies
-        if: always()
-        working-directory: .local-state/tools/rcli-source
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Run the Bun suites
-        if: always()
-        env:
-          BUN: ${{ steps.bun.outputs.bun-path }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          make test-bun BUN="$BUN" BUN_TEST_ARGS="--reporter=junit --reporter-outfile=$FARM_JUNIT"
-      - name: Keep a JUnit report for this part
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="%s wrote no JUnit report"><failure/></testcase></testsuites>\n' "$FARM_PART" > "$FARM_JUNIT"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: farm-junit-${{ env.FARM_PART }}
-          path: ${{ env.FARM_JUNIT }}
-          if-no-files-found: error
-          retention-days: 14
-
-  report:
-    name: Test farm report
-    needs: [build-linux, build-macos, build-windows, rust-linux, rust-macos, rust-windows, node, typecheck]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          pattern: farm-junit-*
-          path: ${{ runner.temp }}/junit
-      - name: Write the summary table
-        env:
-          FARM_NEEDS: ${{ toJSON(needs) }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/junit"
-          node scripts/ci/junit-summary.mjs "$RUNNER_TEMP/junit" | tee -a "$GITHUB_STEP_SUMMARY"
+          name: entries-${{ matrix.os }}
+          path: ${{ runner.temp }}/entries.log
