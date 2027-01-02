@@ -114,6 +114,11 @@ impl Unended {
         })
     }
 
+    /// [`Self::may_remain`] for any project.
+    pub(super) fn any_remains(&self) -> bool {
+        !self.lost.is_empty()
+    }
+
     /// Saves everything held, and on a disk error leaves the last file, which holds more.
     fn saved_or_told(&self) {
         if let Err(error) = self.save() {
@@ -154,6 +159,8 @@ mod tests {
         assert!(Unended::read(held.path(), Some("a")).may_remain("p1"));
         now.ended("two", false);
         assert!(now.may_remain("p1") && !now.open("p1"));
+        assert!(now.any_remains() && !Unended::read(held.path(), Some("b")).any_remains());
+        now.saved_or_told();
         assert!(!now.may_remain("p2"));
         now.begun("three", "p1").expect("kept");
         now.ended("three", true);

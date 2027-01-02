@@ -17,15 +17,49 @@ const LINK_BYTES_MAX: u64 = 64 * 1024;
 
 const FAILED: &str = "projects_move_links_failed";
 
+/// Why the terminals of a project hold its folder where it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Terminals {
+    /// One is open.
+    Open,
+    /// None is open, but something a sandboxed one started may still run, and would reach what is
+    /// at the folder's path next.
+    Unended,
+}
+
 impl AgentCaps {
-    /// Whether a project has a shell open. Input: the project id. Output: the answer, true
-    /// when it can't be told.
-    pub(crate) fn has_shell(&self, project: &str) -> bool {
-        let mut held = self.held();
-        if self.reap(&mut held).is_err() {
-            return true;
+    /// What the terminals of a project leave, with those of its editor. Input: the project id,
+    /// none for every project. Output: none when no terminal is open and everything the sandboxed
+    /// ones started is known to have ended.
+    pub(crate) fn terminals_left(&self, project: Option<&str>) -> Option<Terminals> {
+        let held = self.held();
+        let of =
+            |shell: &super::terminal::Shell| project.is_none_or(|named| shell.project == named);
+        if held.shells.values().any(of) {
+            return Some(Terminals::Open);
         }
-        held.shells.values().any(|shell| shell.project == project)
+        let unended = match project {
+            Some(project) => held.unended.may_remain(project),
+            None => held.unended.any_remains(),
+        };
+        unended.then_some(Terminals::Unended)
+    }
+
+    /// Closes every open terminal of a project that is about to go, those of its editor too.
+    /// Input: the project id. Output: whether nothing one of them started is left unconfirmed.
+    pub(crate) fn end_terminals(&self, project: &str) -> bool {
+        let mut held = self.held();
+        let open: Vec<String> = held
+            .shells
+            .iter()
+            .filter(|(_, shell)| shell.project == project)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut whole = true;
+        for id in open {
+            whole &= self.end_shell(&mut held, &id).is_ok();
+        }
+        whole
     }
 
     /// Points every record of a project whose folder was `from` at `to`, so its history,

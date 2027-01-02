@@ -159,20 +159,24 @@ impl Rig {
     }
 
     fn install(&self) {
-        let pin = build::pinned().unwrap();
-        let root = self
-            .state
-            .join("ide/build")
-            .join(format!("{}-{}", pin.version, hide::REVISION));
-        fs::create_dir_all(root.join(proxy::PRE)).unwrap();
-        fs::create_dir_all(root.join("bin")).unwrap();
-        fs::create_dir_all(root.join("out")).unwrap();
-        fs::write(root.join("node"), "").unwrap();
-        fs::write(root.join("out/server-main.js"), "").unwrap();
-        let launcher = root.join("bin/codium-server");
-        fs::write(&launcher, STAND_IN).unwrap();
-        fs::set_permissions(launcher, fs::Permissions::from_mode(0o755)).unwrap();
+        install(&self.state, STAND_IN);
     }
+}
+
+/// Puts a stand-in where a state root's editor build is. Inputs: the state root and its text.
+pub(crate) fn install(state: &Path, text: &str) {
+    let pin = build::pinned().unwrap();
+    let root = state
+        .join("ide/build")
+        .join(format!("{}-{}", pin.version, hide::REVISION));
+    fs::create_dir_all(root.join(proxy::PRE)).unwrap();
+    fs::create_dir_all(root.join("bin")).unwrap();
+    fs::create_dir_all(root.join("out")).unwrap();
+    fs::write(root.join("node"), "").unwrap();
+    fs::write(root.join("out/server-main.js"), "").unwrap();
+    let launcher = root.join("bin/codium-server");
+    fs::write(&launcher, text).unwrap();
+    fs::set_permissions(launcher, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 #[test]
@@ -458,7 +462,7 @@ fn a_project_removed_during_a_start_leaves_no_server() {
     assert!(removed["output"].is_boolean(), "{removed}");
     let ended = rig.followed();
     fs::remove_file(hold).unwrap();
-    assert_eq!(ended, json!({"refused": "project_unknown"}));
+    assert_eq!(ended, json!({"refused": "editor_stopped"}));
     assert!(!rig.folder().join("token").exists());
 }
 

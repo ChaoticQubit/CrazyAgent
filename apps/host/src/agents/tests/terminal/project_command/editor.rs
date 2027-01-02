@@ -11,11 +11,13 @@ use sdk::generated::projects::{self, CommandMode};
 use serde_json::{Value, json};
 
 use super::{Fixture, block, shows};
+use crate::agents::project_move::Terminals;
 use crate::agents::terminal::{Action, Answer};
 use crate::editor::bridge::tests::{ask, session};
 use crate::editor::bridge::{Bridge, CAPABILITY_VARIABLE, SOCKET_VARIABLE};
 use crate::poll_support::poll_until;
 use crate::project_policy::LaunchPaths;
+
 
 const WAIT: Duration = Duration::from_secs(60);
 
@@ -393,7 +395,13 @@ fn only_the_terminals_this_editor_opened_are_reached_through_it() {
         )])),
         "the app shows its own terminals and not the editor's"
     );
-    assert!(shown.fixture.caps.has_shell(&shown.fixture.project));
+    assert_eq!(
+        shown
+            .fixture
+            .caps
+            .terminals_left(Some(&shown.fixture.project)),
+        Some(Terminals::Open)
+    );
     let Shown {
         fixture, bridge, ..
     } = shown;

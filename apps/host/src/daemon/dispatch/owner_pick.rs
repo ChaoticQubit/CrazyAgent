@@ -491,6 +491,13 @@ impl Dispatch {
         input: &[u8],
         confirmed: Option<Confirmed>,
     ) -> Vec<u8> {
+        #[cfg(unix)]
+        if confirmed.is_some()
+            && let Err(code) = self.home_left(capability)
+        {
+            let code = code.to_owned();
+            return super::reply(Err::<Vec<u8>, _>(Refusal::Rejected { code }), true);
+        }
         let db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let still = (capability == MOVE_HOME).then(|| self.agents_closed());
         let cloning = (capability == MOVE_HOME)
@@ -529,12 +536,29 @@ impl Dispatch {
         super::reply(result, true)
     }
 
+    /// Stops every editor for a move of the projects folder, or the end of one that stopped part
+    /// way, once nothing else holds it back. Input: which of the two.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::agents_closed`], or `projects_editor_unended`.
+    #[cfg(unix)]
+    fn home_left(&self, capability: &str) -> Result<(), &'static str> {
+        match capability == MOVE_HOME {
+            true => drop(self.agents_closed()?),
+            false => self.terminals_closed(None, "home_move_terminals_open")?,
+        }
+        self.editor_left(None)
+    }
+
     /// Keeps the agents still for a move of the projects folder, which would leave an open
-    /// agent's folder behind. Output: the hold, `home_move_agents_open`, or
-    /// `home_move_agents_unknown` when the agents cannot be asked.
+    /// agent's folder or terminal behind. Output: the hold, `home_move_agents_open`,
+    /// `home_move_terminals_open`, `projects_terminals_unended`, or `home_move_agents_unknown`
+    /// when the agents cannot be asked.
     #[cfg(unix)]
     fn agents_closed(&self) -> Result<impl Sized + '_, &'static str> {
         let agents = self.agents.as_deref().ok_or("home_move_agents_unknown")?;
+        self.terminals_closed(None, "home_move_terminals_open")?;
         agents.all_closed().ok_or("home_move_agents_open")
     }
 

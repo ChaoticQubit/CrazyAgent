@@ -18,7 +18,7 @@ use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::store;
 
 #[cfg(all(test, target_os = "macos"))]
-mod tests;
+pub(crate) mod tests;
 
 /// The refusal while the project has no running editor.
 const NOT_OPEN: &str = "editor_not_open";
@@ -257,6 +257,15 @@ impl EditorHost {
                 eprintln!("{code}");
             }
         }
+    }
+
+    /// Stops a project's editor, or every one for none, before the folder it is in changes.
+    ///
+    /// # Errors
+    ///
+    /// `editor_stop_unconfirmed` when something one of them started may still run.
+    pub(crate) fn leave(&self, project: Option<&str>) -> Result<(), &'static str> {
+        self.servers.leave(project)
     }
 
     /// The host's start: ends what an earlier host left, and fetches the build nobody has

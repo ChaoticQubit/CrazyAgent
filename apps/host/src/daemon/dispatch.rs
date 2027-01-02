@@ -66,6 +66,8 @@ mod model_keys;
 #[cfg(unix)]
 mod owner_command;
 #[cfg(unix)]
+mod owner_ends;
+#[cfg(unix)]
 mod owner_move;
 mod owner_pick;
 mod owner_trash;
@@ -331,6 +333,15 @@ impl Dispatch {
             let reply = self.move_home(plugin, capability, input, confirmed);
             self.log_refusals();
             return reply;
+        }
+        #[cfg(unix)]
+        if capability == PROJECT_REMOVE
+            && phase == Phase::Act
+            && confirmed.is_some()
+            && let Err(code) = self.removed_left(input)
+        {
+            let code = code.to_owned();
+            return reply(Err(Refusal::Rejected { code }), true);
         }
         let writes = CAPABILITIES
             .iter()

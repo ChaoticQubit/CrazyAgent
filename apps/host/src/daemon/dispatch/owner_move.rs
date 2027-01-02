@@ -481,9 +481,7 @@ impl Dispatch {
         if agents.holds(project) {
             return Err("projects_move_agents");
         }
-        if agents.has_shell(project) {
-            return Err("projects_move_terminals");
-        }
+        self.terminals_closed(Some(project), "projects_move_terminals")?;
         Ok(Planned {
             home,
             origin,
@@ -545,12 +543,21 @@ impl Dispatch {
             "copy" => MoveMode::Copy,
             _ => return Err("projects_move_missing".into()),
         };
+        let planned = |db: &mut Connection, running: Option<&str>| {
+            let plan = self.planned_move(db, running, &project)?;
+            match plan.origin == source && plan.target == target {
+                true => Ok(plan),
+                false => Err("projects_move_changed"),
+            }
+        };
+        {
+            let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+            planned(&mut db, hold(&self.copying).as_deref())?;
+        }
+        self.editor_left(Some(&project))?;
         let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let mut running = hold(&self.copying);
-        let plan = self.planned_move(&mut db, running.as_deref(), &project)?;
-        if plan.origin != source || plan.target != target {
-            return Err("projects_move_changed".into());
-        }
+        let plan = planned(&mut db, running.as_deref())?;
         if mode == MoveMode::Move && !same_disk(&plan.origin, &plan.home) {
             return Err("projects_move_cross_volume".into());
         }

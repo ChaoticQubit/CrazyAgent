@@ -114,7 +114,7 @@ impl Dispatch {
     }
 
     /// Moves a project's folder to the Trash once the owner confirmed its path, checked again
-    /// as it stands now. Input: the JSON pair of project id and shown path. Output:
+    /// as it stands now, and ends its terminals and its editor first. Input: the JSON pair of project id and shown path. Output:
     /// `{"done":true}`, or the refusal.
     pub(super) fn trash(&self, value: &str) -> Vec<u8> {
         let done = serde_json::from_str::<(String, String)>(value)
@@ -124,6 +124,8 @@ impl Dispatch {
                 if path != Path::new(&shown) {
                     return Err("projects_trash_changed");
                 }
+                #[cfg(unix)]
+                self.project_left(&project)?;
                 moved(&path, to_trash)
             });
         match done {
