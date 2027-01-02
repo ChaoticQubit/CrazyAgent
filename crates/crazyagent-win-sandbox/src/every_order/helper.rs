@@ -6,8 +6,8 @@ use crate::grants::{self, Clearing, Record};
 use crate::held::Declared;
 use crate::order::{Step, steps};
 use crate::others::Others;
-use crate::plan::{Access, Ace, same, within};
-use crate::snapshot::{self, Gone, Snapshot};
+use crate::plan::{Ace, same, within};
+use crate::snapshot::{self, Gone, Snapshot, Whose};
 
 /// A start with a plan, or a release.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -247,7 +247,7 @@ impl<'v, 't> Helper<'v, 't> {
         };
         let text = self.values.records.get(text);
         Ok(Shared {
-            snapshots: Snapshots::of(snapshot::decode(&text).unwrap()),
+            snapshots: Snapshots::of(snapshot::decode(&text).unwrap().snapshots),
             written: Vec::new(),
         })
     }
@@ -318,9 +318,9 @@ impl<'v, 't> Helper<'v, 't> {
             let Edit {
                 noted,
                 wanted,
-                unclear,
+                owners,
             } = edit(found, writes);
-            if unclear {
+            if owners {
                 self.done(Ask::Say)?;
             }
             if noted.is_some() {
@@ -363,11 +363,8 @@ impl<'v, 't> Helper<'v, 't> {
                 agents: &others.agents(sid),
                 private: &[],
             };
+            settles = saved.whose(&list, cut, &gone).unwrap() == Whose::Guards;
             let found = (&list[..], cut);
-            if saved.unclear(&list, cut, &gone).unwrap() {
-                self.done(Ask::Say)?;
-            }
-            settles = snapshot::settles(&saved, found, &gone).unwrap();
             let kept = snapshot::without_container(&saved, Some(found), &gone).unwrap();
             if kept.is_some() {
                 self.keep(shared, path, kept)?;
@@ -376,7 +373,7 @@ impl<'v, 't> Helper<'v, 't> {
         let taken = self.change(shared, path, |found, _| Edit {
             noted: None,
             wanted: reaches[0].without(found.list, 1).unwrap().map(Wanted::Same),
-            unclear: false,
+            owners: false,
         })?;
         if taken.is_ok() && settles {
             shared.written.push(path.to_owned());
@@ -413,15 +410,6 @@ impl<'v, 't> Helper<'v, 't> {
         Ok(failed)
     }
 
-    /// `acl::undo`.
-    fn undo(&mut self, shared: &mut Shared, path: &str, tries: Tries) -> Goes<()> {
-        let ((_, cut), list) = self.folder(path)?;
-        if let Some(known) = tries.undone((list, cut)) {
-            self.keep(shared, path, known)?;
-        }
-        Ok(())
-    }
-
     /// `Shared::guard_back` with `Shared::withdraw` and `acl::withdraw`.
     fn guard_back(
         &mut self,
@@ -433,45 +421,27 @@ impl<'v, 't> Helper<'v, 't> {
         let sid = self.sid();
         let reaches = others.reaches(path, sid, wrote);
         let standing = others.standing(path);
-        match shared.snapshots.find(path).cloned() {
-            None => {
-                let did = self.change(shared, path, |found, _| Edit {
-                    noted: None,
-                    wanted: crate::dacl::without(found.list, sid)
-                        .unwrap()
-                        .map(Wanted::Same),
-                    unclear: false,
-                })?;
-                if did.is_err() {
-                    return Ok(false);
-                }
-            }
-            Some(saved) => {
-                let gone = Gone {
-                    reaches: &reaches,
-                    agents: &others.agents(sid),
-                    private: &[],
-                };
-                let mut did: Option<cuts::Withdrawal> = None;
-                let mut tries = Tries::of(Some(&saved));
-                let done = self.change(shared, path, |found, writes| {
-                    tries.known(found, writes);
-                    let given_back =
-                        writes > 0 && did.as_ref().is_some_and(|did| did.snapshot.is_none());
-                    let decided =
-                        cuts::withdrawing(sid, found, &saved, &gone, standing, given_back);
-                    let (edit, now) = decided.unwrap();
-                    tries.note(edit.noted.clone());
-                    did = Some(now);
-                    edit
-                })?;
-                if done.is_err() {
-                    self.undo(shared, path, tries)?;
-                    return Ok(false);
-                }
-                self.keep(shared, path, did.expect("it looked").snapshot)?;
-                shared.written.push(path.to_owned());
-            }
+        let saved = shared.snapshots.find(path).cloned();
+        let gone = Gone {
+            reaches: &reaches,
+            agents: &others.agents(sid),
+            private: &[],
+        };
+        let mut did: Option<cuts::Withdrawal> = None;
+        let mut tries = Tries::of(saved.as_ref());
+        let done = self.change(shared, path, |found, writes| {
+            let known = tries.known(writes);
+            let (edit, now) = cuts::withdrawing(sid, found, known, &gone, standing).unwrap();
+            tries.note(edit.noted.as_ref());
+            did = Some(now);
+            edit
+        })?;
+        if done.is_err() {
+            return Ok(false);
+        }
+        if saved.is_some() {
+            self.keep(shared, path, did.expect("it looked").snapshot)?;
+            shared.written.push(path.to_owned());
         }
         let ((_, cut), list) = self.folder(path)?;
         let found = Found {
@@ -734,15 +704,12 @@ impl<'v, 't> Helper<'v, 't> {
             let saved = shared.snapshots.find(&ace.path).cloned();
             let mut tries = Tries::of(saved.as_ref());
             let wrote = self.change(&mut shared, &ace.path, |found, writes| {
-                let known = tries.known(found, writes);
+                let known = tries.known(writes);
                 let edit = decides(role, (&ace.path, found), known, &gone).unwrap();
-                Edit {
-                    noted: tries.note(edit.noted),
-                    ..edit
-                }
+                tries.note(edit.noted.as_ref());
+                edit
             })?;
             let Ok(wrote) = wrote else {
-                self.undo(&mut shared, &ace.path, tries)?;
                 if ace.access.cuts() && self.stands(ace)? {
                     locked.push(&ace.path);
                     continue;
@@ -752,9 +719,6 @@ impl<'v, 't> Helper<'v, 't> {
                 return Ok(Ended::Left);
             };
             shared.written.push(ace.path.clone());
-            if ace.access == Access::Hidden {
-                self.settle(&mut shared)?;
-            }
             if wrote && !needs.change {
                 self.settle(&mut shared)?;
                 self.done(Ask::Give)?;
@@ -796,10 +760,11 @@ impl<'v, 't> Helper<'v, 't> {
 
     /// `acl::stands`.
     fn stands(&mut self, ace: &Ace) -> Goes<bool> {
-        use crate::dacl::{converge, without};
+        use crate::dacl::without;
+        use crate::marks::converged;
         let ((_, cut), list) = self.folder(&ace.path)?;
         let sid = self.sid();
-        let Some(target) = converge(&list, sid, ace.access, true).unwrap() else {
+        let Some(target) = converged(&list, sid, ace.access, true).unwrap() else {
             return Ok(cut);
         };
         let others = |list: &[u8]| without(list, sid).unwrap().unwrap_or_else(|| list.to_vec());

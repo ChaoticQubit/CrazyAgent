@@ -94,33 +94,6 @@ pub fn packages(saved: &[u8], written: &[&[u8]], list: &[u8]) -> Result<Entries,
     Ok(kept)
 }
 
-/// The allows for packaged programs that one list has and another one has not, those a list holds and those it lacks.
-/// Inputs: the list, the one and the other. Output: both, or why one is malformed.
-pub fn apart(list: &[u8], one: &[u8], other: &[u8]) -> Result<(Entries, Entries), &'static str> {
-    let (here, other) = (of(list)?, of(other)?);
-    let only = of(one)?.into_iter().filter(|entry| !other.contains(entry));
-    Ok(only.partition(|entry| here.contains(entry)))
-}
-
-/// Whether one of some allows is an owner's, whole or as a guard left it, that a list does not hold whole. Inputs: the
-/// allows, the owner's and the list. Output: the answer, or why the list is malformed.
-pub fn lacks(gone: &Entries, owners: &Entries, list: &[u8]) -> Result<bool, &'static str> {
-    let here = of(list)?;
-    let mut lacking = owners.iter().filter(|whole| !here.contains(whole));
-    Ok(lacking.any(|whole| gone.iter().any(|entry| left_of(entry, whole))))
-}
-
-/// Whether a list holds something a guard made that the path does not have without one. Inputs: the list the guard
-/// left, the saved list and the list now. Output: the answer, or why one is malformed.
-pub fn tells(guarded: &[u8], saved: &[u8], list: &[u8]) -> Result<bool, &'static str> {
-    let [made, own, now] =
-        [guarded, saved, list].map(|list| explicit(list).and_then(|own| all(&own)));
-    let (made, own, now) = (made?, own?, now?);
-    Ok(made
-        .iter()
-        .any(|entry| !own.contains(entry) && now.contains(entry)))
-}
-
 /// Whether the packages' allows among some entries are just those that are given, in whatever order.
 fn same_allows(entries: &Entries, packages: &Entries) -> bool {
     let mut here = entries.iter().filter(|entry| lets_in(entry));

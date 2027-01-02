@@ -1,6 +1,7 @@
 use super::*;
-use crate::cuts::{Found, Role, Wanted, cutting, withdrawing};
+use crate::cuts::{Edit, Found, Role, Wanted, cutting, giving, withdrawing};
 use crate::dacl::{ALL_APPLICATION_PACKAGES, with_allow, without_any};
+use crate::marks::converged as converge;
 use crate::places::CAPABILITY;
 use crate::plan::{MODIFY, READ_EXECUTE};
 use crate::ways::WAY_RIGHTS;
@@ -83,6 +84,13 @@ fn cut() -> Vec<u8> {
         .unwrap()
 }
 
+/// A list without any entry of one container's, also the one that says it guards the path.
+fn off(list: &[u8], sid: &[u8]) -> Vec<u8> {
+    let mut all = written(list).unwrap();
+    all.retain(|entry| entry[8..] != *sid);
+    acl(&all)
+}
+
 #[test]
 fn a_first_guard_keeps_the_explicit_entries_and_protection_it_found() {
     let snapshot = guard(None, HOOKS, &CONTAINER, false, &uncut(), &cut()).unwrap();
@@ -95,7 +103,6 @@ fn a_first_guard_keeps_the_explicit_entries_and_protection_it_found() {
             set: cut(),
             before: Some(uncut()),
             changed: false,
-            back: None,
         }
     );
     let again = guard(Some(&snapshot), HOOKS, &CONTAINER, true, &cut(), &cut()).unwrap();
@@ -126,7 +133,7 @@ fn a_first_guard_keeps_the_explicit_entries_and_protection_it_found() {
 #[test]
 fn an_owner_edit_while_guarded_is_remembered_until_release() {
     let snapshot = guard(None, HOOKS, &CONTAINER, false, &uncut(), &cut()).unwrap();
-    let edited = acl(&[ace(0, 0x3, 0x001f_01ff, &OWNER)]);
+    let edited = acl(&[marks::of(&CONTAINER), ace(0, 0x3, 0x001f_01ff, &OWNER)]);
     let marked = guard(Some(&snapshot), HOOKS, &CONTAINER, true, &edited, &cut()).unwrap();
     assert!(marked.changed);
     assert_eq!(marked.set, cut());
@@ -139,7 +146,7 @@ fn an_owner_edit_while_guarded_is_remembered_until_release() {
     assert_eq!(
         released,
         Release {
-            list: without(&cut(), &CONTAINER).unwrap(),
+            list: Some(off(&cut(), &CONTAINER)),
             protected: None,
             snapshot: None,
             owner_changed: true,
@@ -167,19 +174,124 @@ fn the_last_release_restores_an_untouched_path() {
             owner_changed: false,
         }
     );
-    let edited = acl(&[ace(0, 0x3, 0x001f_01ff, &OWNER)]);
-    let after_edit = release(
-        &snapshot,
-        (&edited, true),
-        &CONTAINER,
-        &GONE_CONTAINER,
-        false,
+    let owners = ace(0, 0x3, 0x001f_01ff, &OWNER);
+    for (marks, left) in [
+        (
+            vec![marks::of(&CONTAINER)],
+            Some(acl(std::slice::from_ref(&owners))),
+        ),
+        (vec![], None),
+    ] {
+        let edited = acl(&[marks, vec![owners.clone()]].concat());
+        let last = release(
+            &snapshot,
+            (&edited, true),
+            &CONTAINER,
+            &GONE_CONTAINER,
+            false,
+        );
+        let last = last.unwrap();
+        assert_eq!(last.owner_changed, left.is_some());
+        assert_eq!((last.list, last.protected), (left, None));
+    }
+}
+
+/// Whatever the record says of a path, its list is a guard's only with that guard's entry on it, where the record
+/// names that one, and where the rest is what was written.
+#[test]
+fn a_list_is_a_guards_by_its_entry_the_record_and_the_rest() {
+    let saved = guard(None, HOOKS, &CONTAINER, false, &uncut(), &cut()).unwrap();
+    let bare = marks::split(&cut()).unwrap().0;
+    let with = |marks: &[&[u8]], more: Vec<Vec<u8>>| {
+        let marks: Vec<_> = marks.iter().map(|sid| marks::of(sid)).collect();
+        acl(&[marks, more, written(&bare).unwrap()].concat())
+    };
+    let edit = vec![ace(0, 0, 0x2, &TEAMMATE)];
+    for (list, cut, whose) in [
+        (with(&[&CONTAINER], vec![]), true, Whose::Guards),
+        (with(&[&CONTAINER], vec![]), false, Whose::Changed),
+        (with(&[&CONTAINER], edit.clone()), true, Whose::Changed),
+        (with(&[&CONTAINER, &TEAMMATE], vec![]), true, Whose::Changed),
+        (with(&[&TEAMMATE], vec![]), true, Whose::Owners),
+        (with(&[], vec![]), true, Whose::Owners),
+        (with(&[], edit), true, Whose::Owners),
+        (uncut(), false, Whose::Owners),
+    ] {
+        assert_eq!(
+            saved.whose(&list, cut, &Gone::default()),
+            Ok(whose),
+            "{list:02x?} {cut}"
+        );
+    }
+    let both = Snapshot {
+        set: with(&[&CONTAINER, &TEAMMATE], vec![]),
+        ..saved
+    };
+    let other_order = with(&[&TEAMMATE, &CONTAINER], vec![]);
+    assert_eq!(
+        both.whose(&other_order, true, &Gone::default()),
+        Ok(Whose::Guards)
+    );
+    assert_eq!(
+        both.whose(&cut(), true, &Gone::default()),
+        Ok(Whose::Changed)
+    );
+}
+
+/// The path had the very entry a guard writes before any came, as a folder that was guarded elsewhere and moved here
+/// has: it is there again when the guard ends, and the path is as closed as it was.
+#[test]
+fn an_entry_like_a_guards_that_was_there_comes_back_as_it_was() {
+    let rest = ace(0, 3, FULL, &OWNER);
+    for sid in [CONTAINER, TEAMMATE] {
+        for protected in [true, false] {
+            let found = acl(&[marks::of(&sid), rest.clone(), ace(0, 3, MODIFY, &OTHER)]);
+            for access in [Access::ReadOnly, Access::Hidden] {
+                let (saved, set) = start(access, (&found, protected), None).unwrap();
+                let (_, mark) = marks::split(&set).unwrap();
+                assert!(mark.contains(&marks::of(&sid)) && mark.contains(&marks::of(&CONTAINER)));
+                let last = end(&saved, &set).unwrap().1;
+                assert_eq!(last, found, "{access:?} {protected}");
+                let again = end(&saved, &last).unwrap().1;
+                assert_eq!(again, found, "{access:?} {protected}: a stopped release");
+            }
+        }
+    }
+}
+
+/// Two agents guard a path, and a program kept the second one from writing there, so that only the first one's entry
+/// says that the list is a guard's. That one ends first and leaves its entry, and the last one to end opens the path.
+#[test]
+fn the_last_entry_of_a_guard_stays_until_no_guard_is_left() {
+    let first = guard(None, HOOKS, &CONTAINER, false, &uncut(), &cut()).unwrap();
+    let both = converge(&cut(), &TEAMMATE, Access::ReadOnly, true)
+        .unwrap()
+        .unwrap();
+    let unwritten = guard(
+        Some(&first.settled()),
+        HOOKS,
+        &TEAMMATE,
+        true,
+        &cut(),
+        &both,
     )
     .unwrap();
-    assert!(after_edit.owner_changed);
+    let released = release(
+        &unwritten,
+        (&cut(), true),
+        &CONTAINER,
+        &GONE_CONTAINER,
+        true,
+    )
+    .unwrap();
+    let left = released.list.unwrap();
+    assert_eq!(marks::split(&left).unwrap().1, [marks::of(&CONTAINER)]);
+    assert_eq!(without_any(&left, &CONTAINER), Ok(None));
+    let saved = released.snapshot.unwrap();
+    let last = release(&saved, (&left, true), &TEAMMATE, &GONE_TEAMMATE, false).unwrap();
     assert_eq!(
-        after_edit.list, None,
-        "an edit without the container's entry is left alone"
+        (last.list, last.protected),
+        (Some(acl(&[ace(0, 0, 0x2, &OWNER)])), Some(false))
     );
 }
 
@@ -192,7 +304,7 @@ fn a_release_while_a_teammate_guards_takes_only_its_own_entries() {
     let shared = guard(Some(&first), HOOKS, &TEAMMATE, true, &cut(), &both).unwrap();
     assert!(!shared.changed);
     let released = release(&shared, (&both, true), &CONTAINER, &GONE_CONTAINER, true).unwrap();
-    let left = without(&both, &CONTAINER).unwrap().unwrap();
+    let left = off(&both, &CONTAINER);
     assert_eq!(released.list, Some(left.clone()));
     assert_eq!(released.protected, None, "the path stays cut");
     assert!(!released.owner_changed);
@@ -234,22 +346,23 @@ fn a_record_written_reads_back_the_same_and_damage_is_refused() {
         path: r"C:\Users\mira\Projects\shop\my context".into(),
         protected: true,
         changed: true,
-        back: Some(CONTAINER.to_vec()),
         ..first.clone()
     };
     let text = encode(&[first.clone(), second.clone()]).unwrap();
-    assert!(text.starts_with("crazyagent-win-protected 3\n"));
+    assert!(text.starts_with("crazyagent-win-protected 4\n"));
     assert!(text.ends_with(" C:\\Users\\mira\\Projects\\shop\\my context\n"));
-    assert_eq!(decode(&text).unwrap(), [first.clone(), second]);
-    assert_eq!(decode(&encode(&[]).unwrap()).unwrap(), []);
+    let read = decode(&text).unwrap();
+    assert_eq!(
+        (read.snapshots, read.older),
+        (vec![first.clone(), second], vec![])
+    );
+    assert_eq!(decode(&encode(&[]).unwrap()), Ok(Recorded::default()));
     let good = encode(std::slice::from_ref(&first)).unwrap();
     for bad in [
         String::new(),
-        good.replace(HEADER, "crazyagent-win-protected 4"),
-        good.replace(HEADER, HEADER_TWO),
-        good.replace(HEADER, HEADER_ONE),
-        good.replacen(" - C:", &format!(" {} C:", hex(&OWNER)), 1),
+        good.replace(HEADER, "crazyagent-win-protected 5"),
         good.replacen(&hex(&uncut()), "", 1),
+        good.replacen(&hex(&uncut()), &hex(&OWNER), 1),
         good.replacen("\n0 0 ", "\n2 0 ", 1),
         good.replacen("\n0 0 ", "\n0 x ", 1),
         good.replace(HOOKS, r"Projects\shop\.git\hooks"),
@@ -269,12 +382,6 @@ fn a_record_written_reads_back_the_same_and_damage_is_refused() {
         assert!(decode(&bad).is_err(), "{bad:?}");
     }
     assert!(decode(&"x".repeat(RECORD_BYTES_MAX + 1)).is_err());
-    let older = good.replace(HEADER, "crazyagent-win-protected 1").replacen(
-        &format!("{} - C:", hex(&uncut())),
-        "C:",
-        1,
-    );
-    assert_eq!(decode(&older).unwrap(), [first.clone().settled()]);
     let many: Vec<Snapshot> = (0..=PATHS_MAX)
         .map(|n| Snapshot {
             path: format!(r"C:\p{n}"),
@@ -295,7 +402,7 @@ fn the_shared_record_refuses_a_guarded_path_past_its_cap_with_its_reason() {
         })
         .collect();
     let text = encode(&full).unwrap();
-    assert_eq!(decode(&text).unwrap(), full);
+    assert_eq!(decode(&text).unwrap().snapshots, full);
     let mut over = full.clone();
     over.push(Snapshot {
         path: format!(r"C:\p{PATHS_MAX}"),
@@ -324,25 +431,46 @@ fn a_list_longer_than_the_record_keeps_is_not_guarded() {
     assert!(guard(None, HOOKS, &CONTAINER, false, &uncut(), &list).is_err());
 }
 
+/// A record of an older build is read for the paths it names alone, and one that names none is damaged.
+#[test]
+fn an_older_record_names_its_paths_and_keeps_nothing() {
+    const SPACED: &str = r"C:\Users\mira\Projects\shop\my context";
+    let list = hex(&uncut());
+    for (version, rest) in [(1, ""), (2, " -"), (3, " - -")] {
+        let line = |path: &str| format!("0 1 {list} {list}{rest} {path}\n");
+        let header = format!("crazyagent-win-protected {version}\n");
+        let read = decode(&format!("{header}{}{}", line(HOOKS), line(SPACED))).unwrap();
+        assert_eq!(
+            (read.snapshots, read.older),
+            (vec![], vec![HOOKS.into(), SPACED.into()])
+        );
+        assert_eq!(decode(&header), Ok(Recorded::default()));
+        for bad in [format!("0 1 {list}\n"), line("shop"), "\n".into()] {
+            assert!(
+                decode(&format!("{header}{bad}")).is_err(),
+                "{version} {bad:?}"
+            );
+        }
+    }
+}
+
 /// The owner makes the list of a path two containers guard longer than the record keeps, or a program writes
 /// one of its entries many times: taking one container off is refused before that list is saved.
 #[test]
 fn a_list_that_grew_too_long_while_guarded_is_refused_and_not_saved() {
-    let both = acl(&[
-        ace(0, 3, FULL, &OWNER),
+    let marks = [&CONTAINER, &TEAMMATE].map(|sid| marks::of(sid));
+    let guards = [
         ace(0, 3, READ_EXECUTE, &CONTAINER),
         ace(0, 3, READ_EXECUTE, &TEAMMATE),
-    ]);
-    let saved = guard(None, HOOKS, &CONTAINER, true, &cut(), &both)
+    ];
+    let both = acl(&[&marks[..], &[ace(0, 3, FULL, &OWNER)], &guards].concat());
+    let saved = guard(None, HOOKS, &CONTAINER, true, &uncut(), &both)
         .unwrap()
         .settled();
     let grown = |more: &dyn Fn(u8) -> Vec<u8>| {
         let more = (0..=u8::MAX).chain(0..=u8::MAX).map(more);
-        let last = [
-            ace(0, 3, READ_EXECUTE, &CONTAINER),
-            ace(0, 3, READ_EXECUTE, &TEAMMATE),
-        ];
-        let list = acl(&more.chain(last).collect::<Vec<_>>());
+        let list = marks.iter().cloned().chain(more).chain(guards.clone());
+        let list = acl(&list.collect::<Vec<_>>());
         assert!(list.len() > LIST_BYTES_MAX);
         list
     };
@@ -368,7 +496,8 @@ fn a_container_that_goes_first_leaves_the_others_guard_whole() {
     let reads = ace(0, 3, 0x0012_00a9, &CONTAINER);
     let guards = ace(0, 3, 0x0012_00a9, &TEAMMATE);
     let own = ace(0, 3, 0x001f_01ff, &OWNER);
-    let set = acl(&[own.clone(), reads, guards.clone()]);
+    let mark = marks::of(&TEAMMATE);
+    let set = acl(&[mark.clone(), own.clone(), reads, guards.clone()]);
     let saved = guard(None, HOOKS, &TEAMMATE, false, &before, &set).unwrap();
     let now = without(&set, &CONTAINER).unwrap().unwrap();
     let stale = release(&saved, (&now, true), &TEAMMATE, &GONE_TEAMMATE, false).unwrap();
@@ -385,7 +514,7 @@ fn a_container_that_goes_first_leaves_the_others_guard_whole() {
     assert_eq!((freed.protected, freed.owner_changed), (Some(false), false));
     assert_eq!(freed.list, Some(saved.original.clone()));
 
-    let changed = acl(&[own, guards, ace(0, 0, 0x2, &OWNER)]);
+    let changed = acl(&[mark, own, guards, ace(0, 0, 0x2, &OWNER)]);
     assert_eq!(
         without_container(&saved, Some((&changed, true)), &GONE_CONTAINER),
         Ok(None)
@@ -495,7 +624,7 @@ fn what_is_kept_for_a_path_loses_nothing_but_the_entries_of_the_one_that_is_gone
         wrote: false,
         ..reach(&CONTAINER)
     }];
-    let edited = acl(&[ace(0, 3, FULL, &OWNER)]);
+    let edited = acl(&[marks::of(&CONTAINER), ace(0, 3, FULL, &OWNER)]);
     for current in [None, Some((&edited[..], true))] {
         let kept = without_container(&saved, current, &gone(&read_only)).unwrap();
         let kept = kept.unwrap();
@@ -513,26 +642,31 @@ fn what_is_kept_for_a_path_loses_nothing_but_the_entries_of_the_one_that_is_gone
 }
 
 /// A guard could not write the list it noted, and the owner closed the path, where a container can read by what came
-/// from above. That container tells nothing of whose the list is, since both lists name it. Once it is gone and the
-/// guard's own one is too, the path is the owner's closed one.
+/// from above. The list has no entry of a guard's, so it is the owner's and stays closed once both are gone.
 #[test]
-fn a_list_both_noted_ones_name_a_container_on_stays_closed_once_that_is_gone() {
+fn a_list_its_owner_closed_beside_a_guard_that_was_never_written_stays_closed() {
     let owner = ace(0, 3, FULL, &OWNER);
     let reads = |flags, sid: &[u8]| ace(0, flags, READ_EXECUTE, sid);
     let open = acl(&[owner.clone(), reads(0x13, &CONTAINER)]);
     let closed = acl(&[owner.clone(), reads(3, &CONTAINER)]);
-    let set = acl(&[owner.clone(), reads(3, &CONTAINER), reads(3, &TEAMMATE)]);
-    let saved = guard(None, HOOKS, &TEAMMATE, false, &open, &set).unwrap();
+    let set = converge(&open, &TEAMMATE, Access::ReadOnly, true);
+    let saved = guard(None, HOOKS, &TEAMMATE, false, &open, &set.unwrap().unwrap()).unwrap();
     assert_eq!(saved.before, Some(open));
     let both = [reach(&CONTAINER), reach(&TEAMMATE)];
-    let gone = Gone {
-        agents: &[&CONTAINER, &TEAMMATE],
-        ..gone(&both)
-    };
-    assert_eq!(saved.unclear(&closed, true, &gone), Ok(true));
-    let kept = without_container(&saved, Some((&closed, true)), &gone);
-    let kept = kept.unwrap().unwrap();
-    assert_eq!((kept.protected, kept.original), (true, acl(&[owner])));
+    let gone = gone(&both);
+    assert_eq!(saved.whose(&closed, true, &gone), Ok(Whose::Owners));
+    assert_eq!(saved.as_found(&closed, true, &gone), Ok(false));
+    let less = without_container(&saved, Some((&closed, true)), &gone);
+    let less = less.unwrap().expect("the one that is gone is kept no more");
+    assert_eq!(
+        (less.original, less.set),
+        (acl(&[owner]), saved.set.clone())
+    );
+    let last = release(&saved, (&closed, true), &TEAMMATE, &gone, false).unwrap();
+    assert_eq!(
+        (last.list, last.protected, last.snapshot),
+        (None, None, None)
+    );
 }
 
 /// A list that inherits nothing and let only the agent in that is gone becomes the private one. One
@@ -670,7 +804,7 @@ fn a_start_stopped_before_it_wrote_its_list_is_not_the_owners_change() {
         ace(0, 0, 0x2, &OWNER),
         ace(0, 0, 0x2, &crate::dacl::ALL_APPLICATION_PACKAGES),
     ] {
-        let edited = acl(&[entry]);
+        let edited = acl(&[marks::of(&CONTAINER), entry]);
         let next = guard(Some(&stopped), HOOKS, &TEAMMATE, true, &edited, &both).unwrap();
         assert!(next.changed);
     }
@@ -704,7 +838,6 @@ struct Place {
     saved: Option<Snapshot>,
     guards: Vec<&'static [u8]>,
     leaving: Vec<&'static [u8]>,
-    unclear: bool,
 }
 
 impl Place {
@@ -716,7 +849,6 @@ impl Place {
             saved: None,
             guards: Vec::new(),
             leaving: Vec::new(),
-            unclear: false,
         }
     }
 
@@ -782,28 +914,17 @@ impl Place {
         }
     }
 
-    /// Notes whether nobody can tell now who made the list.
-    fn asks(&mut self, gone: &Gone<'_>) {
-        let saved = self.saved.as_ref();
-        self.unclear |=
-            saved.is_some_and(|saved| saved.unclear(&self.list, self.protected, gone).unwrap());
-    }
-
     fn starts(&mut self, sid: &'static [u8], guards: bool, stop: Stop) -> bool {
         let leaving: Vec<_> = self.leaving.iter().map(|sid| Self::reads(sid)).collect();
         let gone = gone(&leaving);
-        self.asks(&gone);
-        let role = if guards { self.role } else { Access::Modify };
-        let target = converge(&self.list, sid, role, true).unwrap();
-        let target = target.unwrap_or_else(|| self.list.clone());
-        let noted = (guards || self.saved.is_some()).then(|| {
-            let (saved, cut, list) = (self.saved.as_ref(), self.protected, &self.list);
-            let noted = super::guard(saved, HOOKS, sid, cut, list, &target, &gone).unwrap();
-            match guards {
-                true => noted,
-                false => granted(noted, sid, role, true).unwrap(),
-            }
-        });
+        let role = Role {
+            sid,
+            access: if guards { self.role } else { Access::Modify },
+        };
+        let decides = if guards { cutting } else { giving };
+        let at = (HOOKS, found(&self.list, self.protected));
+        let Edit { noted, wanted, .. } = decides(role, at, self.saved.as_ref(), &gone).unwrap();
+        let target = left(wanted, &self.list);
         if guards && !self.guards.contains(&sid) {
             self.guards.push(sid);
         }
@@ -817,14 +938,10 @@ impl Place {
     fn ends(&mut self, sid: &'static [u8], stop: Stop) -> bool {
         let reaches: Vec<_> = self.leaving.iter().map(|sid| Self::reads(sid)).collect();
         let gone = gone(&reaches);
-        self.asks(&gone);
-        let Some(saved) = self.saved.clone() else {
-            let left = without(&self.list, sid).unwrap();
-            return self.writes(None, left.map(|left| (left, None)), stop);
-        };
         if !self.guards.contains(&sid) {
-            let noted =
-                without_container(&saved, Some((&self.list, self.protected)), &gone).unwrap();
+            let saved = self.saved.as_ref();
+            let current = Some((&self.list[..], self.protected));
+            let noted = saved.and_then(|saved| without_container(saved, current, &gone).unwrap());
             let left = reaches[0].without(&self.list, 1).unwrap();
             let done = self.writes(noted, left.map(|left| (left, None)), stop);
             if done {
@@ -832,15 +949,17 @@ impl Place {
             }
             return done;
         }
-        let others = self.guards.len() > 1;
-        let last = release(&saved, (&self.list, true), sid, &gone, others).unwrap();
-        let noted = match &last.snapshot {
-            Some(snapshot) => Some(snapshot.clone()),
-            None => without_container(&saved, None, &gone).unwrap(),
-        };
-        let done = self.writes(noted, last.list.map(|list| (list, last.protected)), stop);
+        let standing = Standing::from(self.guards.len() > 1);
+        let at = found(&self.list, self.protected);
+        let (edit, did) = withdrawing(sid, at, self.saved.as_ref(), &gone, standing).unwrap();
+        let wanted = edit.wanted.map(|wanted| match wanted {
+            Wanted::Same(list) => (list, None),
+            Wanted::Cut(list) => (list, Some(true)),
+            Wanted::Own(list) => (list, Some(false)),
+        });
+        let done = self.writes(edit.noted, wanted, stop);
         if done {
-            self.saved = last.snapshot.map(Snapshot::settled);
+            self.saved = did.snapshot.map(Snapshot::settled);
         }
         done
     }
@@ -952,8 +1071,7 @@ fn each_way(role: Access, change: impl Fn(&mut Place), holds: impl Fn(&Place, &[
 }
 
 /// Nothing the helper leaves behind when it is stopped is taken for the owner's change: the path ends as it
-/// was found, whatever was stopped in between. Only where the helper says that nobody can tell who closed it may it
-/// stay closed, with the entries it was found with, and no helper that came to its end leaves that behind.
+/// was found, whatever was stopped in between.
 #[test]
 fn a_path_nobody_changed_comes_back_whatever_was_stopped() {
     for role in [Access::ReadOnly, Access::Hidden] {
@@ -968,14 +1086,7 @@ fn a_path_nobody_changed_comes_back_whatever_was_stopped() {
             for act in last {
                 place.does(act, Stop::Never);
             }
-            let stopped = done.iter().any(|(_, stop)| *stop != Stop::Never);
-            assert!(stopped || !place.unclear, "{role:?} {done:?}");
             let whole = (place.list, place.protected, place.saved);
-            if place.unclear && whole.1 {
-                let closed = closed(&Place::uncut()).unwrap();
-                assert_eq!(whole, (closed, true, None), "{role:?} {done:?}");
-                continue;
-            }
             assert_eq!(whole, (Place::uncut(), false, None), "{role:?} {done:?}");
         }
     }
@@ -1069,15 +1180,8 @@ fn start(
 
 fn end(saved: &Snapshot, list: &[u8]) -> Result<(Snapshot, Vec<u8>), &'static str> {
     let alone = Standing::default();
-    let ended = withdrawing(
-        &CONTAINER,
-        found(list, true),
-        saved,
-        &GONE_CONTAINER,
-        alone,
-        false,
-    );
-    let (edit, _) = ended?;
+    let at = found(list, true);
+    let (edit, _) = withdrawing(&CONTAINER, at, Some(saved), &GONE_CONTAINER, alone)?;
     Ok((
         edit.noted.unwrap_or_else(|| saved.clone()),
         left(edit.wanted, list),
@@ -1120,65 +1224,26 @@ fn what_the_owner_changed_is_never_forgotten_for_a_list_too_long_to_keep() {
     }
 }
 
-/// The owner makes the list of a guarded path too long to keep. The last release, which could not say then whom it
-/// lets in again, is refused and writes nothing, until the list is shorter: one that is stopped would let in again
-/// whom the owner takes off after it. Where nobody else was let in, it takes its agent off.
+/// The owner makes the list of a guarded path too long to keep. The last release keeps nothing for the path and ends
+/// all the same: whom the guard had taken off is let in again, and whom the owner took off is not.
 #[test]
-fn a_last_release_that_cannot_be_noted_lets_nobody_in_again() {
+fn a_last_release_ends_on_a_list_too_long_to_keep() {
     let other = ace(0, 3, MODIFY, &OTHER);
-    for access in [Access::Hidden, Access::ReadOnly] {
-        for others in [vec![other.clone()], vec![]] {
-            let own = [vec![ace(0, 3, FULL, &OWNER)], others.clone()].concat();
-            let (saved, set) = start(access, (&acl(&own), true), None).unwrap();
-            let grown = [allows(420, false), written(&set).unwrap()].concat();
+    let own = [ace(0, 3, FULL, &OWNER), other.clone()];
+    for (access, shown) in [(Access::Hidden, false), (Access::ReadOnly, true)] {
+        let (saved, set) = start(access, (&acl(&own), true), None).unwrap();
+        for takes_off in [false, true] {
+            let mut grown = [allows(420, false), written(&set).unwrap()].concat();
+            grown.retain(|entry| !takes_off || entry[8..] != OTHER);
             let grown = acl(&grown);
             assert!(grown.len() > LIST_BYTES_MAX);
-
-            let stopped = end(&saved, &grown);
-            let refused = stopped.as_ref().err().copied();
-            let (saved, list) = stopped.unwrap_or((saved, grown.clone()));
-            let mut taken_off = written(&list).unwrap();
-            taken_off.retain(|entry| entry[8..] != OTHER);
-            taken_off.drain(..100);
-            let (_, last) = end(&saved, &acl(&taken_off)).unwrap();
-            let last = written(&last).unwrap();
-            if refused.is_none() {
-                assert!(!last.contains(&other), "{access:?}: it was taken off");
-            }
+            let last = written(&end(&saved, &grown).unwrap().1).unwrap();
+            assert_eq!(
+                last.contains(&other),
+                !(shown && takes_off),
+                "{access:?} {takes_off}"
+            );
             assert!(!last.iter().any(|entry| entry[8..] == CONTAINER));
-            let wanted = (!others.is_empty()).then_some(TOO_LONG);
-            assert_eq!(refused, wanted, "{access:?}");
         }
-    }
-}
-
-/// A record that names something else than one whole SID as the container that gives a path back is damaged.
-#[test]
-fn a_record_that_names_no_whole_container_is_damaged() {
-    let first = guard(None, HOOKS, &CONTAINER, false, &uncut(), &cut()).unwrap();
-    let back = |sid: &[u8]| {
-        let saved = Snapshot {
-            back: Some(CONTAINER.to_vec()),
-            ..first.clone()
-        };
-        let text = encode(&[saved]).unwrap();
-        decode(&text.replacen(
-            &format!(" {} C:", hex(&CONTAINER)),
-            &format!(" {} C:", hex(sid)),
-            1,
-        ))
-    };
-    let many = |parts: u8| {
-        let mut sid = [&CONTAINER[..8], &[2, 0, 0, 0]].concat();
-        sid[1] = parts;
-        sid.resize(8 + 4 * usize::from(parts), 7);
-        sid
-    };
-    for whole in [CONTAINER.to_vec(), many(15), Vec::new()] {
-        assert_eq!(back(&whole).unwrap()[0].back, Some(whole));
-    }
-    let longer = [&CONTAINER[..], &[0]].concat();
-    for bad in [&CONTAINER[..12], &CONTAINER[..19], &longer, &many(16)] {
-        assert!(back(bad).is_err(), "{bad:02x?}");
     }
 }

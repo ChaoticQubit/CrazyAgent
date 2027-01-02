@@ -7,13 +7,13 @@ use super::walk::{Stopped, limit};
 use super::ways::Walk;
 use super::{BoundaryError, Words, acl, container, failing, given};
 use crate::back::{Root, walks};
-use crate::cuts::{Needs, Snapshots, narrowed};
+use crate::cuts::{self, Needs, Snapshots, narrowed};
 use crate::grants::{self, RECORD_BYTES_MAX, granting};
 use crate::order::{Step, steps};
 use crate::others::{Others, Standing};
 use crate::plan::{Access, Ace, same, within};
 use crate::say::say;
-use crate::snapshot::{self, Gone, Snapshot};
+use crate::snapshot::{self, Gone, Recorded, Snapshot};
 use crate::wait::Wait;
 use std::fs::{self, File, OpenOptions};
 use std::io::ErrorKind;
@@ -651,9 +651,9 @@ fn follow<'a>(paths: &[&'a str], granted: &[&str]) -> Result<Vec<Below<'a>>, Bou
     Ok(below)
 }
 
-/// Reads the shared record of guarded paths. Input: its file. Output: the snapshots, none of a missing one, or the
+/// Reads the shared record of guarded paths. Input: its file. Output: what it says, nothing of a missing one, or the
 /// refusal.
-fn snapshots(path: &Path) -> Result<Vec<Snapshot>, BoundaryError> {
+fn guarded_paths(path: &Path) -> Result<Recorded, BoundaryError> {
     const UNREADABLE: &str = "the record of guarded paths cannot be read";
     match File::open(path) {
         Ok(file) => {
@@ -661,8 +661,23 @@ fn snapshots(path: &Path) -> Result<Vec<Snapshot>, BoundaryError> {
                 .map_err(|_| BoundaryError::Refused(UNREADABLE))?;
             snapshot::decode(&text).map_err(BoundaryError::Refused)
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Recorded::default()),
         Err(_) => Err(BoundaryError::Refused(UNREADABLE)),
+    }
+}
+
+/// Says in the helper's log of each path an older build guarded that it stays as it is ([`snapshot::decode`]), but for
+/// one that is gone or takes from the folder above. Input: the paths.
+fn left_by_an_older_build(paths: &[String]) {
+    let open = |path: &str| {
+        let place = spot::looked_at(path)?.spot();
+        place.map_or(Ok(true), |spot| Ok::<_, BoundaryError>(!spot.read(path)?.1))
+    };
+    for path in paths {
+        if acl::away(path) || !open(path).unwrap_or(false) {
+            let line = cuts::left_by_an_older_build(path);
+            say(format_args!("crazyagent-win-boundary: {line}"));
+        }
     }
 }
 
@@ -670,7 +685,7 @@ fn snapshots(path: &Path) -> Result<Vec<Snapshot>, BoundaryError> {
 /// writes its list. A path is the open one's when it leads to the same, by whatever name. Inputs: the grants
 /// folder and the open one. Output: the snapshot, none when the record does not name it, or the failed step.
 fn snapshot_of(folder: &Path, held: &File) -> Result<Option<Snapshot>, BoundaryError> {
-    for saved in snapshots(&folder.join(SHARED_RECORD))? {
+    for saved in guarded_paths(&folder.join(SHARED_RECORD))?.snapshots {
         if acl::away(&saved.path) {
             continue;
         }
@@ -698,8 +713,8 @@ struct Shared {
 
 impl Shared {
     /// Takes the shared lock and this helper's [`Turn`], waiting for both no longer than the queue
-    /// does, then reads the shared record; a missing record is empty. Inputs: the grants folder and
-    /// the queue. Output: the record, or the refusal.
+    /// does, then reads the shared record; a missing record is empty, and one of an older build is once the log
+    /// says what it named. Inputs: the grants folder and the queue. Output: the record, or the refusal.
     fn open(folder: &Path, queue: &Queue) -> Result<Self, BoundaryError> {
         let lock = lock(
             &folder.join(SHARED_LOCK),
@@ -708,19 +723,23 @@ impl Shared {
         )?;
         let turn = queue.take()?;
         let path = folder.join(SHARED_RECORD);
-        let snapshots = snapshots(&path)?;
-        Ok(Self {
+        let Recorded { snapshots, older } = guarded_paths(&path)?;
+        let shared = Self {
             path,
             snapshots: Snapshots::of(snapshots),
             written: Vec::new(),
             turn,
             _lock: lock,
-        })
+        };
+        if !older.is_empty() {
+            left_by_an_older_build(&older);
+            shared.save()?;
+        }
+        Ok(shared)
     }
 
-    /// Has each path of a plan get the container's entries, guarded paths first, as [`Record::reconcile`] says. What
-    /// a path had before is forgotten right after its list is written where that one may look like one its owner
-    /// makes by closing the path. Inputs: the container SID, the plan, what follows it, in which each path's place is
+    /// Has each path of a plan get the container's entries, guarded paths first, as [`Record::reconcile`] says.
+    /// Inputs: the container SID, the plan, what follows it, in which each path's place is
     /// named, and the other records. Output: the guarded paths that another program keeps a lock on, or the refusal
     /// or failed step.
     fn give_all<'a>(
@@ -736,7 +755,6 @@ impl Shared {
             if ace.access.cuts() {
                 match self.cut(container, ace, spot, others) {
                     Ok(true) if !needs.change => return Err(CHANGED),
-                    Ok(_) if ace.access == Access::Hidden => self.settle()?,
                     Ok(_) => {}
                     Err(BoundaryError::Locked(path))
                         if locked.len() < LOCKED_MAX && acl::stands(container, ace, spot)? =>
@@ -780,7 +798,7 @@ impl Shared {
             agents: &others.agents(&sid),
             private: &[],
         };
-        let keep = |snapshot| self.keep(&ace.path, snapshot);
+        let keep = |snapshot| self.keep(&ace.path, Some(snapshot));
         let wrote = acl::cut(container, ace, spot, &leave, saved.as_ref(), &gone, keep)?;
         self.written.push(ace.path.clone());
         Ok(wrote)
@@ -802,7 +820,7 @@ impl Shared {
             agents: &others.agents(&sid),
             private: &[],
         };
-        let keep = |snapshot| self.keep(&ace.path, snapshot);
+        let keep = |snapshot| self.keep(&ace.path, Some(snapshot));
         let wrote = acl::give(container, ace, spot, &leave, saved.as_ref(), &gone, keep)?;
         self.written.push(ace.path.clone());
         Ok(wrote)
@@ -1048,8 +1066,7 @@ impl Shared {
         Ok(())
     }
 
-    /// Takes the container off one path. The path's snapshot names the list it had and the one it gets until
-    /// both are done, so a launch stopped in between does not take the difference for the owner's change. When
+    /// Takes the container off one path, and then forgets what is kept for the path once no guard is left there. When
     /// the owner changed a guarded path's list, it says so on standard error, the helper's log.
     fn withdraw(
         &mut self,
@@ -1061,7 +1078,7 @@ impl Shared {
         let (path, _) = at;
         let saved = self.find(path).cloned();
         let leave = self.turn.leave();
-        let keep = |snapshot| self.keep(path, snapshot);
+        let keep = |snapshot| self.keep(path, Some(snapshot));
         let saved_now = saved.as_ref();
         let withdrawal = acl::withdraw(container, at, &leave, saved_now, gone, standing, keep)?;
         assert!(saved.is_some() || withdrawal.snapshot.is_none());

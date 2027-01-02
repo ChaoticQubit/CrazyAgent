@@ -102,11 +102,11 @@ struct Own {
     lets: Option<usize>,
 }
 
-/// Where an agent's helper is: which one of its acts, what that one was told, which plan the agent runs by and
-/// whether an act was stopped or left something and none came to its end since. How many changes of the owner's there were when the
-/// act began goes with it, and with the plan, where one lets a packaged program in. What guards of others that stood
-/// since the agent runs leave to everybody in each folder goes with it, too, nothing where one stood before. So does
-/// whether it started beside a deletion ([`Ended::Misses`]) since it was released last.
+/// Where an agent's helper is: which one of its acts, what that one was told, which plan the agent runs by and whether
+/// an act was stopped or left something and none came to its end since. How many changes of the owner's there were when
+/// the act began goes with it, and with the plan, where one lets a packaged program in. What guards of others that
+/// stood since the agent runs leave to everybody in each folder goes with it, too, nothing where one stood before. So
+/// does whether it started beside a deletion ([`Ended::Misses`]) since it was released last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Actor {
     act: u8,
@@ -562,8 +562,7 @@ impl Orders<'_> {
                     );
                 }
                 let misses = at == CHILD && state.actors[me].misses;
-                let unclear = at >= GUARDED && state.disk.unclear;
-                if quiet && whole && !closed && !misses && !unclear {
+                if quiet && whole && !closed && !misses {
                     let left = match guarded {
                         true => wanted & state.actors[me].left[at],
                         false => wanted,
@@ -609,8 +608,7 @@ impl Orders<'_> {
 
     /// Ends every agent that is left and looks at what the owner has then. While a program holds the guarded
     /// folder or deletes the one in there, all but that one is the owner's again already, whoever else it waits for.
-    /// Where a helper was stopped and the next one says that nobody can tell who made the list, the folder may stay
-    /// closed to the one above and to packaged programs, and lets nobody in whom its owner does not.
+    /// The log says that a list is the owner's only where the owner changed one.
     fn end(&mut self, state: State) {
         let mut disk = state.disk;
         if self.ends.insert((disk, state.owner), ()).is_some() {
@@ -618,7 +616,7 @@ impl Orders<'_> {
         }
         if disk.way != Way::Free {
             self.release_left(&mut disk);
-            if disk.way != Way::Away && state.owner.cut == 0 && !disk.unclear {
+            if disk.way != Way::Away && state.owner.cut == 0 {
                 let done = usize::from(state.owner.done);
                 for at in [0, GUARDED] {
                     let (list, cut) = disk.folders[at];
@@ -638,6 +636,8 @@ impl Orders<'_> {
             self.release_left(&mut disk);
         }
         assert_eq!(disk.records, [NONE; 3]);
+        let done = usize::from(state.owner.done);
+        let edits = self.case.edits;
         let held = disk
             .folders
             .map(|(list, _)| parts(&self.known.values.lists.get(list)));
@@ -647,18 +647,12 @@ impl Orders<'_> {
                 .any(|entry| AGENTS.iter().any(|sid| entry[8..] == *sid));
             assert!(!ended, "{path} names an ended agent: {held:02x?}");
         }
-        let done = usize::from(state.owner.done);
         let owners = self.owners[done];
         let lists = owners.map(|(list, _)| parts(&self.known.values.lists.get(list)));
         let while_cut = (0..done).filter(|edit| state.owner.cut >> edit & 1 == 1);
-        let edits = self.case.edits;
         let loose = while_cut.filter_map(|edit| Some(edits[edit]?.at));
-        let unclear = disk.unclear.then_some(GUARDED);
-        assert!(
-            unclear.is_none() || (state.kills, state.fails) != (self.case.kills, self.case.fails),
-            "every helper knows whose a list is"
-        );
-        let loose = loose.chain(unclear).min();
+        let loose = loose.min();
+        assert!(!disk.told || done > 0, "nobody changed a list");
         for (at, path) in PATHS.iter().enumerate() {
             if loose.is_none_or(|loose| at < loose) {
                 assert_eq!(disk.folders[at].1, owners[at].1, "{path} stays cut or open");
@@ -682,9 +676,8 @@ impl Orders<'_> {
             };
             for entry in &lists[at] {
                 let kept = held[at].iter().any(|held| same(held, entry));
-                let shut_out = unclear.is_some() && crate::dacl::package(&entry[8..]);
                 assert!(
-                    kept || taken(entry) || shut_out,
+                    kept || taken(entry),
                     "the owner's entry is lost in {path}: {entry:02x?} {held:02x?}"
                 );
                 assert!(
@@ -699,7 +692,7 @@ impl Orders<'_> {
             let last = done.checked_sub(1).and_then(|last| edits[last]);
             if last.is_some_and(|last| last.opens() && last.at == at) {
                 assert!(
-                    !disk.folders[at].1 || unclear.is_some(),
+                    !disk.folders[at].1,
                     "{path} is cut though its owner opened it"
                 );
             }

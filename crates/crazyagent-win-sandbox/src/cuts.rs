@@ -1,10 +1,11 @@
 //! What a start and a release write on the list of one path, and what is saved for it first.
-use crate::dacl::{ALL_APPLICATION_PACKAGES, converge, explicit, reads_root, without, without_any};
+use crate::dacl::{ALL_APPLICATION_PACKAGES, explicit, reads_root, without, without_any};
 use crate::handed::beyond;
+use crate::marks::converged;
 use crate::others::Standing;
 use crate::places::same_entries;
 use crate::plan::{Access, same};
-use crate::snapshot::{self, Gone, Snapshot};
+use crate::snapshot::{self, Gone, Snapshot, Whose};
 
 /// The list of a path as it is on the disk, whether it takes nothing from the folder above and whether the
 /// path is a folder.
@@ -34,13 +35,12 @@ pub enum Wanted {
 }
 
 /// One change of a guarded path: the snapshot to save first and the list to write then, none where it stays, and
-/// whether nobody can tell if the owner or a helper that was stopped made the list it has now, which then counts as
-/// the owner's ([`Snapshot::unclear`]).
+/// whether something is kept for the path though the list it has now is one its owner made ([`Snapshot::whose`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edit {
     pub noted: Option<Snapshot>,
     pub wanted: Option<Wanted>,
-    pub unclear: bool,
+    pub owners: bool,
 }
 
 /// What a planned role takes on its path: whether the list changes, and whether that changes what others
@@ -68,12 +68,31 @@ pub fn narrowed(root: &str) -> String {
     )
 }
 
-/// What the helper's log says where nobody can tell who made the list on a path ([`Snapshot::unclear`]). Input: the
-/// path. Output: one line that names it.
-pub fn left_as_found(path: &str) -> String {
+/// How to have a path take from the folder above again.
+fn opens_again(path: &str) -> String {
     format!(
-        "the access list of {path} stays as it is now, since nobody can tell whether its owner changed it or a helper \
-         that was stopped did; look at who may open it, and have it inherit from its folder again if it should"
+        "If it is closed and should not be, have it take from the folder above again, in its security settings or by \
+         this command: icacls \"{path}\" /inheritance:e"
+    )
+}
+
+/// What the helper's log says of a guarded path whose list no guard wrote ([`Snapshot::whose`]). Input: the path.
+/// Output: one line that names it and how to open it again.
+pub fn left_to_its_owner(path: &str) -> String {
+    format!(
+        "{path} has an access list that no guard of CrazyAgent wrote, so that list counts as its owner's and is \
+         kept. {}",
+        opens_again(path)
+    )
+}
+
+/// What the helper's log says of a path that an older build guarded ([`snapshot::Recorded`]). Input: the path. Output:
+/// one line that names it and how to open it again.
+pub fn left_by_an_older_build(path: &str) -> String {
+    format!(
+        "{path} was guarded by an older build of CrazyAgent, which left no sign of that in the access list, so that \
+         list is kept as it is. {}",
+        opens_again(path)
     )
 }
 
@@ -87,12 +106,11 @@ pub struct Withdrawal {
 
 /// What a change of a path that is tried several times goes by: its snapshot as it was when this helper wrote the
 /// list last. What a try noted counts only once that try wrote its list: where others changed the path before it
-/// could, the next try sees what they made of it, and where the last one failed, what it noted is undone.
+/// could, the next try sees what they made of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tries {
     known: Option<Snapshot>,
     noted: Option<Snapshot>,
-    found: Option<(Vec<u8>, bool)>,
     writes: u32,
 }
 
@@ -102,14 +120,12 @@ impl Tries {
         Self {
             known: saved.cloned(),
             noted: None,
-            found: None,
             writes: 0,
         }
     }
 
-    /// The snapshot the next try goes by. Inputs: the list it finds and how many tries wrote one so far.
-    pub fn known(&mut self, found: Found<'_>, writes: u32) -> Option<&Snapshot> {
-        self.found = Some((found.list.to_vec(), found.cut));
+    /// The snapshot the next try goes by. Input: how many tries wrote a list so far.
+    pub fn known(&mut self, writes: u32) -> Option<&Snapshot> {
         if writes > self.writes {
             self.known = self.noted.take().map(Snapshot::settled);
             self.writes = writes;
@@ -117,20 +133,9 @@ impl Tries {
         self.known.as_ref()
     }
 
-    /// Takes down what a try notes before it writes. Input: its snapshot, none when it notes nothing. Output: the
-    /// snapshot to save, which is the one this try went by where only one before it, that wrote nothing, noted
-    /// something.
-    pub fn note(&mut self, noted: Option<Snapshot>) -> Option<Snapshot> {
-        let unwritten = std::mem::replace(&mut self.noted, noted.clone()).is_some();
-        noted.or_else(|| self.known.clone().filter(|_| unwritten))
-    }
-
-    /// What to save once the last try failed: the snapshot it went by, when the path still has the list it found, so
-    /// that the one it did not write is never taken for the boundary's. Input: the list on the path now and whether it
-    /// takes nothing from above. Output: that snapshot, none when there was none, or nothing at all when what the
-    /// try noted stays.
-    pub fn undone(self, now: (Vec<u8>, bool)) -> Option<Option<Snapshot>> {
-        (self.found == Some(now)).then_some(self.known)
+    /// Takes down what a try notes before it writes. Input: its snapshot, none when it notes nothing.
+    pub fn note(&mut self, noted: Option<&Snapshot>) {
+        self.noted = noted.cloned();
     }
 }
 
@@ -146,7 +151,7 @@ pub fn needs(role: Role<'_>, found: Found<'_>) -> Result<Needs, &'static str> {
     {
         return Ok(Needs::default());
     }
-    let Some(target) = converge(found.list, sid, access, found.folder)? else {
+    let Some(target) = converged(found.list, sid, access, found.folder)? else {
         let change = access.cuts() && !found.cut;
         return Ok(Needs {
             change,
@@ -175,33 +180,29 @@ pub fn cutting(
 ) -> Result<Edit, &'static str> {
     let Role { sid, access } = role;
     assert!(access.cuts());
-    let target = converge(found.list, sid, access, found.folder)?;
+    let target = converged(found.list, sid, access, found.folder)?;
     let rewrite = target.is_some() || !found.cut;
     let target = target.unwrap_or_else(|| found.list.to_vec());
     let noted = snapshot::guard(saved, path, sid, found.cut, found.list, &target, gone)?;
-    let noted = Snapshot {
-        back: None,
-        ..noted
-    };
     Ok(Edit {
         noted: Some(noted),
         wanted: rewrite.then_some(Wanted::Cut(target)),
-        unclear: unclear(saved, found, gone)?,
+        owners: owners(saved, found, gone)?,
     })
 }
 
-/// Whether nobody can tell who made the list a guard or a root finds ([`Snapshot::unclear`]).
-fn unclear(
+/// Whether the owner made the list on a path for which something is kept, and since its first guard.
+fn owners(
     saved: Option<&Snapshot>,
     found: Found<'_>,
     gone: &Gone<'_>,
 ) -> Result<bool, &'static str> {
-    saved.map_or(Ok(false), |saved| {
-        saved.unclear(found.list, found.cut, gone)
-    })
+    let Some(saved) = saved else { return Ok(false) };
+    Ok(saved.whose(found.list, found.cut, gone)? == Whose::Owners
+        && !saved.as_found(found.list, found.cut, gone)?)
 }
 
-/// The change that gives a root its entries for a role that does not cut. On a root that others guard the
+/// The change that gives a root its entries for a role that does not cut. On a root whose list a guard wrote the
 /// container's entries come into what is saved, too ([`snapshot::granted`]). Inputs and output: as
 /// [`cutting`].
 pub fn giving(
@@ -212,8 +213,12 @@ pub fn giving(
 ) -> Result<Edit, &'static str> {
     let Role { sid, access } = role;
     assert!(!access.cuts());
-    let target = converge(found.list, sid, access, found.folder)?;
-    let noted = match (&target, saved) {
+    let target = converged(found.list, sid, access, found.folder)?;
+    let whose = saved.map(|saved| saved.whose(found.list, found.cut, gone));
+    let guarded = whose
+        .transpose()?
+        .is_some_and(|whose| whose != Whose::Owners);
+    let noted = match (&target, saved.filter(|_| guarded)) {
         (Some(target), Some(saved)) => {
             let noted =
                 snapshot::guard(Some(saved), path, sid, found.cut, found.list, target, gone)?;
@@ -222,70 +227,51 @@ pub fn giving(
         _ => None,
     };
     Ok(Edit {
-        unclear: noted.is_some() && unclear(saved, found, gone)?,
         noted,
         wanted: target.map(Wanted::Same),
+        owners: owners(saved, found, gone)?,
     })
 }
 
-/// The change that takes a container off a path the shared record keeps a snapshot for: the last container
-/// that guards it brings back the original list and protection unless the owner changed it. Inputs: the
-/// container's SID, the path's list, its snapshot, what is taken off that one, this container's first, how
-/// other containers still guard the path, and whether this release gave the path its own list back already
-/// and finds another one there, which then is the owner's. A path that no guard cut, or that has its own list
-/// back already, keeps the list it has but for the container's entries, and where others opened it, with the
-/// packages' allows its owner has. Output: the change and what the withdrawal did,
-/// or why a list is malformed or too long to keep ([`snapshot::handing_back`]).
+/// The change that takes a container off a path: the last container that guards it brings back the original list and
+/// protection unless the owner changed it ([`snapshot::release`]). Nothing is noted for that write: the list it leaves
+/// has nothing of a guard's any more, and the one it replaces says so itself. Inputs: the container's SID, the path's
+/// list, its snapshot, none where nothing is kept for the path or this release gave it its own list back already,
+/// what is taken off that one, this container's first, and how other containers still guard the path. Output: the
+/// change and what the withdrawal did, or why a list is malformed or too long to keep.
 pub fn withdrawing(
     sid: &[u8],
     found: Found<'_>,
-    saved: &Snapshot,
+    saved: Option<&Snapshot>,
     gone: &Gone<'_>,
     standing: Standing,
-    given_back: bool,
 ) -> Result<(Edit, Withdrawal), &'static str> {
-    let uncut = !found.cut && !standing.here;
-    if given_back || uncut {
-        let left = without(found.list, sid)?;
-        let list = left.as_deref().unwrap_or(found.list);
-        let wanted = match given_back {
-            true => left,
-            false => snapshot::opened(saved, list, gone)?.or(left),
-        };
+    let Some(saved) = saved else {
         let edit = Edit {
             noted: None,
-            wanted: wanted.map(Wanted::Same),
-            unclear: uncut && saved.unclear(found.list, false, gone)?,
+            wanted: without(found.list, sid)?.map(Wanted::Same),
+            owners: false,
         };
         let withdrawal = Withdrawal {
             snapshot: None,
-            owner_changed: given_back,
+            owner_changed: false,
         };
         return Ok((edit, withdrawal));
-    }
-    let release = snapshot::release(saved, (found.list, found.cut), sid, gone, standing)?;
-    assert_eq!(standing.here, release.snapshot.is_some());
-    let noted = match (&release.snapshot, &release.list) {
-        (Some(snapshot), _) => Some(snapshot.clone()),
-        (None, None) => None,
-        (None, Some(wanted)) => {
-            let changed = release.owner_changed.then_some((&wanted[..], found.cut));
-            snapshot::handing_back(saved, found.list, changed, gone)?
-        }
     };
+    let release = snapshot::release(saved, (found.list, found.cut), sid, gone, standing)?;
     let wanted = release.list.map(|list| match release.protected {
         None => Wanted::Same(list),
         Some(true) => Wanted::Cut(list),
         Some(false) => Wanted::Own(list),
     });
+    let edit = Edit {
+        noted: release.snapshot.clone(),
+        wanted,
+        owners: owners(Some(saved), found, gone)?,
+    };
     let withdrawal = Withdrawal {
         snapshot: release.snapshot,
         owner_changed: release.owner_changed,
-    };
-    let edit = Edit {
-        noted,
-        wanted,
-        unclear: saved.unclear(found.list, found.cut, gone)?,
     };
     Ok((edit, withdrawal))
 }
@@ -329,8 +315,10 @@ pub fn lets_more(
         return Ok(false);
     }
     match saved() {
-        Ok(None) => Ok(false),
-        Ok(Some(saved)) => beyond(&saved.from_above(list)?, passed, sid, true),
+        Ok(Some(saved)) if saved.whose(list, cut, &Gone::default())? != Whose::Owners => {
+            beyond(&saved.from_above(list)?, passed, sid, true)
+        }
+        Ok(_) => Ok(false),
         Err(()) => Ok(true),
     }
 }
@@ -355,7 +343,7 @@ pub fn lets(
     let mut guarded = false;
     let more = lets_more(list, how, passed, sid, || {
         let saved = saved()?;
-        guarded = saved.as_ref().is_some_and(|saved| saved.back.is_none());
+        guarded = saved.is_some();
         Ok(saved)
     })?;
     Ok(match (more, guarded) {
@@ -487,7 +475,7 @@ mod tests {
             }],
             ..Gone::default()
         };
-        withdrawing(&GUARD, found, saved, &gone, standing, false).unwrap()
+        withdrawing(&GUARD, found, Some(saved), &gone, standing).unwrap()
     }
 
     /// What the owner lets another container do, every packaged program, or one with a capability is whole again
@@ -550,15 +538,13 @@ mod tests {
         }
     }
 
-    /// A release was stopped before it gave a path its list back, and its owner lets the path take from above again:
-    /// what the guard had narrowed is whole all the same.
+    /// The owner lets a guarded path take from above again: what the guard had narrowed is whole when that ends.
     #[test]
-    fn what_a_guard_narrowed_is_whole_where_its_owner_opens_the_path_after_a_stopped_release() {
+    fn what_a_guard_narrowed_is_whole_where_its_owner_opens_the_path() {
         let others = allow(3, MODIFY, &OTHER);
         let found = list(&[allow(3, FULL, &OWNER), others.clone()]);
         let (saved, set) = guarded(Access::ReadOnly, &found);
-        let (edit, _) = ended(&saved, at(&set, true), ALONE);
-        let (edit, _) = ended(&edit.noted.unwrap(), at(&set, false), ALONE);
+        let (edit, _) = ended(&saved, at(&set, false), ALONE);
         let Some(Wanted::Same(last)) = edit.wanted else {
             panic!("{edit:?}");
         };
@@ -589,11 +575,11 @@ mod tests {
         let (saved, set) = guarded(Access::ReadOnly, &found);
         let (edit, _) = ended(&saved, at(&set, true), ALONE);
         assert!(matches!(edit.wanted, Some(Wanted::Own(_))));
-        let saved = edit.noted.unwrap_or(saved);
+        assert_eq!(edit.noted, None, "the list says itself whose it is");
         let closed = list(&[allow(3, FULL, &USER), allow(3, FULL, &OWNER)]);
         let (edit, did) = ended(&saved, at(&closed, true), ALONE);
         assert_eq!(edit.wanted, None);
-        assert!(did.owner_changed && did.snapshot.is_none());
+        assert!(edit.owners && did.snapshot.is_none());
     }
 
     /// A guard made an entry from above one of the path's own: an agent that is kept out of the folder above gets
@@ -618,7 +604,7 @@ mod tests {
     }
 
     /// Only an entry from above that a guard made one of the path's own is told as that: not one for the agent itself,
-    /// nor one on a path whose snapshot cannot be read or whose last guard has ended.
+    /// nor one on a path whose snapshot cannot be read. On a path whose list is its owner's each entry is the owner's.
     #[test]
     fn what_lets_an_agent_do_more_is_told_apart() {
         let above = allow(3 | ABOVE, READ_EXECUTE, &ALL_APPLICATION_PACKAGES);
@@ -626,14 +612,11 @@ mod tests {
         let found = list(&[allow(3, FULL, &OWNER), above.clone()]);
         let (saved, set) = guarded(Access::ReadOnly, &found);
         let own = list(&[all(&set), vec![allow(3, MODIFY, &OTHER)]].concat());
-        let ended = Snapshot {
-            back: Some(GUARD.to_vec()),
-            ..saved.clone()
-        };
+        let owners = crate::marks::split(&set).unwrap().0;
         let asked = |list: &[u8], cut, saved| lets(list, (cut, true), &nothing, &OTHER, || saved);
         for (list, cut, saved, told) in [
             (&set, true, Ok(Some(saved.clone())), Lets::MoreByAGuard),
-            (&set, true, Ok(Some(ended)), Lets::More),
+            (&owners, true, Ok(Some(saved.clone())), Lets::NoMore),
             (&set, true, Ok(None), Lets::NoMore),
             (&set, true, Err(()), Lets::More),
             (&own, true, Ok(Some(saved.clone())), Lets::More),
@@ -682,7 +665,7 @@ mod tests {
         for access in [Access::RootAnchor, Access::RootKeep] {
             assert!(narrows(&found(FULL), access), "{access:?}");
             assert!(!narrows(&found(READ_EXECUTE), access), "{access:?}");
-            let given = converge(&found(FULL), &GUARD, access, true);
+            let given = converged(&found(FULL), &GUARD, access, true);
             assert!(!narrows(&given.unwrap().unwrap(), access), "the next start");
         }
         for access in [Access::Modify, Access::ReadOnly, Access::Anchor] {
@@ -692,8 +675,8 @@ mod tests {
         assert!(told.contains(r"change files in C:\mira\shop from now on") && !told.contains('\n'));
     }
 
-    /// Others change a path while an agent is given it: what a try noted counts for the next one and stays saved
-    /// only when it wrote its list.
+    /// Others change a path while an agent is given it: what a try noted counts for the next one only when it wrote its
+    /// list.
     #[test]
     fn what_a_try_noted_counts_once_it_wrote() {
         let snapshot = |changed| {
@@ -701,44 +684,37 @@ mod tests {
             Snapshot { changed, ..saved }
         };
         let (first, second) = (snapshot(false), snapshot(true));
-        let owners = list(&[allow(3, FULL, &OWNER)]);
-        let there = at(&owners, false);
         let mut tries = Tries::of(None);
-        assert_eq!(tries.known(there, 0), None);
-        assert_eq!(tries.note(Some(first.clone())), Some(first.clone()));
-        assert_eq!(tries.known(there, 0), None, "it did not write");
-        assert_eq!(tries.note(Some(first.clone())), Some(first.clone()));
-        assert_eq!(tries.known(there, 1), Some(&first));
-        assert_eq!(tries.note(Some(second.clone())), Some(second.clone()));
-        assert_eq!(tries.known(there, 1), Some(&first), "it did not write");
-        assert_eq!(tries.note(None), Some(first.clone()), "the older one again");
-        assert_eq!(tries.note(None), None, "that one is saved");
-        assert_eq!(tries.note(Some(second.clone())), Some(second.clone()));
-        assert_eq!(tries.known(there, 2), Some(&second));
-        assert_eq!(tries.note(None), None);
+        assert_eq!(tries.known(0), None);
+        tries.note(Some(&first));
+        assert_eq!(tries.known(0), None, "it did not write");
+        tries.note(Some(&first));
+        assert_eq!(tries.known(1), Some(&first));
+        tries.note(Some(&second));
+        assert_eq!(tries.known(1), Some(&first), "it did not write");
+        tries.note(Some(&second));
+        assert_eq!(tries.known(2), Some(&second));
+        tries.note(None);
+        assert_eq!(tries.known(3), None, "it gave the path its own list back");
     }
 
-    /// A change of a path failed: what it noted is undone when the path still has the list it found. It stays when the
-    /// path has another list, since that one may be the list it noted.
+    /// The owner reads in the log which folder it is, whose list it has and how to open it again, each on one line.
     #[test]
-    fn what_a_failed_try_noted_is_undone_where_it_wrote_nothing() {
-        let found = list(&[allow(3, FULL, &OWNER)]);
-        let (noted, set) = guarded(Access::ReadOnly, &found);
-        for saved in [
-            None,
-            Some(Snapshot {
-                changed: true,
-                ..noted.clone()
-            }),
+    fn what_is_left_to_its_owner_is_told_with_how_to_open_it_again() {
+        let path = r"C:\mira\my shop";
+        for (line, words) in [
+            (left_to_its_owner(path), "no guard of CrazyAgent wrote"),
+            (
+                left_by_an_older_build(path),
+                "guarded by an older build of CrazyAgent",
+            ),
         ] {
-            let mut tries = Tries::of(saved.as_ref());
-            tries.known(at(&found, false), 0);
-            tries.note(Some(noted.clone()));
-            let undone = |now| tries.clone().undone(now);
-            assert_eq!(undone((found.clone(), false)), Some(saved));
-            for now in [(set.clone(), true), (found.clone(), true)] {
-                assert_eq!(undone(now), None);
-            }
+            assert!(line.starts_with(path) && line.contains(words), "{line}");
+            assert!(
+                line.ends_with("icacls \"C:\\mira\\my shop\" /inheritance:e"),
+                "{line}"
+            );
+            assert!(line.chars().all(|c| c.is_ascii() && !c.is_control()) && !line.contains("  "));
         }
     }
 
@@ -748,7 +724,7 @@ mod tests {
         let lets = allow(3, READ_EXECUTE, &OTHER);
         let found = list(std::slice::from_ref(&lets));
         for access in [Access::RootAnchor, Access::RootKeep] {
-            let given = converge(&found, &GUARD, access, true).unwrap().unwrap();
+            let given = converged(&found, &GUARD, access, true).unwrap().unwrap();
             assert!(all(&given).contains(&lets), "{access:?}");
             assert_eq!(entries(&given).unwrap().len(), 3);
         }

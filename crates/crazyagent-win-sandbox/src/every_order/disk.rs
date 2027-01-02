@@ -75,6 +75,9 @@ pub fn rights(list: &[u8], sid: &[u8]) -> u32 {
     let own = entries(list).unwrap().into_iter();
     let here = own.filter(|entry| entry.sid == sid && entry.flags & BELOW_ONLY == 0);
     here.fold(0, |rights, entry| {
+        if !entry.allows && (entry.flags, entry.mask) == (0, crate::marks::RIGHTS) {
+            return rights;
+        }
         assert!(entry.allows, "no helper denies");
         rights | specific(entry.mask)
     })
@@ -208,7 +211,7 @@ pub enum Ask {
     /// Has one folder follow the one it is in, if that one can be listed and nobody deletes the folder, while
     /// nobody has the turn.
     Follow(u8, bool, bool),
-    /// Says in the log that nobody can tell who made the list of a folder, which counts as its owner's.
+    /// Says in the log that a folder something is kept for has its owner's list.
     Say,
     /// The lists are as the start wants them.
     Ready,
@@ -245,8 +248,8 @@ pub struct Disk {
     pub started: [bool; 3],
     pub turn: u8,
     pub way: Way,
-    /// The log says that nobody could tell who made a list.
-    pub unclear: bool,
+    /// The log says that a folder something is kept for has its owner's list.
+    pub told: bool,
 }
 
 impl Disk {
@@ -263,7 +266,7 @@ impl Disk {
             started: [false; 3],
             turn: NOBODY,
             way: Way::Free,
-            unclear: false,
+            told: false,
         }
     }
 
@@ -351,7 +354,7 @@ impl Disk {
                 self.folders[at].0 = now;
                 return Some(Told::Follows(takes, more));
             }
-            Ask::Say => self.unclear = true,
+            Ask::Say => self.told = true,
             Ask::Ready => {}
         }
         Some(Told::Done)
@@ -386,7 +389,10 @@ fn followed(
     let saved = || {
         let (shared, at) = shared.expect("a cut folder below a strict one");
         let all = crate::snapshot::decode(&values.records.get(shared)).unwrap();
-        Ok(all.into_iter().find(|saved| same(&saved.path, PATHS[at])))
+        Ok(all
+            .snapshots
+            .into_iter()
+            .find(|saved| same(&saved.path, PATHS[at])))
     };
     let list = values.lists.get(now);
     let more = strict && lets_more(&list, (cut, true), &above, sid, saved).unwrap();

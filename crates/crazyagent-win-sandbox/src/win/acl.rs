@@ -1,15 +1,16 @@
 use super::record::STOPPED_EXIT;
 use super::spot::{self, Spot};
 use super::{BoundaryError, Words, access_list, failing, owner, windows};
-use crate::cuts::{self, Edit, Found, Needs, Role, Tries, Wanted, Withdrawal};
-use crate::dacl::{ALL_APPLICATION_PACKAGES, converge, reads_root, without};
+use crate::cuts::{self, Edit, Found, Needs, Role, Tries, Withdrawal};
+use crate::dacl::{ALL_APPLICATION_PACKAGES, reads_root, without};
 use crate::handed::beyond;
 use crate::held::Leave;
+use crate::marks::converged;
 use crate::others::Standing;
 use crate::places::same_entries;
 use crate::plan::{ANCHOR, Ace, KEEP_ENTRIES, MODIFY, READ_EXECUTE};
 use crate::say::say;
-use crate::snapshot::{self, Gone, Snapshot};
+use crate::snapshot::{self, Gone, Snapshot, Whose};
 use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, HLOCAL, LocalFree};
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE,
@@ -51,7 +52,7 @@ const fn found<'a>(list: &'a [u8], cut: bool, spot: &Spot) -> Found<'a> {
 /// Gives one root its own entries for a role that does not cut, and nothing below it ([`cuts::giving`]). The
 /// snapshot of one that others guard is kept before each write. Inputs: the container SID, the role, the
 /// root, leave to write its list, its saved snapshot if any, the containers whose access is being taken back and
-/// what keeps a snapshot, or forgets it. Output: whether the list was written, or the refusal or failed step.
+/// what keeps a snapshot. Output: whether the list was written, or the refusal or failed step.
 pub(super) fn give(
     container: &Words,
     ace: &Ace,
@@ -59,7 +60,7 @@ pub(super) fn give(
     leave: &Leave,
     saved: Option<&Snapshot>,
     gone: &Gone<'_>,
-    keep: impl FnMut(Option<Snapshot>) -> Result<(), BoundaryError>,
+    keep: impl FnMut(Snapshot) -> Result<(), BoundaryError>,
 ) -> Result<bool, BoundaryError> {
     assert!(!ace.access.cuts());
     let saved = (saved, gone);
@@ -68,10 +69,9 @@ pub(super) fn give(
 
 /// Cuts one guarded path for the container and nothing below it ([`cuts::cutting`]). The snapshot is kept before each
 /// write, worked out from the list right before it: the owner's change that comes before this call's first write is in
-/// the original then, and one that comes after it counts as made while guarded. Where the last write fails, what was
-/// kept for it is undone ([`undo`]). Inputs: the container SID, the role, the path, leave to write its list, its saved
-/// snapshot, the containers whose access is being taken back and what keeps a snapshot, or forgets it. Output: whether
-/// the list was written, or the refusal or failed step.
+/// the original then, and one that comes after it counts as made while guarded. Inputs: the container SID, the role,
+/// the path, leave to write its list, its saved snapshot, the containers whose access is being taken back and what
+/// keeps a snapshot. Output: whether the list was written, or the refusal or failed step.
 pub(super) fn cut(
     container: &Words,
     ace: &Ace,
@@ -79,7 +79,7 @@ pub(super) fn cut(
     leave: &Leave,
     saved: Option<&Snapshot>,
     gone: &Gone<'_>,
-    keep: impl FnMut(Option<Snapshot>) -> Result<(), BoundaryError>,
+    keep: impl FnMut(Snapshot) -> Result<(), BoundaryError>,
 ) -> Result<bool, BoundaryError> {
     assert!(ace.access.cuts());
     let saved = (saved, gone);
@@ -99,19 +99,20 @@ fn noted(
     leave: &Leave,
     (saved, gone): (Option<&Snapshot>, &Gone<'_>),
     decides: Decides,
-    mut keep: impl FnMut(Option<Snapshot>) -> Result<(), BoundaryError>,
+    mut keep: impl FnMut(Snapshot) -> Result<(), BoundaryError>,
 ) -> Result<bool, BoundaryError> {
     let sid = container.bytes();
     let path = ace.path.as_str();
     let mut tries = Tries::of(saved);
-    let changed = spot.change(path, leave, |list, cut, writes| {
+    spot.change(path, leave, |list, cut, writes| {
         let found = found(list, cut, spot);
-        let known = tries.known(found, writes);
+        let known = tries.known(writes);
         let edit = decides(role(&sid, ace), (path, found), known, gone);
         let edit = edit.map_err(BoundaryError::Refused)?;
-        tells(path, edit.unclear);
-        if let Some(noted) = tries.note(edit.noted) {
-            keep(Some(noted))?;
+        tells(path, edit.owners);
+        tries.note(edit.noted.as_ref());
+        if let Some(noted) = edit.noted {
+            keep(noted)?;
         }
         if failing("noted") {
             std::process::exit(STOPPED_EXIT);
@@ -120,35 +121,14 @@ fn noted(
             return Err(access_list(spot::CHANGES, path)(ERROR_ACCESS_DENIED));
         }
         Ok(edit.wanted)
-    });
-    if changed.is_err() {
-        undo((path, spot), tries, keep);
-    }
-    changed
+    })
 }
 
-/// Says in the helper's log that a list stays as it was found, where nobody can tell who made it.
-fn tells(path: &str, unclear: bool) {
-    if unclear {
-        let line = cuts::left_as_found(path);
+/// Says in the helper's log that a path has its owner's list though something is kept for it.
+fn tells(path: &str, owners: bool) {
+    if owners {
+        let line = cuts::left_to_its_owner(path);
         say(format_args!("crazyagent-win-boundary: {line}"));
-    }
-}
-
-/// Has the record say again of a path what it said before a change that failed, where the change wrote nothing
-/// ([`Tries::undone`]). Where that cannot be done, the helper's log says so, and the next helper looks whose the
-/// list is. Inputs: the path by name and opened, the tries and what keeps a snapshot, or forgets it.
-fn undo(
-    (path, spot): (&str, &Spot),
-    tries: Tries,
-    keep: impl FnOnce(Option<Snapshot>) -> Result<(), BoundaryError>,
-) {
-    let now = spot.read(path);
-    let undone = now.and_then(|now| tries.undone(now).map_or(Ok(()), keep));
-    if let Err(error) = undone {
-        say(format_args!(
-            "crazyagent-win-boundary: the record of {path} still names a list it may not have ({error:?})"
-        ));
     }
 }
 
@@ -159,7 +139,7 @@ pub(super) fn stands(container: &Words, ace: &Ace, spot: &Spot) -> Result<bool, 
     let (list, cut) = spot.read(&ace.path)?;
     let sid = container.bytes();
     let refused = BoundaryError::Refused;
-    let Some(target) = converge(&list, &sid, ace.access, spot.folder()).map_err(refused)? else {
+    let Some(target) = converged(&list, &sid, ace.access, spot.folder()).map_err(refused)? else {
         return Ok(cut);
     };
     let others = |list: &[u8]| {
@@ -173,7 +153,8 @@ pub(super) fn stands(container: &Words, ace: &Ace, spot: &Spot) -> Result<bool, 
 /// The snapshot of a path that only other containers guard, without what some leave there, to save before the first of
 /// them is taken off the path ([`snapshot::without_container`]). Inputs: the saved snapshot, the path, none when
 /// nothing is there, and the containers that are gone. Output: the snapshot to save, none when it stays as it is, and
-/// whether what the path had before may be forgotten then ([`snapshot::settles`]), or the refusal or failed step.
+/// whether what the path had before may be forgotten then, since the list on it is a guard's, or the refusal or failed
+/// step.
 pub(super) fn unnamed(
     saved: &Snapshot,
     spot: Option<&Spot>,
@@ -185,15 +166,12 @@ pub(super) fn unnamed(
         private: &private_list(spot.map(Spot::folder))?,
         ..*gone
     };
-    let unclear = current.map(|(list, cut)| saved.unclear(list, cut, &gone));
-    let unclear = unclear.transpose().map_err(BoundaryError::Refused)?;
-    tells(&saved.path, unclear.unwrap_or(false));
-    let settles = current.map(|current| snapshot::settles(saved, current, &gone));
-    let settles = settles.transpose().map_err(BoundaryError::Refused)?;
+    let whose = current.map(|(list, cut)| saved.whose(list, cut, &gone));
+    let whose = whose.transpose().map_err(BoundaryError::Refused)?;
     let kept = snapshot::without_container(saved, current, &gone);
     Ok((
         kept.map_err(BoundaryError::Refused)?,
-        settles.unwrap_or(false),
+        whose == Some(Whose::Guards),
     ))
 }
 
@@ -206,10 +184,10 @@ fn private_list(folder: Option<bool>) -> Result<Vec<u8>, BoundaryError> {
 /// Takes the container off a path: its own entries go and every other entry stays; a path the shared record keeps a
 /// snapshot for is released through it, so the last container guarding it brings back the original list and protection
 /// unless the owner changed it. A path that is gone, or is now a link or junction, holds none of the boundary's
-/// entries. Nothing below the path is changed. What the record is to say while the list is written is kept first, and
-/// undone where that fails ([`undo`]). Inputs: the container SID, the path by name and, when it is there, opened,
+/// entries. Nothing below the path is changed. What the record says while other containers guard the path is kept
+/// first. Inputs: the container SID, the path by name and, when it is there, opened,
 /// leave to write its list, its saved snapshot, the containers that are gone, this one first, how other containers
-/// still guard the path and what keeps a snapshot, or forgets it. Output: the withdrawal, or the refusal or failed
+/// still guard the path and what keeps a snapshot. Output: the withdrawal, or the refusal or failed
 /// step.
 pub(super) fn withdraw(
     container: &Words,
@@ -218,7 +196,7 @@ pub(super) fn withdraw(
     saved: Option<&Snapshot>,
     gone: &Gone<'_>,
     standing: Standing,
-    mut keep: impl FnMut(Option<Snapshot>) -> Result<(), BoundaryError>,
+    mut keep: impl FnMut(Snapshot) -> Result<(), BoundaryError>,
 ) -> Result<Withdrawal, BoundaryError> {
     let Some(spot) = spot else {
         let kept = match saved.filter(|_| standing.here) {
@@ -235,43 +213,24 @@ pub(super) fn withdraw(
         });
     };
     let sid = container.bytes();
-    let Some(saved) = saved else {
-        spot.change(path, leave, |list, _, _| {
-            let left = without(list, &sid).map_err(BoundaryError::Refused)?;
-            Ok(left.map(Wanted::Same))
-        })?;
-        return Ok(Withdrawal {
-            snapshot: None,
-            owner_changed: false,
-        });
-    };
     let gone = Gone {
         private: &private_list(Some(spot.folder()))?,
         ..*gone
     };
     let mut withdrawal: Option<Withdrawal> = None;
-    let mut tries = Tries::of(Some(saved));
-    let changed = spot.change(path, leave, |list, cut, writes| {
-        let given_back = writes > 0
-            && withdrawal
-                .as_ref()
-                .is_some_and(|did| did.snapshot.is_none());
-        let found = found(list, cut, spot);
-        tries.known(found, writes);
-        let (edit, did) = cuts::withdrawing(&sid, found, saved, &gone, standing, given_back)
+    let mut tries = Tries::of(saved);
+    spot.change(path, leave, |list, cut, writes| {
+        let (found, known) = (found(list, cut, spot), tries.known(writes));
+        let (edit, did) = cuts::withdrawing(&sid, found, known, &gone, standing)
             .map_err(BoundaryError::Refused)?;
-        tells(path, edit.unclear);
-        tries.note(edit.noted.clone());
-        if edit.noted.is_some() {
-            keep(edit.noted)?;
+        tells(path, edit.owners);
+        tries.note(edit.noted.as_ref());
+        if let Some(noted) = edit.noted {
+            keep(noted)?;
         }
         withdrawal = Some(did);
         Ok(edit.wanted)
-    });
-    if let Err(error) = changed {
-        undo((path, spot), tries, keep);
-        return Err(error);
-    }
+    })?;
     Ok(withdrawal.expect("the list was looked at"))
 }
 
