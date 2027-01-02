@@ -53,6 +53,8 @@ const REFUSALS = [
   ["exec_program_second_name", /second name on this disk[^]*install it again with npm[^]*Git's installer and choose "Run as administrator"/u, "Open Harnesses", "#/settings/harnesses"],
   ["agents_project_no_commit", /first commit/u, "Try again", null],
   ["agents_running_full", /Too many agents are running\. Stop one/u, "Try again", null],
+  ["exec_runs_full", /Accept or discard an agent that ended/u, "Try again", null],
+  ["agents_project_trashing", /on its way to the Trash[^]*nothing started/u, "Try again", null],
   ["terminal_limit", /Too many terminals/u, "Try again", null],
   ["agents_copy_missing", /copy of the project is gone/u, "Try again", null],
   ["agents_project_missing", /folder is missing/u, "Try again", null],
@@ -117,7 +119,8 @@ test("a terminal has the name its page gives it, and one the page picks shows no
   assert.notEqual(page.button("Close terminal"), undefined);
 });
 
-test("two presses on Close end the agent in front and leave the one that comes forward", async () => {
+test("two presses on Close end the agent in front and leave the one that comes forward", async (context) => {
+  context.mock.timers.enable({ apis: ["Date"] });
   const page = rig();
   page.show("");
   await page.pass(2);
@@ -125,6 +128,7 @@ test("two presses on Close end the agent in front and leave the one that comes f
     page.terminals.open(`term:agent:${id}`);
     await page.pass(2);
   }
+  context.mock.timers.tick(1_000);
   page.button("Close terminal").press();
   page.button("Close terminal").press();
   await page.pass(2);

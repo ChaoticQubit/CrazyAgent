@@ -1,4 +1,4 @@
-import { REFUSED, RUN_REFUSED, SHELL_REFUSED, STOPPED, UNOPENED } from "./terminal-words.js";
+import { REFUSED, RUN_REFUSED, SHELL_REFUSED, STOPPED, UNOPENED, UNSENT } from "./terminal-words.js";
 
 /** The bundled screens whose terminal node gets a live terminal and whose terminal action ids
  * are obeyed. */
@@ -19,12 +19,14 @@ const SAFE_TWICE = new Set(["project", "attach", "open"]);
  * held for the longest pause starts over. */
 const RETRY_FIRST_MS = 1_000;
 const RETRY_MOST_MS = 30_000;
-/** How long after a press on Close another one ends nothing, so it never ends a terminal that only
- * then came under it. */
+/** How long after a press on Close, and after a terminal took the front from another by itself, a
+ * press on Close ends nothing, so it never ends a terminal that only then came under it. */
 const CLOSE_PAUSE_MS = 1_000;
 const SESSION_TITLE = "Project terminal";
 const RETRY = Object.freeze({ label: "Try again" });
 const ENDED = Object.freeze(["terminal_ended", "terminal_unknown"]);
+/** The code of an end that leaves a shell listed until the owner closes it again. */
+const UNCONFIRMED_CODE = "agents_stop_unconfirmed";
 const AGENT_ENDED = "The program ended.";
 const ACCOUNTS = Object.freeze({ label: "Open Accounts", go: "#/settings/accounts" });
 const HARNESSES = Object.freeze({ label: "Open Harnesses", go: "#/settings/harnesses" });
@@ -95,22 +97,6 @@ function refusal(code, shell, agent) {
   return { message, fix: Object.hasOwn(FIXES, code) ? FIXES[code] : RETRY };
 }
 
-/** What is said for a message that did not go. */
-const UNSENT = Object.freeze({
-  native_terminal_keys_off: "The program ended, so nothing was sent.",
-  native_terminal_view_covered: "The terminal is partly hidden, so nothing was sent. Scroll it into view and close what is over it.",
-  terminal_message_invalid: "That message is too long. Send it in parts.",
-  agents_terminal_asking: "The agent is asking you to choose, so nothing was sent. Answer it in the terminal.",
-  agents_terminal_unjudged: "The agent's input box is not in sight, so nothing was sent. Answer or close what is open in the terminal, then send it again.",
-  agents_terminal_not_ready: "The program isn't ready for a message yet, so nothing was sent.",
-  agents_terminal_draft: "The agent's input box already holds text, so nothing was sent. Send or clear that text in the terminal first.",
-  agents_terminal_unread: "Something was typed in the terminal a moment ago, so nothing was sent. Try again in a moment.",
-  agents_message_held: "The message was pasted, but Enter was not pressed, because the agent may be asking something. Look at the terminal: if the message is in the input box, press Enter there.",
-  agents_message_invalid: "That message has nothing to type, so nothing was sent.",
-  agents_message_unconfirmed: "The text may be in the agent's terminal without having been sent. Check it before you send it again.",
-  agents_not_running: "The program ended, so nothing was sent.",
-  terminal_unknown: "The program ended, so nothing was sent.",
-});
 /** The refusals whose words send the owner to the terminal. */
 const ANSWERED_THERE = new Set(["agents_terminal_asking", "agents_terminal_unjudged", "agents_terminal_draft", "agents_message_held"]);
 const TYPE_THERE = " To type there, choose Both under Settings, Terminal, Typing.";
@@ -162,6 +148,12 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
   }
 
   const changed = () => draw(state());
+
+  /** Brings a terminal to the front without a press of the owner on it. Input: its id. */
+  function advance(terminal) {
+    if (selected !== null && selected !== terminal) shut = Date.now();
+    selected = terminal;
+  }
 
   /** A title no listed terminal has, so two shells can be told apart. */
   function unused(title) {
@@ -319,7 +311,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
       if (taken) heir = selected === item.terminal;
       else if (!latest()) leave(item);
       else {
-        selected = item.terminal;
+        advance(item.terminal);
         message = "";
         fix = null;
       }
@@ -425,13 +417,32 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     message = "";
     fix = null;
     if (wanted === null) return changed();
+    if (["", "shell"].includes(wanted.handle)) relist().then(changed, () => {});
     if (pending === null) request();
+  }
+
+  /** Adds what the shell lists and the box does not, as a shell the app could not confirm ended. */
+  async function relist() {
+    for (const { terminal, title, project = null, shell = false } of await invoke("terminal_list")) {
+      if (!items.has(terminal)) items.set(terminal, { terminal, title, view: null, note: "", sent: "", project, shell });
+    }
+  }
+
+  /** Brings the terminal the owner picked to the front, which no older opening then takes, and
+   * lets a press on Close end it at once. Input: its id. */
+  function pick(terminal) {
+    asks += 1;
+    const token = opening.get(keyOf({ kind: "open", terminal }));
+    if (token?.round === round) token.turn = asks;
+    if (!pending?.again) pending = null;
+    show(terminal);
+    shut = -Infinity;
   }
 
   function show(terminal) {
     const item = items.get(terminal);
     if (item === undefined) return;
-    selected = terminal;
+    advance(terminal);
     message = "";
     fix = null;
     forget();
@@ -465,11 +476,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
   return Object.freeze({
     state,
     place,
-    /** Brings the terminal the owner picked to the front. Input: its id. */
-    show(terminal) {
-      shut = -Infinity;
-      show(terminal);
-    },
+    show: pick,
     appear,
     mend,
     /** Takes a press from a plugin's page. Inputs: the plugin, the action id and the page's
@@ -506,7 +513,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
       fix = null;
       forget();
       const known = asked.target.kind === "agent" ? items.get(asked.target.id) : undefined;
-      if (known !== undefined && !known.ended) show(known.terminal);
+      if (known !== undefined && !known.ended) pick(known.terminal);
       else if (asked.target.kind === "agent") restart(asked.target.id);
       else pending = asked;
       changed();
@@ -523,8 +530,9 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     },
     /** Ends what runs in the terminal in front and takes it off the list. The next one comes to the
      * front, where a page shows shells the next shell, and its view opens again when it was closed.
-     * A press within `CLOSE_PAUSE_MS` of the last one ends nothing, unless the owner picked or
-     * opened a terminal between them. */
+     * A press within `CLOSE_PAUSE_MS` of the last one, or of a terminal that took the front by
+     * itself, ends nothing, unless the owner picked a terminal after that. A shell the app could not
+     * confirm ended stays listed, to be closed again. */
     async close() {
       const terminal = selected;
       const closing = items.get(terminal);
@@ -542,8 +550,13 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
         place();
       } else show(next.terminal);
       await invoke("terminal_close", { terminal }).catch((error) => {
-        if (String(error) === "terminal_unknown") return;
-        message = sentence(String(error), closing.shell === true);
+        const code = String(error);
+        if (code === "terminal_unknown") return;
+        if (code === UNCONFIRMED_CODE && closing.shell === true) {
+          items.set(terminal, { ...closing, view: null, note: "", sent: "", behind: false, gone: false });
+          selected ??= terminal;
+        }
+        message = sentence(code, closing.shell === true);
         changed();
       });
     },
@@ -574,9 +587,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     },
     /** Reads the shell's list, as after the page loaded again. */
     async list() {
-      for (const { terminal, title, project = null, shell = false } of await invoke("terminal_list")) {
-        if (!items.has(terminal)) items.set(terminal, { terminal, title, view: null, note: "", sent: "", project, shell });
-      }
+      await relist();
       selected ??= items.keys().next().value ?? null;
       changed();
     },

@@ -77,6 +77,7 @@ test("only a plain terminal action id opens anything", () => {
   assert.match(sentence("agents_project_no_pool"), /has no account pool/u);
   assert.equal(sentence("agent_access_unavailable"),
     "The saved access level can't run on this computer. Pick another under Agent access in the project's Settings.");
+  assert.equal(sentence("exec_runs_full", true), "The terminal didn't open. Too many terminals are running. Close one first.");
   assert.match(sentence("terminal_shell_refused"), /nothing started\. Try again\.$/u);
 });
 

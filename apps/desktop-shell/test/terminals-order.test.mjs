@@ -60,6 +60,7 @@ test("closing a shell brings the project's next shell to the front, opened, and 
   const second = terminals.state().selected;
   assert.notEqual(second, first);
   const before = sent("terminal_open").length;
+  context.mock.timers.tick(1_000);
   await terminals.close();
   await settle();
   assert.equal(terminals.state().selected, first);
@@ -70,6 +71,23 @@ test("closing a shell brings the project's next shell to the front, opened, and 
   await settle();
   assert.equal(terminals.state().selected, null, "the agent's terminal stays where it is");
   assert.deepEqual(sent("terminal_close").map((args) => args.terminal), [second, first]);
+});
+
+test("after the last shell closed none opens by itself, and the owner who comes back to the tab gets a new one", async () => {
+  const { terminals, sent } = rig();
+  const tab = { project: "p1", tab: "terminals", handle: "shell" };
+  terminals.appear(tab);
+  await settle();
+  await terminals.close();
+  terminals.appear(tab);
+  await settle();
+  assert.deepEqual([terminals.state().items, terminals.state().opening], [[], false]);
+  assert.equal(sent("terminal_open").length, 1);
+  terminals.appear(null);
+  terminals.appear(tab);
+  await settle();
+  assert.deepEqual(sent("terminal_open").map((args) => args.target), [{ kind: "shell", project: "p1" }, { kind: "shell", project: "p1" }]);
+  assert.equal(terminals.state().selected, "shell-2");
 });
 
 /** Presses Close twice at once, then again and again with less than the pause between, in a box with
@@ -86,6 +104,7 @@ async function closeQuickly(context, place, ids) {
   await settle();
   const [second, first] = [terminals.state().selected, terminals.state().items.find((item) => item.terminal !== terminals.state().selected).terminal];
   const ended = () => sent("terminal_close").map((args) => args.terminal);
+  context.mock.timers.tick(1_000);
   await Promise.all([terminals.close(), terminals.close()]);
   await settle();
   for (let press = 0; press < 3; press += 1) {
@@ -117,17 +136,94 @@ test("a terminal that was on its way when Close was pressed is not ended by the 
   assert.equal(terminals.state().selected, "a2");
 });
 
-test("a terminal the owner opens or picks after a close is closed at once", async () => {
+test("a terminal the owner opens or picks after a close is closed at once", async (context) => {
+  context.mock.timers.enable({ apis: ["Date"] });
   const { terminals, sent } = rig();
   for (const id of ["term:shell:p1", "term:shell:p1", "term:shell:p1"]) {
     terminals.open(id);
     await settle();
   }
+  context.mock.timers.tick(1_000);
   await terminals.close();
   terminals.show("shell-1");
+  await terminals.close();
+  terminals.show("shell-2");
   await terminals.close();
   terminals.open("term:shell:p1");
   await settle();
   await terminals.close();
-  assert.deepEqual(sent("terminal_close").map((args) => args.terminal), ["shell-3", "shell-1", "shell-4"]);
+  assert.deepEqual(sent("terminal_close").map((args) => args.terminal), ["shell-3", "shell-1", "shell-2", "shell-4"]);
+});
+
+/** An opening of an agent's terminal that is answered only once `go` is called, over two shells. */
+async function slowAgent() {
+  let go = null;
+  const answered = new Promise((done) => { go = done; });
+  const made = rig({ opens: (target) => (target.kind === "agent" ? answered : null) });
+  for (const id of ["term:shell:p1", "term:shell:p1"]) {
+    made.terminals.open(id);
+    await settle();
+  }
+  made.terminals.open("term:agent:a1");
+  await settle();
+  return { ...made, go: async () => { go(); await settle(); await settle(); } };
+}
+
+test("a terminal the owner picks stays in front when an older opening ends", async () => {
+  const { terminals, sent, go } = await slowAgent();
+  terminals.show("shell-1");
+  await go();
+  assert.equal(terminals.state().selected, "shell-1");
+  await terminals.close();
+  assert.deepEqual(sent("terminal_close"), [{ terminal: "shell-1" }]);
+  assert.ok(terminals.state().items.some((item) => item.terminal === "a1"), "the agent's terminal is listed and runs on");
+});
+
+test("a terminal the owner picks again stays in front when an older opening of another ends", async () => {
+  const { terminals, go } = await slowAgent();
+  terminals.show(terminals.state().selected);
+  await go();
+  assert.equal(terminals.state().selected, "shell-2");
+});
+
+test("a press on Close just after another terminal came to the front by itself ends nothing", async (context) => {
+  context.mock.timers.enable({ apis: ["Date"] });
+  const { terminals, sent, go } = await slowAgent();
+  context.mock.timers.tick(5_000);
+  await go();
+  assert.equal(terminals.state().selected, "a1");
+  await terminals.close();
+  context.mock.timers.tick(900);
+  await terminals.close();
+  assert.deepEqual(sent("terminal_close"), []);
+  context.mock.timers.tick(1_000);
+  await terminals.close();
+  assert.deepEqual(sent("terminal_close"), [{ terminal: "a1" }]);
+});
+
+test("a shell whose end is not confirmed stays listed until it is closed again, an agent's does not", async (context) => {
+  context.mock.timers.enable({ apis: ["Date"] });
+  const { terminals, sent } = rig({ closes: ["agents_stop_unconfirmed", "agents_stop_unconfirmed"] });
+  terminals.open("term:agent:a1");
+  await settle();
+  await terminals.close();
+  assert.deepEqual(terminals.state().items, []);
+  context.mock.timers.tick(1_000);
+  terminals.open("term:shell:p1");
+  await settle();
+  await terminals.close();
+  assert.deepEqual(terminals.state().items.map((item) => item.terminal), ["shell-2"]);
+  assert.match(terminals.state().message, /until you close it again/u);
+  context.mock.timers.tick(1_000);
+  await terminals.close();
+  assert.deepEqual(terminals.state().items, []);
+  assert.deepEqual(sent("terminal_close").map((args) => args.terminal), ["a1", "shell-2", "shell-2"]);
+});
+
+test("the Terminals tab lists a shell the editor left that could not be confirmed ended", async () => {
+  const left = { terminal: "shell-9", title: "Shell", project: "p1", shell: true };
+  const { terminals } = rig({ listed: [left] });
+  terminals.appear({ project: "p1", tab: "terminals", handle: "shell" });
+  await settle();
+  assert.ok(terminals.state().items.some((item) => item.terminal === "shell-9"));
 });

@@ -1,5 +1,7 @@
 const HIDDEN_UNREAD = "The sandbox couldn't load the rules for this project's hidden folders, so nothing started. Hide fewer folders, or shorter paths, in the project's settings.";
 
+const PROJECT_TRASHING = "This project's folder is on its way to the Trash, so nothing started. Try again in a minute.";
+
 const START_UNCONFIRMED = "This didn't start, and the app can't tell whether everything it started on the way has ended, so a program it started may still be running. Restart this computer to end it for sure, then try again.";
 
 const HIDDEN = Object.freeze({
@@ -76,6 +78,8 @@ export const REFUSED = Object.freeze({
   agents_project_no_commit: "This project has no commit yet. Make the first commit, then try again.",
   agents_project_missing: "The project's folder is missing. Put it back, then try again.",
   agents_running_full: "Too many agents are running. Stop one and try again.",
+  exec_runs_full: "Too many programs are running or kept at once, so nothing started. Accept or discard an agent that ended, or stop one, then try again.",
+  agents_project_trashing: PROJECT_TRASHING,
   agents_not_running: "This agent isn't running.",
   agents_copy_missing: "This agent's copy of the project is gone, so its terminal cannot open. Start a new agent.",
   agents_copy_end_unknown:
@@ -126,6 +130,9 @@ export const SHELL_REFUSED = Object.freeze({
   agents_sandbox_refused: NO_SANDBOX_OPENED,
   exec_wrap_refused: NO_SANDBOX_OPENED,
   terminal_shells_full: "Too many terminals are open. Close one first.",
+  exec_runs_full: "The terminal didn't open. Too many terminals are running. Close one first.",
+  agents_stop_unconfirmed:
+    "This terminal has ended. The app can't tell whether everything it started has ended too, so a program it started may still be running. It stays in the list until you close it again. Restart this computer to end that program for sure.",
   agents_project_unknown: "The project's folder could not be found, so no terminal was opened.",
   agents_host_stopping: "The app's service is stopping. Try again after it restarts.",
   agents_network_unavailable: NO_NETWORK_OPENED,
@@ -153,6 +160,7 @@ export const RUN_REFUSED = Object.freeze({
   ...HIDDEN,
   ...UNDRAWN,
   terminal_shells_full: "Too many terminals are open. Close one first.",
+  agents_project_trashing: PROJECT_TRASHING,
   terminal_limit: "Too many terminals are open. Close one first.",
   agents_project_unknown: "The project's folder could not be found, so nothing ran.",
   agents_project_missing: "The project's folder is missing. Put it back, then try again.",
@@ -162,4 +170,21 @@ export const RUN_REFUSED = Object.freeze({
   agents_endpoint_refused: NO_NETWORK,
   agents_host_stopping: "The app's service is stopping. Try again after it restarts.",
   agents_start_unconfirmed: START_UNCONFIRMED,
+});
+
+/** What is said for a message that did not go. */
+export const UNSENT = Object.freeze({
+  native_terminal_keys_off: "The program ended, so nothing was sent.",
+  native_terminal_view_covered: "The terminal is partly hidden, so nothing was sent. Scroll it into view and close what is over it.",
+  terminal_message_invalid: "That message is too long. Send it in parts.",
+  agents_terminal_asking: "The agent is asking you to choose, so nothing was sent. Answer it in the terminal.",
+  agents_terminal_unjudged: "The agent's input box is not in sight, so nothing was sent. Answer or close what is open in the terminal, then send it again.",
+  agents_terminal_not_ready: "The program isn't ready for a message yet, so nothing was sent.",
+  agents_terminal_draft: "The agent's input box already holds text, so nothing was sent. Send or clear that text in the terminal first.",
+  agents_terminal_unread: "Something was typed in the terminal a moment ago, so nothing was sent. Try again in a moment.",
+  agents_message_held: "The message was pasted, but Enter was not pressed, because the agent may be asking something. Look at the terminal: if the message is in the input box, press Enter there.",
+  agents_message_invalid: "That message has nothing to type, so nothing was sent.",
+  agents_message_unconfirmed: "The text may be in the agent's terminal without having been sent. Check it before you send it again.",
+  agents_not_running: "The program ended, so nothing was sent.",
+  terminal_unknown: "The program ended, so nothing was sent.",
 });
