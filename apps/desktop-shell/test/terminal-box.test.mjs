@@ -64,7 +64,7 @@ const REFUSALS = [
   ["agents_copy_runs_programs", /middle of a rebase or cherry-pick/u, "Try again", null],
   ["agents_copy_still_written", /Restart this computer/u, "Try again", null],
   ["agents_copy_terminal_open", /Close the project's terminals and the editor's/u, "Try again", null],
-  ["agents_copy_terminal_unended", /a closed terminal of this project[^]*Activity names it: quit it, then try again[^]*If this stays, restart this computer/u, "Try again", null],
+  ["agents_copy_terminal_unended", /a closed terminal of this project or its editor[^]*Activity names it: quit it, then try again[^]*If this stays, restart this computer/u, "Try again", null],
   ["agents_copy_unsafe", /can't make safe for Full access/u, "Try again", null],
   ["odd_code", /could not open \(odd_code\)/u, "Try again", null],
 ];

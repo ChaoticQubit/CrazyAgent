@@ -130,7 +130,7 @@ test("closing a terminal says so when what it started may still run, and nothing
   const one = shell();
   const codes = ["terminal_unknown", "agents_stop_unconfirmed"];
   const { stand, heard } = await begun(t, (call) => (call.name === "ide.terminal_close" ? refused(codes.shift()) : one.answer(call)));
-  const warned = () => stand.said.filter((each) => /a program may still be running/u.test(JSON.stringify(each)));
+  const warned = () => stand.said.filter((each) => /a program may still be running\. If you see it, quit it, or restart this computer to end it for sure\."/u.test(JSON.stringify(each)));
   for (const index of [0, 1]) {
     await stand.commands.get("crazyagent.terminal.sandboxed")();
     await until(() => heard("ide.terminal_open").length === index + 1 && heard("ide.terminal_read").length > index, "a read");

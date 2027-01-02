@@ -837,7 +837,7 @@ const WORDS                                      = {
   agents_copy_terminal_open:
     "A terminal of this project, in the app or in the project's editor, runs below Full access, so the agent didn't start at Full access. Close the project's terminals and the editor's, then try again.",
   agents_copy_terminal_unended:
-    "A program that a closed terminal of this project started may still be running, so the agent didn't start at Full access. If CrazyAgent can tell which one, the project's Activity names it: quit it, then try again. If none is named, try again in a moment. If this stays, restart this computer.",
+    "A program that a closed terminal of this project or its editor started may still be running, so the agent didn't start at Full access. If CrazyAgent can tell which one, the project's Activity names it: quit it, then try again. If none is named, try again in a moment. If this stays, restart this computer.",
   agents_start_took_long: "Checking this agent's copy took too long, so the agent didn't start and the copy is as it was. Close other programs that are using the disk, then start it again. If this keeps happening, set the project back to its earlier access level, or start a new agent.",
   agents_copy_unsafe:
     "This agent's copy has Git files the app can't make safe for Full access, so the agent didn't start. Set the project back to its earlier access level, or start a new agent.",
