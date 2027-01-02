@@ -6,7 +6,7 @@ use super::started::{ENDS, STOPPED_EXIT, as_windows, beside, many, say, starting
 use super::told::names;
 use crazyagent_win_sandbox::profile::{BoundaryProfile, Guard, Guarded};
 use crazyagent_win_sandbox::request::REFUSED_EXIT;
-use crazyagent_win_sandbox::wait::Wait;
+use crazyagent_win_sandbox::wait::{ANSWER_WAIT, Wait};
 use crazyagent_win_sandbox::{BoundaryError, private, release};
 use std::fs::{self, File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;
@@ -1148,12 +1148,14 @@ fn a_file_that_lets_an_agent_do_more_than_its_guard_refuses_the_start() {
 
 /// A program is deleting a thousand files while the agent is released from the folder they are in. While it
 /// finishes none of them, the release waits for all of them once and tells how many are there still. Then they
-/// go one after the other for far longer than that wait, and a release beside that names none of them.
+/// go one after the other for far longer than that wait, and a release beside that names none of them. Where they
+/// paused for as long as it waits, that says nothing, and another round is asked, of which there are few.
 #[test]
 fn a_thousand_files_in_deletion_hold_a_release_up_once() {
     const CONTAINER: &str = "crazyagent.test.guarded.thousand";
     const FILES: usize = 1_000;
     const PAUSE: Duration = Duration::from_millis(50);
+    const ROUNDS: usize = 5;
     let case = case(CONTAINER);
     guards(&case, &[]);
     let many = case.project.join("many");
@@ -1161,35 +1163,46 @@ fn a_thousand_files_in_deletion_hold_a_release_up_once() {
     let files: Vec<PathBuf> = (0..FILES)
         .map(|file| many.join(format!("{file}.txt")))
         .collect();
-    for file in &files {
-        fs::write(file, "x").unwrap();
-    }
-    succeeds(starting(&case.profile, &case.project, None));
-    let mut deleting: Vec<Deleting> = files.iter().map(|file| Deleting::of(file)).collect();
-    let began = Instant::now();
-    let left = release(&case.profile, CONTAINER);
-    let stays = began.elapsed();
-    assert!(
-        matches!(&left, Err(BoundaryError::Stays { count: FILES, .. })),
-        "{left:?}"
-    );
-    let began = Instant::now();
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            while !deleting.is_empty() {
-                deleting.truncate(deleting.len() - FILES / 40);
-                let never = Wait::lasting(PAUSE).answer(|| Ok::<Option<()>, ()>(None));
-                assert_eq!(never, Ok(None));
-            }
-        });
+    for _ in 0..ROUNDS {
+        for file in &files {
+            fs::write(file, "x").unwrap();
+        }
+        succeeds(starting(&case.profile, &case.project, None));
+        let mut deleting: Vec<Deleting> = files.iter().map(|file| Deleting::of(file)).collect();
+        let began = Instant::now();
         let left = release(&case.profile, CONTAINER);
+        let stays = began.elapsed();
+        let all = matches!(&left, Err(BoundaryError::Stays { count: FILES, .. }));
+        assert!(all, "{left:?}");
+        let began = Instant::now();
+        let (left, paused) = std::thread::scope(|scope| {
+            let paused = scope.spawn(|| {
+                let (mut last, mut longest) = (began, Duration::ZERO);
+                while !deleting.is_empty() {
+                    for one in deleting.drain(deleting.len() - FILES / 40..) {
+                        drop(one);
+                        longest = longest.max(last.elapsed());
+                        last = Instant::now();
+                    }
+                    let never = Wait::lasting(PAUSE).answer(|| Ok::<Option<()>, ()>(None));
+                    assert_eq!(never, Ok(None));
+                }
+                longest
+            });
+            (release(&case.profile, CONTAINER), paused.join().unwrap())
+        });
+        let goes = began.elapsed();
+        say(&format!(
+            "a release beside {FILES} files in deletion: {stays:?}, {goes:?} as they go, paused {paused:?}"
+        ));
+        if paused >= ANSWER_WAIT {
+            continue;
+        }
         assert!(left.is_ok(), "files that go are told as left: {left:?}");
-    });
-    let goes = began.elapsed();
-    say(&format!(
-        "a release beside {FILES} files in deletion: {stays:?} while they stay, {goes:?} while they go"
-    ));
-    assert!(stays < SOON / 6 && goes < SOON / 6, "{stays:?} {goes:?}");
+        assert!(stays < SOON / 6 && goes < SOON / 6, "{stays:?} {goes:?}");
+        return;
+    }
+    panic!("the files paused for {ANSWER_WAIT:?} or longer in each of {ROUNDS} rounds");
 }
 
 /// What the owner lets one container do, or keeps one from, on a guarded folder is there still once an agent that

@@ -10,9 +10,7 @@ use windows_sys::Win32::Foundation::{ERROR_OPERATION_ABORTED, ERROR_SHARING_VIOL
 use windows_sys::Win32::System::IO::CancelSynchronousIo;
 use windows_sys::Win32::System::Threading::{GetCurrentThreadId, OpenThread, THREAD_TERMINATE};
 
-/// How long one call waits for a program that holds a lock on a file to answer that it gives it
-/// back. Windows itself waits without end.
-pub(super) const ANSWER_WAIT: Duration = Duration::from_millis(500);
+pub(super) use crate::wait::ANSWER_WAIT;
 
 /// How long it is between two looks at the calls that wait.
 pub(super) const BETWEEN: Duration = Duration::from_millis(20);

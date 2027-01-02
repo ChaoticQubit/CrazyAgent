@@ -2,6 +2,10 @@ use std::time::{Duration, Instant};
 
 const PAUSE: Duration = Duration::from_millis(20);
 
+/// How long one call waits for a program that holds a lock on a file to answer that it gives it back, where Windows
+/// itself waits without end, and a walk for the next of the files that programs are deleting.
+pub const ANSWER_WAIT: Duration = Duration::from_millis(500);
+
 /// How long one start or end of an agent waits for others in all. The time runs from the moment
 /// this is made, so every lock taken with the same wait shares it.
 #[derive(Debug, Clone, Copy)]
