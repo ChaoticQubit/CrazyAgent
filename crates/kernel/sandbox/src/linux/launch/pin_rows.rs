@@ -1,6 +1,7 @@
 use super::own_git_rows::Site;
 use crate::linux::launch::*;
 use crate::poll_support::poll_until;
+use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 
@@ -9,6 +10,12 @@ const TIMES: usize = 2_000;
 
 /// How many of them come after each round of the shell, so both run all along.
 const STEP: usize = 4;
+
+/// How many files are replaced at most until the disk gives the number of one that is gone again.
+const TRIES: usize = 10_000;
+
+/// The kind of ext2, ext3 and ext4, which give the number of a file that is gone to a new one.
+const EXT: u64 = 0xef53;
 
 /// Makes, renames and removes a ref over and over until `over` is there, adds a byte to `rounds` each
 /// time, and says each step the boundary refused.
@@ -29,6 +36,15 @@ fn staged(git: &Path, bytes: &[u8]) -> u64 {
     fs::metadata(git.join("index")).unwrap().ino()
 }
 
+/// Replaces a file in a new folder until the number of one that is gone comes back, [`TRIES`] times at
+/// most. Output: how many came back, of how many.
+fn returned(folder: &Path, bytes: &[u8]) -> (usize, usize) {
+    fs::create_dir(folder).unwrap();
+    let mut gone = HashSet::new();
+    let back = (1..=TRIES).find(|_| !gone.insert(staged(folder, bytes)));
+    (usize::from(back.is_some()), back.unwrap_or(TRIES))
+}
+
 /// The app's own git replaces the index of a project again and again while a shell is open there, so
 /// the disk may give the number of an index that is gone to a file of the shell. No ref of that shell
 /// is taken for the index, and the index that came last is kept from it as the first one was.
@@ -37,10 +53,16 @@ fn the_index_replaced_beside_a_shell_is_kept_and_no_ref_of_the_shell_is_taken_fo
     let site = Site::new();
     let git = site.project.join(".git");
     let bytes = fs::read(git.join("index")).unwrap();
-    let first = fs::metadata(git.join("index")).unwrap().ino();
-    let again = (0..50).filter(|_| staged(&git, &bytes) == first).count();
-    let kind = rustix::fs::statfs(&git).unwrap().f_type;
-    println!("the disk is {kind:#x}, where a number came back {again} times of 50");
+    let (again, tries) = returned(&site.root.join("numbers"), &bytes);
+    let kind = rustix::fs::statfs(&git).unwrap().f_type as u64;
+    println!("the disk is {kind:#x}, where a number came back {again} times of {tries}");
+    assert!(
+        again > 0 || kind != EXT,
+        "this row proved nothing: no number came back in {tries} tries on a disk that gives them again"
+    );
+    if again == 0 {
+        println!("this disk gives no number again, so this row is no proof here");
+    }
     let held = fs::metadata(git.join("index")).unwrap().ino();
     let launch = site.supervised(site.agent().for_project_shell());
     let (rounds, over) = (site.project.join("rounds"), site.project.join("over"));
