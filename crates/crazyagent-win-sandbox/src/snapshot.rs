@@ -1,7 +1,7 @@
 use crate::back::Reach;
 use crate::dacl::{
-    ACL_HEADER_BYTES, INHERITED, converge, entries, explicit, list_from, package, spans, without,
-    without_any,
+    ACL_HEADER_BYTES, INHERITED, SID_BYTES_MAX, converge, entries, explicit, list_from, package,
+    spans, without, without_any,
 };
 use crate::others::Standing;
 use crate::owned::{self, Entries, holding, with_packages};
@@ -20,7 +20,8 @@ pub const PATHS_MAX: usize = 256;
 /// The longest access list kept for a guarded path; a path with a longer list is not guarded.
 pub const LIST_BYTES_MAX: usize = 8 * 1024;
 /// The largest record the helper reads: every path with three lists and a SID of 68 bytes, the longest sizes.
-pub const RECORD_BYTES_MAX: usize = PATHS_MAX * (6 * LIST_BYTES_MAX + 2 * 68 + 1024 + 16);
+pub const RECORD_BYTES_MAX: usize =
+    PATHS_MAX * (6 * LIST_BYTES_MAX + 2 * SID_BYTES_MAX + 1024 + 16);
 
 /// What the boundary keeps for one guarded path, shared by every container that guards it:
 /// whether its list was protected and its explicit entries before the first cut, with the allows the packages
@@ -514,6 +515,11 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// Whether bytes are one whole SID of a packaged program, no longer than Windows has them.
+fn container(sid: &[u8]) -> bool {
+    package(sid) && sid.len() == 8 + 4 * usize::from(sid[1]) && sid.len() <= SID_BYTES_MAX
+}
+
 fn flag(word: &str) -> Option<bool> {
     match word {
         "0" => Some(false),
@@ -537,7 +543,7 @@ pub fn encode(snapshots: &[Snapshot]) -> Result<String, &'static str> {
         assert!(snapshot.set.len() <= LIST_BYTES_MAX);
         let (before, back) = (snapshot.before.as_deref(), snapshot.back.as_deref());
         assert!(before.is_none_or(|before| before.len() <= LIST_BYTES_MAX));
-        assert!(back.is_none_or(|sid| sid.is_empty() || package(sid)));
+        assert!(back.is_none_or(|sid| sid.is_empty() || container(sid)));
         text.push_str(&format!(
             "{} {} {} {} {} {} {}\n",
             u8::from(snapshot.protected),
@@ -555,7 +561,7 @@ pub fn encode(snapshots: &[Snapshot]) -> Result<String, &'static str> {
 
 /// Reads a record written by [`encode`], refusing anything else rather than guessing what a
 /// guarded path held: the header first, flags 0 or 1, well-formed access lists in lowercase
-/// hex, plain drive paths, each path once, at most 256 lines. Of the older records the first has no list found
+/// hex, plain drive paths, whole SIDs, each path once, at most 256 lines. Of the older records the first has no list found
 /// before a write, and the second says that a path is given back by naming the same list twice. Input: the text.
 /// Output: the snapshots, or the refusal.
 pub fn decode(text: &str) -> Result<Vec<Snapshot>, &'static str> {
@@ -595,7 +601,7 @@ pub fn decode(text: &str) -> Result<Vec<Snapshot>, &'static str> {
         }
         if back
             .as_ref()
-            .is_some_and(|sid| !sid.is_empty() && !package(sid))
+            .is_some_and(|sid| !sid.is_empty() && !container(sid))
         {
             return Err(DAMAGED);
         }

@@ -1092,3 +1092,34 @@ fn a_last_release_that_cannot_be_noted_lets_nobody_in_again() {
         }
     }
 }
+
+/// A record that names something else than one whole SID as the container that gives a path back is damaged.
+#[test]
+fn a_record_that_names_no_whole_container_is_damaged() {
+    let first = guard(None, HOOKS, &CONTAINER, false, &uncut(), &cut()).unwrap();
+    let back = |sid: &[u8]| {
+        let saved = Snapshot {
+            back: Some(CONTAINER.to_vec()),
+            ..first.clone()
+        };
+        let text = encode(&[saved]).unwrap();
+        decode(&text.replacen(
+            &format!(" {} C:", hex(&CONTAINER)),
+            &format!(" {} C:", hex(sid)),
+            1,
+        ))
+    };
+    let many = |parts: u8| {
+        let mut sid = [&CONTAINER[..8], &[2, 0, 0, 0]].concat();
+        sid[1] = parts;
+        sid.resize(8 + 4 * usize::from(parts), 7);
+        sid
+    };
+    for whole in [CONTAINER.to_vec(), many(15), Vec::new()] {
+        assert_eq!(back(&whole).unwrap()[0].back, Some(whole));
+    }
+    let longer = [&CONTAINER[..], &[0]].concat();
+    for bad in [&CONTAINER[..12], &CONTAINER[..19], &longer, &many(16)] {
+        assert!(back(bad).is_err(), "{bad:02x?}");
+    }
+}
