@@ -1,7 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
-#[cfg(target_os = "macos")]
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use kernel_sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy};
@@ -12,12 +11,12 @@ use sdk::generated::agents::Provide;
 use super::git;
 use super::{Case, PLUGIN};
 use crate::agents::Projects;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use crate::project_policy::launch_paths;
 use crate::project_policy::{LaunchPaths, new_project_policy};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use crate::projects_ns_tests::TestStorage;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use sdk::generated::storage::Provide as _;
 
 #[cfg(target_os = "macos")]
@@ -240,11 +239,11 @@ fn a_sandbox_that_cannot_be_built_starts_nothing() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 /// A project whose saved policy record is the given bytes, read as the host reads it.
 struct Recorded(PathBuf, Arc<Mutex<TestStorage>>);
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 impl Projects for Recorded {
     fn root(&self, _: &str) -> Option<PathBuf> {
         Some(self.0.clone())
@@ -255,8 +254,9 @@ impl Projects for Recorded {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn recorded(bytes: &[u8]) -> Case {
+/// A case whose project has this saved record, and a fake harness that leaves a file.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(super) fn recorded(bytes: &[u8]) -> Case {
     let storage = TestStorage::new();
     storage.writable.set(true);
     storage
@@ -419,7 +419,6 @@ fn an_agent_stops_though_another_ended_agents_record_cannot_be_written() {
     assert!(!held.live.contains_key(&losing.id), "it still runs");
 }
 
-#[cfg(target_os = "macos")]
 /// A project whose first policy read after `armed` waits for a save that comes meanwhile.
 struct Racing {
     root: PathBuf,
@@ -427,7 +426,6 @@ struct Racing {
     armed: Mutex<Option<(Sender<()>, Receiver<()>)>>,
 }
 
-#[cfg(target_os = "macos")]
 impl Projects for Racing {
     fn root(&self, _: &str) -> Option<PathBuf> {
         Some(self.root.clone())
@@ -444,7 +442,6 @@ impl Projects for Racing {
     }
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn a_project_shell_opened_during_a_save_gets_the_saved_access() {
     let mut case = Case::new();

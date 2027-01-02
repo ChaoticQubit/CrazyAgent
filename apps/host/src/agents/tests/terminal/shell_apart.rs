@@ -14,7 +14,7 @@ use sdk::Refusal;
 use sdk::generated::agents::{Provide as _, SignInState};
 
 use super::super::{Case, PLUGIN, git, layout_of};
-use super::Hiding;
+use super::{Hiding, no_cover};
 use crate::agents::AgentCaps;
 use crate::agents::Projects;
 use crate::agents::terminal::{Action, Answer};
@@ -96,7 +96,8 @@ fn a_call_is_answered_while_a_project_shells_profile_installs() {
             "the install had ended before the list was answered"
         );
         let shell = shell.recv_timeout(NEVER).expect("the shell is answered");
-        assert!(matches!(shell, Ok(Answer::Opened(_))), "{shell:?}");
+        let opened = matches!(shell, Ok(Answer::Opened(_)));
+        assert!(opened || no_cover(&shell), "{shell:?}");
     });
     case.caps.close(true).expect("closed");
 }

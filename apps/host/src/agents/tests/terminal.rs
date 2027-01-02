@@ -11,12 +11,10 @@ use sdk::generated::agents::{Agent, Provide};
 
 use super::usage::{account, counted, counts};
 use super::{Case, KEEPS_IN_BOX, PLUGIN, git, signed_in_as};
-#[cfg(target_os = "macos")]
 use crate::agents::Projects;
 use crate::agents::terminal::{Action, Answer, interactive, only_wheel, replied, serve};
 use crate::agents::{Accounts, Picked};
 use crate::poll_support::poll_until;
-#[cfg(target_os = "macos")]
 use crate::project_policy::LaunchPaths;
 use crate::store;
 use crazyagent_plugin_harnesses::launch::Account;
@@ -337,7 +335,6 @@ fn a_running_agent_gets_no_terminal_and_a_stopped_one_does() {
     case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn a_shell_that_prints_faster_than_it_is_read_loses_nothing() {
     let case = Case::new();
@@ -394,7 +391,6 @@ fn a_shell_that_prints_faster_than_it_is_read_loses_nothing() {
     case.caps.terminal(Action::Close { id }).expect("closed");
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn a_project_shell_writes_the_project_and_not_the_host_state() {
     let case = Case::new();
@@ -434,7 +430,6 @@ fn a_project_shell_writes_the_project_and_not_the_host_state() {
     case.caps.terminal(Action::Close { id }).expect("closed");
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn a_project_shell_cannot_read_a_hidden_folder_and_reaches_only_its_proxy() {
     let mut case = Case::new();
@@ -447,7 +442,14 @@ fn a_project_shell_cannot_read_a_hidden_folder_and_reaches_only_its_proxy() {
         rows: 24,
         cols: 80,
     };
-    let id = opened(&case, shell);
+    let answer = case.caps.terminal(shell);
+    if no_cover(&answer) {
+        assert_eq!(case.caps.running().expect("none"), 0);
+        return;
+    }
+    let Ok(Answer::Opened(id)) = answer else {
+        panic!("{answer:?}");
+    };
     typed(
         &case,
         &id,
@@ -469,9 +471,6 @@ fn the_open_shells_are_listed_with_their_project_until_they_end() {
         rows: 24,
         cols: 80,
     };
-    if shell_is_off(&case, shell()) {
-        return;
-    }
     let kept = opened(&case, shell());
     let ended = opened(&case, shell());
     typed(&case, &ended, "exit\r");
@@ -558,10 +557,18 @@ fn a_full_access_shell_and_session_start_on_a_terminal_with_no_sandbox() {
     case.caps.terminal(Action::Close { id }).expect("closed");
 }
 
-#[cfg(target_os = "macos")]
+/// Whether a launch over a hidden folder was refused as this Linux lets no program cover one.
+fn no_cover(answer: &Result<Answer, Refusal>) -> bool {
+    let code = "linux_hidden_needs_namespaces".to_owned();
+    let refused = cfg!(target_os = "linux") && *answer == Err(Refusal::Failed { code });
+    if refused {
+        println!("this computer covers no folder");
+    }
+    refused
+}
+
 struct Hiding(PathBuf);
 
-#[cfg(target_os = "macos")]
 impl Projects for Hiding {
     fn root(&self, _: &str) -> Option<PathBuf> {
         Some(self.0.clone())
@@ -624,18 +631,6 @@ fn a_terminal_request_that_is_not_one_is_refused_with_a_code() {
     );
 }
 
-/// Whether this system serves no project shell, as every system but macOS, once asking for
-/// one was refused and left nothing running. Inputs: the case and the request. Output: the
-/// answer; a row that needs a shell ends on true.
-fn shell_is_off(case: &Case, shell: Action) -> bool {
-    if cfg!(target_os = "macos") {
-        return false;
-    }
-    refused(case.caps.terminal(shell), "terminal_shell_refused");
-    assert_eq!(case.caps.running().expect("none"), 0);
-    true
-}
-
 #[test]
 fn an_open_shell_is_running_work_a_stop_needs_the_owners_word_for() {
     let case = Case::new();
@@ -644,9 +639,6 @@ fn an_open_shell_is_running_work_a_stop_needs_the_owners_word_for() {
         rows: 24,
         cols: 80,
     };
-    if shell_is_off(&case, shell()) {
-        return;
-    }
     let id = opened(&case, shell());
     assert_eq!(case.caps.running().expect("counted"), 1);
     case.caps.close(false).expect_err("a shell runs");
@@ -1300,10 +1292,11 @@ fn a_headless_run_opened_on_a_terminal_later_is_not_given_its_task() {
     assert_eq!(read_in(&case, &agent, "typed-again"), "absent");
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_os = "linux")]
+mod linux_shell;
+
 mod project_command;
 
-#[cfg(target_os = "macos")]
 mod shell_apart;
 
 #[test]
