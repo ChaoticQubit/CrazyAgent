@@ -1,9 +1,9 @@
 use super::acl::away;
 use super::below::{Listed, Listing, reparse_data};
 use super::bounded::{ANSWER_WAIT, BETWEEN, waited, waits};
-use super::failing;
 use super::list::{self, Fault};
 use super::private::{Call, Opens, info, nt_create, nt_tried, same, segment, there};
+use super::{failing, held_up};
 use crate::back::{Ahead, Root, leads_elsewhere};
 use crate::limit::{Limit, WAITS_MAX};
 use crate::name::{Leads, leads};
@@ -469,6 +469,9 @@ impl<'a> Pass<'_, '_, 'a> {
     fn again(&mut self, roots: &[Root<'a>], left: &mut [Left]) {
         let mut met = vec![true; roots.len()];
         let mut stay = VecDeque::new();
+        if !self.going.is_empty() {
+            held_up("deleting");
+        }
         let (mut began, mut went) = (Instant::now(), false);
         loop {
             let Some(going) = self.going.pop_front() else {
@@ -476,6 +479,9 @@ impl<'a> Pass<'_, '_, 'a> {
                     break;
                 }
                 std::mem::swap(&mut self.going, &mut stay);
+                if !self.going.is_empty() {
+                    held_up("went");
+                }
                 (began, went) = (Instant::now(), false);
                 continue;
             };

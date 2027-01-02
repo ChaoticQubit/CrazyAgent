@@ -2,7 +2,9 @@ use super::super::home_rows::to_junction;
 use super::super::{Case, case, case_in, entries, icacls, install, output, plain, ran, read_sddl};
 use super::super::{system, write_raw};
 use super::sid_of;
-use super::started::{ENDS, STOPPED_EXIT, as_windows, beside, many, say, starting, succeeds};
+use super::started::{
+    ENDS, RELEASES, STOPPED_EXIT, as_windows, beside, many, releasing, say, starting, succeeds,
+};
 use super::told::names;
 use crazyagent_win_sandbox::profile::{BoundaryProfile, Guard, Guarded};
 use crazyagent_win_sandbox::request::REFUSED_EXIT;
@@ -741,11 +743,27 @@ impl<'a> HeldUp<'a> {
     /// Begins the start. Inputs: where its thread belongs, the profile and the case, which hold one such start at
     /// a time.
     fn starting<'e>(scope: &'a std::thread::Scope<'a, 'e>, profile: &Path, case: &Case) -> Self {
+        Self::of(scope, starting(profile, &case.project, None), &ENDS, case)
+    }
+
+    /// Begins a release in a process of its own. Inputs: as [`Self::starting`], with the container.
+    fn releasing<'e>(scope: &'a std::thread::Scope<'a, 'e>, container: &str, case: &Case) -> Self {
+        Self::of(scope, releasing(&case.profile, container), &RELEASES, case)
+    }
+
+    fn of<'e>(
+        scope: &'a std::thread::Scope<'a, 'e>,
+        mut helper: Command,
+        args: &'static [&str],
+        case: &Case,
+    ) -> Self {
         let points = case.grants.with_file_name("points");
         fs::create_dir(&points).unwrap();
-        let mut helper = starting(profile, &case.project, None);
         helper.env("CRAZYAGENT_TEST_HELD_UP", &points);
-        let ended = scope.spawn(move || succeeds(helper));
+        let ended = scope.spawn(move || {
+            let done = output(helper, args);
+            assert!(done.status.success(), "{}", ran(&done));
+        });
         Self { points, ended }
     }
 
@@ -753,7 +771,10 @@ impl<'a> HeldUp<'a> {
     fn is_at(&self, point: &str) {
         let here = self.points.join(format!("{point}.here"));
         until(point, || here.exists() || self.ended.is_finished());
-        assert!(here.exists(), "the situation is made: the start is {point}");
+        assert!(
+            here.exists(),
+            "the situation is made: the helper is {point}"
+        );
     }
 
     fn goes_on(&self, point: &str) {
@@ -764,7 +785,7 @@ impl<'a> HeldUp<'a> {
 impl Drop for HeldUp<'_> {
     /// Lets the start go on everywhere, so that a row that fails ends.
     fn drop(&mut self) {
-        for point in ["walks", "walked"] {
+        for point in ["walks", "walked", "deleting", "went"] {
             let _ = fs::write(self.points.join(format!("{point}.go")), "");
         }
     }
@@ -1146,64 +1167,41 @@ fn a_file_that_lets_an_agent_do_more_than_its_guard_refuses_the_start() {
     assert_eq!(entries(&brief), before);
 }
 
-/// A program is deleting a thousand files while the agent is released from the folder they are in. While it
-/// finishes none of them, the release waits for all of them once and tells how many are there still. Then they
-/// go one after the other for far longer than that wait, and a release beside that names none of them. Where they
-/// paused for as long as it waits, that says nothing, and another round is asked, of which there are few.
+/// A program is deleting a thousand files while the agent is released from the project they are in. While it
+/// finishes none of them, the release waits for all of them once and tells how many are there still. The next one
+/// meets them all, too: half are gone when it looks again, the others stay for as long as it looks and go before it
+/// looks once more, and it names none.
 #[test]
 fn a_thousand_files_in_deletion_hold_a_release_up_once() {
     const CONTAINER: &str = "crazyagent.test.guarded.thousand";
     const FILES: usize = 1_000;
-    const PAUSE: Duration = Duration::from_millis(50);
-    const ROUNDS: usize = 5;
     let case = case(CONTAINER);
     guards(&case, &[]);
-    let many = case.project.join("many");
-    fs::create_dir(&many).unwrap();
-    let files: Vec<PathBuf> = (0..FILES)
-        .map(|file| many.join(format!("{file}.txt")))
-        .collect();
-    for _ in 0..ROUNDS {
-        for file in &files {
-            fs::write(file, "x").unwrap();
-        }
-        succeeds(starting(&case.profile, &case.project, None));
-        let mut deleting: Vec<Deleting> = files.iter().map(|file| Deleting::of(file)).collect();
-        let began = Instant::now();
-        let left = release(&case.profile, CONTAINER);
-        let stays = began.elapsed();
-        let all = matches!(&left, Err(BoundaryError::Stays { count: FILES, .. }));
-        assert!(all, "{left:?}");
-        let began = Instant::now();
-        let (left, paused) = std::thread::scope(|scope| {
-            let paused = scope.spawn(|| {
-                let (mut last, mut longest) = (began, Duration::ZERO);
-                while !deleting.is_empty() {
-                    for one in deleting.drain(deleting.len() - FILES / 40..) {
-                        drop(one);
-                        longest = longest.max(last.elapsed());
-                        last = Instant::now();
-                    }
-                    let never = Wait::lasting(PAUSE).answer(|| Ok::<Option<()>, ()>(None));
-                    assert_eq!(never, Ok(None));
-                }
-                longest
-            });
-            (release(&case.profile, CONTAINER), paused.join().unwrap())
-        });
-        let goes = began.elapsed();
-        say(&format!(
-            "a release beside {FILES} files in deletion: {stays:?}, {goes:?} as they go, paused {paused:?}"
-        ));
-        assert!(stays < SOON / 6, "{stays:?}");
-        if paused >= ANSWER_WAIT {
-            continue;
-        }
-        assert!(left.is_ok(), "files that go are told as left: {left:?}");
-        assert!(goes < SOON / 6, "{goes:?}");
-        return;
-    }
-    panic!("the files paused for {ANSWER_WAIT:?} or longer in each of {ROUNDS} rounds");
+    let files = many(&case.project, FILES);
+    succeeds(starting(&case.profile, &case.project, None));
+    let mut deleting: Vec<Deleting> = files.iter().map(|file| Deleting::of(file)).collect();
+    let began = Instant::now();
+    let left = release(&case.profile, CONTAINER);
+    let stays = began.elapsed();
+    let all = matches!(&left, Err(BoundaryError::Stays { count: FILES, .. }));
+    assert!(all, "{left:?}");
+    say(&format!(
+        "a release beside {FILES} files in deletion: {stays:?}"
+    ));
+    let each = ANSWER_WAIT * u32::try_from(FILES).unwrap();
+    assert!(
+        stays >= ANSWER_WAIT && stays < each / 4,
+        "one wait, not {each:?}: {stays:?}"
+    );
+    std::thread::scope(|scope| {
+        let again = HeldUp::releasing(scope, CONTAINER, &case);
+        again.is_at("deleting");
+        deleting.truncate(FILES / 2);
+        again.goes_on("deleting");
+        again.is_at("went");
+        deleting.clear();
+        again.goes_on("went");
+    });
 }
 
 /// What the owner lets one container do, or keeps one from, on a guarded folder is there still once an agent that

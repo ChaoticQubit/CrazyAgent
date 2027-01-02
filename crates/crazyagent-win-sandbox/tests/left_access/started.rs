@@ -468,20 +468,25 @@ fn release_child() {
     }
 }
 
+/// What the program of [`releasing`] is asked for.
+pub(super) const RELEASES: [&str; 3] = [
+    "left_access::started::release_child",
+    "--exact",
+    "--nocapture",
+];
+
+/// A release in a process of its own, which takes [`RELEASES`] and ends well when the release did.
+pub(super) fn releasing(profile: &Path, container: &str) -> Command {
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child.env(RELEASED, format!("{}|{container}", plain(profile)));
+    child
+}
+
 /// Releases in a process of its own, which fails as `how` says.
 fn released_apart(profile: &Path, container: &str, how: &str) -> Output {
-    let mut child = Command::new(std::env::current_exe().unwrap());
-    child
-        .env(RELEASED, format!("{}|{container}", plain(profile)))
-        .env(FAILING, how);
-    output(
-        child,
-        &[
-            "left_access::started::release_child",
-            "--exact",
-            "--nocapture",
-        ],
-    )
+    let mut child = releasing(profile, container);
+    child.env(FAILING, how);
+    output(child, &RELEASES)
 }
 
 /// A folder in the project that its owner may not list, unless his account lists every folder, and a
