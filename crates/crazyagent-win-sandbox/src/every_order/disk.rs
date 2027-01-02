@@ -208,6 +208,8 @@ pub enum Ask {
     /// Has one folder follow the one it is in, if that one can be listed and nobody deletes the folder, while
     /// nobody has the turn.
     Follow(u8, bool, bool),
+    /// Says in the log that nobody can tell who made the list of a folder, which counts as its owner's.
+    Say,
     /// The lists are as the start wants them.
     Ready,
 }
@@ -243,6 +245,8 @@ pub struct Disk {
     pub started: [bool; 3],
     pub turn: u8,
     pub way: Way,
+    /// The log says that nobody could tell who made a list.
+    pub unclear: bool,
 }
 
 impl Disk {
@@ -259,6 +263,7 @@ impl Disk {
             started: [false; 3],
             turn: NOBODY,
             way: Way::Free,
+            unclear: false,
         }
     }
 
@@ -346,6 +351,7 @@ impl Disk {
                 self.folders[at].0 = now;
                 return Some(Told::Follows(takes, more));
             }
+            Ask::Say => self.unclear = true,
             Ask::Ready => {}
         }
         Some(Told::Done)

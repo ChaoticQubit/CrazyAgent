@@ -30,7 +30,8 @@ pub const RECORD_BYTES_MAX: usize =
 /// whether the owner changed the list while it was guarded. A list on the path is the boundary's own when it is
 /// one of those two, or one of them without entries of agents whose access is being taken back. Every other
 /// difference is the owner's change, whoever the entry is for; the packages' allows that are kept are the ones the
-/// owner has after it ([`owned::packages`]).
+/// owner has after it ([`owned::packages`]). Where nobody can tell whether the owner made a list or a helper that was
+/// stopped did, it is the owner's ([`Snapshot::unclear`]).
 ///
 /// `back` names the container whose release, the last one, began to give the path its own list back, until another
 /// guard cuts it. The path has either list then, and only one that names that container as it was written is the
@@ -62,12 +63,83 @@ fn closed(list: &[u8]) -> Result<Vec<u8>, &'static str> {
     list_from(&list[..ACL_HEADER_BYTES], &own)
 }
 
+/// What the owner made the list on a path from ([`Snapshot::origin`]).
+struct Origin {
+    /// The list it had, as one that takes nothing from above.
+    list: Vec<u8>,
+    /// Whether the path took from above then, so that it is its owner who closed it.
+    open: bool,
+    unclear: bool,
+}
+
 impl Snapshot {
-    /// Whether a list is the boundary's own ([`Snapshot`]). Inputs: the list without ways and the containers
-    /// whose access is being taken back. Output: the answer, or why a list is malformed.
-    fn wrote(&self, list: &[u8], gone: &Gone<'_>) -> Result<bool, &'static str> {
+    /// The list the boundary wrote or the path had without that write, whichever the one on a path that takes nothing
+    /// from above came from. A helper that was stopped between its snapshot and its list leaves two the path may
+    /// have had, and the owner may have changed either. An entry for a packaged program that only one of them has
+    /// tells which. Where none does and the owner could have made the list out of the other one, by closing the path
+    /// or taking such an entry off, nobody can tell, and it counts as made by the owner. Inputs: the list without
+    /// ways and the containers whose access is being taken back. Output: what it came from, or why a list is
+    /// malformed.
+    fn origin(&self, list: &[u8], gone: &Gone<'_>) -> Result<Origin, &'static str> {
+        let set = Origin {
+            list: closed(&self.set)?,
+            open: self.before.is_none() && explicit(&self.set)? != self.set,
+            unclear: false,
+        };
+        let (other, open) = match (&self.back, &self.before) {
+            (Some(_), _) => (&self.original, !self.protected),
+            (None, Some(before)) => {
+                let passed_on = explicit(before)? != *before;
+                let first = !self.protected && *before == self.original;
+                (before, passed_on || first)
+            }
+            (None, None) => return Ok(set),
+        };
+        let other = closed(gone.taken(other)?.as_deref().unwrap_or(other))?;
+        let (made, _) = owned::apart(list, &set.list, &other)?;
+        if !made.is_empty() {
+            return Ok(set);
+        }
+        let (kept, taken) = owned::apart(list, &other, &set.list)?;
+        let closed_since = kept.is_empty() && open && gone.left_of(&set.list, list)?;
+        let mut owners = owned::of(&closed(&self.original)?)?;
+        owners.retain(|entry| !gone.agents.contains(&&entry[8..]));
+        let unclear = closed_since || owned::lacks(&taken, &owners, list)?;
+        if kept.is_empty() && !unclear {
+            return Ok(set);
+        }
+        Ok(Origin {
+            list: other,
+            open,
+            unclear,
+        })
+    }
+
+    /// Whether nobody can tell if the owner or a helper that was stopped made the list on a path ([`Self::origin`]),
+    /// or on one that takes from above again, whether the owner took a packaged program off it or a guard did. Inputs:
+    /// the list, whether it takes nothing from above and the containers whose access is being taken back. Output: the
+    /// answer, or why a list is malformed.
+    pub fn unclear(&self, list: &[u8], cut: bool, gone: &Gone<'_>) -> Result<bool, &'static str> {
+        let (bare, _) = split(list)?;
+        if cut {
+            return Ok(self.origin(&bare, gone)?.unclear);
+        }
+        let own = owned::of(&explicit(&self.original)?)?;
+        let lacks = own.iter().any(|entry| {
+            !spans(&bare).is_ok_and(|all| all.into_iter().any(|span| bare[span.range] == entry[..]))
+        });
+        Ok(self.back.is_some() && lacks && !owned::tells(&self.set, &self.original, &bare)?)
+    }
+
+    /// Whether a list is the boundary's own ([`Snapshot`]). Inputs: the list without ways, whether it takes nothing
+    /// from above and the containers whose access is being taken back. Output: the answer, no where nobody can tell,
+    /// or why a list is malformed.
+    fn wrote(&self, (list, cut): (&[u8], bool), gone: &Gone<'_>) -> Result<bool, &'static str> {
         if let Some(sid) = &self.back {
-            return self.guards(list, gone, sid);
+            return self.guards((list, cut), gone, sid);
+        }
+        if self.unclear(list, cut, gone)? {
+            return Ok(false);
         }
         for known in std::iter::once(&self.set).chain(&self.before) {
             if gone.left_of(known, list)? {
@@ -81,7 +153,15 @@ impl Snapshot {
     /// one just as it did when it was written, and the one whose release began to give the path back. The list the
     /// path gets back does not, and one that takes nothing from above and looks like it is the owner's, who cut the
     /// path since. Inputs: as [`Self::wrote`] and the container's SID.
-    fn guards(&self, list: &[u8], gone: &Gone<'_>, sid: &[u8]) -> Result<bool, &'static str> {
+    fn guards(
+        &self,
+        (list, cut): (&[u8], bool),
+        gone: &Gone<'_>,
+        sid: &[u8],
+    ) -> Result<bool, &'static str> {
+        if self.unclear(list, cut, gone)? {
+            return Ok(false);
+        }
         let of = |list: &[u8]| -> Result<[Entries; 2], &'static str> {
             let back = self.back.as_deref().unwrap_or(sid);
             Ok([naming(list, sid)?, naming(list, back)?])
@@ -98,29 +178,39 @@ impl Snapshot {
     /// The packages' allows as the owner has them, by the list on the path. Inputs: the list without ways and
     /// whether it takes nothing from above; one that does may be what the path got back, and one that could be
     /// either is that once a release began to give it back ([`handing_back`]).
-    fn packages(&self, list: &[u8], cut: bool) -> Result<Entries, &'static str> {
-        let back = self.back.is_some() && (!cut || self.protected);
-        if back && !owned::tells(&self.set, &self.original, list)? {
+    fn packages(&self, list: &[u8], cut: bool, gone: &Gone<'_>) -> Result<Entries, &'static str> {
+        if cut {
+            let from = self.origin(list, gone)?.list;
+            return owned::packages(&self.original, &[&from], list);
+        }
+        if self.back.is_some() && !owned::tells(&self.set, &self.original, list)? {
             return owned::packages(&self.original, &[&self.original], list);
         }
-        let mut known = vec![&self.set[..]];
+        let mut known = vec![&self.set[..], &self.original];
         known.extend(self.before.as_deref());
-        if !cut {
-            known.push(&self.original);
-            return owned::packages(&self.original, &known, list);
-        }
-        let closed: Result<Vec<_>, _> = known.into_iter().map(closed).collect();
-        let closed = closed?;
-        let known: Vec<&[u8]> = closed.iter().map(|list| &list[..]).collect();
         owned::packages(&self.original, &known, list)
     }
 
     /// The snapshot once the owner's change is seen. Inputs: as [`Self::packages`]. Output: it marked as changed,
-    /// with the packages' allows the owner has now, which may be more than the record keeps ([`Self::kept`]).
-    fn seen(&self, list: &[u8], cut: bool) -> Result<Self, &'static str> {
+    /// with the packages' allows the owner has now, which may be more than the record keeps ([`Self::kept`]). A path
+    /// that took from above until its owner closed it is as one that is seen for the first time.
+    fn seen(&self, list: &[u8], cut: bool, gone: &Gone<'_>) -> Result<Self, &'static str> {
+        let from = cut.then(|| self.origin(list, gone)).transpose()?;
+        if from.as_ref().is_some_and(|from| from.open) {
+            let packages = self.packages(list, cut, gone)?;
+            return Ok(Self {
+                protected: true,
+                original: with_packages(&explicit(list)?, &packages, true)?,
+                changed: false,
+                back: None,
+                ..self.clone()
+            });
+        }
+        let unclear = from.is_some_and(|from| from.unclear);
         Ok(Self {
-            original: holding(&self.original, &self.packages(list, cut)?)?,
+            original: holding(&self.original, &self.packages(list, cut, gone)?)?,
             changed: true,
+            back: self.back.clone().filter(|_| !unclear),
             ..self.clone()
         })
     }
@@ -133,7 +223,15 @@ impl Snapshot {
             return Ok(list.to_vec());
         }
         let (bare, _) = split(list)?;
-        owned::from_above(list, &self.packages(&bare, true)?)
+        owned::from_above(list, &self.packages(&bare, true, &Gone::default())?)
+    }
+
+    /// The snapshot once its list is known to have been on the path.
+    pub fn settled(self) -> Self {
+        Self {
+            before: None,
+            ..self
+        }
     }
 
     /// The snapshot, or the refusal when one of its lists is longer than the record keeps.
@@ -223,18 +321,17 @@ fn written(list: &[u8]) -> Result<Vec<Vec<u8>>, &'static str> {
     Ok(kept)
 }
 
-/// The snapshot to save before a container cuts and sets a guarded path, called while the
-/// shared lock is held. A path seen for the first time keeps its protection and explicit
-/// entries as they are now, less the container's own, such as an older boundary's deny, unless a list
-/// that inherits nothing holds only those, which [`release`] replaces, and with what packages inherit there. One
-/// that takes from above again counts as seen for the first time, with the packages' allows its owner had. A path already guarded is marked
-/// changed when its list is neither the boundary's own ([`Snapshot`]) nor its uncut original, as when the
-/// owner edited it. A container's way through the path is no
+/// The snapshot to save before a container cuts and sets a guarded path, called while the shared lock is held. A path
+/// seen for the first time keeps its protection and explicit entries as they are now, less the container's own, such
+/// as an older boundary's deny, unless a list that inherits nothing holds only those, which [`release`] replaces, and
+/// with what packages inherit there. One that takes from above again counts as seen for the first time, with the
+/// packages' allows its owner had. A path already guarded is marked changed when its list is neither the boundary's
+/// own ([`Snapshot`]) nor its uncut original, as when the owner edited it. A container's way through the path is no
 /// such edit and is never kept ([`split`]). That a release began to give the path back stays noted while the path
-/// takes nothing from above, and a caller that cuts it takes that off. Inputs: the saved snapshot if any, the
-/// path, the container SID, whether its list is protected now, its list now, the list
-/// about to be written and the containers that are gone. Output: the snapshot, or the
-/// refusal when a list, or what the path had with the owner's change, is malformed or longer than the boundary keeps.
+/// takes nothing from above, and a caller that cuts it takes that off. Inputs: the saved snapshot if any, the path,
+/// the container SID, whether its list is protected now, its list now, the list about to be written and the containers
+/// that are gone. Output: the snapshot, or the refusal when a list, or what the path had with the owner's change, is
+/// malformed or longer than the boundary keeps.
 pub fn guard(
     saved: Option<&Snapshot>,
     path: &str,
@@ -254,7 +351,10 @@ pub fn guard(
     let (target, _) = split(target)?;
     let Some(saved) = saved.filter(|_| protected) else {
         let owners = match saved {
-            Some(saved) => with_packages(&current, &saved.packages(&current, false)?, false)?,
+            Some(saved) => {
+                let packages = saved.packages(&current, false, &Gone::default())?;
+                with_packages(&current, &packages, false)?
+            }
             None => current.clone(),
         };
         let found = explicit(&owners)?;
@@ -282,10 +382,10 @@ pub fn guard(
     };
     assert!(same(&saved.path, path));
     let uncut = protected == saved.protected && explicit(&current)? == explicit(&saved.original)?;
-    let saved = if uncut || saved.wrote(&current, gone)? {
+    let saved = if uncut || saved.wrote((&current, protected), gone)? {
         saved.clone()
     } else {
-        saved.seen(&current, protected)?
+        saved.seen(&current, protected, gone)?
     };
     let noted = Snapshot {
         before: (current != target).then_some(current),
@@ -318,17 +418,16 @@ pub fn granted(
     Snapshot { original, ..noted }.kept()
 }
 
-/// What releasing one container's guard on a path does, called while the shared lock is held.
-/// While another container still guards the path, only this container's entries go and the
-/// path stays cut. When this was the last guard, the original list and protection come back
-/// only if the path still holds the boundary's own list ([`Snapshot`]) and the owner never changed it; otherwise
-/// the owner's list stays with only this container's entries taken out and the packages' allows as the owner has
-/// them, but for those from above while another container guards a folder around the path.
-/// The ways other containers have through the path stay open and count as no change. What is kept
-/// for the path names no container that is gone once the list is written. Inputs: the snapshot, the path's list
-/// now and whether that takes nothing from above, the container SID, the containers that are gone, this one among them, and how other containers'
-/// records still guard the path. Output: the release, or the refusal when a list is malformed or longer than the
-/// boundary keeps.
+/// What releasing one container's guard on a path does, called while the shared lock is held. While another container
+/// still guards the path, only this container's entries go and the path stays cut. When this was the last guard, the
+/// original list and protection come back only if the path still holds the boundary's own list ([`Snapshot`]) or has
+/// its own one back already, and the owner never changed it; otherwise the owner's list stays with only this
+/// container's entries taken out and the packages' allows as the owner has them, but for those from above while
+/// another container guards a folder around the path. The ways other containers have through the path stay open and
+/// count as no change. What is kept for the path names no container that is gone once the list is written. Inputs: the
+/// snapshot, the path's list now and whether that takes nothing from above, the container SID, the containers that are
+/// gone, this one among them, and how other containers' records still guard the path. Output: the release, or the
+/// refusal when a list is malformed or longer than the boundary keeps.
 pub fn release(
     saved: &Snapshot,
     (current, cut): (&[u8], bool),
@@ -343,12 +442,14 @@ pub fn release(
     let withdrawn = without(current, sid)?;
     let (bare, _) = split(current)?;
     let ours = match standing.here {
-        true => saved.wrote(&bare, gone)?,
-        false => saved.guards(&bare, gone, sid)?,
+        true => saved.wrote((&bare, cut), gone)?,
+        false => saved.guards((&bare, cut), gone, sid)?,
     };
-    let seen = match ours {
+    let uncut =
+        cut == saved.protected && gone.left_of(&explicit(&saved.original)?, &explicit(&bare)?)?;
+    let seen = match ours || uncut {
         true => None,
-        false => Some(saved.seen(&bare, cut)?),
+        false => Some(saved.seen(&bare, cut, gone)?),
     };
     let saved = seen.as_ref().unwrap_or(saved);
     let (set, ways) = split(withdrawn.as_deref().unwrap_or(current))?;
@@ -367,7 +468,7 @@ pub fn release(
             owner_changed: false,
         });
     }
-    if saved.changed {
+    if saved.changed || seen.is_some() {
         let mut packages = owned::of(&original)?;
         packages.retain(|entry| !standing.around || entry[1] & INHERITED == 0);
         let whole = with_packages(&set, &packages, true)?;
@@ -440,55 +541,73 @@ pub fn opened(
     gone: &Gone<'_>,
 ) -> Result<Option<Vec<u8>>, &'static str> {
     let (bare, ways) = split(list)?;
-    let kept = holding(&saved.original, &saved.packages(&bare, false)?)?;
+    let kept = holding(&saved.original, &saved.packages(&bare, false, gone)?)?;
     let kept = gone.taken(&kept)?.unwrap_or(kept);
     let whole = with_packages(&bare, &owned::of(&kept)?, false)?;
     (whole != bare).then(|| joined(&whole, &ways)).transpose()
 }
 
-/// The snapshot of a path that only other containers guard, to save before the entries of one that is gone
-/// are taken off it: the list the path has now and the one it gets, unless the owner changed it, so that the
-/// later release of a container that guards the path does not take the difference for the owner's
-/// change, and in any case an original without them. Inputs: the saved snapshot, the path's list
-/// now, none when it cannot be told, and the containers that are gone, first the one that is taken off the
-/// path. Output: the snapshot to save, none when it stays as it is, or why a list is malformed or too long to keep.
+/// The snapshot of a path that only other containers guard, to save before the entries of one that is gone are taken
+/// off it: the list the path has now and the one it gets, unless the owner changed it, so that the later release of a
+/// container that guards the path does not take the difference for the owner's change, and in any case an original
+/// without them. A list of which nobody can tell who made it counts as the owner's change. Inputs: the saved snapshot,
+/// the path's list now and whether that takes nothing from above, none when it cannot be told, and the containers that
+/// are gone, first the one that is taken off the path. Output: the snapshot to save, none when it stays as it is, or
+/// why a list is malformed or too long to keep.
 pub fn without_container(
     saved: &Snapshot,
-    current: Option<&[u8]>,
+    current: Option<(&[u8], bool)>,
     gone: &Gone<'_>,
 ) -> Result<Option<Snapshot>, &'static str> {
     assert!(!gone.reaches.is_empty(), "one container is taken off");
-    let bare = current.map(split).transpose()?.map(|(bare, _)| bare);
+    let bare = current.map(|(list, cut)| Ok::<_, &'static str>((split(list)?.0, cut)));
+    let bare = bare.transpose()?;
+    let unclear = bare
+        .as_ref()
+        .map(|(bare, cut)| saved.unclear(bare, *cut, gone));
+    let unclear = unclear.transpose()?.unwrap_or(false);
+    let seen = match &bare {
+        Some((bare, cut)) if unclear => Some(saved.seen(bare, *cut, gone)?),
+        _ => None,
+    };
     let taken_off = Gone {
         reaches: &gone.reaches[..1],
         ..*gone
     };
     let (before, set) = match bare {
-        Some(bare) if saved.wrote(&bare, gone)? => match taken_off.taken(&bare)? {
-            Some(left) => (Some(bare), left),
-            None => (None, bare),
-        },
+        Some((bare, cut)) if unclear || saved.wrote((&bare, cut), gone)? => {
+            match taken_off.taken(&bare)? {
+                Some(left) => (Some(bare), left),
+                None => (None, bare),
+            }
+        }
         bare => {
             let before = saved.before.as_ref().filter(|_| bare.is_some());
             let left = before.map(|before| taken_off.taken(before)).transpose()?;
             (left.flatten().or(saved.before.clone()), saved.set.clone())
         }
     };
+    let noted = seen.as_ref().unwrap_or(saved);
     let kept = Snapshot {
-        original: gone.original(saved)?,
+        original: gone.original(noted)?,
         before,
         set,
-        ..saved.clone()
+        ..noted.clone()
     };
     (kept != *saved).then(|| kept.kept()).transpose()
 }
 
 /// Whether the list on a path is the boundary's own, so that what the path had before may be forgotten once
 /// containers that are gone are taken off it. Another list is the owner's, and what a stopped helper saved tells
-/// what the owner changed still. Inputs: the saved snapshot, the list and the containers that are gone. Output:
-/// the answer, or why a list is malformed.
-pub fn settles(saved: &Snapshot, list: &[u8], gone: &Gone<'_>) -> Result<bool, &'static str> {
-    saved.wrote(&split(list)?.0, gone)
+/// what the owner changed still, unless nobody can tell who made it: [`without_container`] has it as the owner's then.
+/// Inputs: the saved snapshot, the list and whether it takes nothing from above, and the containers that are gone.
+/// Output: the answer, or why a list is malformed.
+pub fn settles(
+    saved: &Snapshot,
+    (list, cut): (&[u8], bool),
+    gone: &Gone<'_>,
+) -> Result<bool, &'static str> {
+    Ok(saved.unclear(list, cut, gone)? || saved.wrote((&split(list)?.0, cut), gone)?)
 }
 
 /// Stands in the record for a list that is not there.

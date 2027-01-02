@@ -6,7 +6,7 @@ use crate::grants::{self, Clearing, Record};
 use crate::held::Declared;
 use crate::order::{Step, steps};
 use crate::others::Others;
-use crate::plan::{Ace, same, within};
+use crate::plan::{Access, Ace, same, within};
 use crate::snapshot::{self, Gone, Snapshot};
 
 /// A start with a plan, or a release.
@@ -315,7 +315,14 @@ impl<'v, 't> Helper<'v, 't> {
                 cut: before.1,
                 folder: true,
             };
-            let Edit { noted, wanted } = edit(found, writes);
+            let Edit {
+                noted,
+                wanted,
+                unclear,
+            } = edit(found, writes);
+            if unclear {
+                self.done(Ask::Say)?;
+            }
             if noted.is_some() {
                 self.keep(shared, path, noted)?;
             }
@@ -350,14 +357,18 @@ impl<'v, 't> Helper<'v, 't> {
         let reaches = others.reaches(path, sid, wrote);
         let mut settles = true;
         if let Some(saved) = shared.snapshots.find(path).cloned() {
-            let (_, list) = self.folder(path)?;
+            let ((_, cut), list) = self.folder(path)?;
             let gone = Gone {
                 reaches: &reaches,
                 agents: &others.agents(sid),
                 private: &[],
             };
-            settles = snapshot::settles(&saved, &list, &gone).unwrap();
-            let kept = snapshot::without_container(&saved, Some(&list), &gone).unwrap();
+            let found = (&list[..], cut);
+            if saved.unclear(&list, cut, &gone).unwrap() {
+                self.done(Ask::Say)?;
+            }
+            settles = snapshot::settles(&saved, found, &gone).unwrap();
+            let kept = snapshot::without_container(&saved, Some(found), &gone).unwrap();
             if kept.is_some() {
                 self.keep(shared, path, kept)?;
             }
@@ -365,6 +376,7 @@ impl<'v, 't> Helper<'v, 't> {
         let taken = self.change(shared, path, |found, _| Edit {
             noted: None,
             wanted: reaches[0].without(found.list, 1).unwrap().map(Wanted::Same),
+            unclear: false,
         })?;
         if taken.is_ok() && settles {
             shared.written.push(path.to_owned());
@@ -401,6 +413,15 @@ impl<'v, 't> Helper<'v, 't> {
         Ok(failed)
     }
 
+    /// `acl::undo`.
+    fn undo(&mut self, shared: &mut Shared, path: &str, tries: Tries) -> Goes<()> {
+        let ((_, cut), list) = self.folder(path)?;
+        if let Some(known) = tries.undone((list, cut)) {
+            self.keep(shared, path, known)?;
+        }
+        Ok(())
+    }
+
     /// `Shared::guard_back` with `Shared::withdraw` and `acl::withdraw`.
     fn guard_back(
         &mut self,
@@ -419,6 +440,7 @@ impl<'v, 't> Helper<'v, 't> {
                     wanted: crate::dacl::without(found.list, sid)
                         .unwrap()
                         .map(Wanted::Same),
+                    unclear: false,
                 })?;
                 if did.is_err() {
                     return Ok(false);
@@ -431,16 +453,20 @@ impl<'v, 't> Helper<'v, 't> {
                     private: &[],
                 };
                 let mut did: Option<cuts::Withdrawal> = None;
+                let mut tries = Tries::of(Some(&saved));
                 let done = self.change(shared, path, |found, writes| {
+                    tries.known(found, writes);
                     let given_back =
                         writes > 0 && did.as_ref().is_some_and(|did| did.snapshot.is_none());
                     let decided =
                         cuts::withdrawing(sid, found, &saved, &gone, standing, given_back);
                     let (edit, now) = decided.unwrap();
+                    tries.note(edit.noted.clone());
                     did = Some(now);
                     edit
                 })?;
                 if done.is_err() {
+                    self.undo(shared, path, tries)?;
                     return Ok(false);
                 }
                 self.keep(shared, path, did.expect("it looked").snapshot)?;
@@ -692,7 +718,6 @@ impl<'v, 't> Helper<'v, 't> {
         self.save(grants::begun(&self.saved.entries, &marked), away.clone())?;
         let mut locked: Vec<&str> = Vec::new();
         for (ace, needs, ..) in &giving {
-            let first = shared.snapshots.find(&ace.path).cloned();
             let decides = if ace.access.cuts() {
                 cuts::cutting
             } else if needs.change {
@@ -709,7 +734,7 @@ impl<'v, 't> Helper<'v, 't> {
             let saved = shared.snapshots.find(&ace.path).cloned();
             let mut tries = Tries::of(saved.as_ref());
             let wrote = self.change(&mut shared, &ace.path, |found, writes| {
-                let known = tries.known(writes);
+                let known = tries.known(found, writes);
                 let edit = decides(role, (&ace.path, found), known, &gone).unwrap();
                 Edit {
                     noted: tries.note(edit.noted),
@@ -717,16 +742,21 @@ impl<'v, 't> Helper<'v, 't> {
                 }
             })?;
             let Ok(wrote) = wrote else {
+                self.undo(&mut shared, &ace.path, tries)?;
                 if ace.access.cuts() && self.stands(ace)? {
-                    self.keep(&mut shared, &ace.path, first)?;
                     locked.push(&ace.path);
                     continue;
                 }
+                self.settle(&mut shared)?;
                 self.done(Ask::Give)?;
                 return Ok(Ended::Left);
             };
             shared.written.push(ace.path.clone());
+            if ace.access == Access::Hidden {
+                self.settle(&mut shared)?;
+            }
             if wrote && !needs.change {
+                self.settle(&mut shared)?;
                 self.done(Ask::Give)?;
                 return Ok(Ended::Left);
             }

@@ -34,14 +34,6 @@ fn guard(
     )
 }
 
-/// A snapshot once its list is known to be on the path.
-fn settled(snapshot: Snapshot) -> Snapshot {
-    Snapshot {
-        before: None,
-        ..snapshot
-    }
-}
-
 const fn reach(container: &[u8]) -> Reach<'_> {
     Reach {
         container,
@@ -53,7 +45,7 @@ const fn reach(container: &[u8]) -> Reach<'_> {
 const fn gone<'a>(reaches: &'a [Reach<'a>]) -> Gone<'a> {
     Gone {
         reaches,
-        agents: &[],
+        agents: &[&CONTAINER, &TEAMMATE, &THIRD],
         private: &PRIVATE,
     }
 }
@@ -109,7 +101,7 @@ fn a_first_guard_keeps_the_explicit_entries_and_protection_it_found() {
     let again = guard(Some(&snapshot), HOOKS, &CONTAINER, true, &cut(), &cut()).unwrap();
     assert_eq!(
         again,
-        settled(snapshot.clone()),
+        snapshot.clone().settled(),
         "a path still at what was written stays unchanged"
     );
     let interrupted = guard(Some(&snapshot), HOOKS, &CONTAINER, false, &uncut(), &cut()).unwrap();
@@ -222,7 +214,7 @@ fn a_teammates_way_through_a_guarded_path_is_no_change_and_outlives_the_release(
     let first = guard(None, HOOKS, &CONTAINER, false, &uncut(), &cut()).unwrap();
     let opened = way(&cut());
     let again = guard(Some(&first), HOOKS, &CONTAINER, true, &opened, &opened).unwrap();
-    assert_eq!(again, settled(first.clone()), "nobody edited the list");
+    assert_eq!(again, first.clone().settled(), "nobody edited the list");
     let original = acl(&[ace(0, 0, 0x2, &OWNER)]);
     let released = release(&first, (&opened, true), &CONTAINER, &GONE_CONTAINER, false).unwrap();
     assert!(!released.owner_changed);
@@ -282,7 +274,7 @@ fn a_record_written_reads_back_the_same_and_damage_is_refused() {
         "C:",
         1,
     );
-    assert_eq!(decode(&older).unwrap(), [settled(first.clone())]);
+    assert_eq!(decode(&older).unwrap(), [first.clone().settled()]);
     let many: Vec<Snapshot> = (0..=PATHS_MAX)
         .map(|n| Snapshot {
             path: format!(r"C:\p{n}"),
@@ -341,7 +333,9 @@ fn a_list_that_grew_too_long_while_guarded_is_refused_and_not_saved() {
         ace(0, 3, READ_EXECUTE, &CONTAINER),
         ace(0, 3, READ_EXECUTE, &TEAMMATE),
     ]);
-    let saved = settled(guard(None, HOOKS, &CONTAINER, true, &cut(), &both).unwrap());
+    let saved = guard(None, HOOKS, &CONTAINER, true, &cut(), &both)
+        .unwrap()
+        .settled();
     let grown = |more: &dyn Fn(u8) -> Vec<u8>| {
         let more = (0..=u8::MAX).chain(0..=u8::MAX).map(more);
         let last = [
@@ -360,9 +354,9 @@ fn a_list_that_grew_too_long_while_guarded_is_refused_and_not_saved() {
         let last = super::release(&saved, (list, true), &CONTAINER, &GONE_CONTAINER, false);
         assert!(last.is_ok(), "the last guard keeps nothing: {last:?}");
     }
-    let kept = without_container(&saved, Some(&edited), &GONE_CONTAINER).unwrap();
+    let kept = without_container(&saved, Some((&edited, true)), &GONE_CONTAINER).unwrap();
     assert!(kept.is_none_or(|kept| kept.set.len() < LIST_BYTES_MAX));
-    let repeats = without_container(&saved, Some(&repeated), &GONE_CONTAINER);
+    let repeats = without_container(&saved, Some((&repeated, true)), &GONE_CONTAINER);
     assert_eq!(repeats.map(|_| ()), Err(TOO_LONG));
 }
 
@@ -380,11 +374,11 @@ fn a_container_that_goes_first_leaves_the_others_guard_whole() {
     let stale = release(&saved, (&now, true), &TEAMMATE, &GONE_TEAMMATE, false).unwrap();
     assert!(stale.owner_changed, "what an old snapshot leads to");
 
-    let kept = without_container(&saved, Some(&now), &GONE_CONTAINER)
+    let kept = without_container(&saved, Some((&now, true)), &GONE_CONTAINER)
         .unwrap()
         .unwrap();
     assert_eq!(
-        without_container(&kept, Some(&now), &GONE_CONTAINER),
+        without_container(&kept, Some((&now, true)), &GONE_CONTAINER),
         Ok(None)
     );
     let freed = release(&kept, (&now, true), &TEAMMATE, &GONE_TEAMMATE, false).unwrap();
@@ -393,7 +387,7 @@ fn a_container_that_goes_first_leaves_the_others_guard_whole() {
 
     let changed = acl(&[own, guards, ace(0, 0, 0x2, &OWNER)]);
     assert_eq!(
-        without_container(&saved, Some(&changed), &GONE_CONTAINER),
+        without_container(&saved, Some((&changed, true)), &GONE_CONTAINER),
         Ok(None)
     );
 }
@@ -406,14 +400,16 @@ fn one_after_the_other(entry: &[u8], role: Access, whole: bool, both: bool) -> R
     let own = ace(0, 3, FULL, &OWNER);
     let found = acl(&[own, entry.to_vec(), ace(0, 0x13, MODIFY, &CONTAINER)]);
     let mut now = converge(&found, &TEAMMATE, role, true).unwrap().unwrap();
-    let mut saved = guard(None, HOOKS, &TEAMMATE, false, &found, &now).unwrap();
+    let first = guard(None, HOOKS, &TEAMMATE, false, &found, &now).unwrap();
+    let mut saved = first.settled();
     if both {
         let set = converge(&now, &CONTAINER, role, true).unwrap();
         let set = set.unwrap_or(now.clone());
-        saved = guard(Some(&saved), HOOKS, &CONTAINER, true, &now, &set).unwrap();
+        let beside = guard(Some(&saved), HOOKS, &CONTAINER, true, &now, &set).unwrap();
+        saved = beside.settled();
         let first = release(&saved, (&set, true), &CONTAINER, &GONE_CONTAINER, true).unwrap();
         now = first.list.unwrap_or(set);
-        saved = first.snapshot.unwrap();
+        saved = first.snapshot.unwrap().settled();
     }
     let reach = reach(&CONTAINER);
     for walked in [whole, true] {
@@ -423,8 +419,8 @@ fn one_after_the_other(entry: &[u8], role: Access, whole: bool, both: bool) -> R
             without_any(&now, &CONTAINER)
         };
         now = off.unwrap().unwrap_or(now);
-        let kept = without_container(&saved, Some(&now), &GONE_CONTAINER).unwrap();
-        saved = kept.unwrap_or(saved);
+        let kept = without_container(&saved, Some((&now, true)), &GONE_CONTAINER).unwrap();
+        saved = kept.unwrap_or(saved).settled();
     }
     release(&saved, (&now, true), &TEAMMATE, &GONE_TEAMMATE, false).unwrap()
 }
@@ -500,7 +496,7 @@ fn what_is_kept_for_a_path_loses_nothing_but_the_entries_of_the_one_that_is_gone
         ..reach(&CONTAINER)
     }];
     let edited = acl(&[ace(0, 3, FULL, &OWNER)]);
-    for current in [None, Some(&edited[..])] {
+    for current in [None, Some((&edited[..], true))] {
         let kept = without_container(&saved, current, &gone(&read_only)).unwrap();
         let kept = kept.unwrap();
         assert_eq!(kept.original, acl(&others));
@@ -557,7 +553,8 @@ fn a_last_release_puts_nobody_back_who_is_being_released_beside_it() {
     let found = acl(&[own.clone(), other.clone()]);
     let set = converge(&found, &CONTAINER, Access::Hidden, true);
     let set = set.unwrap().unwrap();
-    let saved = guard(None, HOOKS, &CONTAINER, false, &found, &set).unwrap();
+    let saved = guard(None, HOOKS, &CONTAINER, false, &found, &set);
+    let saved = saved.unwrap().settled();
     let both = [reach(&CONTAINER), reach(&TEAMMATE)];
     for (gone, left) in [
         (gone(&both), vec![own.clone()]),
@@ -684,6 +681,7 @@ struct Place {
     saved: Option<Snapshot>,
     guards: Vec<&'static [u8]>,
     leaving: Vec<&'static [u8]>,
+    unclear: bool,
 }
 
 impl Place {
@@ -695,6 +693,7 @@ impl Place {
             saved: None,
             guards: Vec::new(),
             leaving: Vec::new(),
+            unclear: false,
         }
     }
 
@@ -739,7 +738,7 @@ impl Place {
     }
 
     fn settle(&mut self) {
-        self.saved = self.saved.take().map(settled);
+        self.saved = self.saved.take().map(Snapshot::settled);
     }
 
     fn does(&mut self, act: Act, stop: Stop) {
@@ -760,15 +759,23 @@ impl Place {
         }
     }
 
+    /// Notes whether nobody can tell now who made the list.
+    fn asks(&mut self, gone: &Gone<'_>) {
+        let saved = self.saved.as_ref();
+        self.unclear |=
+            saved.is_some_and(|saved| saved.unclear(&self.list, self.protected, gone).unwrap());
+    }
+
     fn starts(&mut self, sid: &'static [u8], guards: bool, stop: Stop) -> bool {
         let leaving: Vec<_> = self.leaving.iter().map(|sid| Self::reads(sid)).collect();
+        let gone = gone(&leaving);
+        self.asks(&gone);
         let role = if guards { self.role } else { Access::Modify };
         let target = converge(&self.list, sid, role, true).unwrap();
         let target = target.unwrap_or_else(|| self.list.clone());
         let noted = (guards || self.saved.is_some()).then(|| {
             let (saved, cut, list) = (self.saved.as_ref(), self.protected, &self.list);
-            let noted =
-                super::guard(saved, HOOKS, sid, cut, list, &target, &gone(&leaving)).unwrap();
+            let noted = super::guard(saved, HOOKS, sid, cut, list, &target, &gone).unwrap();
             match guards {
                 true => noted,
                 false => granted(noted, sid, role, true).unwrap(),
@@ -787,12 +794,14 @@ impl Place {
     fn ends(&mut self, sid: &'static [u8], stop: Stop) -> bool {
         let reaches: Vec<_> = self.leaving.iter().map(|sid| Self::reads(sid)).collect();
         let gone = gone(&reaches);
+        self.asks(&gone);
         let Some(saved) = self.saved.clone() else {
             let left = without(&self.list, sid).unwrap();
             return self.writes(None, left.map(|left| (left, None)), stop);
         };
         if !self.guards.contains(&sid) {
-            let noted = without_container(&saved, Some(&self.list), &gone).unwrap();
+            let noted =
+                without_container(&saved, Some((&self.list, self.protected)), &gone).unwrap();
             let left = reaches[0].without(&self.list, 1).unwrap();
             let done = self.writes(noted, left.map(|left| (left, None)), stop);
             if done {
@@ -808,7 +817,7 @@ impl Place {
         };
         let done = self.writes(noted, last.list.map(|list| (list, last.protected)), stop);
         if done {
-            self.saved = last.snapshot.map(settled);
+            self.saved = last.snapshot.map(Snapshot::settled);
         }
         done
     }
@@ -920,7 +929,8 @@ fn each_way(role: Access, change: impl Fn(&mut Place), holds: impl Fn(&Place, &[
 }
 
 /// Nothing the helper leaves behind when it is stopped is taken for the owner's change: the path ends as it
-/// was found, whatever was stopped in between.
+/// was found, whatever was stopped in between. Only where the helper says that nobody can tell who closed it may it
+/// stay closed, with the entries it was found with, and no helper that came to its end leaves that behind.
 #[test]
 fn a_path_nobody_changed_comes_back_whatever_was_stopped() {
     for role in [Access::ReadOnly, Access::Hidden] {
@@ -935,7 +945,14 @@ fn a_path_nobody_changed_comes_back_whatever_was_stopped() {
             for act in last {
                 place.does(act, Stop::Never);
             }
+            let stopped = done.iter().any(|(_, stop)| *stop != Stop::Never);
+            assert!(stopped || !place.unclear, "{role:?} {done:?}");
             let whole = (place.list, place.protected, place.saved);
+            if place.unclear && whole.1 {
+                let closed = closed(&Place::uncut()).unwrap();
+                assert_eq!(whole, (closed, true, None), "{role:?} {done:?}");
+                continue;
+            }
             assert_eq!(whole, (Place::uncut(), false, None), "{role:?} {done:?}");
         }
     }
@@ -961,7 +978,7 @@ fn a_grant_on_a_guarded_path_outlives_the_guards() {
 #[test]
 fn an_entry_that_is_going_may_be_gone_and_none_may_be_new() {
     let (saved, set) = guarded_beside_two_entries();
-    let saved = settled(saved);
+    let saved = saved.settled();
     let leaving = [reach(&CONTAINER)];
     let changed = |list: &[u8], leaving: &[Reach<'_>]| {
         let again = super::guard(
@@ -1023,7 +1040,7 @@ fn start(
         access,
     };
     let edit = cutting(role, (HOOKS, found(list, cut)), saved, &Gone::default())?;
-    let noted = edit.noted.expect("a guard keeps a snapshot");
+    let noted = edit.noted.expect("a guard keeps a snapshot").settled();
     Ok((noted, left(edit.wanted, list)))
 }
 

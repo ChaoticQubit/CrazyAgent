@@ -94,6 +94,22 @@ pub fn packages(saved: &[u8], written: &[&[u8]], list: &[u8]) -> Result<Entries,
     Ok(kept)
 }
 
+/// The allows for packaged programs that one list has and another one has not, those a list holds and those it lacks.
+/// Inputs: the list, the one and the other. Output: both, or why one is malformed.
+pub fn apart(list: &[u8], one: &[u8], other: &[u8]) -> Result<(Entries, Entries), &'static str> {
+    let (here, other) = (of(list)?, of(other)?);
+    let only = of(one)?.into_iter().filter(|entry| !other.contains(entry));
+    Ok(only.partition(|entry| here.contains(entry)))
+}
+
+/// Whether one of some allows is an owner's, whole or as a guard left it, that a list does not hold whole. Inputs: the
+/// allows, the owner's and the list. Output: the answer, or why the list is malformed.
+pub fn lacks(gone: &Entries, owners: &Entries, list: &[u8]) -> Result<bool, &'static str> {
+    let here = of(list)?;
+    let mut lacking = owners.iter().filter(|whole| !here.contains(whole));
+    Ok(lacking.any(|whole| gone.iter().any(|entry| left_of(entry, whole))))
+}
+
 /// Whether a list holds something a guard made that the path does not have without one. Inputs: the list the guard
 /// left, the saved list and the list now. Output: the answer, or why one is malformed.
 pub fn tells(guarded: &[u8], saved: &[u8], list: &[u8]) -> Result<bool, &'static str> {
@@ -105,10 +121,16 @@ pub fn tells(guarded: &[u8], saved: &[u8], list: &[u8]) -> Result<bool, &'static
         .any(|entry| !own.contains(entry) && now.contains(entry)))
 }
 
-/// A list with the packages' allows as the owner has them in the place of what a guard left of them; every other
-/// entry stays byte for byte and in order. Inputs: the list, the allows and whether the path takes nothing from
-/// above, where what it inherited before is an entry of its own. Output: the list, or why one is malformed or too
-/// long.
+/// Whether the packages' allows among some entries are just those that are given, in whatever order.
+fn same_allows(entries: &Entries, packages: &Entries) -> bool {
+    let mut here = entries.iter().filter(|entry| lets_in(entry));
+    here.all(|entry| packages.contains(entry)) && packages.iter().all(|one| entries.contains(one))
+}
+
+/// A list with the packages' allows as the owner has them in the place of what a guard left of them; every other entry
+/// stays byte for byte and in order, and so does a list that has just those allows. Inputs: the list, the allows and
+/// whether the path takes nothing from above, where what it inherited before is an entry of its own. Output: the list,
+/// or why one is malformed or too long.
 pub fn with_packages(list: &[u8], packages: &Entries, cut: bool) -> Result<Vec<u8>, &'static str> {
     let mut wanted = Entries::new();
     for entry in packages.iter().filter(|entry| cut || !inherited(entry)) {
@@ -119,6 +141,9 @@ pub fn with_packages(list: &[u8], packages: &Entries, cut: bool) -> Result<Vec<u
         }
     }
     let (above, own): (Entries, Entries) = all(list)?.into_iter().partition(|one| inherited(one));
+    if same_allows(&own, &wanted) {
+        return Ok(list.to_vec());
+    }
     let mut entries = Entries::new();
     for entry in own {
         if lets_in(&entry) && packages.iter().any(|whole| left_of(&entry, whole)) {
@@ -133,12 +158,13 @@ pub fn with_packages(list: &[u8], packages: &Entries, cut: bool) -> Result<Vec<u
 }
 
 /// A list that holds the packages' allows as they are given, also those with the flag that says they were
-/// inherited, and none of its own ones; every other entry stays. Output: the list, or why one is malformed or too
-/// long.
+/// inherited, and none of its own ones; every other entry stays where it is, and so does each of those allows that
+/// is there. Output: the list, or why one is malformed or too long.
 pub fn holding(list: &[u8], packages: &Entries) -> Result<Vec<u8>, &'static str> {
     let mut entries = all(list)?;
-    entries.retain(|entry| !lets_in(entry));
-    let (above, own): (Entries, Entries) = packages.iter().cloned().partition(|one| inherited(one));
+    entries.retain(|entry| !lets_in(entry) || packages.contains(entry));
+    let fresh = packages.iter().filter(|one| !entries.contains(one));
+    let (above, own): (Entries, Entries) = fresh.cloned().partition(|one| inherited(one));
     entries.extend(own);
     entries.extend(above);
     list_from(&list[..ACL_HEADER_BYTES], &entries)

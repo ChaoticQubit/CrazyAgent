@@ -7,7 +7,7 @@ use super::walk::{Stopped, limit};
 use super::ways::Walk;
 use super::{BoundaryError, Words, acl, container, failing, given};
 use crate::back::{Root, walks};
-use crate::cuts::{Snapshots, narrowed};
+use crate::cuts::{Needs, Snapshots, narrowed};
 use crate::grants::{self, RECORD_BYTES_MAX, granting};
 use crate::order::{Step, steps};
 use crate::others::{Others, Standing};
@@ -310,38 +310,10 @@ impl Record {
         let marked = giving.iter().filter(|(.., follows)| *follows);
         let marked: Vec<&str> = marked.map(|(ace, ..)| ace.path.as_str()).collect();
         self.save(grants::begun(&self.saved.entries, &marked), away.clone())?;
-        let mut locked = Vec::new();
-        for (ace, needs, at, _) in &giving {
-            let spot = &handed[*at].spot;
-            if ace.access.cuts() {
-                let saved = shared.find(&ace.path).cloned();
-                match shared.cut(container, ace, spot, &others) {
-                    Ok(true) if !needs.change => return Err(CHANGED),
-                    Ok(_) => {}
-                    Err(BoundaryError::Locked(path))
-                        if locked.len() < LOCKED_MAX && acl::stands(container, ace, spot)? =>
-                    {
-                        shared.keep(&ace.path, saved)?;
-                        say(format_args!(
-                            "crazyagent-win-boundary: this agent cannot read {path}: another program \
-                             keeps a lock on it"
-                        ));
-                        locked.push(ace.path.as_str());
-                    }
-                    Err(error) => return Err(error),
-                }
-            } else if needs.change
-                && shared.give(container, ace, spot, &others)?
-                && needs.narrows_a_root(ace.access)
-            {
-                let line = narrowed(&ace.path);
-                say(format_args!("crazyagent-win-boundary: {line}"));
-            }
-            if ace.access.writes_below() && failing("stopped") {
-                std::process::exit(STOPPED_EXIT);
-            }
-        }
-        shared.settle()?;
+        let locked = shared.give_all(container, &giving, &handed, &others);
+        let settled = shared.settle();
+        let locked = locked?;
+        settled?;
         drop(shared);
         let strict: Vec<&str> = giving
             .iter()
@@ -746,6 +718,51 @@ impl Shared {
         })
     }
 
+    /// Has each path of a plan get the container's entries, guarded paths first, as [`Record::reconcile`] says. What
+    /// a path had before is forgotten right after its list is written where that one may look like one its owner
+    /// makes by closing the path. Inputs: the container SID, the plan, what follows it, in which each path's place is
+    /// named, and the other records. Output: the guarded paths that another program keeps a lock on, or the refusal
+    /// or failed step.
+    fn give_all<'a>(
+        &mut self,
+        container: &Words,
+        giving: &[(&'a Ace, Needs, usize, bool)],
+        handed: &[Below<'_>],
+        others: &Others,
+    ) -> Result<Vec<&'a str>, BoundaryError> {
+        let mut locked = Vec::new();
+        for (ace, needs, at, _) in giving {
+            let spot = &handed[*at].spot;
+            if ace.access.cuts() {
+                match self.cut(container, ace, spot, others) {
+                    Ok(true) if !needs.change => return Err(CHANGED),
+                    Ok(_) if ace.access == Access::Hidden => self.settle()?,
+                    Ok(_) => {}
+                    Err(BoundaryError::Locked(path))
+                        if locked.len() < LOCKED_MAX && acl::stands(container, ace, spot)? =>
+                    {
+                        say(format_args!(
+                            "crazyagent-win-boundary: this agent cannot read {path}: another program \
+                             keeps a lock on it"
+                        ));
+                        locked.push(ace.path.as_str());
+                    }
+                    Err(error) => return Err(error),
+                }
+            } else if needs.change
+                && self.give(container, ace, spot, others)?
+                && needs.narrows_a_root(ace.access)
+            {
+                let line = narrowed(&ace.path);
+                say(format_args!("crazyagent-win-boundary: {line}"));
+            }
+            if ace.access.writes_below() && failing("stopped") {
+                std::process::exit(STOPPED_EXIT);
+            }
+        }
+        Ok(locked)
+    }
+
     /// Cuts one guarded path for a planned role, saving its snapshot before its list changes, so
     /// a launch stopped between the two still knows the original. What lies below follows later
     /// ([`given::hand_on`]). Output: whether the list was written.
@@ -763,15 +780,8 @@ impl Shared {
             agents: &others.agents(&sid),
             private: &[],
         };
-        let wrote = acl::cut(
-            container,
-            ace,
-            spot,
-            &leave,
-            saved.as_ref(),
-            &gone,
-            |snapshot| self.keep(&ace.path, Some(snapshot)),
-        )?;
+        let keep = |snapshot| self.keep(&ace.path, snapshot);
+        let wrote = acl::cut(container, ace, spot, &leave, saved.as_ref(), &gone, keep)?;
         self.written.push(ace.path.clone());
         Ok(wrote)
     }
@@ -792,15 +802,8 @@ impl Shared {
             agents: &others.agents(&sid),
             private: &[],
         };
-        let wrote = acl::give(
-            container,
-            ace,
-            spot,
-            &leave,
-            saved.as_ref(),
-            &gone,
-            |snapshot| self.keep(&ace.path, Some(snapshot)),
-        )?;
+        let keep = |snapshot| self.keep(&ace.path, snapshot);
+        let wrote = acl::give(container, ace, spot, &leave, saved.as_ref(), &gone, keep)?;
         self.written.push(ace.path.clone());
         Ok(wrote)
     }
@@ -1058,15 +1061,9 @@ impl Shared {
         let (path, _) = at;
         let saved = self.find(path).cloned();
         let leave = self.turn.leave();
-        let withdrawal = acl::withdraw(
-            container,
-            at,
-            &leave,
-            saved.as_ref(),
-            gone,
-            standing,
-            |snapshot| self.keep(path, Some(snapshot)),
-        )?;
+        let keep = |snapshot| self.keep(path, snapshot);
+        let saved_now = saved.as_ref();
+        let withdrawal = acl::withdraw(container, at, &leave, saved_now, gone, standing, keep)?;
         assert!(saved.is_some() || withdrawal.snapshot.is_none());
         if withdrawal.owner_changed {
             say(format_args!(

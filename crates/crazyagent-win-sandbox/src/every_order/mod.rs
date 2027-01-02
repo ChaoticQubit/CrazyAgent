@@ -561,7 +561,8 @@ impl Orders<'_> {
                     );
                 }
                 let misses = at == CHILD && state.actors[me].misses;
-                if quiet && whole && !closed && !misses {
+                let unclear = at >= GUARDED && state.disk.unclear;
+                if quiet && whole && !closed && !misses && !unclear {
                     let left = match guarded {
                         true => wanted & state.actors[me].left[at],
                         false => wanted,
@@ -607,6 +608,8 @@ impl Orders<'_> {
 
     /// Ends every agent that is left and looks at what the owner has then. While a program holds the guarded
     /// folder or deletes the one in there, all but that one is the owner's again already, whoever else it waits for.
+    /// Where a helper was stopped and the next one says that nobody can tell who made the list, the folder may stay
+    /// closed to the one above and to packaged programs, and lets nobody in whom its owner does not.
     fn end(&mut self, state: State) {
         let mut disk = state.disk;
         if self.ends.insert((disk, state.owner), ()).is_some() {
@@ -614,7 +617,7 @@ impl Orders<'_> {
         }
         if disk.way != Way::Free {
             self.release_left(&mut disk);
-            if disk.way != Way::Away && state.owner.cut == 0 {
+            if disk.way != Way::Away && state.owner.cut == 0 && !disk.unclear {
                 let done = usize::from(state.owner.done);
                 for at in [0, GUARDED] {
                     let (list, cut) = disk.folders[at];
@@ -648,7 +651,13 @@ impl Orders<'_> {
         let lists = owners.map(|(list, _)| parts(&self.known.values.lists.get(list)));
         let while_cut = (0..done).filter(|edit| state.owner.cut >> edit & 1 == 1);
         let edits = self.case.edits;
-        let loose = while_cut.filter_map(|edit| Some(edits[edit]?.at)).min();
+        let loose = while_cut.filter_map(|edit| Some(edits[edit]?.at));
+        let unclear = disk.unclear.then_some(GUARDED);
+        assert!(
+            unclear.is_none() || (state.kills, state.fails) != (self.case.kills, self.case.fails),
+            "every helper knows whose a list is"
+        );
+        let loose = loose.chain(unclear).min();
         for (at, path) in PATHS.iter().enumerate() {
             if loose.is_none_or(|loose| at < loose) {
                 assert_eq!(disk.folders[at].1, owners[at].1, "{path} stays cut or open");
@@ -672,8 +681,9 @@ impl Orders<'_> {
             };
             for entry in &lists[at] {
                 let kept = held[at].iter().any(|held| same(held, entry));
+                let shut_out = unclear.is_some() && crate::dacl::package(&entry[8..]);
                 assert!(
-                    kept || taken(entry),
+                    kept || taken(entry) || shut_out,
                     "the owner's entry is lost in {path}: {entry:02x?} {held:02x?}"
                 );
                 assert!(
@@ -688,7 +698,7 @@ impl Orders<'_> {
             let last = done.checked_sub(1).and_then(|last| edits[last]);
             if last.is_some_and(|last| last.opens() && last.at == at) {
                 assert!(
-                    !disk.folders[at].1,
+                    !disk.folders[at].1 || unclear.is_some(),
                     "{path} is cut though its owner opened it"
                 );
             }

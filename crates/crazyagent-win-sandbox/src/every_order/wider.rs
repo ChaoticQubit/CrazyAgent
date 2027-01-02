@@ -330,6 +330,61 @@ fn what_the_owner_takes_off_as_it_is_seen_stays_off() {
     run("taken off as seen", &all, LETS_IN, &changes, (1, 0));
 }
 
+/// What the owner does to the guarded folder at any moment of two agents, in a project that lets nobody in, in one
+/// whose guarded folder does and in one that lets others in from above: the owner closes the folder, closes it and
+/// takes one off, takes one off as it is seen, or has it take from above again. Inputs: a name, and how many helpers
+/// are stopped and how many writes fail.
+fn whatever_the_owner_does(name: &str, stopped: (u8, u8)) {
+    let (close, seen) = (Kind::Close, Kind::TakeOffSeen(&OTHER));
+    let changes = [
+        does(close),
+        [close, seen].map(|kind| does(kind)[0]),
+        does(seen),
+        does(Kind::Open),
+    ];
+    for (own, lets) in [
+        (PLAIN, "nobody"),
+        (LETS_IN, "others"),
+        (LETS_IN_ABOVE, "others from above"),
+    ] {
+        let name = format!("{name}, lets {lets} in");
+        run(&name, &two(), own, &changes, stopped);
+    }
+}
+
+#[test]
+fn what_the_owner_changes_beside_two_agents_stays() {
+    whatever_the_owner_does("changed", (0, 0));
+}
+
+/// A write of a helper's fails, right before the owner changes the folder or after it.
+#[test]
+fn what_the_owner_changes_beside_a_write_that_fails_stays() {
+    whatever_the_owner_does("changed, one write fails", (0, 1));
+}
+
+/// A helper is stopped at any step, so that what it noted and the list on the folder may be apart.
+#[test]
+fn what_the_owner_changes_beside_a_stopped_helper_stays() {
+    whatever_the_owner_does("changed, one stopped", (1, 0));
+}
+
+/// The owner had cut the folder before any agent came. It has its list back in the very order it had, or as the
+/// owner opened it since.
+#[test]
+fn a_folder_its_owner_had_cut_comes_back_beside_a_stopped_helper_or_a_failed_write() {
+    let changes = [
+        NO_EDIT,
+        does(Kind::Open),
+        [Kind::Close, Kind::Open].map(|kind| does(kind)[0]),
+    ];
+    for lets in [None, Some(GUARDED)] {
+        let own = Own { cut: true, lets };
+        run("had cut, one stopped", &two(), own, &changes, (1, 0));
+        run("had cut, one write fails", &two(), own, &changes, (0, 1));
+    }
+}
+
 /// An agent starts with any profile, then with any other and with any third one, where one of its helpers may be
 /// stopped at every step: it can do what the last profile names each time.
 #[test]

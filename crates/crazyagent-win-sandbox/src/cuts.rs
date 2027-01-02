@@ -33,11 +33,14 @@ pub enum Wanted {
     Own(Vec<u8>),
 }
 
-/// One change of a guarded path: the snapshot to save first and the list to write then, none where it stays.
+/// One change of a guarded path: the snapshot to save first and the list to write then, none where it stays, and
+/// whether nobody can tell if the owner or a helper that was stopped made the list it has now, which then counts as
+/// the owner's ([`Snapshot::unclear`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edit {
     pub noted: Option<Snapshot>,
     pub wanted: Option<Wanted>,
+    pub unclear: bool,
 }
 
 /// What a planned role takes on its path: whether the list changes, and whether that changes what others
@@ -65,6 +68,15 @@ pub fn narrowed(root: &str) -> String {
     )
 }
 
+/// What the helper's log says where nobody can tell who made the list on a path ([`Snapshot::unclear`]). Input: the
+/// path. Output: one line that names it.
+pub fn left_as_found(path: &str) -> String {
+    format!(
+        "the access list of {path} stays as it is now, since nobody can tell whether its owner changed it or a helper \
+         that was stopped did; look at who may open it, and have it inherit from its folder again if it should"
+    )
+}
+
 /// What withdrawing a container from a path did: what the shared record keeps for the path (None removes
 /// it), and whether the owner's own list was kept because it changed while guarded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,11 +87,12 @@ pub struct Withdrawal {
 
 /// What a change of a path that is tried several times goes by: its snapshot as it was when this helper wrote the
 /// list last. What a try noted counts only once that try wrote its list: where others changed the path before it
-/// could, the next try sees what they made of it.
+/// could, the next try sees what they made of it, and where the last one failed, what it noted is undone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tries {
     known: Option<Snapshot>,
     noted: Option<Snapshot>,
+    found: Option<(Vec<u8>, bool)>,
     writes: u32,
 }
 
@@ -89,14 +102,16 @@ impl Tries {
         Self {
             known: saved.cloned(),
             noted: None,
+            found: None,
             writes: 0,
         }
     }
 
-    /// The snapshot the next try goes by. Input: how many tries wrote a list so far.
-    pub fn known(&mut self, writes: u32) -> Option<&Snapshot> {
+    /// The snapshot the next try goes by. Inputs: the list it finds and how many tries wrote one so far.
+    pub fn known(&mut self, found: Found<'_>, writes: u32) -> Option<&Snapshot> {
+        self.found = Some((found.list.to_vec(), found.cut));
         if writes > self.writes {
-            self.known = self.noted.take();
+            self.known = self.noted.take().map(Snapshot::settled);
             self.writes = writes;
         }
         self.known.as_ref()
@@ -108,6 +123,14 @@ impl Tries {
     pub fn note(&mut self, noted: Option<Snapshot>) -> Option<Snapshot> {
         let unwritten = std::mem::replace(&mut self.noted, noted.clone()).is_some();
         noted.or_else(|| self.known.clone().filter(|_| unwritten))
+    }
+
+    /// What to save once the last try failed: the snapshot it went by, when the path still has the list it found, so
+    /// that the one it did not write is never taken for the boundary's. Input: the list on the path now and whether it
+    /// takes nothing from above. Output: that snapshot, none when there was none, or nothing at all when what the
+    /// try noted stays.
+    pub fn undone(self, now: (Vec<u8>, bool)) -> Option<Option<Snapshot>> {
+        (self.found == Some(now)).then_some(self.known)
     }
 }
 
@@ -163,6 +186,18 @@ pub fn cutting(
     Ok(Edit {
         noted: Some(noted),
         wanted: rewrite.then_some(Wanted::Cut(target)),
+        unclear: unclear(saved, found, gone)?,
+    })
+}
+
+/// Whether nobody can tell who made the list a guard or a root finds ([`Snapshot::unclear`]).
+fn unclear(
+    saved: Option<&Snapshot>,
+    found: Found<'_>,
+    gone: &Gone<'_>,
+) -> Result<bool, &'static str> {
+    saved.map_or(Ok(false), |saved| {
+        saved.unclear(found.list, found.cut, gone)
     })
 }
 
@@ -187,6 +222,7 @@ pub fn giving(
         _ => None,
     };
     Ok(Edit {
+        unclear: noted.is_some() && unclear(saved, found, gone)?,
         noted,
         wanted: target.map(Wanted::Same),
     })
@@ -219,6 +255,7 @@ pub fn withdrawing(
         let edit = Edit {
             noted: None,
             wanted: wanted.map(Wanted::Same),
+            unclear: uncut && saved.unclear(found.list, false, gone)?,
         };
         let withdrawal = Withdrawal {
             snapshot: None,
@@ -245,7 +282,12 @@ pub fn withdrawing(
         snapshot: release.snapshot,
         owner_changed: release.owner_changed,
     };
-    Ok((Edit { noted, wanted }, withdrawal))
+    let edit = Edit {
+        noted,
+        wanted,
+        unclear: saved.unclear(found.list, found.cut, gone)?,
+    };
+    Ok((edit, withdrawal))
 }
 
 /// Whether a path still names a container once its guard there is taken back. What a path takes from the
@@ -433,7 +475,7 @@ mod tests {
         let Some(Wanted::Cut(set)) = edit.wanted else {
             panic!("{edit:?}");
         };
-        (edit.noted.unwrap(), set)
+        (edit.noted.unwrap().settled(), set)
     }
 
     fn ended(saved: &Snapshot, found: Found<'_>, standing: Standing) -> (Edit, Withdrawal) {
@@ -659,19 +701,45 @@ mod tests {
             Snapshot { changed, ..saved }
         };
         let (first, second) = (snapshot(false), snapshot(true));
+        let owners = list(&[allow(3, FULL, &OWNER)]);
+        let there = at(&owners, false);
         let mut tries = Tries::of(None);
-        assert_eq!(tries.known(0), None);
+        assert_eq!(tries.known(there, 0), None);
         assert_eq!(tries.note(Some(first.clone())), Some(first.clone()));
-        assert_eq!(tries.known(0), None, "it did not write");
+        assert_eq!(tries.known(there, 0), None, "it did not write");
         assert_eq!(tries.note(Some(first.clone())), Some(first.clone()));
-        assert_eq!(tries.known(1), Some(&first));
+        assert_eq!(tries.known(there, 1), Some(&first));
         assert_eq!(tries.note(Some(second.clone())), Some(second.clone()));
-        assert_eq!(tries.known(1), Some(&first), "it did not write");
+        assert_eq!(tries.known(there, 1), Some(&first), "it did not write");
         assert_eq!(tries.note(None), Some(first.clone()), "the older one again");
         assert_eq!(tries.note(None), None, "that one is saved");
         assert_eq!(tries.note(Some(second.clone())), Some(second.clone()));
-        assert_eq!(tries.known(2), Some(&second));
+        assert_eq!(tries.known(there, 2), Some(&second));
         assert_eq!(tries.note(None), None);
+    }
+
+    /// A change of a path failed: what it noted is undone when the path still has the list it found. It stays when the
+    /// path has another list, since that one may be the list it noted.
+    #[test]
+    fn what_a_failed_try_noted_is_undone_where_it_wrote_nothing() {
+        let found = list(&[allow(3, FULL, &OWNER)]);
+        let (noted, set) = guarded(Access::ReadOnly, &found);
+        for saved in [
+            None,
+            Some(Snapshot {
+                changed: true,
+                ..noted.clone()
+            }),
+        ] {
+            let mut tries = Tries::of(saved.as_ref());
+            tries.known(at(&found, false), 0);
+            tries.note(Some(noted.clone()));
+            let undone = |now| tries.clone().undone(now);
+            assert_eq!(undone((found.clone(), false)), Some(saved));
+            for now in [(set.clone(), true), (found.clone(), true)] {
+                assert_eq!(undone(now), None);
+            }
+        }
     }
 
     /// An entry that gives no more than a root's role leaves, on the root and below it, stays one entry.
