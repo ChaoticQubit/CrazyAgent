@@ -1,4 +1,4 @@
-import { REFUSED, RUN_REFUSED } from "./terminal-words.js";
+import { REFUSED, RUN_REFUSED, SHELL_REFUSED } from "./terminal-words.js";
 
 /** The bundled screens whose terminal node gets a live terminal and whose terminal action ids
  * are obeyed. */
@@ -79,10 +79,12 @@ export function sentence(code) {
 }
 
 /** The sentence and the button for an opening the shell or the host refused. Inputs: the
- * code and the agent asked for, when one was. Output: `message` and `fix`. */
-function refusal(code, agent) {
-  const message = Object.hasOwn(REFUSED, code)
-    ? REFUSED[code]
+ * code, whether it was a project's shell and the agent asked for, when one was. Output: `message` and
+ * `fix`. */
+function refusal(code, shell, agent) {
+  const words = shell ? SHELL_REFUSED : REFUSED;
+  const message = Object.hasOwn(words, code)
+    ? words[code]
     : `The terminal could not open (${code.slice(0, 64)}). Try again.`;
   if (code === "agents_not_running" && agent !== undefined) return { message, fix: { label: "Start again", start: agent } };
   return { message, fix: Object.hasOwn(FIXES, code) ? FIXES[code] : RETRY };
@@ -321,7 +323,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
           [message, fix] = [unrun(code, UNSURE), null];
           if (code === "terminal_command_changed") again();
         } else if (code === UNANSWERED_CODE) [message, fix] = [UNSURE_START, null];
-        else ({ message, fix } = refusal(code, target.kind === "attach" ? target.id : undefined));
+        else ({ message, fix } = refusal(code, item.shell === true, target.kind === "attach" ? target.id : undefined));
         if (message !== WAITING && known !== undefined) known.note = "";
       }
     } finally {

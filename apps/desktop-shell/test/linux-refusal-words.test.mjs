@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { REFUSED, RUN_REFUSED } from "../frontend/terminal-words.js";
+import * as words from "../frontend/terminal-words.js";
 import { loadPlugin, ok, texts } from "./fake-host.mjs";
 
+const { REFUSED, RUN_REFUSED } = words;
 const read = (path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
 const CONSTS = read("crates/kernel/sandbox/src/profile/consts.rs");
 const CODES = Array.from(CONSTS.matchAll(/^pub const [A-Z_]+: &str =\s*"((?:agents|linux)_[a-z_]+)";/gmu), (found) => found[1]);
@@ -20,10 +21,25 @@ test("every reason an agent is not started on Linux says what to do next, the sa
   for (const code of [...CODES, "agents_sandbox_refused", "exec_wrap_refused"]) {
     const said = REFUSED[code];
     assert.equal(PAGE.get(code), said, code);
-    if (CODES.includes(code)) assert.equal(RUN_REFUSED[code], said, code);
     assert.match(said ?? "", /didn't start/u, code);
     assert.match(said.slice(said.search(/[:.]/u)), DOES, `${code}: ${said}`);
     assert.doesNotMatch(said, INSIDER, code);
+  }
+});
+
+test("a project's shell that did not open says so itself and speaks of no agent, in the app and in its editor", () => {
+  const editor = read("apps/ide-extension/src/words.ts");
+  for (const code of CODES) {
+    const said = words.SHELL_REFUSED?.[code] ?? "";
+    assert.match(said, /^The terminal didn't open\. [A-Z]/u, code);
+    assert.doesNotMatch(said.replaceAll(/"[^"]*"/gu, ""), /\bagents?\b|\bthem\b/iu, `${code}: ${said}`);
+    assert.match(said, DOES, code);
+    assert.doesNotMatch(said, INSIDER, code);
+    assert.equal(RUN_REFUSED[code], said, code);
+    assert.ok(editor.includes(`  ${code}: ${JSON.stringify(said)},\n`), `the editor's ${code}`);
+  }
+  for (const [code, said] of Object.entries(words.SHELL_REFUSED ?? {})) {
+    if (!CODES.includes(code) && code in REFUSED) assert.equal(said, REFUSED[code], code);
   }
 });
 

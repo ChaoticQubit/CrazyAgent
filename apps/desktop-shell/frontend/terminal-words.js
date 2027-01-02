@@ -15,7 +15,7 @@ const HIDDEN = Object.freeze({
   hidden_paths_too_many: "This project hides more than 8 folders, so nothing started. Fix the list in the project's settings.",
 });
 
-/** What this Linux or its settings lack to hold an agent or a project's shell. */
+/** What this Linux or its settings lack to hold an agent. */
 const UNHELD = Object.freeze({
   agents_supervisor_off: "Agents didn't start: a check that protects your Git history is turned off. Open Settings, Sandbox, set Linux call supervisor to On, then start the agent again.",
   agents_as_root: "Agents didn't start: CrazyAgent was opened as the administrator (root), where it can't protect your Git history. Close it, then open it from your own account, without sudo.",
@@ -31,6 +31,24 @@ const UNHELD = Object.freeze({
   linux_hidden_needs_namespaces: "Agents didn't start: this project hides folders, which needs the bubblewrap package, and that isn't installed or isn't allowed to run here. Install it from your system's software store and restart this computer, or take the folders off \"Folders agents can't open\" in the project's settings, under Sandbox.",
   linux_hidden_mounted_again: "Agents didn't start: a hidden folder of this project can also be reached at another place on this computer, such as a connected drive. Disconnect that place, or take the folder off \"Folders agents can't open\" in the project's settings, under Sandbox.",
   linux_hidden_mounts_not_private: "Agents didn't start: this Linux can't keep this project's hidden folders out of their sight. Restart this computer and try again. If this stays, take the folders off \"Folders agents can't open\" in the project's settings, under Sandbox.",
+});
+
+/** The same lacks, as a project's shell that did not open says them. */
+const UNHELD_SHELL = Object.freeze({
+  agents_supervisor_off: "The terminal didn't open. A check that protects your Git history is turned off. Open Settings, Sandbox, set Linux call supervisor to On, then try again.",
+  agents_as_root: "The terminal didn't open. CrazyAgent was opened as the administrator (root), where it can't protect your Git history. Close it, then open it from your own account, without sudo.",
+  agents_need_landlock: "The terminal didn't open. Landlock, the part of Linux that limits what a terminal can reach, is missing or turned off. It needs Linux 6.2 or newer with Landlock turned on. If your Linux is older, install your system's updates or move to a newer version of your system, such as Ubuntu 24.04. If it is new enough, add landlock to the lsm= list in Linux's startup settings to turn Landlock on. Then restart this computer.",
+  agents_need_landlock_ports: "The terminal didn't open. Landlock, the part of Linux that limits what a terminal can reach on the network, is missing or turned off. It needs Linux 6.7 or newer with Landlock turned on. If your Linux is older, install your system's updates or move to a newer version of your system, such as Ubuntu 24.04. If it is new enough, add landlock to the lsm= list in Linux's startup settings to turn Landlock on. Then restart this computer.",
+  agents_supervisor_unavailable: "The terminal didn't open. This Linux won't run the part of CrazyAgent that protects your Git history. Install your system's updates and CrazyAgent's newest version, restart this computer, then try again.",
+  agents_run_group_unavailable: "The terminal didn't open. CrazyAgent couldn't make sure it can stop everything a terminal starts. Close CrazyAgent and open it from your desktop's app menu, not from a remote session. If this stays, install the bubblewrap package from your system's software store, then try again.",
+  agents_sandbox_helper_missing: "The terminal didn't open. A part of CrazyAgent's sandbox is missing, so install CrazyAgent again.",
+  linux_sandbox_not_full: "The terminal didn't open. This Linux can't hold everything CrazyAgent limits, and your settings say to start nothing without that. Install your system's updates and the bubblewrap package, or turn off \"Refuse agents without the full Linux sandbox\" in Settings, Sandbox.",
+  linux_limited_network_off: "The terminal didn't open. Your settings say to start nothing with a limited network on Linux. Open Settings, Sandbox and set Linux limited-network sockets to TCP only, then try again.",
+  linux_resolver_needs_udp: "The terminal didn't open. Your shell can't look up internet addresses in the one way your settings allow. Open Settings, Sandbox and set Linux limited-network sockets to TCP ports only, which also lets programs here reach other computers.",
+  linux_harness_unchecked: "The terminal didn't open. CrazyAgent couldn't check the file that starts your shell. Open Settings, Sandbox and set Linux limited-network sockets to TCP ports only, which also lets programs here reach other computers.",
+  linux_hidden_needs_namespaces: "The terminal didn't open. This project hides folders, which needs the bubblewrap package, and that isn't installed or isn't allowed to run here. Install it from your system's software store and restart this computer, or take the folders off \"Folders agents can't open\" in the project's settings, under Sandbox.",
+  linux_hidden_mounted_again: "The terminal didn't open. A hidden folder of this project can also be reached at another place on this computer, such as a connected drive. Disconnect that place, or take the folder off \"Folders agents can't open\" in the project's settings, under Sandbox.",
+  linux_hidden_mounts_not_private: "The terminal didn't open. This Linux can't keep this project's hidden folders out of a terminal's sight. Restart this computer and try again. If this stays, take the folders off \"Folders agents can't open\" in the project's settings, under Sandbox.",
 });
 
 /** What is said where no terminal can be drawn. The view opens before its program, so these start
@@ -95,6 +113,21 @@ export const REFUSED = Object.freeze({
   terminal_ended: "The program ended. Close the terminal when you have read it.",
 });
 
+const NO_NETWORK_OPENED = "The project's network limit could not be set up, so no terminal was opened.";
+
+/** What the terminal says where a project's shell was refused: its own words for a code it has, else
+ * those of [`REFUSED`]. */
+export const SHELL_REFUSED = Object.freeze({
+  ...REFUSED,
+  ...UNHELD_SHELL,
+  terminal_shells_full: "Too many terminals are open. Close one first.",
+  agents_project_unknown: "The project's folder could not be found, so no terminal was opened.",
+  agents_host_stopping: "The app's service is stopping. Try again after it restarts.",
+  agents_network_unavailable: NO_NETWORK_OPENED,
+  agents_proxy_unavailable: NO_NETWORK_OPENED,
+  agents_endpoint_refused: NO_NETWORK_OPENED,
+});
+
 const CHANGED = "This command or the project's settings changed. Nothing ran. Open Install & use and press Run again.";
 const NO_SHELL = "A shell could not be opened for this project, so nothing ran.";
 const NO_NETWORK = "The project's network limit could not be set up, so nothing ran.";
@@ -104,7 +137,7 @@ export const RUN_REFUSED = Object.freeze({
   terminal_command_refused: "The app does not run this line. Nothing ran.",
   terminal_command_off: "Running commands is turned off for this project.",
   agent_access_unavailable: "The saved access level can't run on this computer. Pick another under Agent access in the project's Settings.",
-  ...UNHELD,
+  ...UNHELD_SHELL,
   terminal_unserved: NO_SHELL,
   terminal_shell_refused: NO_SHELL,
   ...HIDDEN,
