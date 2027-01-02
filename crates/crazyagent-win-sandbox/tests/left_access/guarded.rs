@@ -1061,3 +1061,89 @@ fn an_owners_entry_for_one_container_outlives_the_guards() {
         assert!(!entries(&context).contains(&sid_of(WRITES)));
     }
 }
+
+/// Every packaged program may read the project. One agent guards a folder in another one, and then a second agent
+/// has the outer one hidden: it is not started while the inner one would let it in, the refusal names that folder,
+/// and it starts once the guard there ended. All have their lists back at the end.
+#[test]
+fn a_hidden_folder_lets_nobody_in_by_an_entry_for_every_program() {
+    const HIDDEN: &str = "crazyagent.test.guarded.every";
+    const GUARDS: &str = "crazyagent.test.guarded.every.inner";
+    const EVERY: &str = ";;;AC)";
+    let case = case(HIDDEN);
+    let context = case.project.join("context");
+    let notes = context.join("notes");
+    fs::create_dir(&notes).unwrap();
+    fs::write(notes.join("file.txt"), "x").unwrap();
+    icacls(&case.project, &["/grant", "*S-1-15-2-1:(OI)(CI)(RX)"]);
+    let paths = [notes.clone(), notes.join("file.txt"), context.clone()];
+    let before = lists(&paths);
+    assert!(before.iter().all(|list| list.contains(EVERY)), "{before:?}");
+
+    let guard = mate(&case, GUARDS, &[(&notes, Guard::ReadOnly)]);
+    succeeds(starting(&guard, &case.project, None));
+    guards(&case, &[(&context, Guard::Hidden)]);
+    let refused = output(starting(&case.profile, &case.project, None), &ENDS);
+    let told = ran(&refused);
+    assert_eq!(
+        refused.status.code(),
+        Some(i32::from(REFUSED_EXIT)),
+        "the agent reads what is hidden from it: {told}"
+    );
+    assert!(
+        told.contains("do more than it may") && told.contains("notes"),
+        "{told}"
+    );
+
+    release(&guard, GUARDS).unwrap();
+    succeeds(starting(&case.profile, &case.project, None));
+    let now = lists(&paths);
+    assert!(!now.iter().any(|list| list.contains(EVERY)), "{now:?}");
+    release(&case.profile, HIDDEN).unwrap();
+    assert_eq!(lists(&paths), before);
+}
+
+/// What the owner let other packaged programs do on a folder, there or above it, before an agent guarded it is all
+/// there after the owner changed the folder meanwhile and the last guard ended, and so is that change.
+#[test]
+fn what_the_owner_lets_others_do_is_whole_after_the_guards() {
+    const GUARDS: &str = "crazyagent.test.guarded.whole";
+    const NOBODY: &str = "crazyagent.test.guarded.whole.nobody";
+    const ABOVE: &str = "crazyagent.test.guarded.whole.above";
+    const ABLE: &str = "S-1-15-3-1";
+    for guard in [Guard::ReadOnly, Guard::Hidden] {
+        let case = case(GUARDS);
+        let context = case.project.join("context");
+        let (nobody, above) = (sid_of(NOBODY), sid_of(ABOVE));
+        icacls(
+            &case.project,
+            &["/grant", &format!("*{above}:(OI)(CI)(RX)")],
+        );
+        for sid in [&nobody, ABLE] {
+            icacls(&context, &["/grant", &format!("*{sid}:(OI)(CI)(M)")]);
+        }
+        let of_others = |list: &str| -> Vec<String> {
+            let entries = list.split_inclusive(')');
+            let others = entries.filter(|entry| entry.contains(";;;S-1-15-"));
+            let own = others.map(|entry| entry[entry.find('(').unwrap()..].replace("ID;", ";"));
+            own.collect()
+        };
+        let before = of_others(&entries(&context));
+        assert_eq!(before.len(), 3, "{before:?}");
+
+        guards(&case, &[(&context, guard)]);
+        succeeds(starting(&case.profile, &case.project, None));
+        icacls(&context, &["/grant", "*S-1-5-4:(OI)(CI)(RX)"]);
+        succeeds(starting(&case.profile, &case.project, None));
+        release(&case.profile, GUARDS).unwrap();
+        let last = entries(&context);
+        let mut after = of_others(&last);
+        for entry in before {
+            let at = after.iter().position(|held| *held == entry);
+            let at = at.unwrap_or_else(|| panic!("{entry} is not whole after the guard: {last}"));
+            after.swap_remove(at);
+        }
+        assert_eq!(after, Vec::<String>::new(), "{last}");
+        assert!(last.contains(";;;IU)"), "the owner's change: {last}");
+    }
+}
