@@ -9,7 +9,7 @@ use crate::profile::ProfileHooks;
 use crate::profile::consts::AGENTS_SUPERVISOR_OFF;
 use crate::profile::installed::InstalledSandbox;
 use crate::settings::{LinuxStrict, LinuxSupervisor};
-use crate::shell_acts::{Act, BARE, CLOSED, Grounds, LATE, OPEN, STRICTER, ran};
+use crate::shell_acts::{Act, BARE, CLOSED, Go, Grounds, LATE, OPEN, STRICTER, ran};
 use crate::test_hooks::{ACCESS, STAND_IN};
 use std::fs;
 
@@ -174,13 +174,14 @@ fn a_git_folder_made_while_a_shell_is_open_is_for_the_next_shell() {
     let waits = format!("echo > stands; until [ -e go ]; do sleep 0.02; done; {act}");
     let mut open = yard.bounded(&launch, grounds.words(&waits));
     let (stood, (ended, said)) = std::thread::scope(|scope| {
+        let go = Go(yard.project.join("go"));
         let shell = scope.spawn(move || ran(&mut open));
         let stands = yard.project.join("stands");
         let over = || stands.exists() || shell.is_finished();
         let stood = crate::poll_support::poll_until(Instant::now() + Duration::from_secs(60), over);
         grounds
             .plainly("git init -q -b main && git add kept.txt && git commit -q -m 'test: start'");
-        fs::write(yard.project.join("go"), "").unwrap();
+        drop(go);
         (stood && stands.exists(), shell.join().unwrap())
     });
     assert!(stood && !ended, "{said}");
@@ -441,6 +442,7 @@ done
 git fetch "$O/remote" main:{name}.fetched 2>/dev/null || echo fetch"#
         )
     };
+    let go = Go(yard.project.join("go"));
     let shells = ["first", "second"].map(|name| {
         let mut command = yard.bounded(&launch, grounds.words(&round(name)));
         std::thread::spawn(move || ran(&mut command))
@@ -459,7 +461,7 @@ git fetch "$O/remote" main:{name}.fetched 2>/dev/null || echo fetch"#
     );
     harness.args(["-c", &script]).current_dir(&copy);
     let mut working = agent.wrap(&harness).unwrap();
-    fs::write(yard.project.join("go"), "").unwrap();
+    drop(go);
     let worked = ran(working.env_remove(RUN_GROUP));
     let printed = shells.map(|shell| shell.join().unwrap());
     assert!(stood, "{printed:?}");

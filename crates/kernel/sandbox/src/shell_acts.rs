@@ -416,6 +416,17 @@ struct Tried {
 /// Gives the command that runs bash with these arguments under a boundary.
 pub(crate) type Bounded<'a> = &'a dyn Fn(Vec<String>) -> Command;
 
+/// A file a shell waits for, written when this is dropped, so that a row that fails beside the shell
+/// ends it and does not wait for it for ever.
+pub(crate) struct Go(pub(crate) PathBuf);
+
+impl Drop for Go {
+    fn drop(&mut self) {
+        let written = fs::write(&self.0, "");
+        assert!(written.is_ok() || std::thread::panicking(), "{written:?}");
+    }
+}
+
 /// A project laid out by [`SETUP`] that is put back as it was before each act.
 pub(crate) struct Grounds {
     pub(crate) project: PathBuf,
@@ -525,6 +536,7 @@ into() {{ perl -e 'my $name = "made"; opendir(my $d, $ARGV[0]) or die; exit(sysc
         let wait = "echo > stands; until [ -e go ]; do sleep 0.02; done";
         let mut command = bounded(self.words(&format!("{wait}\n{act}")));
         std::thread::scope(|scope| {
+            let go = Go(go);
             let shell = scope.spawn(move || ran(&mut command));
             let over = || stands.exists() || shell.is_finished();
             let stood = poll_until(Instant::now() + STAND_TIME, over);
@@ -532,7 +544,7 @@ into() {{ perl -e 'my $name = "made"; opendir(my $d, $ARGV[0]) or die; exit(sysc
                 self.plainly(MEANWHILE);
             }
             let before = self.held();
-            fs::write(&go, "").unwrap();
+            drop(go);
             let (worked, said) = shell.join().unwrap();
             assert!(stood && stands.exists(), "no shell stood: {said}");
             let changed = self.held() != before;
@@ -639,4 +651,27 @@ into() {{ perl -e 'my $name = "made"; opendir(my $d, $ARGV[0]) or die; exit(sysc
 pub(crate) fn copied(from: &Path, to: &Path) {
     let (ended, said) = ran(Command::new("/bin/cp").arg("-Rp").arg(from).arg(to));
     assert!(ended, "{said}");
+}
+
+/// Work beside a shell that fails ends the shell and the row, which names what failed.
+#[test]
+fn a_row_whose_work_beside_the_shell_fails_ends() {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().canonicalize().unwrap();
+    let [project, outside, master] = ["project", "outside", "master"].map(|name| root.join(name));
+    fs::create_dir(&project).unwrap();
+    fs::create_dir(&outside).unwrap();
+    println!("the project is {}", project.display());
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _base = base;
+        let grounds = Grounds::bare(&project, &outside, &master, ".state");
+        let late = || grounds.tried_late("true", &|words| grounds.free(words));
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(late)).err();
+        tell.send(failed.map(|words| words.downcast::<String>().map(|words| *words).ok()))
+            .ok();
+    });
+    let failed = told.recv_timeout(Duration::from_secs(20)).expect("an end");
+    let words = failed.flatten().expect("a failure");
+    assert!(words.starts_with(MEANWHILE), "{words}");
 }

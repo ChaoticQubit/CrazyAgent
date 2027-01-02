@@ -1,6 +1,7 @@
 use super::own_git_rows::Site;
 use crate::linux::launch::*;
 use crate::poll_support::poll_until;
+use crate::shell_acts::Go;
 use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -29,7 +30,7 @@ until (-e "$ARGV[0]/over") {
     syswrite($rounds, ".");
 }' "$P""#;
 
-/// Replaces the index as git does, by a new file renamed onto it. Output: the new file's number.
+/// Replaces the index by a new file renamed onto it. Output: the new file's number.
 fn staged(git: &Path, bytes: &[u8]) -> u64 {
     fs::write(git.join("index.lock"), bytes).unwrap();
     fs::rename(git.join("index.lock"), git.join("index")).unwrap();
@@ -68,6 +69,7 @@ fn the_index_replaced_beside_a_shell_is_kept_and_no_ref_of_the_shell_is_taken_fo
     let (rounds, over) = (site.project.join("rounds"), site.project.join("over"));
     let gone = || fs::metadata(&rounds).map_or(0, |found| found.len());
     let (ended, printed, said) = std::thread::scope(|scope| {
+        let ends = Go(over.clone());
         let shell = scope.spawn(|| site.run(&launch, &site.project, REFS));
         let (mut met, mut went) = (0, true);
         for number in 0..TIMES {
@@ -81,7 +83,7 @@ fn the_index_replaced_beside_a_shell_is_kept_and_no_ref_of_the_shell_is_taken_fo
             }
             met += usize::from(staged(&git, &bytes) == held);
         }
-        fs::write(&over, "").unwrap();
+        drop(ends);
         println!(
             "{} rounds of the shell, {met} indexes had its number",
             gone()
@@ -120,6 +122,7 @@ for try in 'echo x > .git/index' 'mv .git/index taken' 'rm .git/index' 'ln .git/
     'chmod 777 .git/index' 'mv -f spare .git/index' 'exec 3< .git/index && echo x > /proc/self/fd/3'
 do if (eval \"$try\") 2>/dev/null; then echo \"$try\"; fi; done; true";
     let (ended, printed, said) = std::thread::scope(|scope| {
+        let go = Go(site.project.join("go"));
         let shell = scope.spawn(|| site.run(&launch, &site.project, script));
         let stands = site.project.join("stands");
         let limit = Instant::now() + Duration::from_secs(60);
@@ -127,7 +130,7 @@ do if (eval \"$try\") 2>/dev/null; then echo \"$try\"; fi; done; true";
         for _ in 0..3 {
             staged(&git, &bytes);
         }
-        fs::write(site.project.join("go"), "").unwrap();
+        drop(go);
         assert!(stood, "no shell stood");
         shell.join().unwrap()
     });
