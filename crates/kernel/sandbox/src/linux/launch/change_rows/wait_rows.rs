@@ -47,6 +47,27 @@ def reads(path, flags=os.O_RDONLY):
     def act():
         print("read", os.read(opens(path, flags), 99).decode(), flush=True)
     return act
+def leased(path):
+    with open(path, "w") as file:
+        file.write("before")
+    def act():
+        signal.signal(signal.SIGIO, signal.SIG_IGN)
+        file = os.open(path, os.O_RDWR)
+        fcntl.fcntl(file, 1024, fcntl.F_WRLCK)
+        os.mkdir(path + ".held")
+        until(lambda: os.path.exists(path + ".free"))
+        fcntl.fcntl(file, 1024, fcntl.F_UNLCK)
+    holder = beside(act)
+    until(lambda: os.path.exists(path + ".held"))
+    return holder
+def tells(path, flags):
+    def act():
+        file = opens(path, flags)
+        print(path, file if isinstance(file, str) else "opened", flush=True)
+        if not isinstance(file, str):
+            unseen = 0o500000 | os.O_CREAT | os.O_TRUNC
+            print("as asked", fcntl.fcntl(file, fcntl.F_GETFL) & ~unseen == flags & ~unseen, flush=True)
+    return act
 signal.alarm(100)
 "#;
 
@@ -343,4 +364,49 @@ for caller in callers + [holder]:
 print({open(path).read() == path for path in paths})
 "#;
     same_everywhere(&Site::new(), script, "waits\n{21}\n{True}\n");
+}
+
+/// An open that is to follow no link waits for a pipe and for a leased file and opens a file of procfs,
+/// each with the flags it asked for, and is refused a link of any kind, which then makes nothing.
+#[test]
+fn an_open_that_follows_no_link_waits_as_any_other_and_is_refused_a_link() {
+    let script = r#"
+os.mkfifo("pipe")
+one = beside(tells("pipe", WRITE | os.O_NOFOLLOW))
+print(waits(one), flush=True)
+os.close(os.open("pipe", os.O_RDONLY))
+os.waitpid(one, 0)
+holder = leased("leased")
+one = beside(tells("leased", WRITE | os.O_APPEND | os.O_NOFOLLOW))
+print(waits(one), flush=True)
+os.mkdir("leased.free")
+os.waitpid(one, 0), os.waitpid(holder, 0)
+tells("/proc/self/comm", READ | os.O_NOFOLLOW)()
+for link, to in [("to file", "leased"), ("to pipe", "pipe"), ("to none", "none")]:
+    os.symlink(to, link)
+    tells(link, WRITE | os.O_NOFOLLOW)()
+keep = os.open("leased", os.O_RDONLY)
+print("held open", opens("/proc/self/fd/%d" % keep, WRITE | os.O_NOFOLLOW))
+print(os.path.exists("none"))
+"#;
+    let expected = "waits\npipe opened\nas asked True\nwaits\nleased opened\nas asked True\n\
+                    /proc/self/comm opened\nas asked True\nto file ELOOP\nto pipe ELOOP\n\
+                    to none ELOOP\nheld open ELOOP\nFalse\n";
+    same_everywhere(&Site::new(), script, expected);
+}
+
+/// An open for reading that cuts its file waits for the lease another program holds on it and cuts
+/// the file then.
+#[test]
+fn a_leased_file_opened_to_be_read_and_cut_is_cut() {
+    let script = r#"
+holder = leased("leased")
+one = beside(tells("leased", READ | os.O_TRUNC))
+print(waits(one), os.path.getsize("leased"), flush=True)
+os.mkdir("leased.free")
+os.waitpid(one, 0), os.waitpid(holder, 0)
+print(os.path.getsize("leased"))
+"#;
+    let expected = "waits 6\nleased opened\nas asked True\n0\n";
+    same_everywhere(&Site::new(), script, expected);
 }

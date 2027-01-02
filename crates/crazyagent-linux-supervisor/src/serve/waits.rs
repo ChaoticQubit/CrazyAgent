@@ -130,8 +130,9 @@ impl Server {
         Ok(())
     }
 
-    /// Does a waiting call to its end and answers it. The call ends early only with the end a look
-    /// at its caller found ([`Server::watch`]). Inputs: the call and what to do.
+    /// Does a waiting call to its end and answers it, with no copy of the caller's socket left here by
+    /// then. The call ends early only with the end a look at its caller found ([`Server::watch`]).
+    /// Inputs: the call and what to do.
     fn wait(&self, notice: &Notice, work: Work) {
         let own = rustix::thread::gettid().as_raw_nonzero().get();
         self.waits.with(notice.id, |wait| wait.thread = Some(own));
@@ -149,16 +150,25 @@ impl Server {
         };
         self.waits.open().retain(|wait| wait.id != notice.id);
         let answer = done.and_then(|file| match (file, &work) {
-            (Some(file), Work::Open { asked, .. }) => self.hand_late(notice, file, *asked),
+            (Some(file), Work::Open { pin, asked }) => self.hand_late(notice, pin, file, *asked),
             _ => Ok(Answer::Value(0)),
         });
+        drop(work);
         self.tell(notice.id, answer);
     }
 
     /// Hands over a file whose open waited. A regular file, which waited for the lease another
-    /// program holds on it, is judged again where it lies now and cut only then. Inputs: the call,
-    /// the file and the flags asked. Output: the answer, or `EACCES`.
-    fn hand_late(&self, notice: &Notice, file: OwnedFd, asked: OFlags) -> Result<Answer, Errno> {
+    /// program holds on it, is judged again where it lies now and cut only then, while the call still
+    /// waits and as the kernel cuts it, which needs the right to write and no open for writing.
+    /// Inputs: the call, the pin the file was opened through, the file and the flags asked. Output:
+    /// the answer, `EACCES`, or `ENOENT` for a call that waits no more.
+    pub(super) fn hand_late(
+        &self,
+        notice: &Notice,
+        pin: &OwnedFd,
+        file: OwnedFd,
+        asked: OFlags,
+    ) -> Result<Answer, Errno> {
         let caller = Caller::of(notice.tid).ok_or(Errno::SRCH)?;
         let job = Job {
             server: self,
@@ -168,7 +178,8 @@ impl Server {
         job.kept_pin(file.as_fd())?;
         let regular = kind_of(&rustix::fs::fstat(&file)?) == FileType::RegularFile;
         if regular && asked.contains(OFlags::TRUNC) {
-            rustix::fs::ftruncate(&file, 0)?;
+            job.alive()?;
+            drop(reopened(pin, asked | OFlags::NONBLOCK)?);
         }
         job.hand(file, asked)
     }

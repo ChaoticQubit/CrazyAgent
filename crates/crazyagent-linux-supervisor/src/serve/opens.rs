@@ -43,10 +43,11 @@ fn at_once(
 }
 
 /// Opens a file this process pinned with `O_PATH`, through its own procfs entry, so the file opened is
-/// the pinned one. Inputs: the pin and the asked flags, of which create has no meaning here. Output:
-/// the file.
+/// the pinned one. Inputs: the pin, which is no link, and the asked flags, of which create and not
+/// following a link have no meaning here, so the file does not report `O_NOFOLLOW`. Output: the file.
 pub(super) fn reopened(pin: &OwnedFd, asked: OFlags) -> Result<OwnedFd, Errno> {
-    let plain = (asked - OFlags::CREATE - OFlags::EXCL) | OFlags::CLOEXEC;
+    let named = OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW;
+    let plain = (asked - named) | OFlags::CLOEXEC;
     let own = format!("/proc/self/fd/{}", pin.as_raw_fd());
     rustix::fs::openat(CWD, own.as_str(), plain, Mode::empty())
 }
@@ -54,12 +55,16 @@ pub(super) fn reopened(pin: &OwnedFd, asked: OFlags) -> Result<OwnedFd, Errno> {
 impl Job<'_> {
     /// Opens a pinned file for the caller, judged where it must be. Inputs: the pin, whether the held
     /// guard judges it ([`Job::kept_pin`]) and the flags asked. Output: the file, or the pin where the
-    /// open may wait.
+    /// open may wait; `ELOOP` for a pinned link, which only an open that follows none comes to.
     fn open_pinned(&self, pin: OwnedFd, held: bool, asked: OFlags) -> Result<Opened, Errno> {
+        let stat = rustix::fs::fstat(&pin)?;
+        if kind_of(&stat) == FileType::Symlink {
+            return Err(Errno::LOOP);
+        }
         if held {
             self.kept_pin(pin.as_fd())?;
         }
-        let waits = !asked.contains(OFlags::NONBLOCK) && may_wait(&rustix::fs::fstat(&pin)?);
+        let waits = !asked.contains(OFlags::NONBLOCK) && may_wait(&stat);
         let file = match waits {
             true => None,
             false => at_once(asked, |flags| reopened(&pin, flags))?,
@@ -108,12 +113,8 @@ impl Job<'_> {
                 if made {
                     return Err(Errno::EXIST);
                 }
-                let last = if held {
-                    OFlags::empty()
-                } else {
-                    asked & OFlags::NOFOLLOW
-                };
-                let pin = rustix::fs::openat(folder, name, look | last, Mode::empty())?;
+                let last = look | (asked & OFlags::NOFOLLOW);
+                let pin = rustix::fs::openat(folder, name, last, Mode::empty())?;
                 return self.open_pinned(pin, held, asked);
             }
             if place.proc || !opens {
