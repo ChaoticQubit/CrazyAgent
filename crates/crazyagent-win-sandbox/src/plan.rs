@@ -429,6 +429,7 @@ mod tests {
                 .collect(),
             active_processes: 64,
             grants: r"C:\Users\mira\AppData\Local\CrazyAgent\engine\boundary-grants".into(),
+            project: None,
         }
     }
 

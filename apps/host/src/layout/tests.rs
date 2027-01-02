@@ -1214,6 +1214,7 @@ fn a_runs_hooks_file_is_read_by_its_agents_box_and_never_changed_by_it() {
         }],
         active_processes: 32,
         grants: text(&grants),
+        project: None,
     };
     let profile = root.join("agent.profile");
     fs::write(&profile, words.encode().unwrap()).unwrap();

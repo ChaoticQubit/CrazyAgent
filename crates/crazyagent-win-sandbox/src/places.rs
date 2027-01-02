@@ -99,16 +99,30 @@ impl Kind {
 /// room after them is not compared. Inputs: the lists. Output: the answer, false for a
 /// malformed one.
 pub fn same_entries(one: &[u8], other: &[u8]) -> bool {
-    let read = |list: &[u8]| -> Option<Vec<Vec<u8>>> {
-        let spans = spans(list).ok()?;
-        Some(
-            spans
-                .into_iter()
-                .map(|span| list[span.range].to_vec())
-                .collect(),
-        )
+    each(one).is_some_and(|entries| Some(entries) == each(other))
+}
+
+/// Whether two lists hold the same entries in the same order once each entry counts where it comes first:
+/// the same one again changes nothing. Inputs: the lists. Output: the answer, false for a malformed one.
+pub fn same_but_repeats(one: &[u8], other: &[u8]) -> bool {
+    let first = |list: &[u8]| {
+        each(list).map(|entries| {
+            let mut kept: Vec<Vec<u8>> = Vec::new();
+            for entry in entries {
+                if !kept.contains(&entry) {
+                    kept.push(entry);
+                }
+            }
+            kept
+        })
     };
-    read(one).is_some_and(|entries| Some(entries) == read(other))
+    first(one).is_some_and(|entries| Some(entries) == first(other))
+}
+
+/// The entries of a list, none when it is malformed.
+fn each(list: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let entries = spans(list).ok()?.into_iter();
+    Some(entries.map(|span| list[span.range].to_vec()).collect())
 }
 
 /// Whether a text is the lasting name of a drive's top folder, which stays the same when the

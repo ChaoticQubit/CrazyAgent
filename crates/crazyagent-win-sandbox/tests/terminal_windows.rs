@@ -117,6 +117,7 @@ impl Case {
             guarded: Vec::new(),
             active_processes: 16,
             grants: plain(&grants),
+            project: None,
         };
         let path = root.join("agent.profile");
         fs::write(&path, profile.encode().unwrap()).unwrap();

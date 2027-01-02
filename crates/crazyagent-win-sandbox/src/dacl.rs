@@ -586,7 +586,7 @@ fn parts(
 /// SID, ALL APPLICATION PACKAGES or ALL RESTRICTED APPLICATION PACKAGES (`S-1-15-2-1` and
 /// `S-1-15-2-2`), or a capability (`S-1-15-3-*`), which the container may hold; another
 /// container's SID does not. Inputs: the entry's SID and the container SID. Output: the answer.
-fn reaches(other: &[u8], sid: &[u8]) -> bool {
+pub(crate) fn reaches(other: &[u8], sid: &[u8]) -> bool {
     assert!(package(sid), "a container SID is a package SID");
     assert!(other.len() <= SID_BYTES_MAX);
     if other == sid {

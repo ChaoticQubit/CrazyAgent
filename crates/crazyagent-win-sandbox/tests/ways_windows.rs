@@ -482,7 +482,11 @@ fn a_program_folder_every_container_passes_is_left_alone() {
     assert_eq!(read(&program), before);
     let record = fs::read_to_string(grants.join("container-crazyagent.test.ways.program.grants"));
     let left = decode(&record.unwrap()).unwrap();
-    assert!(left.iter().all(|entry| entry.access != Access::Pass));
+    assert!(
+        left.entries
+            .iter()
+            .all(|entry| entry.access != Access::Pass)
+    );
 }
 
 /// A junction in the place of a folder on the way is named, and what it leads to is not changed.

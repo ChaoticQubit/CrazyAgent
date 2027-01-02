@@ -3,8 +3,11 @@
 #![cfg_attr(not(test), deny(clippy::print_stderr))]
 
 pub mod back;
+pub mod cuts;
 pub mod dacl;
 pub mod edit;
+#[cfg(test)]
+mod every_order;
 pub mod frames;
 pub mod front;
 pub mod grants;
@@ -14,6 +17,7 @@ pub mod limit;
 pub mod name;
 pub mod opening;
 pub mod order;
+pub mod others;
 pub mod pipe;
 pub mod places;
 pub mod plan;

@@ -1,5 +1,7 @@
+use super::bounded::waits;
+use super::file_id::id;
 use super::{BoundaryError, owner, private, windows};
-use crate::held::{DOOR, GATE, Held, Holds, Taken, place_of};
+use crate::held::{DOOR, Declared, GATE, Held, Holds, Leave, Taken, place_of};
 use crate::private::Store;
 use crate::wait::Wait;
 use std::cell::Cell;
@@ -9,7 +11,7 @@ use std::io;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES};
 
@@ -100,13 +102,13 @@ impl Queue {
             file,
             places,
             _folder: folder,
-            _taken: taken,
+            taken,
         })
     }
 
-    /// The places of single files, for a helper that changes lists while others do, too. Output: them,
-    /// or the refusal of [`Self::take`].
-    pub(super) fn files(&self) -> Result<Files, BoundaryError> {
+    /// The places of single files, for a helper that changes lists while others do, too. Input: what its
+    /// record names as being changed. Output: them, or the refusal of [`Self::take`].
+    pub(super) fn files(&self, declared: Declared) -> Result<Files, BoundaryError> {
         let [folder, _, places] = self.opened()?;
         Ok(Files {
             places,
@@ -114,6 +116,7 @@ impl Queue {
             longest: self.longest.max(FILE_WAIT),
             held: self.held.clone(),
             over: Cell::new(false),
+            declared,
         })
     }
 
@@ -138,7 +141,14 @@ pub(super) struct Turn {
     file: File,
     places: File,
     _folder: File,
-    _taken: Taken,
+    taken: Taken,
+}
+
+impl Turn {
+    /// Leave to write lists until the turn is given back.
+    pub(super) fn leave(&self) -> Leave {
+        self.taken.in_turn()
+    }
 }
 
 impl Drop for Turn {
@@ -158,33 +168,55 @@ pub(super) struct Files {
     longest: Duration,
     held: Held,
     over: Cell<bool>,
+    declared: Declared,
 }
 
 impl Files {
     /// Does a step on the list of one open file or folder while no other helper changes that list or
-    /// has the turn, so nothing another one writes there is lost. The step changes no other list and
-    /// waits for no other helper. Inputs: the file and the step. Output: what the step gives, or
-    /// `TimedOut`, from then on for every file at once, when the others take too long.
+    /// has the turn, so nothing another one writes there is lost. The step gets leave for that, changes no other
+    /// list and waits for no other helper. The time others make it wait counts as waited ([`waits`]). Inputs: the
+    /// file and the step. Output: what the step gives, or `TimedOut`, from then on for every file at once, when the
+    /// others take too long.
     ///
     /// # Panics
     ///
     /// When this helper has the turn or another file.
-    pub(super) fn alone<T>(&self, file: &File, step: impl FnOnce() -> T) -> io::Result<T> {
-        let _taken = self.held.takes(Holds::File);
+    pub(super) fn alone<T>(&self, file: &File, step: impl FnOnce(&Leave) -> T) -> io::Result<T> {
+        let taken = self.held.takes(Holds::File);
         if self.over.get() {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        let (volume, id) = private::id(file)?;
+        let (volume, id) = id(file)?;
         let wait = Wait::lasting(self.longest);
         let door = self.place(&wait, DOOR, false)?;
         let _gate = self.place(&wait, GATE, false)?;
         drop(door);
         let _own = self.place(&wait, place_of(volume, id), true)?;
-        Ok(step())
+        Ok(step(&taken.as_declared(&self.declared)))
+    }
+
+    /// Looks whether the record names all that a walk goes through. Input: the folder it begins at.
+    ///
+    /// # Panics
+    ///
+    /// When it does not.
+    pub(super) fn covers(&self, path: &str) {
+        self.declared.covers(path);
     }
 
     fn place(&self, wait: &Wait, at: u64, alone: bool) -> io::Result<Place<'_>> {
-        let locked = wait.answer(|| unless_busy(private::lock_at(&self.places, at, alone)))?;
+        let busy = Cell::new(None);
+        let locked = wait.answer(|| {
+            let locked = unless_busy(private::lock_at(&self.places, at, alone))?;
+            if locked.is_none() && busy.get().is_none() {
+                busy.set(Some(Instant::now()));
+            }
+            Ok::<_, io::Error>(locked)
+        });
+        if let Some(since) = busy.get() {
+            waits(since.elapsed());
+        }
+        let locked = locked?;
         if locked.is_none() {
             self.over.set(true);
             return Err(io::ErrorKind::TimedOut.into());
@@ -296,6 +328,7 @@ fn really(folder: &File) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::win::bounded::waited;
     use std::fs;
     use std::io::{BufRead, BufReader, Read};
     use std::process::{Command, Stdio};
@@ -377,27 +410,53 @@ mod tests {
         let queue = || Queue::below(home.path().to_owned(), SHORT);
         let file = |name: &str| File::create(home.path().join(name)).unwrap();
         let [one, other] = ["one", "other"].map(file);
-        let mut first = queue().files().unwrap();
-        let mut second = queue().files().unwrap();
+        let mut first = queue().files(Declared::new(Vec::new())).unwrap();
+        let mut second = queue().files(Declared::new(Vec::new())).unwrap();
         for files in [&mut first, &mut second] {
             files.longest = SHORT;
         }
         let busy = |done: io::Result<()>| done.unwrap_err().kind() == io::ErrorKind::TimedOut;
         first
-            .alone(&one, || {
-                second.alone(&other, || ()).unwrap();
+            .alone(&one, |_| {
+                second.alone(&other, |_| ()).unwrap();
                 assert!(take(home.path()).is_err());
-                assert!(busy(second.alone(&one, || panic!("both change it"))));
+                assert!(busy(second.alone(&one, |_| panic!("both change it"))));
             })
             .unwrap();
-        assert!(busy(second.alone(&one, || panic!("its time is over"))));
+        assert!(busy(second.alone(&one, |_| panic!("its time is over"))));
 
         let turn = take(home.path()).unwrap();
-        assert!(busy(first.alone(&one, || panic!("somebody has the turn"))));
+        assert!(busy(first.alone(&one, |_| panic!("somebody has the turn"))));
         drop(turn);
-        let again = queue().files().unwrap();
-        again.alone(&one, || ()).unwrap();
+        let again = queue().files(Declared::new(Vec::new())).unwrap();
+        again.alone(&one, |_| ()).unwrap();
         take(home.path()).unwrap();
+    }
+
+    /// The time a helper waits for a file another one changes is counted.
+    #[test]
+    fn the_wait_for_another_helpers_file_is_counted() {
+        let home = account();
+        let queue = || Queue::below(home.path().to_owned(), SHORT * 20);
+        let file = File::create(home.path().join("one")).unwrap();
+        let (first, mut second) = (
+            queue().files(Declared::new(Vec::new())).unwrap(),
+            queue().files(Declared::new(Vec::new())).unwrap(),
+        );
+        second.longest = SHORT;
+        let before = waited();
+        first.alone(&file, |_| ()).unwrap();
+        assert_eq!(waited(), before, "nobody was in the way");
+        first
+            .alone(&file, |_| {
+                let asked = Instant::now();
+                let late = second.alone(&file, |_| panic!("both change it"));
+                assert_eq!(late.unwrap_err().kind(), io::ErrorKind::TimedOut);
+                let counted = waited() - before;
+                assert!(counted > Duration::ZERO && counted <= asked.elapsed());
+                assert!(counted >= SHORT / 2, "{counted:?}");
+            })
+            .unwrap();
     }
 
     /// A folder that lets others in is refused by name, and so is one that cannot be made; nothing

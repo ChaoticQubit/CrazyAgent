@@ -22,6 +22,7 @@ pub(crate) mod private;
 mod pty;
 mod record;
 mod records;
+mod spot;
 mod system;
 mod tree;
 pub(crate) mod turn;
@@ -47,9 +48,11 @@ pub use tree::ProcessTree;
 pub use turn::access_lock;
 pub use ways::Blocked;
 
+use crate::limit::Reached;
 use crate::plan::{nested_read_roots, plan, ways as ways_to};
 use crate::profile::{BoundaryProfile, ProfileError};
 use crate::request::Request;
+use crate::wait::Wait;
 use std::borrow::Cow;
 use std::fmt;
 use std::io;
@@ -61,11 +64,14 @@ use windows_sys::Win32::Foundation::GetLastError;
 /// reason, a Windows call that failed at a named step with its error code, an access list
 /// that could not be read or changed, with the path it belongs to (V244-WIN-NPM), or a read
 /// root the grant around it does not reach, with its path (V244-WIN-NESTED-READ-ROOT), or a
-/// folder above the agent's own that could not be opened for it to pass, with its path, or the
+/// path another program keeps a lock on, or a protected path that is a link or lies behind one the agent could go around by, with its path, or a
+/// link above the agent's folders that an agent may have put there, with its path, or a folder above the agent's
+/// own that could not be opened for it to pass, with its path, or the
 /// folder of the lock all helpers of this user share, when it cannot be used. `Running` refuses a
 /// release while a helper runs the agent. `Stays` says how many files and folders still let in an
-/// agent that ended, the first of them, and whether all of them are on drives that are not there; `Kept`
-/// says the same of a start, where an earlier run of the agent had more access than this one may have.
+/// agent that ended, the first of them, whether all of them are on drives that are not there and where
+/// going through them ended when that came to its limit; `Kept` says the first two of a start, where the
+/// agent had or has more access than it may have now, and `Endless` the last one.
 /// `Ended` alone means the agent ran: the boundary ended it for a plain reason.
 #[derive(Debug)]
 pub enum BoundaryError {
@@ -81,6 +87,9 @@ pub enum BoundaryError {
         code: u32,
     },
     Unreached(String),
+    Locked(String),
+    Linked(String),
+    Astray(String),
     Way {
         path: String,
         why: Blocked,
@@ -94,7 +103,9 @@ pub enum BoundaryError {
         count: usize,
         first: String,
         away: bool,
+        endless: Option<Reached>,
     },
+    Endless(Reached),
     Kept {
         count: usize,
         first: String,
@@ -123,6 +134,23 @@ impl fmt::Display for BoundaryError {
                 f,
                 "agent not started: app containers cannot read the read root {path}, and the grant on the folder around it does not reach it"
             ),
+            Self::Locked(path) => write!(
+                f,
+                "agent not started: another program keeps a lock on {path} and does not give it back, so its \
+                 access list cannot be changed; close that program and start this agent again"
+            ),
+            Self::Linked(path) => write!(
+                f,
+                "agent not started: the protected path {path} is a link or lies behind a link, so it \
+                 cannot be protected; put the real file or folder there instead of the link, or take it out \
+                 of the folders this agent may write in, and start the agent again"
+            ),
+            Self::Astray(link) => write!(
+                f,
+                "agent not started: {link}, on the way to this agent's folders, is a link that an agent \
+                 working there may have made; put the real folder there, or end the agents that may \
+                 write there, and start this agent again"
+            ),
             Self::Way { path, why } => write!(
                 f,
                 "agent not started: the agent must pass through the folder {path}, {why}"
@@ -143,15 +171,31 @@ impl fmt::Display for BoundaryError {
                 }
             }
             Self::Running => write!(f, "agent not released: it still runs"),
-            Self::Stays { count, first, .. } => write!(
+            Self::Stays {
+                count,
+                first,
+                endless,
+                ..
+            } => {
+                write!(
+                    f,
+                    "{count} files or folders still let in an agent that ended, the first is {first}"
+                )?;
+                match endless {
+                    Some(reached) => write!(f, "; going through them came to no end: {reached}"),
+                    None => Ok(()),
+                }
+            }
+            Self::Endless(reached) => write!(
                 f,
-                "{count} files or folders still let in an agent that ended, the first is {first}"
+                "agent not started: going through the files of this agent's folders came to no end: \
+                 {reached}; move files out of there or end the other agents that work there, and \
+                 start this agent again"
             ),
             Self::Kept { count, first } => write!(
                 f,
-                "agent not started: {count} files or folders still have access from an earlier run of \
-                 this agent that it must not have now, the first is {first}; close the programs that \
-                 use them and start this agent again"
+                "agent not started: {count} files or folders still let this agent do more than it may \
+                 now, the first is {first}; close the programs that use them and start this agent again"
             ),
             Self::Ended(reason) => write!(f, "agent ended: {reason}"),
         }
@@ -171,6 +215,27 @@ const fn failing(_how: &str) -> bool {
     false
 }
 
+/// Test only: stops the helper at one point until a row lets it go on. In the folder the row names it makes
+/// the file `POINT.here` and waits for the file `POINT.go`. Without the feature, or a folder, it goes on.
+///
+/// # Panics
+///
+/// When it is not let go on within two minutes.
+#[cfg(feature = "test-watch")]
+fn held_up(point: &str) {
+    let Some(folder) = std::env::var_os("CRAZYAGENT_TEST_HELD_UP") else {
+        return;
+    };
+    let file = |ends: &str| Path::new(&folder).join(format!("{point}.{ends}"));
+    std::fs::write(file("here"), "").expect("the row's folder is there");
+    let goes_on = || Ok::<_, std::convert::Infallible>(file("go").exists().then_some(()));
+    let went = Wait::lasting(Duration::from_secs(120)).answer(goes_on);
+    assert_eq!(went, Ok(Some(())), "the row lets the helper go on");
+}
+
+#[cfg(not(feature = "test-watch"))]
+const fn held_up(_point: &str) {}
+
 fn windows(step: &'static str) -> impl FnOnce(u32) -> BoundaryError {
     move |code| BoundaryError::Windows { step, code }
 }
@@ -188,18 +253,33 @@ fn access_list(step: &'static str, path: &str) -> impl FnOnce(u32) -> BoundaryEr
 /// granted, for an agent only ([`ways_to`]), puts the planned entries in place and runs the agent ([`confined`]).
 /// When the agent ended or did not start, it closes the container's ways again, unless another
 /// run of the same agent is there. It waits for other helpers at most five minutes before the agent
-/// starts and as long again after it. Input: the request. Output: the agent's exit code, why nothing
+/// starts and as long again after it, and, before it waits for any, half a second at most for a program that
+/// is deleting one of the protected paths. Input: the request. Output: the agent's exit code, why nothing
 /// started, or why the boundary ended the agent.
 pub fn run(request: &Request) -> Result<u32, BoundaryError> {
     let profile = BoundaryProfile::load(&request.profile).map_err(BoundaryError::Profile)?;
-    let aces = plan(&profile, acl::present).map_err(BoundaryError::Refused)?;
+    let roots = profile.roots();
+    let planned = || {
+        spot::straight(&profile)?;
+        let present = |path: &str| spot::present(path, &roots);
+        plan(&profile, present).map_err(BoundaryError::Refused)
+    };
+    let look = || match planned() {
+        Err(BoundaryError::Kept { .. }) => Ok(None),
+        made => made.map(Some),
+    };
+    let aces = match Wait::lasting(bounded::ANSWER_WAIT).answer(look)? {
+        Some(aces) => aces,
+        None => planned()?,
+    };
     let ways = ways_to(&profile, &ways::left_alone()?);
     let queue = turn::Queue::join()?;
     record::sweep(&profile.grants, &profile.container, &queue);
     let record = record::Record::open(&profile.grants, &profile.container, &queue)?;
     let container = container::open(&profile.container)?;
     let run = record.begin()?;
-    if let Err(refusal) = record.reconcile(&container, &aces, &ways, &run, &queue) {
+    let (plans, project) = ((&aces[..], &ways[..]), profile.project.as_deref());
+    if let Err(refusal) = record.reconcile(&container, &planned, plans, project, &run, &queue) {
         run.end(&container, &queue);
         return Err(refusal);
     }
@@ -244,7 +324,7 @@ fn confined(
 /// Output: Ok, or the refusal or the failed read.
 fn reach(profile: &BoundaryProfile, container: &Words) -> Result<(), BoundaryError> {
     for root in nested_read_roots(profile) {
-        if acl::present(root) && !acl::reached(container, root)? {
+        if !acl::reached(container, root)? {
             return Err(BoundaryError::Unreached(root.to_owned()));
         }
     }

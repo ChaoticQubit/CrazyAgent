@@ -1,8 +1,9 @@
 use super::bounded::bounded;
 use super::private::code;
 use super::{Words, last_error};
-use crate::edit::edited;
-use crate::places::same_entries;
+use crate::edit::{edited, placed};
+use crate::held::Leave;
+use crate::places::{same_but_repeats, same_entries};
 use std::fs::File;
 use std::io;
 use std::os::windows::io::AsRawHandle;
@@ -30,6 +31,17 @@ pub(super) enum Fault {
     ChangedMeanwhile,
 }
 
+impl From<Fault> for io::Error {
+    /// The Windows error, or the words of what was found.
+    fn from(fault: Fault) -> Self {
+        match fault {
+            Fault::Windows { code, .. } => super::private::code(code),
+            Fault::Unreadable(why) => Self::new(io::ErrorKind::InvalidData, why),
+            Fault::ChangedMeanwhile => Self::other("it changed meanwhile"),
+        }
+    }
+}
+
 /// An object's access list, none when it has none, and the bits that say how it inherits.
 #[derive(PartialEq, Eq)]
 pub(super) struct Found {
@@ -41,6 +53,11 @@ impl Found {
     /// Whether the list takes nothing from the folder above.
     pub(super) fn cut(&self) -> bool {
         self.control & SE_DACL_PROTECTED != 0
+    }
+
+    /// Whether the list says which of its entries it has from the folder above.
+    pub(super) fn marked(&self) -> bool {
+        self.control & SE_DACL_AUTO_INHERITED != 0
     }
 }
 
@@ -106,21 +123,30 @@ pub(super) fn read(held: &File) -> Result<Found, Fault> {
 /// touched. Windows has no lock on a list, so it is read once more directly before the write, and a
 /// change that another program made by then starts this again, a few times at most ([`edited`]). A
 /// change made between that last read and the write, a few microseconds, is still lost. Inputs: the
-/// object, opened to read and change its list, and the edit, which gives the new list, or none for
+/// object, opened to read and change its list, leave to write it and the edit, which gives the new list, or none for
 /// no change. Output: whether the list was changed, never for an object without one, or why it is
 /// not known to hold the change.
 pub(super) fn change(
     held: &File,
+    leave: &Leave,
     edit: impl Fn(&[u8]) -> Result<Option<Vec<u8>>, &'static str>,
+) -> Result<bool, Fault> {
+    change_as_found(held, leave, |found| {
+        found.list.as_deref().map_or(Ok(None), &edit)
+    })
+}
+
+/// Changes the object's access list as [`change`] does with an edit that also sees how the list inherits.
+pub(super) fn change_as_found(
+    held: &File,
+    leave: &Leave,
+    edit: impl Fn(&Found) -> Result<Option<Vec<u8>>, &'static str>,
 ) -> Result<bool, Fault> {
     let changed = edited(
         || read(held),
-        |found: &Found| match &found.list {
-            Some(list) => edit(list).map_err(Fault::Unreadable),
-            None => Ok(None),
-        },
+        |found: &Found| edit(found).map_err(Fault::Unreadable),
         |before, wanted: &Vec<u8>| {
-            write(held, wanted, before.control)?;
+            write(held, leave, wanted, before.control)?;
             let after = read(held)?;
             let kept = after.control & KEPT_CONTROL == before.control & KEPT_CONTROL;
             Ok(kept && after.list.is_some_and(|list| same_entries(&list, wanted)))
@@ -129,31 +155,58 @@ pub(super) fn change(
     changed.ok_or(Fault::ChangedMeanwhile)
 }
 
-/// Gives an object that has no list one, and reads it back. One it got from another program by the
-/// last look before the write stays. Inputs: the object, opened to read and change its list, and the
-/// list. Output: nothing, or why it is not known to have it.
-pub(super) fn give(held: &File, list: &[u8]) -> Result<(), Fault> {
-    let given = edited(
-        || read(held),
-        |found: &Found| Ok(found.list.is_none().then_some(list)),
-        |before, wanted: &&[u8]| {
-            write(held, wanted, before.control)?;
-            let after = read(held)?.list;
-            Ok(after.is_some_and(|after| same_entries(&after, wanted)))
-        },
-    )?;
-    given
-        .filter(|given| *given)
-        .map(drop)
-        .ok_or(Fault::ChangedMeanwhile)
+/// Writes the object's access list and how it inherits, and reads both back. Nothing below the object is
+/// touched. Inputs: the object, opened to read and change its list, leave to write it, the list, whether it takes
+/// nothing from the folder above and whether it says which entries it has from there. Output: whether the object
+/// has just that now, or why it was not written.
+pub(super) fn set(
+    held: &File,
+    leave: &Leave,
+    list: &[u8],
+    (cut, marked): (bool, bool),
+) -> Result<bool, Fault> {
+    let bit = |set: bool, bit| if set { bit } else { 0 };
+    let wanted = bit(cut, SE_DACL_PROTECTED) | bit(marked, SE_DACL_AUTO_INHERITED);
+    write(held, leave, list, wanted)?;
+    let after = read(held)?;
+    let inherits = after.cut() == cut && after.marked() == marked;
+    let holds = after
+        .list
+        .is_some_and(|after| same_but_repeats(&after, list));
+    Ok(inherits && holds)
 }
 
-/// Writes a list to the opened object alone; this call, unlike those that take a path, passes
+/// Gives an object that has no list one, and reads it back. One it got from another program by the
+/// last look before the write stays. Inputs: the object, opened to read and change its list, leave to write
+/// it and the list. Output: nothing, or why it is not known to have it.
+pub(super) fn give(held: &File, leave: &Leave, list: &[u8]) -> Result<(), Fault> {
+    let given = placed(
+        || Ok(read(held)?.list.is_some()),
+        || {
+            let before = read(held)?;
+            if before.list.is_some() {
+                return Ok(false);
+            }
+            write(held, leave, list, before.control)?;
+            let after = read(held)?.list;
+            Ok(after.is_some_and(|after| same_entries(&after, list)))
+        },
+    )?;
+    given.then_some(()).ok_or(Fault::ChangedMeanwhile)
+}
+
+/// Writes a list to the opened object alone. Every access list this crate changes is changed here, and none
+/// without leave ([`Leave`]). This call, unlike those that take a path, passes
 /// nothing on to what is below, and a program that keeps a lock on the object ends it in time
 /// ([`bounded`]). Relies on the descriptor and the aligned list outliving the calls
-/// and on the object being open with the right to change its list. Inputs: the object, the list
-/// and the inheritance bits it had. Output: nothing, or why it was not written.
-fn write(held: &File, list: &[u8], control: u16) -> Result<(), Fault> {
+/// and on the object being open with the right to change its list. Inputs: the object, the leave, the list
+/// and the inheritance bits it is to have. Output: nothing, or why it was not written.
+///
+/// # Panics
+///
+/// When the leave came with a turn or a file that is given back.
+pub(super) fn write(held: &File, leave: &Leave, list: &[u8], control: u16) -> Result<(), Fault> {
+    leave.stands();
     let list = Words::from_bytes(list);
     let mut fresh = SECURITY_DESCRIPTOR::default();
     let to = (&raw mut fresh).cast();
@@ -198,9 +251,60 @@ mod tests {
     use std::os::windows::fs::OpenOptionsExt;
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetNamedSecurityInfoW};
+    use windows_sys::Win32::Security::PROTECTED_DACL_SECURITY_INFORMATION;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, READ_CONTROL, WRITE_DAC,
     };
+
+    /// A list with the same entry twice holds each entry of the list that was set, and no other, whether it
+    /// is set by the path or through a handle. Windows may keep the second one or not.
+    #[test]
+    fn a_list_with_the_same_entry_twice_holds_what_was_set() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("twice");
+        std::fs::write(&path, "x").unwrap();
+        let held = OpenOptions::new()
+            .access_mode(READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES)
+            .open(&path)
+            .unwrap();
+        let count = |list: &[u8]| crate::dacl::spans(list).unwrap().len();
+        let own = crate::private::list(&crate::win::private::user_sid().unwrap(), false);
+        let entry = |list: &[u8]| {
+            let first = crate::dacl::spans(list).unwrap().remove(0);
+            list[first.range].to_vec()
+        };
+        let mut entries = vec![entry(&own)];
+        entries.push(entries[0].clone());
+        let twice = crate::dacl::list_from(&own[..8], &entries).unwrap();
+        assert_eq!(count(&twice), 2);
+        assert!(set(&held, &Leave::apart(), &twice, (true, true)).unwrap());
+        let by_handle = read(&held).unwrap().list.unwrap();
+        let words = Words::from_bytes(&twice);
+        let wide = crate::win::wide(path.to_str().unwrap());
+        // SAFETY: the path ends with a null, the list is aligned and whole, and both outlive the call.
+        let status = unsafe {
+            SetNamedSecurityInfoW(
+                wide.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                words.words.as_ptr().cast(),
+                std::ptr::null(),
+            )
+        };
+        assert_eq!(status, 0);
+        let by_path = read(&held).unwrap().list.unwrap();
+        eprintln!(
+            "the same entry twice: {} kept through a handle, {} by the path",
+            count(&by_handle),
+            count(&by_path)
+        );
+        for list in [&by_handle, &by_path] {
+            assert!(same_but_repeats(list, &twice));
+        }
+    }
 
     const GUESTS: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 34, 2, 0, 0];
     const EVERYONE: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
@@ -220,11 +324,12 @@ mod tests {
         let top = tempfile::tempdir().unwrap();
         let (ours, theirs) = (folder(top.path()), folder(top.path()));
         let races = Cell::new(1);
-        let changed = change(&ours, |list| {
+        let leave = Leave::apart();
+        let changed = change(&ours, &leave, |list| {
             if races.replace(0) == 1 {
                 let wanted = with_allow(list, &GUESTS, READ_CONTROL).unwrap().unwrap();
                 let control = read(&theirs).ok().unwrap().control;
-                write(&theirs, &wanted, control).unwrap();
+                write(&theirs, &leave, &wanted, control).unwrap();
             }
             with_allow(list, &EVERYONE, FILE_READ_ATTRIBUTES)
         });
@@ -252,9 +357,10 @@ mod tests {
         let (mut shorts, mut longs) = (0, 0);
         std::thread::scope(|scope| {
             scope.spawn(|| {
+                let leave = Leave::apart();
                 while !done.load(Ordering::Relaxed) {
-                    write(&theirs, &long, control).unwrap();
-                    write(&theirs, &short, control).unwrap();
+                    write(&theirs, &leave, &long, control).unwrap();
+                    write(&theirs, &leave, &short, control).unwrap();
                 }
             });
             let mut failed = Vec::new();

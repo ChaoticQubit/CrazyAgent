@@ -592,6 +592,7 @@ impl Boxed {
             guarded: Vec::new(),
             active_processes: 32,
             grants: text(&grants).to_owned(),
+            project: None,
         };
         let profile = root.join("agent.profile");
         fs::write(&profile, words.encode().expect("a profile")).expect("written");

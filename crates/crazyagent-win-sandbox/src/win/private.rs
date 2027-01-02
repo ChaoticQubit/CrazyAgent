@@ -1,5 +1,7 @@
 use super::acl::{ACL_BYTES_MAX, Local};
 use super::bounded::{ANSWER_WAIT, BETWEEN, waits};
+use super::file_id::id;
+pub use super::file_id::same;
 use super::owner::{sid_bytes, user_sid as token_user};
 use super::{Words, final_name, last_error};
 use crate::dacl::{inherited_label, label, trusted_owner};
@@ -34,7 +36,7 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, InitializeSecurityDescriptor, LABEL_SECURITY_INFORMATION,
-    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_AUTO_INHERITED,
     SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SetSecurityDescriptorControl,
     SetSecurityDescriptorDacl, SetSecurityDescriptorOwner, SetSecurityDescriptorSacl,
 };
@@ -45,12 +47,12 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
     FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_ID_INFO,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO,
     FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA,
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_STREAM_INFO,
     FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FileAttributeTagInfo, FileBasicInfo,
-    FileDispositionInfoEx, FileFullDirectoryInfo, FileFullDirectoryRestartInfo, FileIdInfo,
-    FileStandardInfo, FileStreamInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    FileDispositionInfoEx, FileFullDirectoryInfo, FileFullDirectoryRestartInfo, FileStandardInfo,
+    FileStreamInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
     LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, OPEN_EXISTING, READ_CONTROL,
     SYNCHRONIZE, SetFileInformationByHandle, UnlockFileEx, WRITE_DAC, WRITE_OWNER,
 };
@@ -176,6 +178,7 @@ fn store_labelled(folder: &File, store: Store) -> io::Result<()> {
         return Ok(());
     }
     let words = Words::from_bytes(&wanted);
+    // SAFETY: the folder's handle stays open for the call, and `words` holds a whole list that outlives it.
     let status = unsafe {
         SetSecurityInfo(
             folder.as_raw_handle(),
@@ -220,21 +223,13 @@ pub fn repair(path: &Path) -> io::Result<File> {
             "a folder that already holds files is not made private, as they keep their own lists",
         ));
     }
-    let wanted = Words::from_bytes(&list(&user, true));
-    let status = unsafe {
-        SetSecurityInfo(
-            folder.as_raw_handle(),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            wanted.words.as_ptr().cast(),
-            std::ptr::null(),
-        )
-    };
-    if status != ERROR_SUCCESS {
-        return Err(code(status));
-    }
+    let inherits = SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED;
+    super::list::write(
+        &folder,
+        &crate::held::Leave::apart(),
+        &list(&user, true),
+        inherits,
+    )?;
     private_as(&folder, &user, true)?;
     if holds_entries(&folder)? {
         return Err(refused(
@@ -705,14 +700,19 @@ pub(super) fn nt_open_if_there(
     units: &[u16],
     call: &Call,
 ) -> io::Result<Option<File>> {
+    assert_eq!(call.disposition, FILE_OPEN);
+    there(nt_asked(folder, units, call, None))
+}
+
+/// Tells something that is gone or on its way out from an error.
+pub(super) fn there(asked: Result<File, NTSTATUS>) -> io::Result<Option<File>> {
     const GONE: [NTSTATUS; 4] = [
         STATUS_OBJECT_NAME_NOT_FOUND,
         STATUS_OBJECT_PATH_NOT_FOUND,
         STATUS_DELETE_PENDING,
         STATUS_FILE_DELETED,
     ];
-    assert_eq!(call.disposition, FILE_OPEN);
-    match nt_asked(folder, units, call, None) {
+    match asked {
         Ok(opened) => Ok(Some(opened)),
         Err(status) if GONE.contains(&status) => Ok(None),
         Err(status) => Err(told(status)),
@@ -732,6 +732,26 @@ pub(super) fn nt_asked(
     call: &Call,
     planned: Option<&Planned>,
 ) -> Result<File, NTSTATUS> {
+    nt_tried(folder, units, call, planned, Opens::Itself)
+}
+
+/// What an open of a name opens and whether a lock another program keeps on that is waited for. It need not
+/// be where no content is reached.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Opens {
+    Itself,
+    ItselfLocked,
+    WhereItLeads,
+}
+
+/// The work of [`nt_asked`]. Inputs: its own and what is opened. Output: as [`nt_asked`].
+pub(super) fn nt_tried(
+    folder: &File,
+    units: &[u16],
+    call: &Call,
+    planned: Option<&Planned>,
+    opens: Opens,
+) -> Result<File, NTSTATUS> {
     let length = u16::try_from(size_of_val(units)).expect("a checked name fits");
     let name = UNICODE_STRING {
         Length: length,
@@ -748,11 +768,16 @@ pub(super) fn nt_asked(
         }),
         SecurityQualityOfService: std::ptr::null(),
     };
+    let as_itself = if opens == Opens::WhereItLeads {
+        0
+    } else {
+        FILE_OPEN_REPARSE_POINT
+    };
     let began = Instant::now();
     loop {
         // SAFETY: the name, the root folder and the descriptor in the attributes outlive the loop.
-        let (opened, answered) = unsafe { nt_create_once(&attributes, call) }?;
-        if answered {
+        let (opened, answered) = unsafe { nt_create_once(&attributes, call, as_itself) }?;
+        if answered || opens != Opens::Itself {
             return Ok(opened);
         }
         drop(opened);
@@ -764,10 +789,10 @@ pub(super) fn nt_asked(
     }
 }
 
-/// One try of [`nt_create`], which never waits for another program. Inputs: the attributes and
-/// what is asked for. Output: the handle and whether it may be used, which one to an entry
-/// another program still has a lock on may not, or the status. An entry made by this call may,
-/// since a lock is on the folder it is in then.
+/// One try of [`nt_create`], which never waits for another program. Inputs: the attributes,
+/// what is asked for and the option that opens a link as itself, if that is wanted. Output: the handle and whether
+/// it may be used, which one to an entry another program still has a lock on may not, or the status. An entry made
+/// by this call may, since a lock is on the folder it is in then.
 ///
 /// # Safety
 ///
@@ -775,6 +800,7 @@ pub(super) fn nt_asked(
 unsafe fn nt_create_once(
     attributes: &OBJECT_ATTRIBUTES,
     call: &Call,
+    as_itself: u32,
 ) -> Result<(File, bool), NTSTATUS> {
     const MADE: usize = 2;
     let mut handle = std::ptr::null_mut();
@@ -791,10 +817,7 @@ unsafe fn nt_create_once(
             FILE_ATTRIBUTE_NORMAL,
             call.share,
             call.disposition,
-            call.options
-                | FILE_OPEN_REPARSE_POINT
-                | FILE_OPEN_FOR_BACKUP_INTENT
-                | FILE_COMPLETE_IF_OPLOCKED,
+            call.options | as_itself | FILE_OPEN_FOR_BACKUP_INTENT | FILE_COMPLETE_IF_OPLOCKED,
             std::ptr::null(),
             0,
         )
@@ -1192,35 +1215,6 @@ pub fn free(file: &File) -> io::Result<bool> {
         Err(error) if error.raw_os_error() == Some(ERROR_LOCK_VIOLATION as i32) => Ok(false),
         Err(error) => Err(error),
     }
-}
-
-/// Says whether two open handles name the same file, by volume serial number and 128-bit
-/// file id, the twin of comparing `dev` and `ino` on Unix. Inputs: both handles. Output:
-/// the answer, or the Windows error.
-pub fn same(one: &File, other: &File) -> io::Result<bool> {
-    Ok(id(one)? == id(other)?)
-}
-
-/// Reads an open object's volume serial number and 128-bit file id. Relies on the handle
-/// staying open for the call and on the buffer being one whole `FILE_ID_INFO`. Input: the
-/// handle. Output: both, or the Windows error.
-pub(super) fn id(object: &File) -> io::Result<(u64, [u8; 16])> {
-    let mut information = FILE_ID_INFO::default();
-    let read = unsafe {
-        GetFileInformationByHandleEx(
-            object.as_raw_handle(),
-            FileIdInfo,
-            (&raw mut information).cast(),
-            size_of::<FILE_ID_INFO>() as u32,
-        )
-    };
-    if read == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok((
-        information.VolumeSerialNumber,
-        information.FileId.Identifier,
-    ))
 }
 
 /// Locks the whole file with `flags`. Relies on the handle staying open for the call and on

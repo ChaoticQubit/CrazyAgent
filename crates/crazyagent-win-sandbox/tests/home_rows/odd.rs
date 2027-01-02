@@ -8,6 +8,7 @@ use std::io::{BufRead, BufReader, ErrorKind};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
+use std::slice;
 
 const LONG: Duration = Duration::from_secs(60);
 const TO_CHANGE: u32 = 0x0006_0080;
@@ -65,17 +66,37 @@ fn recorded(case: &Case, container: &str) -> Vec<String> {
     text.lines().skip(1).map(str::to_owned).collect()
 }
 
+/// What the record holds once a release could not finish one thing in the project: the project, and that all else
+/// below it is done. A start in between that gives the agent to all but that one thing names the project twice.
+fn half_done(case: &Case, container: &str) -> Vec<String> {
+    let project = plain(&case.project);
+    let mut record = recorded(case, container);
+    assert!(record.len() <= 3, "{record:?}");
+    record.dedup();
+    assert_eq!(
+        record,
+        [
+            format!("rootanchor {project}"),
+            format!("clearswritten {project}")
+        ]
+    );
+    recorded(case, container)
+}
+
 /// How many files a release left, the first of them and whether their drives are away.
 fn stays(released: Result<(), BoundaryError>) -> (usize, String, bool) {
     match released {
-        Err(BoundaryError::Stays { count, first, away }) => (count, first, away),
+        Err(BoundaryError::Stays {
+            count, first, away, ..
+        }) => (count, first, away),
         other => panic!("{other:?}"),
     }
 }
 
 /// Files in the project whose lists give this account no right to change them. One that never named
-/// the agent stops no release. One that does is the one thing a release leaves and its record still
-/// names, and once it is gone the next release ends it. An account that Windows lets change such a
+/// the agent stops no release. One that does is the one thing a release leaves; its record still names the
+/// project and that the rest of it is done, and the agent can start again beside that file. Once it is gone
+/// the next release ends it. An account that Windows lets change such a
 /// list all the same, as it may an administrator, takes the agent off and leaves nothing.
 #[test]
 fn a_file_whose_list_the_owner_may_not_change_counts_only_when_it_names_the_agent() {
@@ -106,12 +127,16 @@ fn a_file_whose_list_the_owner_may_not_change_counts_only_when_it_names_the_agen
         return;
     }
     say("this account may not change that list: the file is left and stays recorded");
-    for _ in 0..2 {
+    for again in [false, false, true] {
+        if again {
+            let done = run(&case, &["/C", "exit", "0"]);
+            assert!(done.status.success(), "{}", ran(&done));
+            assert_eq!(naming(slice::from_ref(&free), &sid).len(), 1);
+        }
         let left = stays(release(&case.profile, CONTAINER));
         assert_eq!(left, (1, plain(&held), false));
-        let record = recorded(&case, CONTAINER);
-        assert_eq!(record.len(), 1, "{record:?}");
-        assert!(record[0].ends_with(&plain(&case.project)), "{record:?}");
+        let record = half_done(&case, CONTAINER);
+        assert!(again || record.len() == 2, "{record:?}");
         assert_eq!(naming(&[case.home.clone(), free.clone()], &sid).len(), 0);
     }
     fs::remove_file(&held).unwrap();
@@ -120,7 +145,8 @@ fn a_file_whose_list_the_owner_may_not_change_counts_only_when_it_names_the_agen
 }
 
 /// A folder another program holds without sharing can be listed by no account. It is counted and
-/// stays recorded, and what is in it keeps the agent. Once it is let go the next release ends it.
+/// stays recorded, and what is in it keeps the agent, which can start again meanwhile. Once it is let go the
+/// next release ends it, also after such a start.
 #[test]
 fn a_folder_another_program_holds_stays_recorded_until_it_is_let_go() {
     const CONTAINER: &str = "crazyagent.test.home.held";
@@ -138,13 +164,17 @@ fn a_folder_another_program_holds_stays_recorded_until_it_is_let_go() {
     let mut asks = fs::OpenOptions::new();
     let asks = asks.access_mode(TO_LIST).share_mode(0);
     let holds = asks.custom_flags(BACKUP_SEMANTICS).open(&folder).unwrap();
-    for _ in 0..2 {
+    for again in [false, false, true] {
+        if again {
+            let done = run(&case, &["/C", "exit", "0"]);
+            assert!(done.status.success(), "{}", ran(&done));
+            assert_eq!(naming(&both, &sid), both);
+        }
         let left = stays(release(&case.profile, CONTAINER));
         assert_eq!(left, (1, plain(&folder), false));
-        let record = recorded(&case, CONTAINER);
-        assert_eq!(record.len(), 1, "{record:?}");
-        assert!(record[0].ends_with(&plain(&case.project)), "{record:?}");
-        assert_eq!(naming(&both, &sid), std::slice::from_ref(&file));
+        let record = half_done(&case, CONTAINER);
+        assert!(again || record.len() == 2, "{record:?}");
+        assert_eq!(naming(&both, &sid), slice::from_ref(&file));
     }
     drop(holds);
     release(&case.profile, CONTAINER).unwrap();
