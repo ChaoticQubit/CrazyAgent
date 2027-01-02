@@ -10,6 +10,7 @@ use super::activity::{self, Told};
 use super::aside::late::Since;
 use super::diff::{Read, may_land};
 use super::git::{Git, OwnerIndex, unstarted};
+use super::project_move::Terminals;
 use super::records::{Record, Removal, State};
 use super::turn::Turn;
 use super::{AgentCaps, Held, discarded_git, failed, now_ms, own_branch, rejected, writer};
@@ -261,8 +262,9 @@ impl AgentCaps {
     /// # Errors
     ///
     /// `home_move_agents_open` while an agent's work is neither accepted nor discarded,
-    /// `home_move_trashing` while a project's folder may be on its way to the Trash, and
-    /// `home_move_terminals_open` while a project's shell is open.
+    /// `home_move_trashing` while a project's folder may be on its way to the Trash,
+    /// `home_move_terminals_open` while a project's shell is open, and
+    /// `projects_terminals_unended` while something an earlier host's shell started may still run.
     pub(crate) fn all_closed(&self) -> Result<impl Sized + '_, &'static str> {
         const AGENTS: &str = "home_move_agents_open";
         let mut held = self.held();
@@ -275,10 +277,11 @@ impl AgentCaps {
         if self.trashing.has_any() {
             return Err("home_move_trashing");
         }
-        if self.shell_open(&mut held, |_| true) {
-            return Err("home_move_terminals_open");
+        match self.terminals_left(&mut held, None) {
+            Some(Terminals::Open) => Err("home_move_terminals_open"),
+            Some(Terminals::Unended) => Err("projects_terminals_unended"),
+            None => Ok((still, held)),
         }
-        Ok((still, held))
     }
 
     /// Commits everything in a working copy over `parent` without moving any branch.

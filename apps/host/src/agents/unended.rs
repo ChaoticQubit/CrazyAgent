@@ -26,6 +26,18 @@ pub(super) struct Unended {
     open: BTreeMap<String, Place>,
     /// Where one that is no longer open may still run.
     lost: BTreeSet<Place>,
+    /// Those of them that an earlier host left, whose terminals no list names any more.
+    earlier: BTreeSet<Place>,
+}
+
+/// Whether one of some places is of a project, or of any for none. A place that names no project
+/// is of every one.
+fn names(places: &BTreeSet<Place>, project: Option<&str>) -> bool {
+    let of = |place: &Place| {
+        let both = place.project.as_deref().zip(project);
+        both.is_none_or(|(named, asked)| named == asked)
+    };
+    places.iter().any(of)
 }
 
 impl Unended {
@@ -47,7 +59,7 @@ impl Unended {
                 boot: String::new(),
             }])
         });
-        let lost = found
+        let lost: BTreeSet<Place> = found
             .iter()
             .filter(|place| place.boot.is_empty() || boot.is_empty() || place.boot == boot)
             .map(|place| Place {
@@ -62,6 +74,7 @@ impl Unended {
             folder: folder.to_path_buf(),
             boot,
             open: BTreeMap::new(),
+            earlier: lost.clone(),
             lost,
         };
         if unended.lost != found {
@@ -106,12 +119,13 @@ impl Unended {
     /// Whether something a terminal of a project started, and that no closing can reach any
     /// more, may still run.
     pub(super) fn may_remain(&self, project: &str) -> bool {
-        self.lost.iter().any(|place| {
-            place
-                .project
-                .as_deref()
-                .is_none_or(|named| named == project)
-        })
+        names(&self.lost, Some(project))
+    }
+
+    /// [`Self::may_remain`] for what an earlier host's terminals started. Input: the project, none
+    /// for any.
+    pub(super) fn earlier_may_remain(&self, project: Option<&str>) -> bool {
+        names(&self.earlier, project)
     }
 
     /// Saves everything held, and on a disk error leaves the last file, which holds more.
@@ -154,6 +168,10 @@ mod tests {
         assert!(Unended::read(held.path(), Some("a")).may_remain("p1"));
         now.ended("two", false);
         assert!(now.may_remain("p1") && !now.open("p1"));
+        assert!(!now.earlier_may_remain(Some("p1")) && !now.earlier_may_remain(None));
+        let again = Unended::read(held.path(), Some("a"));
+        assert!(again.earlier_may_remain(Some("p1")) && again.earlier_may_remain(None));
+        assert!(!again.earlier_may_remain(Some("p2")));
         assert!(!now.may_remain("p2"));
         now.begun("three", "p1").expect("kept");
         now.ended("three", true);
@@ -179,6 +197,7 @@ mod tests {
         fs::write(held.path().join(FILE), "[{").expect("a file");
         assert!(Unended::read(held.path(), Some("a")).may_remain("p1"));
         assert!(Unended::read(held.path(), Some("a")).may_remain("p2"));
+        assert!(Unended::read(held.path(), Some("a")).earlier_may_remain(Some("p2")));
         assert!(!Unended::read(held.path(), Some("b")).may_remain("p1"));
     }
 

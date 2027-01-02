@@ -29,8 +29,19 @@ pub(crate) enum AtWork {
     Agent,
     /// A shell is open there, or that can't be told.
     Shell,
+    /// No shell is open there, but something one of an earlier host started may still run.
+    Unended,
     /// A Trash command that outlasted its call may still move the folder.
     Trash,
+}
+
+/// What the shells of a project leave in its folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Terminals {
+    /// One is open, or that can't be told.
+    Open,
+    /// None is open, but something a sandboxed one of an earlier host started may still run.
+    Unended,
 }
 
 impl AgentCaps {
@@ -87,18 +98,34 @@ impl AgentCaps {
         if agent {
             return Some(AtWork::Agent);
         }
-        self.shell_open(held, |of| of == project)
-            .then_some(AtWork::Shell)
+        self.terminals_left(held, Some(project))
+            .map(|left| match left {
+                Terminals::Open => AtWork::Shell,
+                Terminals::Unended => AtWork::Unended,
+            })
     }
 
-    /// Whether a shell is open of a project that `counts`, true when it can't be told. One whose
-    /// end could not be confirmed is, until the owner closed it knowing that.
-    pub(super) fn shell_open(&self, held: &mut Turn<'_>, counts: impl Fn(&str) -> bool) -> bool {
+    /// What the shells of a project, or of any for none, leave there, which is asked before its
+    /// folder is moved. One whose end could not be confirmed is open until the owner closed it
+    /// knowing that, and those of an earlier host are known by the file it left. Inputs: the turn and
+    /// the project. Output: none when nothing is known to be left.
+    pub(super) fn terminals_left(
+        &self,
+        held: &mut Turn<'_>,
+        project: Option<&str>,
+    ) -> Option<Terminals> {
+        let counts = |of: &str| project.is_none_or(|named| named == of);
         let open =
             |shell: &Shell| counts(&shell.project) && (shell.unsure || self.shell_runs(shell));
-        self.reap(held).is_err()
+        if self.reap(held).is_err()
             || held.shells.values().any(open)
-            || held.unsure.all().any(|(_, project)| counts(project))
+            || held.unsure.all().any(|(_, of)| counts(of))
+        {
+            return Some(Terminals::Open);
+        }
+        held.unended
+            .earlier_may_remain(project)
+            .then_some(Terminals::Unended)
     }
 
     /// Points every record of a project whose folder was `from` at `to`, so its history,

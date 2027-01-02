@@ -135,6 +135,7 @@ impl Dispatch {
             Ok(done) => done,
             Err(AtWork::Agent) => Err("projects_trash_agents"),
             Err(AtWork::Shell) => Err("projects_trash_terminals"),
+            Err(AtWork::Unended) => Err("projects_terminals_unended"),
             Err(AtWork::Trash) => Err(UNFINISHED),
         }
     }

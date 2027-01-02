@@ -480,6 +480,7 @@ impl Dispatch {
         match agents.at_work(project) {
             Some(AtWork::Agent) => Err("projects_move_agents"),
             Some(AtWork::Shell) => Err("projects_move_terminals"),
+            Some(AtWork::Unended) => Err("projects_terminals_unended"),
             Some(AtWork::Trash) => Err("projects_move_trashing"),
             None => Ok(Planned {
                 home,

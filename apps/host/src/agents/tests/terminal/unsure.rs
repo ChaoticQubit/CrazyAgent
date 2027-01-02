@@ -87,6 +87,23 @@ fn an_editors_shell_whose_end_is_not_confirmed_is_listed_and_closed_as_any_other
     closed_twice(&case, &id);
 }
 
+/// What a shell of an earlier host started is known by the file alone, and no shell is listed that a
+/// close could take off.
+#[test]
+fn a_shell_an_earlier_host_could_not_confirm_ended_holds_its_project_back() {
+    let case = unsure();
+    let id = shell(&case);
+    refused(
+        case.caps.terminal(Action::Close { id }),
+        "agents_stop_unconfirmed",
+    );
+    let caps = case.restarted();
+    assert_eq!(caps.at_work("p1"), Some(AtWork::Unended));
+    assert_eq!(caps.while_closed("p1", |_| ()), Err(AtWork::Unended));
+    assert_eq!(caps.at_work("p2"), None);
+    assert_eq!(caps.all_closed().err(), Some("projects_terminals_unended"));
+}
+
 /// However many were not confirmed ended, a new shell opens and the host stops when asked again.
 #[test]
 fn shells_whose_end_is_not_confirmed_take_no_place_and_hold_no_stop_for_ever() {
