@@ -9,6 +9,9 @@ use std::mem::MaybeUninit;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 
+#[cfg(test)]
+pub(crate) mod pages;
+
 const _: () = {
     assert!(size_of::<libc::seccomp_notif>() == 80);
     assert!(size_of::<libc::seccomp_notif_resp>() == 24);
@@ -232,6 +235,33 @@ pub fn wake_beside(listener: BorrowedFd<'_>) -> bool {
     // number, so the kernel reads and writes no memory of this process.
     let told = unsafe { libc::ioctl(listener.as_raw_fd(), request, WAKE_BESIDE) };
     told == 0
+}
+
+/// The smallest page Linux has, past whose end a program's memory may not be there.
+const PAGE_BYTES: usize = 4096;
+
+/// Copies memory of another program in one call, as far as it can be read: what lies past a page
+/// border is asked for as a part of its own, so a part that cannot be read keeps back no other.
+/// Inputs: a thread of the program, the address, and where to put at most [`PAGE_BYTES`] bytes.
+/// Output: how many bytes came, or the kernel's error, `EPERM` where the memory may not be read.
+pub fn peek(tid: i32, at: u64, into: &mut [u8]) -> io::Result<usize> {
+    let refused = || io::Error::from(io::ErrorKind::InvalidInput);
+    let at = usize::try_from(at).map_err(|_| refused())?;
+    let near = into.len().min(PAGE_BYTES - at % PAGE_BYTES);
+    let next = at.checked_add(near).ok_or_else(refused)?;
+    let part = |from: usize, iov_len| libc::iovec {
+        iov_base: from as *mut libc::c_void,
+        iov_len,
+    };
+    let from = [part(at, near), part(next, into.len() - near)];
+    let to = libc::iovec {
+        iov_base: into.as_mut_ptr().cast(),
+        iov_len: into.len(),
+    };
+    // SAFETY: `to` is all of `into`, which nothing else uses while the call writes there, and the
+    // addresses in `from` are looked up by the kernel in the other program, never in this one.
+    let told = unsafe { libc::process_vm_readv(tid, &to, 1, from.as_ptr(), 2, 0) };
+    checked(told as libc::c_long).map(|told| told as usize)
 }
 
 /// Waits for the next trapped call. Input: the listener. Output: the call, or the
