@@ -2,7 +2,7 @@
 //!
 //! A list on a path is a guard's only when all three hold: the record names the path and the container, the list has
 //! the container's entry of [`crate::marks`], and the rest of it is what the record says was written there. That entry
-//! is one that denies `SYNCHRONIZE` alone (type 1, flags 0, the rights `0x00100000`) to the SID of one container. It
+//! is one that denies `WRITE_OWNER` alone (type 1, flags 0, the rights `0x00080000`) to the SID of one container. It
 //! stands at the head of the list, nothing inherits it, and each container that guards the path has one. Such entries
 //! are compared as a set, all others in their order. Any other list is its owner's. One that still has such an entry
 //! of a guard is what the owner made of a guard's list: it stays so, and when the last guard ends only the guards' own

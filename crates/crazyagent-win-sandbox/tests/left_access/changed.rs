@@ -50,7 +50,7 @@ fn owned(folder: &Path) -> Vec<String> {
 
 /// The entry by which the list of a folder a container guards is told.
 fn mark(container: &str) -> String {
-    format!("(D;;0x100000;;;{})", sid_of(container))
+    format!("(D;;WO;;;{})", sid_of(container))
 }
 
 /// Starts an agent, which has to end well. Output: what the helper said.
@@ -85,7 +85,7 @@ fn a_guarded_folder_has_an_entry_for_each_agent_that_guards_it() {
                 assert_eq!(now[1].matches(&mark(container)).count(), 1, "{now:?}");
             }
             let first = now[1].find("(A;").unwrap();
-            assert_eq!(now[1][..first].matches("(D;;0x100000;").count(), here.len());
+            assert_eq!(now[1][..first].matches("(D;;WO;").count(), here.len());
             assert!(!now[0].contains("(D;"), "{now:?}");
         }
         release(&case.profile, ONE).unwrap();

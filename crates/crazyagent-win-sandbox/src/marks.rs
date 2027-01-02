@@ -1,19 +1,21 @@
 //! The entry by which an access list says that a guard wrote it.
 //!
-//! It is an entry that denies `SYNCHRONIZE`, and nothing else, to the container of an agent that guards the path: type
-//! 1, flags 0, so that nothing inherits it, the rights `0x00100000`, and the SID of that one container. It stands at
-//! the head of the list, and there is one for each container that guards the path. It gives nobody anything and keeps
-//! nobody from what another entry gives.
+//! It is an entry that denies `WRITE_OWNER`, and nothing else, to the container of an agent that guards the path: type
+//! 1, flags 0, so that nothing inherits it, the rights `0x00080000`, and the SID of that one container. It stands at
+//! the head of the list, and there is one for each container that guards the path. It gives nobody anything. It takes
+//! nothing either, also where Windows counts a deny for a container: no role gives an agent that right
+//! ([`crate::plan::Access::rights`]), and no open to read, write, run, list or wait asks for it.
 //!
 //! It proves nothing alone, since whoever may write a list can copy it and a folder that is moved keeps its list. The
 //! record of guarded paths says whether a list with it is a guard's ([`crate::snapshot`]). So nothing but what reads
 //! that record takes it off a list again.
 use crate::dacl::{self, ACL_HEADER_BYTES, ace_bytes, list_from, spans};
-use crate::plan::Access;
+use crate::plan::{Access, MODIFY};
 use crate::ways::one_container;
 
-/// The right the entry denies: `SYNCHRONIZE`, by which a program waits on an open file.
-pub const RIGHTS: u32 = 0x0010_0000;
+/// The right the entry denies: `WRITE_OWNER`, by which a program makes another account the owner.
+pub const RIGHTS: u32 = 0x0008_0000;
+const _: () = assert!(RIGHTS & MODIFY == 0, "no role gives what the entry denies");
 const DENIED: u8 = 1;
 const SID_AT: usize = 8;
 
@@ -96,11 +98,11 @@ mod tests {
 
     /// The entry as it is on the disk from version 2.5 on.
     #[test]
-    fn the_entry_denies_one_container_to_synchronize_and_nothing_inherits_it() {
-        let bytes = [&[1, 0, 28, 0, 0, 0, 0x10, 0][..], &ONE].concat();
+    fn the_entry_denies_one_container_a_right_no_role_gives_and_nothing_inherits_it() {
+        let bytes = [&[1, 0, 28, 0, 0, 0, 8, 0][..], &ONE].concat();
         assert_eq!(of(&ONE), bytes);
         assert!(is(&bytes));
-        for (at, value) in [(0, 0), (1, 3), (1, 0x10), (4, 1), (16, 3)] {
+        for (at, value) in [(0, 0), (1, 3), (1, 0x10), (4, 1), (6, 0x10), (16, 3)] {
             let mut other = bytes.clone();
             other[at] = value;
             assert!(!is(&other), "byte {at} is {value}");
