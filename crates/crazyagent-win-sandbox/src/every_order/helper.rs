@@ -16,6 +16,19 @@ pub enum Act {
     Release,
 }
 
+/// How a start or a release ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// The agent runs with all it gets.
+    Runs,
+    /// The agent runs, and what is in a folder that could not be listed waits for the next start.
+    Lacks,
+    /// The agent is released.
+    Over,
+    /// The start was refused, or the release left something for the next one.
+    Left,
+}
+
 /// What an agent may do in the project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Plan {
@@ -112,17 +125,16 @@ struct Shared {
 #[derive(Default)]
 struct Back<'a> {
     roots: Vec<Root<'a>>,
+    away: Vec<&'a str>,
     ended: Vec<&'a str>,
     failed: Vec<&'a str>,
 }
 
 impl<'a> Back<'a> {
     fn undone(&self) -> Vec<&'a str> {
-        self.roots
-            .iter()
-            .map(|root| root.path)
-            .chain(self.failed.iter().copied())
-            .collect()
+        let roots = self.roots.iter().map(|root| root.path);
+        let others = self.failed.iter().chain(&self.away);
+        roots.chain(others.copied()).collect()
     }
 }
 
@@ -146,8 +158,8 @@ type Goes<T> = Result<T, Ask>;
 
 impl<'v, 't> Helper<'v, 't> {
     /// What a helper asks next. Inputs: what is known of texts, the agent, what it does and all it was told.
-    /// Output: the next step, or how it ended: whether the agent runs.
-    pub fn next(values: &'v mut Values, me: u8, act: Act, told: &'t [Told]) -> Goes<bool> {
+    /// Output: the next step, or how it ended.
+    pub fn next(values: &'v mut Values, me: u8, act: Act, told: &'t [Told]) -> Goes<Ended> {
         let mut helper = Self {
             values,
             told,
@@ -156,7 +168,7 @@ impl<'v, 't> Helper<'v, 't> {
         };
         let ended = match act {
             Act::Start(plan) => helper.start(&plan.roles()),
-            Act::Release => helper.release().map(|()| false),
+            Act::Release => helper.release(),
         };
         assert!(helper.told.is_empty(), "it was told no more than it asked");
         ended
@@ -186,6 +198,12 @@ impl<'v, 't> Helper<'v, 't> {
         };
         let text = (text != NONE).then(|| self.values.records.get(text));
         Ok(text.map(|text| grants::decode(&text).unwrap()))
+    }
+
+    /// `acl::away`, which the drive of all folders answers for each of them.
+    fn away(&mut self) -> Goes<bool> {
+        let told = self.ask(Ask::There)?;
+        Ok(told == Told::Yes(false))
     }
 
     fn save(&mut self, entries: Vec<Ace>, clearing: Vec<Clearing>) -> Goes<()> {
@@ -417,9 +435,15 @@ impl<'v, 't> Helper<'v, 't> {
         shared: &mut Shared,
         recorded: &'a [Ace],
         planned: &[Ace],
-        others: &Others,
+        (others, away): (&Others, bool),
     ) -> Goes<Back<'a>> {
         let here = grants::withdrawn(recorded, planned);
+        if away {
+            return Ok(Back {
+                away: here,
+                ..Back::default()
+            });
+        }
         let writes: Vec<&str> = recorded
             .iter()
             .filter(|entry| entry.access.writes_below())
@@ -471,43 +495,32 @@ impl<'v, 't> Helper<'v, 't> {
         Ok(back)
     }
 
-    /// `undo::cleared`, one folder after the other. Output: the roots with nothing left in them; what is left
-    /// counts for the innermost root around it.
-    fn cleared(&mut self, walk: &[Root<'_>], files: &Declared) -> Goes<Vec<String>> {
-        let mut failed: Vec<&str> = Vec::new();
+    /// `undo::cleared`, one folder after the other. Output: the roots that are done; what is left counts for the
+    /// innermost root around it.
+    fn cleared<'a>(&mut self, walk: &[Root<'a>], files: &Declared) -> Goes<Vec<&'a str>> {
         files.covers(walk[0].path);
+        let mut done: Vec<&str> = walk.iter().map(|root| root.path).collect();
         for (at, path) in (0..).zip(PATHS) {
-            if within(path, walk[0].path) {
-                let inside = |root: &Root<'_>| root.wrote && within(path, root.path);
-                if self.ask(Ask::Clear(at, walk.iter().any(inside)))? == Told::Failed {
-                    failed.push(path);
-                }
+            let inside = walk.iter().filter(|root| within(path, root.path));
+            let inside: Vec<&Root<'_>> = inside.collect();
+            let Some(nearest) = inside.iter().max_by_key(|root| root.path.len()) else {
+                continue;
+            };
+            let wrote = inside.iter().any(|root| root.wrote);
+            if self.ask(Ask::Clear(at, wrote))? != Told::Yes(true) {
+                done.retain(|path| !same(path, nearest.path));
             }
         }
-        let left = |root: &Root<'_>| {
-            failed.iter().any(|path| {
-                let around = walk
-                    .iter()
-                    .filter(|root| within(path, root.path))
-                    .max_by_key(|root| root.path.len());
-                around.is_some_and(|around| same(around.path, root.path))
-            })
-        };
-        Ok(walk
-            .iter()
-            .filter(|root| !left(root))
-            .map(|root| root.path.to_owned())
-            .collect())
+        Ok(done)
     }
 
-    /// `given::hand_on`. Output: the paths with something below that lacks what it gets, none when the agent may
-    /// not start.
-    fn hand_on<'b>(&mut self, below: &[Below<'b>]) -> Goes<Option<Vec<&'b str>>> {
-        let mut lacking: Vec<&'b str> = Vec::new();
+    /// `given::hand_on`. Output: whether the agent may start, and the paths with something below that lacks what
+    /// it gets.
+    fn hand_on<'a>(&mut self, below: &[Below<'a>]) -> Goes<(bool, Vec<&'a str>)> {
         let through: Vec<&str> = below.iter().map(|one| one.root.path).collect();
         let files = self.saved.declares(&through);
-        let roots: Vec<Root<'_>> = below.iter().map(|one| one.root).collect();
-        let mut strict_holds = true;
+        let roots: Vec<Root<'a>> = below.iter().map(|one| one.root).collect();
+        let (mut strict_holds, mut lacking) = (true, Vec::new());
         for walk in walks(&roots, &[]) {
             files.covers(walk[0].path);
             let mut inside = vec![walk[0].path];
@@ -526,15 +539,16 @@ impl<'v, 't> Helper<'v, 't> {
                     Told::Follows(takes, more) => (takes, more),
                     Told::Failed => {
                         let root = root.map_or(within_root, |root| root.path);
-                        lacking.extend(
-                            below
-                                .iter()
-                                .filter(|one| same(one.root.path, root))
-                                .map(|one| one.root.path),
-                        );
+                        let named = below.iter().map(|one| one.root.path);
+                        lacking.extend(named.filter(|one| same(one, root)));
                         (true, strict)
                     }
-                    told => unreachable!("{told:?}"),
+                    told => {
+                        assert_eq!(told, Told::Yes(false));
+                        strict_holds &= !around.iter().any(|one| one.strict);
+                        lacking.push(within_root);
+                        continue;
+                    }
                 };
                 strict_holds &= !more;
                 if takes || root.is_some() {
@@ -545,11 +559,11 @@ impl<'v, 't> Helper<'v, 't> {
                 }
             }
         }
-        Ok(strict_holds.then_some(lacking))
+        Ok((strict_holds, lacking))
     }
 
     /// `Record::begin` and `Record::reconcile`.
-    fn start(&mut self, aces: &[Ace]) -> Goes<bool> {
+    fn start(&mut self, aces: &[Ace]) -> Goes<Ended> {
         self.saved = self.record_of(self.me)?.unwrap_or_default();
         self.done(Ask::Starts(true))?;
         let mut shared = self.take()?;
@@ -557,33 +571,47 @@ impl<'v, 't> Helper<'v, 't> {
             entries: before,
             clearing: left,
         } = self.saved.clone();
-        let ending = grants::guards(&before, aces, |path| shared.snapshots.find(path).is_some());
+        let is_away = self.away()?;
+        let (away, left) = if is_away {
+            (left, Vec::new())
+        } else {
+            (Vec::new(), left)
+        };
+        let less = left.iter().filter(|root| !grants::given_again(aces, root));
+        let less: Vec<_> = less.cloned().collect();
+        let mut ending =
+            grants::guards(&before, aces, |path| shared.snapshots.find(path).is_some());
+        ending.retain(|_| !is_away);
         let both = grants::ended(&grants::union(&before, aces), &ending);
-        self.save(both, left.clone())?;
+        self.save(both, self.saved.clearing.clone())?;
         let mut others = self.others()?;
-        let mut back = self.withdraw_all(&mut shared, &before, aces, &others)?;
+        let mut back = self.withdraw_all(&mut shared, &before, aces, (&others, is_away))?;
         let taken_back = grants::taken_back(&before, aces, &back.undone());
         let taken_back = grants::unguarded(taken_back, aces, &back.ended);
-        let guards = grants::to_clear(&grants::shut(&before, aces), &left);
-        back.roots = grants::to_clear(&[&back.roots[..], &guards].concat(), &[]);
-        let clearing = grants::clearing(&back.roots);
+        let mut guards = grants::shut(&before, aces);
+        guards.retain(|_| !is_away);
+        back.roots = grants::to_clear(&[&back.roots[..], &guards].concat(), &less);
+        let mut clearing = grants::clearing(&grants::to_clear(&back.roots, &left));
+        clearing.extend(away.iter().cloned());
+        let guards = grants::to_clear(&guards, &left);
         self.save(grants::with_roots(&before, taken_back), clearing)?;
         if !back.failed.is_empty() {
             self.done(Ask::Give)?;
-            return Ok(false);
+            return Ok(Ended::Left);
         }
         if !guards.is_empty() {
             self.unnamed(&mut shared, &guards, &[], &others)?;
         }
         if !back.roots.is_empty() {
             self.done(Ask::Give)?;
-            let files = self.saved.declares(&back.undone());
-            let mut all = true;
+            let through: Vec<&str> = back.roots.iter().map(|root| root.path).collect();
+            let files = self.saved.declares(&through);
+            let mut done = Vec::new();
             for walk in walks(&back.roots, &[]) {
-                all &= self.cleared(&walk, &files)?.len() == walk.len();
+                done.extend(self.cleared(&walk, &files)?);
             }
-            if !all {
-                return Ok(false);
+            if done.len() < back.roots.len() {
+                return Ok(Ended::Left);
             }
             shared = self.take()?;
             others = self.others()?;
@@ -592,8 +620,12 @@ impl<'v, 't> Helper<'v, 't> {
                 .is_empty()
             {
                 self.done(Ask::Give)?;
-                return Ok(false);
+                return Ok(Ended::Left);
             }
+        }
+        if is_away && !aces.is_empty() {
+            self.done(Ask::Give)?;
+            return Ok(Ended::Left);
         }
         let mut opened = Vec::new();
         for ace in aces {
@@ -624,7 +656,7 @@ impl<'v, 't> Helper<'v, 't> {
         }
         let marked = giving.iter().filter(|(.., follows)| *follows);
         let marked: Vec<&str> = marked.map(|(ace, ..)| ace.path.as_str()).collect();
-        self.save(grants::begun(&self.saved.entries, &marked), Vec::new())?;
+        self.save(grants::begun(&self.saved.entries, &marked), away.clone())?;
         let mut locked: Vec<&str> = Vec::new();
         for (ace, needs, ..) in &giving {
             let first = shared.snapshots.find(&ace.path).cloned();
@@ -653,12 +685,12 @@ impl<'v, 't> Helper<'v, 't> {
                     continue;
                 }
                 self.done(Ask::Give)?;
-                return Ok(false);
+                return Ok(Ended::Left);
             };
             shared.written.push(ace.path.clone());
             if wrote && !needs.change {
                 self.done(Ask::Give)?;
-                return Ok(false);
+                return Ok(Ended::Left);
             }
         }
         self.settle(&mut shared)?;
@@ -673,21 +705,25 @@ impl<'v, 't> Helper<'v, 't> {
                 handed.remove(*at);
             }
         }
-        let Some(mut lacking) = self.hand_on(&handed)? else {
-            return Ok(false);
-        };
-        let behind: Vec<&str> = lacking
-            .iter()
-            .copied()
-            .filter(|one| back.ended.iter().any(|path| same(path, one)))
-            .collect();
-        lacking.retain(|one| aces.iter().any(|ace| same(&ace.path, one)));
-        lacking.extend(locked);
+        let (holds, lacks) = self.hand_on(&handed)?;
+        if !holds {
+            return Ok(Ended::Left);
+        }
         self.done(Ask::Ready)?;
-        let done = grants::union(aces, &grants::undone(&before, &[]));
+        let of = |path: &&str, all: &[&str]| all.iter().any(|one| same(one, path));
+        let planned: Vec<&str> = aces.iter().map(|ace| ace.path.as_str()).collect();
+        let (mut lacking, mut behind) = (lacks.clone(), lacks);
+        lacking.retain(|path| of(path, &planned));
+        behind.retain(|path| of(path, &back.ended));
+        lacking.extend(locked);
+        let done = grants::union(aces, &grants::undone(&before, &back.away));
         let done = grants::ended(&grants::begun(&done, &lacking), &behind);
-        self.save(grants::with_roots(&before, done), Vec::new())?;
-        Ok(true)
+        self.save(grants::with_roots(&before, done), away)?;
+        Ok(if lacking.is_empty() && behind.is_empty() {
+            Ended::Runs
+        } else {
+            Ended::Lacks
+        })
     }
 
     /// `acl::stands`.
@@ -711,47 +747,49 @@ impl<'v, 't> Helper<'v, 't> {
     }
 
     /// `Record::release`.
-    fn release(&mut self) -> Goes<()> {
+    fn release(&mut self) -> Goes<Ended> {
         self.saved = self.record_of(self.me)?.unwrap_or_default();
         self.done(Ask::Starts(false))?;
         let Record {
             entries: recorded,
-            clearing: left,
+            clearing: unfinished,
         } = self.saved.clone();
         let mut shared = self.take()?;
-        let guards = grants::guards(&recorded, &[], |path| shared.snapshots.find(path).is_some());
-        let roots = grants::to_clear(&grants::off(&recorded), &left);
+        let is_away = self.away()?;
+        let mut guards =
+            grants::guards(&recorded, &[], |path| shared.snapshots.find(path).is_some());
+        guards.retain(|_| !is_away);
+        let roots = grants::to_clear(&grants::off(&recorded), &unfinished);
         let clearing = grants::clearing(&roots);
         self.save(grants::ended(&recorded, &guards), clearing)?;
         let others = self.others()?;
-        let mut back = self.withdraw_all(&mut shared, &recorded, &[], &others)?;
-        let clearing =
-            grants::clearing(&grants::to_clear(&[&roots[..], &back.roots].concat(), &[]));
-        back.roots = grants::to_clear(&back.roots, &left);
+        let mut back = self.withdraw_all(&mut shared, &recorded, &[], (&others, is_away))?;
+        let (away, unfinished) = if is_away {
+            (unfinished, Vec::new())
+        } else {
+            (Vec::new(), unfinished)
+        };
+        back.roots = grants::to_clear(&back.roots, &unfinished);
         let mut undone = back.undone();
-        let mut behind = std::mem::take(&mut back.ended);
+        let behind = std::mem::take(&mut back.ended);
         let still = grants::unguarded(grants::undone(&recorded, &undone), &[], &behind);
-        self.save(grants::with_roots(&recorded, still), clearing.clone())?;
+        let clearing = grants::still_clearing(&back.roots, &[], &away);
+        self.save(grants::with_roots(&recorded, still), clearing)?;
         self.done(Ask::Give)?;
-        let mut left_over = !back.failed.is_empty();
-        let walked: Vec<Root<'_>> = walks(&back.roots, &back.failed)
-            .into_iter()
-            .flatten()
-            .collect();
-        let through: Vec<&str> = walked
-            .iter()
-            .map(|root| root.path)
-            .chain(behind.iter().copied())
-            .collect();
+        let mut left_over = !back.failed.is_empty() || !back.away.is_empty() || !away.is_empty();
+        let walked = walks(&back.roots, &back.failed);
+        let walked: Vec<Root<'_>> = walked.into_iter().flatten().collect();
+        let through = walked.iter().map(|root| root.path);
+        let through: Vec<&str> = through.chain(behind.iter().copied()).collect();
         let files = self.saved.declares(&through);
-        let mut done: Vec<String> = Vec::new();
+        let mut done: Vec<&str> = Vec::new();
         for walk in walks(&back.roots, &back.failed) {
             let here = self.cleared(&walk, &files)?;
             left_over |= here.len() < walk.len();
             done.extend(here);
         }
-        let followed = self.hand_on(&ended_guards(&behind))?;
-        behind = followed.expect("nothing is strict at a release");
+        let (followed, behind) = self.hand_on(&ended_guards(&behind))?;
+        assert!(followed, "nothing is strict at a release");
         left_over |= !behind.is_empty();
         if !walked.is_empty() {
             let mut shared = self.take()?;
@@ -764,20 +802,17 @@ impl<'v, 't> Helper<'v, 't> {
         }
         undone.retain(|path| !done.iter().any(|root| same(root, path)));
         let still = grants::unguarded(grants::undone(&recorded, &undone), &[], &behind);
-        let mut kept = clearing;
-        kept.retain(|root| {
-            let found = back.roots.iter().any(|found| same(found.path, &root.path));
-            found && !done.iter().any(|done| same(done, &root.path))
-        });
-        self.save(grants::with_roots(&recorded, still), kept)?;
+        let clearing = grants::still_clearing(&back.roots, &done, &away);
+        self.save(grants::with_roots(&recorded, still), clearing)?;
         if left_over {
-            return Ok(());
+            return Ok(Ended::Left);
         }
         assert!(
             undone.is_empty() && behind.is_empty(),
             "what is left is told"
         );
-        self.done(Ask::Forget)
+        self.done(Ask::Forget)?;
+        Ok(Ended::Over)
     }
 }
 

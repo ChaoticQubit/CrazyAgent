@@ -181,6 +181,22 @@ fn what_the_owner_lets_in_outlives_a_change_beside_nested_guards() {
 }
 
 #[test]
+fn what_the_owner_lets_in_outlives_a_held_folder_and_an_absent_drive() {
+    let stories = two();
+    for (name, way) in [
+        ("let in, a program holds it", Way::Held),
+        ("let in, the drive goes", Way::Away),
+    ] {
+        let cases = stories[..6].iter().map(|story| Case {
+            own: LETS_IN,
+            edits: LETS_A_STRANGER_IN,
+            ..story.shut(way, 0)
+        });
+        every_order_of(name, &cases.collect::<Vec<_>>());
+    }
+}
+
+#[test]
 fn the_owner_changes_the_folder_twice() {
     let takes = Edit {
         at: GUARDED,

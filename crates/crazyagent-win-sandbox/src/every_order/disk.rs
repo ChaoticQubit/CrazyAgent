@@ -163,9 +163,21 @@ pub struct Values {
 /// The list of a folder and whether it takes nothing from above.
 pub type Folder = (u32, bool);
 
+/// Whether a helper gets to the folders now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Way {
+    Free,
+    /// A program holds the guarded folder for itself: its own list can be changed, and nobody can list it.
+    Held,
+    /// The drive they are on is not there.
+    Away,
+}
+
 /// What a helper asks of the computer next. One of these is one step: nothing happens in the middle of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Ask {
+    /// Looks whether the drive is there.
+    There,
     /// Takes the shared lock and the turn.
     Take,
     /// Gives both back.
@@ -188,9 +200,9 @@ pub enum Ask {
     List(u8),
     /// Writes a list if the folder still has the one the new one was made from.
     Write(u8, Folder, How, u32),
-    /// Takes the agent off one folder while nobody has the turn.
+    /// Takes the agent off one folder while nobody has the turn, if the folder it is in can be listed.
     Clear(u8, bool),
-    /// Has one folder follow the one it is in while nobody has the turn.
+    /// Has one folder follow the one it is in, if that one can be listed, while nobody has the turn.
     Follow(u8, bool, bool),
     /// The lists are as the start wants them.
     Ready,
@@ -224,6 +236,7 @@ pub struct Disk {
     pub records: [u32; 3],
     pub started: [bool; 3],
     pub turn: u8,
+    pub way: Way,
 }
 
 impl Disk {
@@ -239,13 +252,23 @@ impl Disk {
             records: [NONE; 3],
             started: [false; 3],
             turn: NOBODY,
+            way: Way::Free,
         }
     }
 
     /// Does one step of an agent's helper. Output: what the helper is told, none when it has to wait.
     pub fn step(&mut self, values: &mut Values, me: u8, ask: Ask) -> Option<Told> {
         let own = usize::from(me);
+        let on_it = matches!(
+            ask,
+            Ask::List(_) | Ask::Write(..) | Ask::Clear(..) | Ask::Follow(..)
+        );
+        assert!(
+            !on_it || self.way != Way::Away,
+            "nothing is done to what is not there"
+        );
         match ask {
+            Ask::There => return Some(Told::Yes(self.way != Way::Away)),
             Ask::Take if self.turn != NOBODY => return None,
             Ask::Take => self.turn = me,
             Ask::Give => {
@@ -281,6 +304,11 @@ impl Disk {
                 return Some(Told::List(self.folders[at]));
             }
             Ask::Clear(..) | Ask::Follow(..) if self.turn != NOBODY => return None,
+            Ask::Clear(at, _) | Ask::Follow(at, ..)
+                if self.way == Way::Held && usize::from(at) == CHILD =>
+            {
+                return Some(Told::Yes(false));
+            }
             Ask::Clear(at, wrote) => {
                 let (number, cut) = self.folders[usize::from(at)];
                 let reach = crate::back::Reach {
@@ -291,6 +319,7 @@ impl Disk {
                 if let Some(left) = reach.without(&values.lists.get(number), 1).unwrap() {
                     self.folders[usize::from(at)] = (values.lists.number(left), cut);
                 }
+                return Some(Told::Yes(true));
             }
             Ask::Follow(at, whole, strict) => {
                 let at = usize::from(at);
