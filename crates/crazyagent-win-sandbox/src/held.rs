@@ -63,13 +63,18 @@ impl Taken {
         self.leave(Holds::Turn)
     }
 
-    /// Leave to write the list of the one file that is held, in what the helper's record names. Input: what the
-    /// record names.
+    /// Leave to write the list of the one file that is held, in a walk through what the helper's record names.
+    /// Input: what the record names.
     ///
     /// # Panics
     ///
-    /// When no file is held.
-    pub fn as_declared(&self, _declared: &Declared) -> Leave {
+    /// When no file is held, or when the record names something and no walk was looked at
+    /// ([`Declared::covers`]).
+    pub fn as_declared(&self, declared: &Declared) -> Leave {
+        assert!(
+            declared.paths.is_empty() || declared.walked.get(),
+            "a walk is looked at before a file in it is changed"
+        );
         self.leave(Holds::File)
     }
 
@@ -108,11 +113,18 @@ impl Leave {
 /// Paths below which a helper may change lists while another one has the turn: its record, as it is saved, names
 /// each of them as one it clears or whose list what is below follows ([`crate::grants::Record::declares`]).
 #[derive(Debug, Clone)]
-pub struct Declared(Vec<String>);
+pub struct Declared {
+    paths: Vec<String>,
+    /// Whether a walk was looked at ([`Self::covers`]).
+    walked: Cell<bool>,
+}
 
 impl Declared {
     pub(crate) const fn new(paths: Vec<String>) -> Self {
-        Self(paths)
+        Self {
+            paths,
+            walked: Cell::new(false),
+        }
     }
 
     /// Looks whether all a walk goes through is named. Input: the folder it begins at.
@@ -121,8 +133,9 @@ impl Declared {
     ///
     /// When the record does not name the folder nor one around it.
     pub fn covers(&self, path: &str) {
-        let named = self.0.iter().any(|named| within(path, named));
+        let named = self.paths.iter().any(|named| within(path, named));
         assert!(named, "the record names what is changed without the turn");
+        self.walked.set(true);
     }
 }
 
@@ -270,6 +283,43 @@ mod tests {
         let declared = Declared::new(vec![r"C:\mira\shop\keys".into()]);
         declared.covers(r"C:\mira\shop\keys\old");
         declared.covers(r"C:\mira\shop");
+    }
+
+    #[test]
+    #[should_panic(expected = "a walk is looked at before a file in it is changed")]
+    fn no_file_is_changed_before_its_walk_is_looked_at() {
+        let declared = Declared::new(vec![r"C:\mira\shop\keys".into()]);
+        Held::default().takes(Holds::File).as_declared(&declared);
+    }
+
+    #[test]
+    fn a_file_is_changed_in_a_walk_the_record_names() {
+        let declared = Declared::new(vec![r"C:\mira\shop\keys".into()]);
+        declared.covers(r"C:\mira\shop\keys\old");
+        let held = Held::default();
+        held.takes(Holds::File).as_declared(&declared);
+        held.takes(Holds::File).as_declared(&declared);
+    }
+
+    /// What a helper declares is what its record says on the disk: nothing else is asked for it, and only the
+    /// function that replaces the record sets it.
+    #[test]
+    fn only_a_saved_record_declares() {
+        let code = include_str!("win/record.rs")
+            .split("\n#[cfg(test)]\nmod tests {")
+            .next();
+        let code = code.unwrap();
+        let times = |words: &str| code.matches(words).count();
+        assert!(times(".declares(") > 0);
+        assert_eq!(times(".declares("), times("self.saved.declares("));
+        assert_eq!(times("self.saved = "), 1);
+        let saves = code
+            .split("fn save(")
+            .nth(1)
+            .unwrap()
+            .split("\n    }\n")
+            .next();
+        assert!(saves.unwrap().contains("self.saved = "));
     }
 
     #[test]
