@@ -255,14 +255,26 @@ impl AgentCaps {
         Ok(if running { MOVED_STOPPED } else { MOVED })
     }
 
-    /// Keeps every agent as it is while the caller holds the answer, so project folders can
-    /// move. Output: the hold, or none while an agent's work is neither accepted nor
-    /// discarded.
-    pub(crate) fn all_closed(&self) -> Option<impl Sized + '_> {
+    /// Keeps every agent as it is and every new shell from opening while the caller holds the
+    /// answer, so project folders can move. Output: the hold.
+    ///
+    /// # Errors
+    ///
+    /// `home_move_agents_open` while an agent's work is neither accepted nor discarded, and
+    /// `home_move_terminals_open` while a project's shell is open.
+    pub(crate) fn all_closed(&self) -> Result<impl Sized + '_, &'static str> {
+        const AGENTS: &str = "home_move_agents_open";
         let mut held = self.held();
-        let still = held.apart(|| self.reads.changing(None)).ok()?;
-        let busy = held.records.all().any(|record| open(record).is_ok());
-        (!busy && !self.unsettled()).then_some((still, held))
+        let still = held
+            .apart(|| self.reads.changing(None))
+            .map_err(|_| AGENTS)?;
+        if held.records.all().any(|record| open(record).is_ok()) || self.unsettled() {
+            return Err(AGENTS);
+        }
+        if self.shell_open(&mut held, |_| true) {
+            return Err("home_move_terminals_open");
+        }
+        Ok((still, held))
     }
 
     /// Commits everything in a working copy over `parent` without moving any branch.

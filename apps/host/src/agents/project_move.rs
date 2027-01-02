@@ -2,6 +2,7 @@
 //! folder moves.
 
 use super::activity::{self, Told};
+use super::turn::Turn;
 use super::{AgentCaps, aside, discarded_git, now_ms};
 use crate::plain_file;
 use kernel_common::names::CRAZYAGENT_DIRECTORY;
@@ -21,11 +22,12 @@ impl AgentCaps {
     /// Whether a project has a shell open. Input: the project id. Output: the answer, true
     /// when it can't be told.
     pub(crate) fn has_shell(&self, project: &str) -> bool {
-        let mut held = self.held();
-        if self.reap(&mut held).is_err() {
-            return true;
-        }
-        held.shells.values().any(|shell| shell.project == project)
+        self.shell_open(&mut self.held(), |of| of == project)
+    }
+
+    /// Whether a shell is open of a project that `counts`, true when it can't be told.
+    pub(super) fn shell_open(&self, held: &mut Turn<'_>, counts: impl Fn(&str) -> bool) -> bool {
+        self.reap(held).is_err() || held.shells.values().any(|shell| counts(&shell.project))
     }
 
     /// Points every record of a project whose folder was `from` at `to`, so its history,

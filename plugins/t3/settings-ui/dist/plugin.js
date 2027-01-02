@@ -1105,6 +1105,7 @@ const SENTENCES                                   = {
   projects_home_not_folder: "Choose a folder, not a file or a link.",
   projects_home_unsafe: "Choose a separate folder for your projects, not your home folder or a system folder.",
   home_move_agents_open: "Some agents have work that isn't accepted or discarded yet. Accept or discard it in each project, then move the folder.",
+  home_move_terminals_open: "Close your projects' terminals first, those in their editors too.",
   home_move_agents_unknown: "CrazyAgent can't check your agents, so it won't move the folder. Restart CrazyAgent, then try again.",
   home_clone_running: "A repository is being cloned into your projects folder. Try again when it is done.",
   home_move_same: "This is already your projects folder.",

@@ -1,5 +1,6 @@
 use super::Picking;
 use crate::agents::AgentCaps;
+use crate::agents::terminal::{Action, Answer};
 use crate::agents::tests::{Case, PLUGIN};
 use crate::daemon::dispatch::tests::over;
 use crate::daemon::dispatch::{Dispatch, Phase};
@@ -271,6 +272,41 @@ fn a_move_is_not_planned_while_an_agents_work_is_neither_accepted_nor_discarded(
         over(&rig.state, grants(), &Arc::new(Serving::new())).with_agents(rig.case.restarted());
     let planned = read(dispatch.pick(Picking::MoveHome, &rig.folder("next")));
     assert_eq!(planned, json!({"refused": "home_move_agents_open"}));
+}
+
+#[test]
+fn the_projects_folder_does_not_move_while_a_shell_is_open() {
+    let rig = rig();
+    rig.pick(Picking::SetHome, &rig.folder("home"));
+    rig.pick(Picking::NewFolder, "app");
+    let planned = rig.pick(Picking::MoveHome, &rig.folder("next"));
+    let input = json!({"target": planned["pick"]}).to_string();
+    let shell = Action::Shell {
+        project: "p1".into(),
+        rows: 24,
+        cols: 80,
+    };
+    let opened = rig.agents.terminal(shell);
+    let Ok(Answer::Opened(id)) = opened else {
+        panic!("{opened:?}");
+    };
+    let again = rig.pick(Picking::MoveHome, &rig.folder("next"));
+    assert_eq!(again, json!({"refused": "home_move_terminals_open"}));
+    let moved = || {
+        read(rig.dispatch.call(
+            "viewer",
+            Phase::Act,
+            "projects.move_home",
+            input.as_bytes(),
+            Some(confirmed(&input)),
+        ))
+    };
+    assert_eq!(moved()["refusal"]["code"], "home_move_terminals_open");
+    assert!(rig.base.join("home/app").is_dir());
+    let closed = rig.agents.terminal(Action::Close { id });
+    assert_eq!(closed, Ok(Answer::Done));
+    assert_eq!(moved()["output"]["folders"], 1);
+    assert!(rig.base.join("next/app").is_dir());
 }
 
 #[test]

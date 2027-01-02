@@ -158,7 +158,7 @@ fn a_list_that_cannot_be_read_holds_back_the_next_change() {
         fs::remove_file(stopped.case.project.join(".git/index.lock")).expect("taken away");
         stopped.case.caps = stopped.case.restarted();
         let half = on_disk(&stopped.case.project);
-        assert!(stopped.case.caps.all_closed().is_none());
+        assert!(stopped.case.caps.all_closed().is_err());
         let caps = &stopped.case.caps;
         let refused = caps.accept(PLUGIN, id, tree, "agent: work".into());
         let refused = format!("{refused:?}");
@@ -308,7 +308,7 @@ fn a_list_that_is_damaged_holds_back_the_next_change() {
     stopped.case.caps = stopped.case.restarted();
     let half = on_disk(&stopped.case.project);
     let caps = &stopped.case.caps;
-    assert!(caps.all_closed().is_none());
+    assert!(caps.all_closed().is_err());
     let shown = caps.diff(PLUGIN, id.clone(), 0).expect("a diff").tree;
     let refused = caps.accept(PLUGIN, id, shown, "agent: work".into());
     let refused = format!("{refused:?}");

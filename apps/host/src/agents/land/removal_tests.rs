@@ -233,7 +233,7 @@ fn a_project_moves_only_once_a_copy_is_deleted() {
     let press = ready(&case, &agent, Way::Discard);
     let change = || {
         let still = case.caps.all_closed();
-        still.is_some() && !copy.exists()
+        still.is_ok() && !copy.exists()
     };
     let (pressed, may) = in_the_midst(&case, "copy goes", press, || {}, change);
     pressed.expect("discarded");
