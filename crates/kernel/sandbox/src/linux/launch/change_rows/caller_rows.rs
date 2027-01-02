@@ -13,10 +13,12 @@ for mask in 077 027 000; do
     echo x > "/proc/self/root$d/rooted"
     nameless=$(python3 -c '
 import os, sys
-file = os.open(sys.argv[1], os.O_TMPFILE | os.O_RDWR, 0o777)
-print("%o" % (os.fstat(file).st_mode & 0o777))' "$d")
+os.chdir(sys.argv[1])
+for path in (sys.argv[1], ".", "/proc/self/cwd", "/proc/self/cwd/"):
+    file = os.open(path, os.O_TMPFILE | os.O_RDWR, 0o777)
+    print("%o" % (os.fstat(file).st_mode & 0o777), end=" ")' "$d")
     umask 000; echo y >> "$d/file"
-    echo "$mask $(cd "$d" && stat -c %a file folder pipe program rooted | tr '\n' ' ')$nameless"
+    echo "$mask $(cd "$d" && stat -c %a file folder pipe program rooted | tr '\n' ' ')${nameless% }"
 done
 "#;
 
@@ -25,9 +27,9 @@ fn what_an_agent_makes_has_the_mode_its_own_mask_leaves() {
     let site = Site::new();
     for launch in both(&site) {
         let (ended, printed, said) = site.run(&launch, &site.project, MASKS);
-        let expected = "077 600 700 600 700 600 700\n\
-                        027 640 750 640 750 640 750\n\
-                        000 666 777 666 777 666 777\n";
+        let expected = "077 600 700 600 700 600 700 700 700 700\n\
+                        027 640 750 640 750 640 750 750 750 750\n\
+                        000 666 777 666 777 666 777 777 777 777\n";
         assert!(ended && printed == expected, "{printed}{said}");
         for mask in ["077", "027", "000"] {
             fs::remove_dir_all(site.root.join("home").join(mask)).unwrap();

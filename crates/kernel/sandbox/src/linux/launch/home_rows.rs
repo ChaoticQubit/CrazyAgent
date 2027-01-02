@@ -190,6 +190,12 @@ const CACHE_TRIES: &str = r#"
 h="$HOME"; f="$h/free"; r="$h/.cargo/registry"
 mkdir -p "$f/folder" && echo x > "$f/file" && ln -s "$f/folder" "$f/link" || exit 9
 cat "$r/crate.rs" "$h/.cargo/git/crate.rs" || exit 8
+swap() {
+    python3 -c 'import ctypes, os, sys
+one, two = map(os.fsencode, sys.argv[1:])
+sys.exit(ctypes.CDLL(None).renameat2(-100, one, -100, two, 2) != 0)' "$1" "$2"
+}
+echo one > "$f/one" && echo two > "$f/two" && swap "$f/one" "$f/two" && [ "$(cat "$f/one")" = two ] || exit 7
 while IFS= read -r try; do
     if (eval "$try") >/dev/null 2>&1; then echo "$try"; fi
 done <<'END'
@@ -201,7 +207,7 @@ ln -sfn "$f/folder" "$r"
 ln -sfn "$f/folder" "$h/.cargo/git"
 mkdir "$h/.cargo/Registry"
 mv "$h/.cargo" "$f/old"
-python3 -c "import ctypes,os; l=ctypes.CDLL(None); os._exit(l.renameat2(-100, b'$f/link', -100, b'$r', 2) != 0)"
+swap "$f/link" "$r"
 echo x > "$r/crate.rs"
 echo x > "$r/new.rs"
 cd "$r" && echo x > new.rs

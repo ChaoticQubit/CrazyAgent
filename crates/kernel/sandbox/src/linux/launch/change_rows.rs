@@ -343,8 +343,8 @@ fn a_link_swapped_in_while_a_mode_changes_leads_no_change_outside() {
                 rename("$home/b/next", "$home/b/file") or die "$!";
             }
         }
-        my ($set, $refused) = (0, 0);
-        for (1 .. 1500) {
+        my ($set, $refused, $until) = (0, 0, time + 50);
+        for (my $n = 0; $n < 1500 || (!($set && $refused) && time < $until); $n++) {
             for my $at ("turn/file", "b/file") {
                 if (chmod(0777, "$home/$at")) { $set++ } elsif ($!{EACCES}) { $refused++ }
             }

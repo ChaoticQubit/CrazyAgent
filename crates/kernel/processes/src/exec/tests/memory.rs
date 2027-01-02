@@ -76,9 +76,16 @@ fn a_run_that_ends_as_it_starts_does_not_hold_too_much() {
     hooks::exits_first(false);
 }
 
+/// A limit above the one the program lowered for good is set where this user may raise one, as a shell
+/// of its own finds out, and refused in words where it may not.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_run_whose_memory_limit_is_refused_says_so() {
+    let raises = std::process::Command::new("/bin/bash")
+        .args(["-c", "ulimit -d 1048576 && ulimit -d 2097152"])
+        .status()
+        .expect("a shell")
+        .success();
     let runs = Runs::default();
     let owner = Owner(8);
     let script = "ulimit -d 1048576 && echo lowered-$(ulimit -S -d)-$(ulimit -H -d); sleep 60";
@@ -93,7 +100,7 @@ fn a_run_whose_memory_limit_is_refused_says_so() {
     assert_eq!(runs.stop(owner, id), Ok(()));
     assert_eq!(
         set,
-        Err(memory::MEMORY_UNLIMITED),
+        raises.then_some(()).ok_or(memory::MEMORY_UNLIMITED),
         "raising a hard limit needs rights over it: {:?}",
         rustix::process::geteuid()
     );
