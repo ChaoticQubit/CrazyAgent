@@ -533,6 +533,23 @@ fn comes_up(servers: &Servers, project: &str) {
 }
 
 #[test]
+fn a_running_editor_that_is_kept_closed_is_not_given_out() {
+    let place = place(AgentAccess::Sandboxed);
+    let servers = place.servers(Duration::from_secs(60));
+    let info = place.open(&servers).unwrap();
+    let given = Ok(Answer::Listening(info));
+    for kept in [Some("p1"), None] {
+        let hold = servers.keep_closed(kept);
+        assert_eq!(begin(&servers, &place.launch), Err("projects_moving"));
+        assert_eq!(servers.running(), ["p1"], "{kept:?} ends nothing");
+        drop(hold);
+        assert_eq!(begin(&servers, &place.launch), given, "{kept:?}");
+    }
+    let _other = servers.keep_closed(Some("p2"));
+    assert_eq!(begin(&servers, &place.launch), given);
+}
+
+#[test]
 fn of_nine_projects_opened_at_once_eight_run() {
     let place = place(AgentAccess::Sandboxed);
     let servers = place.starting_within(Duration::from_secs(600), Duration::from_secs(90));

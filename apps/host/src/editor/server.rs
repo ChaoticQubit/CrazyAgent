@@ -562,7 +562,8 @@ impl Servers {
         match &mut *stage {
             Stage::Opening(_) | Stage::Ending => return Ok(Answer::Starting),
             Stage::Running(running) => {
-                if running.honours(launch.policy, &launch.root)
+                if !self.kept_closed(&launch.project)
+                    && running.honours(launch.policy, &launch.root)
                     && workspace::write(&folder, &launch.root, &launch.agents).is_ok()
                 {
                     running.touched = Instant::now();
