@@ -165,7 +165,7 @@ pub struct Proxy {
 }
 
 /// A harness command wrapped to start inside an installed boundary, and the boundary's
-/// launcher it starts through. Only [`confined`], [`confined_git`] and [`confined_harness`]
+/// launcher it starts through. Only [`confined`], [`confined_shell`], [`confined_git`] and [`confined_harness`]
 /// make one, so every launch [`start`] takes passed their checks.
 #[derive(Debug)]
 pub struct ConfinedLaunch {
@@ -229,6 +229,28 @@ pub fn confined(
 ) -> Result<ConfinedLaunch, &'static str> {
     let folder = checked(installed, granted, harness)?;
     wrapped(installed, harness, &folder)
+}
+
+/// Wraps the owner's own shell of a project as [`confined`] does, with the same checks in the
+/// same order, then sets the variables that send its traffic through a proxy on a copy of the
+/// command. Inputs: the installed boundary, the caller's granted folder, the shell's command and
+/// the proxy's port, none when the sandbox reaches no proxy.
+///
+/// # Errors
+///
+/// Those of [`confined`].
+pub fn confined_shell(
+    installed: &InstalledSandbox,
+    granted: &Path,
+    shell: &Command,
+    proxy: Option<u16>,
+) -> Result<ConfinedLaunch, &'static str> {
+    let folder = checked(installed, granted, shell)?;
+    let mut shell = copied(shell);
+    if let Some(port) = proxy {
+        shell.envs(kernel_sandbox::model_proxy::variables(port));
+    }
+    wrapped(installed, &shell, &folder)
 }
 
 /// Wraps a git command as [`confined`] does, with the same checks in the same order, then

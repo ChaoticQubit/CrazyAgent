@@ -364,6 +364,33 @@ fn an_unconfined_boundary_is_refused_before_any_launch() {
     assert_eq!(UNCONFINED_REFUSED, "exec_unconfined_refused");
 }
 
+/// A project's shell is launched as an agent is, with its proxy's variables, and is refused with a
+/// proxy of the caller's own, outside the project and with no boundary.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_project_shell_has_its_proxy_and_is_refused_as_any_launch_is() {
+    let boundary = macos::Boundary::new();
+    let (installed, project) = (&boundary.installed, &boundary.project);
+    let mut shell = Command::new("/usr/bin/env");
+    shell.current_dir(project);
+    let text = macos::child_output(confined_shell(installed, project, &shell, Some(4711)).unwrap());
+    for (name, value) in kernel_sandbox::model_proxy::variables(4711) {
+        let set = format!("{name}={value}");
+        assert!(text.lines().any(|line| line == set), "{set} in {text}");
+    }
+    let mut other = Command::new("/usr/bin/env");
+    other
+        .current_dir(project)
+        .env("HTTPS_PROXY", "http://other.invalid");
+    let other = confined_shell(installed, project, &other, Some(4711));
+    assert_eq!(other.unwrap_err(), ENV_REFUSED);
+    let home = &macos::harness_in(&boundary.home);
+    let outside = confined_shell(installed, project, home, None);
+    assert_eq!(outside.unwrap_err(), OUTSIDE_GRANT);
+    let bare = confined_shell(&boundary.installed.unconfined(), project, &shell, None);
+    assert_eq!(bare.unwrap_err(), UNCONFINED_REFUSED);
+}
+
 /// A working folder outside the granted folder, or a granted folder outside the project, is
 /// refused.
 #[cfg(target_os = "macos")]
