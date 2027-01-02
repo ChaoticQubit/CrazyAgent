@@ -7,15 +7,6 @@
 #include <string.h>
 #include <time.h>
 
-/** Presses real keys and buttons on an X11 screen and tells when a point of it changed, both by
- * one clock, the system's monotonic one. A question a line on standard input, one line of two
- * times in nanoseconds for each, the press and the sight of it, the second 0 when nothing came:
- * "key NAME X Y MS" presses a key, after a time of up to 40 ms that differs each time so that the
- * presses fall anywhere in a picture's turn, and waits for another colour at the point, "click AX AY X Y R G
- * B MS" presses the left button at A and waits for that colour, "enter X Y R G B MS" does so with
- * the Return key, and "see X Y R G B MS" only waits. With the argument "picture" it writes the whole
- * screen as a binary portable pixmap and ends. */
-
 #define NEAR 24
 
 /** The monotonic clock in nanoseconds. */
@@ -57,16 +48,16 @@ static long long seen(Display *display, int x, int y, unsigned long wanted, int 
   }
 }
 
-/** Presses a key and lets go of it. Input: its keysym. Output: when it went down. */
+/** Presses a key and lets go of it. Input: its keysym. Output: the time right before it went down. */
 static long long press(Display *display, KeySym sym) {
   KeyCode code = XKeysymToKeycode(display, sym);
   if (code == 0) {
     fprintf(stderr, "eyes: no such key\n");
     exit(1);
   }
+  long long at = now();
   XTestFakeKeyEvent(display, code, True, CurrentTime);
   XSync(display, False);
-  long long at = now();
   XTestFakeKeyEvent(display, code, False, CurrentTime);
   XFlush(display);
   return at;
@@ -90,6 +81,10 @@ static int picture(Display *display) {
   return fflush(stdout) == 0 ? 0 : 1;
 }
 
+/** Presses keys and the button on an X11 screen and tells when a point of it changed, by one clock.
+ * A question a line, answered by two times in nanoseconds, the press and the sight of it or 0: "key
+ * NAME X Y MS", after a time of up to 40 ms that differs, "click AX AY X Y R G B MS" at A, "enter X Y
+ * R G B MS", and "see X Y R G B MS" with no press. "picture" writes the screen as a pixmap. */
 int main(int count, char **words) {
   Display *display = XOpenDisplay(NULL);
   if (display == NULL) {
@@ -111,10 +106,10 @@ int main(int count, char **words) {
       XTestFakeMotionEvent(display, -1, ax, ay, CurrentTime);
       XSync(display, False);
       nanosleep(&(struct timespec){0, 100000000}, NULL);
+      from = now();
       XTestFakeButtonEvent(display, 1, True, CurrentTime);
       XTestFakeButtonEvent(display, 1, False, CurrentTime);
       XSync(display, False);
-      from = now();
       to = seen(display, x, y, (unsigned long)((r << 16) | (g << 8) | b), 1, ms);
     } else if (sscanf(line, "enter %d %d %d %d %d %ld", &x, &y, &r, &g, &b, &ms) == 6) {
       from = press(display, XK_Return);

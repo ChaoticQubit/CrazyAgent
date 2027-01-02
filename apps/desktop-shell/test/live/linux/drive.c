@@ -8,14 +8,6 @@
 #include <unistd.h>
 #include <webkit2/webkit2.h>
 
-/** Loaded into the app under test before its own code. It reads the page and tells where the page
- * is, as files in the folder CA_DRIVE names ask: "N.js" holds the body of a function run in the
- * page and "N.place" asks for the page's place; "N.out" answers each with {"value"} or {"error"}.
- * With CA_DRIVE_MESSAGES set it also keeps a copy of everything that passes between the app and
- * its page, as "way kind length name", a line end, the bytes and a line end. With CA_DRIVE_BAR set
- * GTK draws the window's title bar itself, as it does under GNOME. It changes nothing else, presses
- * nothing, and no program the app starts inherits it. */
-
 #define POLL_MS 20
 #define REAL(name) ((typeof(&name))real(#name))
 
@@ -242,7 +234,11 @@ static gboolean look(gpointer nothing) {
   return G_SOURCE_CONTINUE;
 }
 
-/** Starts answering, with every trace of this library gone from what the app's programs inherit. */
+/** Loaded before the app's own code, it has files in the folder CA_DRIVE names ask the page: "N.js" is
+ * a function run there and "N.place" asks for its place, and "N.out" answers {"value"} or {"error"}.
+ * CA_DRIVE_MESSAGES keeps what passes between app and page, as "way kind length name", a line end, the
+ * bytes and a line end; CA_DRIVE_BAR has GTK draw the title bar. No program the app starts inherits
+ * it. */
 __attribute__((constructor)) static void begin(void) {
   folder = g_strdup(getenv("CA_DRIVE"));
   gboolean keeps = getenv("CA_DRIVE_MESSAGES") != NULL;

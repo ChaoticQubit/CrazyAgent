@@ -1,5 +1,3 @@
-//! Commands and terminals that a project's editor shows, over the real shells of the host.
-
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};

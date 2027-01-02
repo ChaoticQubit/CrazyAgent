@@ -1,9 +1,3 @@
-//! Makes one call to the running host as a plugin's screen does and gives the owner's answer to
-//! what it asks, for a live run of the app that needs a thing its own screens failed to make.
-//! Inputs, in this order: the installed app, whose neighbour is the host, the plugin, the
-//! capability, its input as JSON and, for a call that asks for one, the folder or the key.
-//! Output: the host's reply as JSON on stdout, and exit code 1 when it refuses.
-
 use std::process::ExitCode;
 
 use host_client::session::{Phase, Session, Timing};
@@ -27,6 +21,10 @@ async fn agreed(session: &Session, ask: &Value, given: Option<String>) -> Value 
     }
 }
 
+/// Makes one call to the running host as a plugin's screen does and gives the owner's answer to what it
+/// asks. Inputs, in this order: the installed app, whose neighbour is the host, the plugin, the
+/// capability, its input as JSON and, for a call that asks for one, the folder or the key. Output: the
+/// host's reply as JSON on stdout, and exit code 1 when it refuses.
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let mut given = std::env::args().skip(1);

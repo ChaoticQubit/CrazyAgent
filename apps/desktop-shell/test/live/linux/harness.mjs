@@ -11,14 +11,14 @@ import { waitUntil } from "../wait.mjs";
 import { click, closeWindow, inside, key, picture, move, still, sway, type, windows } from "./desk.mjs";
 import { parted } from "./record.mjs";
 
-/** The app as its `.deb` lays it out, at the desk `desk.sh` made and on that desk's empty home.
- * The run reads the page through `drive.c` and does everything else by the desk's own keys and
- * pointer. Linux only. */
 assert.equal(process.platform, "linux", "the live run drives a Linux window");
 assert.ok(process.env.CA_GROUP, "desk.sh starts this");
 
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 const READER = fileURLToPath(new URL("../../../../../crates/native_terminal/src/linux/reader.py", import.meta.url));
+/** The app as its `.deb` lays it out, at the desk `desk.sh` made and on that desk's empty home.
+ * The run reads the page through `drive.c` and does everything else by the desk's own keys and
+ * pointer. */
 export const APP = "/usr/bin/crazyagent-desktop";
 const HOST = "/crazyagent-host";
 const GROUP = process.env.CA_GROUP;
