@@ -188,3 +188,63 @@ export const UNSENT = Object.freeze({
   agents_not_running: "The program ended, so nothing was sent.",
   terminal_unknown: "The program ended, so nothing was sent.",
 });
+
+/** What the box says while a terminal is on its way, and where that is not known. */
+export const LATE = "Still opening the terminal. It appears here by itself.";
+export const WAITING = "Waiting for the app's service. The terminal opens by itself.";
+export const UNSURE_START = "The app's service did not answer, so this terminal may have started without showing here. It was not tried again, so that nothing starts twice.";
+export const TOO_LATE = "The terminal did not open in time, so nothing ran.";
+export const NOT_READ = "The command could not be read, so nothing ran. Try again.";
+export const UNSURE = "The command may not have run. Check the project's Terminals tab before trying again.";
+
+export const AGENT_ENDED = "The program ended.";
+
+/** The button that tries an opening once more. */
+export const RETRY = Object.freeze({ label: "Try again" });
+const ACCOUNTS = Object.freeze({ label: "Open Accounts", go: "#/settings/accounts" });
+const HARNESSES = Object.freeze({ label: "Open Harnesses", go: "#/settings/harnesses" });
+const FIXES = Object.freeze({
+  agents_project_no_pool: Object.freeze({ label: "Open Pools", go: "#/settings/pools" }),
+  agents_no_account: ACCOUNTS,
+  agents_sign_in_missing: ACCOUNTS,
+  agents_sign_in_expired: ACCOUNTS,
+  exec_program_missing: HARNESSES,
+  exec_program_replaceable: HARNESSES,
+  exec_program_second_name: HARNESSES,
+});
+
+/** What is said for a run that did not happen. Inputs: the code and what to say for a code
+ * with no words of its own. */
+export const unrun = (code, otherwise) => (Object.hasOwn(RUN_REFUSED, code) ? RUN_REFUSED[code] : otherwise);
+
+/** The words for a code. Inputs: the code, whether it is of a project's shell and what to say for a
+ * code with no words of its own. */
+function worded(code, shell, otherwise) {
+  const words = shell ? SHELL_REFUSED : REFUSED;
+  return Object.hasOwn(words, code) ? words[code] : otherwise;
+}
+
+/** The line said for a refusal or end code. Inputs: the code and whether it ended a project's
+ * shell. */
+export const sentence = (code, shell = false) => worded(code, shell, STOPPED);
+
+/** The sentence and the button for an opening the shell or the host refused. Inputs: the
+ * code, whether it was a project's shell and the agent asked for, when one was. Output: `message` and
+ * `fix`. */
+export function refusal(code, shell, agent) {
+  const message = worded(code, shell, UNOPENED);
+  if (code === "agents_not_running" && agent !== undefined) return { message, fix: { label: "Start again", start: agent } };
+  return { message, fix: Object.hasOwn(FIXES, code) ? FIXES[code] : RETRY };
+}
+
+/** The refusals whose words send the owner to the terminal. */
+const ANSWERED_THERE = new Set(["agents_terminal_asking", "agents_terminal_unjudged", "agents_terminal_draft", "agents_message_held"]);
+const TYPE_THERE = " To type there, choose Both under Settings, Terminal, Typing.";
+const NOT_SENT = "The message wasn't sent. Try again.";
+
+/** What is said for a message that did not go. Inputs: the code and whether the terminal is typed
+ * into. */
+export function unsent(code, keys) {
+  const words = Object.hasOwn(UNSENT, code) ? UNSENT[code] : NOT_SENT;
+  return !keys && ANSWERED_THERE.has(code) ? words + TYPE_THERE : words;
+}

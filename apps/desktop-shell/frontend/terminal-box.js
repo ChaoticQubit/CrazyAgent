@@ -139,16 +139,24 @@ function chrome(document, box, terminals, held) {
   screen.setAttribute("role", "group");
   screen.setAttribute("aria-label", "Terminal");
   box.append(tabs, tools, status, fix, screen, composer.form);
-  return { box, tabs, tools, close, jump, paste, status, fix, screen, press, composer };
+  return { box, tabs, tools, close, jump, paste, status, fix, screen, press, composer, drawn: "", offered: "" };
 }
 
+/** Draws the box as the terminals are. The buttons of the tabs and of the offer are made again only
+ * when what they say changed, so the keyboard stays on them. Inputs: the box's parts and the state. */
 function fill(parts, state) {
-  parts.tabs.textContent = "";
-  for (const item of state.items) {
-    const tab = parts.press(item.title, () => parts.show(item.terminal));
-    tab.setAttribute("aria-pressed", String(item.terminal === state.selected));
-    parts.tabs.append(tab);
+  const drawn = JSON.stringify([state.selected, state.items.map(({ terminal, title }) => [terminal, title])]);
+  if (parts.drawn !== drawn) {
+    parts.drawn = drawn;
+    parts.tabs.textContent = "";
+    for (const item of state.items) {
+      const tab = parts.press(item.title, () => parts.show(item.terminal));
+      tab.setAttribute("aria-pressed", String(item.terminal === state.selected));
+      parts.tabs.append(tab);
+    }
   }
+  if (state.rests) parts.close.setAttribute("aria-disabled", "true");
+  else parts.close.removeAttribute("aria-disabled");
   parts.tabs.hidden = state.named;
   parts.close.hidden = state.named;
   parts.tools.hidden = state.selected === null;
@@ -160,8 +168,11 @@ function fill(parts, state) {
   const idle = state.opening ? "Opening the terminal." : "No terminal is open.";
   const words = state.message || (state.selected === null ? idle : "");
   if (parts.status.textContent !== words) parts.status.textContent = words;
+  const offered = state.fix?.label ?? "";
+  if (parts.offered === offered) return;
+  parts.offered = offered;
   parts.fix.textContent = "";
-  if (state.fix !== null) parts.fix.append(parts.press(state.fix.label, () => parts.mend()));
+  if (offered !== "") parts.fix.append(parts.press(offered, () => parts.mend()));
 }
 
 /** Keeps a live terminal in the terminal box of the screen that shows one. It follows the page

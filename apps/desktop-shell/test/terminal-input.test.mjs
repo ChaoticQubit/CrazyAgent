@@ -113,6 +113,7 @@ function node(tag) {
     isConnected: true, offsetHeight: 0,
     append(...kids) { this.children.push(...kids); },
     setAttribute(name, value) { this.attrs[name] = value; },
+    removeAttribute(name) { delete this.attrs[name]; },
     getAttribute(name) { return this.attrs[name] ?? null; },
     addEventListener(type, run) { listeners[type] = run; },
     querySelector: () => null,

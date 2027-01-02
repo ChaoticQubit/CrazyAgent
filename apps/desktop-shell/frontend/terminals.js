@@ -1,4 +1,8 @@
-import { REFUSED, RUN_REFUSED, SHELL_REFUSED, STOPPED, UNOPENED, UNSENT } from "./terminal-words.js";
+import {
+  AGENT_ENDED, LATE, NOT_READ, RETRY, TOO_LATE, UNSURE, UNSURE_START, WAITING, refusal, sentence, unrun, unsent,
+} from "./terminal-words.js";
+
+export { sentence, unrun };
 
 /** The bundled screens whose terminal node gets a live terminal and whose terminal action ids
  * are obeyed. */
@@ -6,9 +10,6 @@ export const TERMINAL_PLUGINS = Object.freeze(["agents-ui", "terminals-ui"]);
 const PREFIX = "term:";
 const NAME = /^[^\u0000-\u001f\u007f:]{1,128}$/u;
 const LATE_MS = 60_000;
-const LATE = "Still opening the terminal. It appears here by itself.";
-const WAITING = "Waiting for the app's service. The terminal opens by itself.";
-const UNSURE_START = "The app's service did not answer, so this terminal may have started without showing here. It was not tried again, so that nothing starts twice.";
 /** The shell's codes for a request the host never got and for one whose outcome is unknown. */
 const UNSENT_CODE = "terminal_request_unsent";
 const UNANSWERED_CODE = "terminal_reply_missing";
@@ -19,26 +20,17 @@ const SAFE_TWICE = new Set(["project", "attach", "open"]);
  * held for the longest pause starts over. */
 const RETRY_FIRST_MS = 1_000;
 const RETRY_MOST_MS = 30_000;
-/** How long after a press on Close, and after a terminal took the front from another by itself, a
- * press on Close ends nothing, so it never ends a terminal that only then came under it. */
+/** How long Close rests once a terminal was closed, and once one took the front from another by
+ * itself, so a press never ends a terminal that only then came under it. */
 const CLOSE_PAUSE_MS = 1_000;
 const SESSION_TITLE = "Project terminal";
-const RETRY = Object.freeze({ label: "Try again" });
 const ENDED = Object.freeze(["terminal_ended", "terminal_unknown"]);
 /** The code of an end that leaves a shell listed until the owner closes it again. */
 const UNCONFIRMED_CODE = "agents_stop_unconfirmed";
-const AGENT_ENDED = "The program ended.";
-const ACCOUNTS = Object.freeze({ label: "Open Accounts", go: "#/settings/accounts" });
-const HARNESSES = Object.freeze({ label: "Open Harnesses", go: "#/settings/harnesses" });
-const FIXES = Object.freeze({
-  agents_project_no_pool: Object.freeze({ label: "Open Pools", go: "#/settings/pools" }),
-  agents_no_account: ACCOUNTS,
-  agents_sign_in_missing: ACCOUNTS,
-  agents_sign_in_expired: ACCOUNTS,
-  exec_program_missing: HARNESSES,
-  exec_program_replaceable: HARNESSES,
-  exec_program_second_name: HARNESSES,
-});
+/** How far the end of a listed terminal is: Close was pressed and is not answered yet, or the app
+ * could not confirm the end. Neither has a view, and none is opened for it. */
+const ENDING = "ending";
+const UNENDED = "unended";
 
 /** The one plugin whose run presses are obeyed. */
 const RUN_PLUGIN = "project-ui";
@@ -46,9 +38,6 @@ const RUN = /^term:run:([^\u0000-\u001f\u007f:]{1,128}):(0|[1-9][0-9]{0,15}):(0|
 
 /** How long a confirmed command waits for the Terminals tab's box before it is dropped. */
 const RUN_WAIT_MS = 10_000;
-const TOO_LATE = "The terminal did not open in time, so nothing ran.";
-const NOT_READ = "The command could not be read, so nothing ran. Try again.";
-const UNSURE = "The command may not have run. Check the project's Terminals tab before trying again.";
 
 /** The project, list version and line a run press names, or null:
  * "term:run:<project>:<version>:<line>". Input: the action id. */
@@ -58,10 +47,6 @@ export function commandForAction(id) {
   const [, project, version, line] = found;
   return Number.isSafeInteger(Number(version)) ? { project, version: Number(version), line: Number(line) } : null;
 }
-
-/** What is said for a run that did not happen. Inputs: the code and what to say for a code
- * with no words of its own. */
-export const unrun = (code, otherwise) => (Object.hasOwn(RUN_REFUSED, code) ? RUN_REFUSED[code] : otherwise);
 
 /** What a terminal action id asks to open, or null: "term:shell:<project>",
  * "term:session:<harness>:<project>" or "term:agent:<agent>". Input: the action id. */
@@ -76,31 +61,6 @@ export function targetForAction(id) {
   }
   return null;
 }
-
-/** The words for a code. Inputs: the code, whether it is of a project's shell and what to say for a
- * code with no words of its own. */
-function worded(code, shell, otherwise) {
-  const words = shell ? SHELL_REFUSED : REFUSED;
-  return Object.hasOwn(words, code) ? words[code] : otherwise;
-}
-
-/** The line said for a refusal or end code. Inputs: the code and whether it ended a project's
- * shell. */
-export const sentence = (code, shell = false) => worded(code, shell, STOPPED);
-
-/** The sentence and the button for an opening the shell or the host refused. Inputs: the
- * code, whether it was a project's shell and the agent asked for, when one was. Output: `message` and
- * `fix`. */
-function refusal(code, shell, agent) {
-  const message = worded(code, shell, UNOPENED);
-  if (code === "agents_not_running" && agent !== undefined) return { message, fix: { label: "Start again", start: agent } };
-  return { message, fix: Object.hasOwn(FIXES, code) ? FIXES[code] : RETRY };
-}
-
-/** The refusals whose words send the owner to the terminal. */
-const ANSWERED_THERE = new Set(["agents_terminal_asking", "agents_terminal_unjudged", "agents_terminal_draft", "agents_message_held"]);
-const TYPE_THERE = " To type there, choose Both under Settings, Terminal, Typing.";
-const NOT_SENT = "The message wasn't sent. Try again.";
 
 /** The open terminals and which one is in front. It asks the shell for everything and never
  * sees a terminal's bytes. `measure` answers the box's place as {rect, viewport, covered} or
@@ -118,7 +78,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
   let reviewing = false;
   let waiting = null;
   let tries = 0;
-  let shut = -Infinity;
+  let rest = null;
   const keys = () => input() !== "box";
 
   const here = () => [...items.values()].filter((item) => wanted === null || item.project === wanted.project);
@@ -132,16 +92,18 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
   function state() {
     const listed = here().map(({ terminal, title, view }) => ({ terminal, title, live: view !== null }));
     const current = items.get(selected);
+    const unended = current?.end === UNENDED;
     const again = current?.ended ? { label: "Start again", start: current.terminal } : null;
     return {
       box: input() !== "terminal" && current !== undefined && current.view !== null && !current.ended,
       paste: keys(),
       items: listed,
       selected,
-      message: current?.note || message,
+      message: unended ? [current.note, message].filter(Boolean).join(" ") : current?.note || message,
       named: wanted !== null && !["", "shell"].includes(wanted.handle),
       fix: again ?? (current?.gone ? RETRY : fix),
       behind: current?.behind === true && current.view !== null,
+      rests: rest !== null || current?.end === ENDING,
       opening: pending !== null || going(),
       used: listed.length > 0 || pending !== null || going() || waiting !== null,
     };
@@ -149,9 +111,21 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
 
   const changed = () => draw(state());
 
+  /** Lets a press on Close count again. */
+  function wake() {
+    clearTimeout(rest);
+    rest = null;
+  }
+
+  /** Has Close rest from now on for `CLOSE_PAUSE_MS`. */
+  function pause() {
+    wake();
+    rest = setTimeout(() => { wake(); changed(); }, CLOSE_PAUSE_MS);
+  }
+
   /** Brings a terminal to the front without a press of the owner on it. Input: its id. */
   function advance(terminal) {
-    if (selected !== null && selected !== terminal) shut = Date.now();
+    if (selected !== null && selected !== terminal) pause();
     selected = terminal;
   }
 
@@ -197,6 +171,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     const events = channel();
     const early = [];
     const hears = (event) => {
+      if (item.end) return;
       if (event?.type === "menu") return menu(item, view(), event);
       if (event?.type === "behind") {
         item.behind = event.behind === true;
@@ -298,6 +273,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     try {
       const sent = target.kind === "agent" && project !== null ? { ...target, project } : target;
       const opened = await invoke("terminal_open", { target: sent, title: item.title, rect: at.rect, viewport: at.viewport, events });
+      if (item.end) return;
       view = opened.view;
       const before = items.get(opened.terminal);
       const taken = !latest() && before !== undefined && before.view !== null;
@@ -317,6 +293,10 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
       }
     } catch (error) {
       const code = String(error);
+      if (known?.end) {
+        if (latest() && known.end === UNENDED) advance(known.terminal);
+        return changed();
+      }
       if (known !== undefined && code === "terminal_unknown") items.delete(target.terminal);
       if (latest()) {
         if (code === UNSENT_CODE || (code === UNANSWERED_CODE && SAFE_TWICE.has(target.kind))) {
@@ -382,11 +362,17 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
   }
 
   /** Asks for what the box's handle names: `session`, `shell`, an agent of the project, or
-   * with no handle the project's terminal that was in front. */
+   * with no handle the project's terminal that was in front. A shell in front that the app could not
+   * confirm ended stays there; else none that ends or ended comes up by itself. */
   function request() {
     const { project, handle, title } = wanted;
-    const mine = here();
-    const front = mine.find((item) => item.terminal === selected);
+    const current = here().find((item) => item.terminal === selected);
+    if (current?.end === UNENDED && ["", "shell"].includes(handle)) {
+      pending = null;
+      return changed();
+    }
+    const mine = here().filter((item) => !item.end);
+    const front = mine.find((item) => item === current);
     const again = (item) => (item ? { target: { kind: "open", terminal: item.terminal }, title: item.title } : null);
     let next = null;
     if (handle === "session") next = { target: { kind: "project", project }, title: title ?? SESSION_TITLE };
@@ -423,9 +409,28 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
 
   /** Adds what the shell lists and the box does not, as a shell the app could not confirm ended. */
   async function relist() {
-    for (const { terminal, title, project = null, shell = false } of await invoke("terminal_list")) {
-      if (!items.has(terminal)) items.set(terminal, { terminal, title, view: null, note: "", sent: "", project, shell });
+    for (const { terminal, title, project = null, shell = false, unended = false } of await invoke("terminal_list")) {
+      const item = items.get(terminal) ?? { terminal, title, view: null, note: "", sent: "", project, shell };
+      items.set(terminal, item);
+      if (unended && !item.end) unconfirmed(item);
     }
+  }
+
+  /** Keeps a shell whose end the app could not confirm, with the words that say so on itself, so they
+   * show only while it is in front. Input: its item. */
+  function unconfirmed(item) {
+    leave(item);
+    Object.assign(item, { end: UNENDED, ended: false, gone: false, note: sentence(UNCONFIRMED_CODE, true) });
+  }
+
+  /** Brings what comes after a closed terminal to the front: the next one, where a page shows shells
+   * the next shell, or nothing. */
+  function follow() {
+    selected = null;
+    const next = here().find((item) => !item.end && (wanted?.handle !== "shell" || item.shell === true));
+    if (next !== undefined) return show(next.terminal);
+    changed();
+    place();
   }
 
   /** Brings the terminal the owner picked to the front, which no older opening then takes, and
@@ -435,8 +440,9 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     const token = opening.get(keyOf({ kind: "open", terminal }));
     if (token?.round === round) token.turn = asks;
     if (!pending?.again) pending = null;
+    if (items.has(terminal)) selected = terminal;
+    wake();
     show(terminal);
-    shut = -Infinity;
   }
 
   function show(terminal) {
@@ -446,10 +452,12 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     message = "";
     fix = null;
     forget();
-    if (item.view === null) pending = { target: { kind: "open", terminal }, title: item.title };
+    const opens = item.view === null && !item.end;
+    if (opens) pending = { target: { kind: "open", terminal }, title: item.title };
     changed();
     place();
-    if (item.view === null) launch();
+    if (item.end) return;
+    if (opens) launch();
     else if (keys() && !typing()) invoke("terminal_ask", { view: item.view, ask: "focus" }).catch(() => {});
   }
 
@@ -508,12 +516,12 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     open(id) {
       const asked = targetForAction(id);
       if (asked === null) return false;
-      shut = -Infinity;
+      wake();
       message = "";
       fix = null;
       forget();
       const known = asked.target.kind === "agent" ? items.get(asked.target.id) : undefined;
-      if (known !== undefined && !known.ended) pick(known.terminal);
+      if (known !== undefined && !known.ended && !known.end) pick(known.terminal);
       else if (asked.target.kind === "agent") restart(asked.target.id);
       else pending = asked;
       changed();
@@ -528,37 +536,35 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
       place();
       await launch();
     },
-    /** Ends what runs in the terminal in front and takes it off the list. The next one comes to the
-     * front, where a page shows shells the next shell, and its view opens again when it was closed.
-     * A press within `CLOSE_PAUSE_MS` of the last one, or of a terminal that took the front by
-     * itself, ends nothing, unless the owner picked a terminal after that. A shell the app could not
-     * confirm ended stays listed, to be closed again. */
+    /** Ends what runs in the terminal in front. It stays there until that is answered, then goes off
+     * the list, and the next one comes to the front, its view opened again when it was closed. A shell
+     * the app could not confirm ended stays in front instead, to be closed again. A press while Close
+     * rests does nothing and makes the rest no longer. When the box has moved to another place by
+     * then, nothing comes to the front there. */
     async close() {
       const terminal = selected;
       const closing = items.get(terminal);
-      if (closing === undefined) return;
-      const again = Date.now() - shut < CLOSE_PAUSE_MS;
-      shut = Date.now();
-      if (again) return;
-      items.delete(terminal);
-      const next = here().find((item) => wanted?.handle !== "shell" || item.shell === true);
-      selected = null;
+      const at = round;
+      if (closing === undefined || state().rests) return;
+      Object.assign(closing, { end: ENDING, view: null, note: "", sent: "", behind: false });
       message = "";
+      fix = null;
       forget();
-      if (next === undefined) {
-        changed();
-        place();
-      } else show(next.terminal);
-      await invoke("terminal_close", { terminal }).catch((error) => {
-        const code = String(error);
-        if (code === "terminal_unknown") return;
-        if (code === UNCONFIRMED_CODE && closing.shell === true) {
-          items.set(terminal, { ...closing, view: null, note: "", sent: "", behind: false, gone: false });
-          selected ??= terminal;
-        }
-        message = sentence(code, closing.shell === true);
-        changed();
-      });
+      changed();
+      const code = await invoke("terminal_close", { terminal }).then(() => "", String);
+      if (items.get(terminal) !== closing) return;
+      const shell = closing.shell === true;
+      const stays = code === UNCONFIRMED_CODE && shell;
+      if (stays) unconfirmed(closing);
+      else items.delete(terminal);
+      if (selected === terminal && at !== round && !stays) selected = null;
+      if (selected !== terminal || at !== round) return changed();
+      pause();
+      if (!stays) {
+        follow();
+        if (!["", "terminal_unknown"].includes(code)) message = sentence(code, shell);
+      }
+      changed();
     },
     /** Copies the selection or the whole output, pastes the clipboard, or jumps to the
      * latest output, in the terminal in front. Input: `copy`, `output`, `paste` or `jump`. */
@@ -575,9 +581,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
       try {
         await invoke("terminal_send", { view: item.view, text });
       } catch (error) {
-        const code = String(error);
-        message = Object.hasOwn(UNSENT, code) ? UNSENT[code] : NOT_SENT;
-        if (!keys() && ANSWERED_THERE.has(code)) message += TYPE_THERE;
+        message = unsent(String(error), keys());
         changed();
         return false;
       }

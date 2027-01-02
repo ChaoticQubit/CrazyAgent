@@ -119,8 +119,8 @@ test("a terminal has the name its page gives it, and one the page picks shows no
   assert.notEqual(page.button("Close terminal"), undefined);
 });
 
-test("two presses on Close end the agent in front and leave the one that comes forward", async (context) => {
-  context.mock.timers.enable({ apis: ["Date"] });
+test("two presses on Close end the agent in front and leave the one that comes forward, and the button shows its rest", async (context) => {
+  context.mock.timers.enable({ apis: ["Date", "setTimeout"] });
   const page = rig();
   page.show("");
   await page.pass(2);
@@ -128,12 +128,22 @@ test("two presses on Close end the agent in front and leave the one that comes f
     page.terminals.open(`term:agent:${id}`);
     await page.pass(2);
   }
+  const close = page.button("Close terminal");
+  const off = () => [close.getAttribute("aria-disabled"), close.getAttribute("disabled")];
+  assert.deepEqual(off(), ["true", null], "one came to the front by itself");
   context.mock.timers.tick(1_000);
-  page.button("Close terminal").press();
-  page.button("Close terminal").press();
+  assert.deepEqual(off(), [null, null]);
+  close.press();
+  assert.deepEqual(off(), ["true", null]);
+  close.press();
   await page.pass(2);
   assert.deepEqual(page.sent("terminal_close"), [{ terminal: "ag-8" }]);
   assert.equal(page.terminals.state().selected, "ag-7");
+  const [tab] = page.tabNodes();
+  context.mock.timers.tick(1_000);
+  assert.deepEqual(off(), [null, null]);
+  assert.equal(page.button("Close terminal"), close);
+  assert.equal(page.tabNodes()[0], tab, "the end of the rest takes the keyboard from no tab");
 });
 
 test("the box says it is opening the terminal while another agent's is still listed", async () => {

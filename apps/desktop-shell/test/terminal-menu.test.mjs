@@ -55,6 +55,7 @@ function node(tag) {
       return this.text ?? "";
     },
     setAttribute() {},
+    removeAttribute() {},
     getAttribute: () => null,
     addEventListener(type, run) {
       listeners[type] = run;
