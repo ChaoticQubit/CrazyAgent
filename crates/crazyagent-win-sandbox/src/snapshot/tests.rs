@@ -512,6 +512,29 @@ fn what_is_kept_for_a_path_loses_nothing_but_the_entries_of_the_one_that_is_gone
     assert_eq!(without_container(&none, None, &GONE_CONTAINER), Ok(None));
 }
 
+/// A guard could not write the list it noted, and the owner closed the path, where a container can read by what came
+/// from above. That container tells nothing of whose the list is, since both lists name it. Once it is gone and the
+/// guard's own one is too, the path is the owner's closed one.
+#[test]
+fn a_list_both_noted_ones_name_a_container_on_stays_closed_once_that_is_gone() {
+    let owner = ace(0, 3, FULL, &OWNER);
+    let reads = |flags, sid: &[u8]| ace(0, flags, READ_EXECUTE, sid);
+    let open = acl(&[owner.clone(), reads(0x13, &CONTAINER)]);
+    let closed = acl(&[owner.clone(), reads(3, &CONTAINER)]);
+    let set = acl(&[owner.clone(), reads(3, &CONTAINER), reads(3, &TEAMMATE)]);
+    let saved = guard(None, HOOKS, &TEAMMATE, false, &open, &set).unwrap();
+    assert_eq!(saved.before, Some(open));
+    let both = [reach(&CONTAINER), reach(&TEAMMATE)];
+    let gone = Gone {
+        agents: &[&CONTAINER, &TEAMMATE],
+        ..gone(&both)
+    };
+    assert_eq!(saved.unclear(&closed, true, &gone), Ok(true));
+    let kept = without_container(&saved, Some((&closed, true)), &gone);
+    let kept = kept.unwrap().unwrap();
+    assert_eq!((kept.protected, kept.original), (true, acl(&[owner])));
+}
+
 /// A list that inherits nothing and let only the agent in that is gone becomes the private one. One
 /// that inherits, or that was empty before, stays what it is.
 #[test]

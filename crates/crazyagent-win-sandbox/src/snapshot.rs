@@ -95,11 +95,11 @@ impl Snapshot {
             }
             (None, None) => return Ok(set),
         };
-        let other = closed(gone.taken(other)?.as_deref().unwrap_or(other))?;
-        let (made, _) = owned::apart(list, &set.list, &other)?;
+        let (made, _) = owned::apart(list, &set.list, &closed(other)?)?;
         if !made.is_empty() {
             return Ok(set);
         }
+        let other = closed(gone.taken(other)?.as_deref().unwrap_or(other))?;
         let (kept, taken) = owned::apart(list, &other, &set.list)?;
         let closed_since = kept.is_empty() && open && gone.left_of(&set.list, list)?;
         let mut owners = owned::of(&closed(&self.original)?)?;
