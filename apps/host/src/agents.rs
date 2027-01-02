@@ -91,6 +91,7 @@ pub(crate) mod tests;
 mod turn;
 mod typing;
 mod unended;
+mod unsure;
 mod usage;
 pub(crate) mod watch;
 mod writer;
@@ -254,6 +255,7 @@ struct Held {
     sign_ins: sign_in::SignIns,
     shells: terminal::Shells,
     unended: unended::Unended,
+    unsure: unsure::Unsure,
     closing: bool,
     /// The changes a stopped host left whose lock on HEAD could not be looked at yet.
     heads: BTreeSet<String>,
@@ -353,6 +355,7 @@ impl AgentCaps {
                 sign_ins: sign_in::SignIns::default(),
                 shells: terminal::Shells::new(),
                 unended,
+                unsure: unsure::Unsure::default(),
                 closing: false,
                 heads: BTreeSet::new(),
                 making: BTreeSet::new(),
@@ -633,8 +636,9 @@ impl AgentCaps {
 
     /// Keeps how every open project shell that ended by itself did.
     fn settle_shells(&self, held: &mut Held) {
-        for (id, shell) in &held.shells {
+        for (id, shell) in &mut held.shells {
             let end = self.shell_table.end(shell.run.0, shell.run.1);
+            shell.unsure = end == Ok(End::Unconfirmed);
             if end != Ok(End::Open) {
                 held.unended.ended(id, end == Ok(End::Whole));
             }
@@ -754,6 +758,9 @@ impl AgentCaps {
         let shell = held.shells.remove(id).expect("an open shell");
         let end = held.apart(|| Self::end_run(&self.shell_table, shell.run.0, shell.run.1));
         held.unended.ended(id, end == End::Whole);
+        if end == End::Unconfirmed {
+            held.unsure.add(id, &shell.project);
+        }
         stopped(end)
     }
 

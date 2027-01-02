@@ -18,7 +18,7 @@ use super::starting::{Asked, Born};
 use super::turn::Turn;
 use super::{
     AgentCaps, Driver, Held, SEQ, State, failed, known_harness, now_ms, rejected, start_refused,
-    unstarted,
+    stopped, unstarted,
 };
 use crate::project_policy::LaunchPaths;
 use kernel_sandbox::model_proxy::ModelProxy;
@@ -122,7 +122,7 @@ pub(crate) enum Action {
         rows: u16,
         cols: u16,
     },
-    /// Lists the project shells whose process has not ended, which a new app shows again.
+    /// Lists the project shells that are open, which a new app shows again.
     Shells {},
     /// Reads the output from a position.
     Read { id: String, from: u64 },
@@ -185,6 +185,8 @@ pub(super) struct Shell {
     pub(super) run: (Owner, RunId),
     /// Whether the project's editor shows it, and no tab of the app does.
     editor: bool,
+    /// Whether it ended by itself and what it started could not be confirmed ended.
+    pub(super) unsure: bool,
     _proxy: Option<ModelProxy>,
 }
 
@@ -465,8 +467,18 @@ impl AgentCaps {
             Action::Opening { id } => self.openings.answer(&id, self.answer_within),
             Action::Close { id } => {
                 let mut held = self.held();
-                if held.shells.contains_key(&id) {
-                    self.end_shell(&mut held, &id)?;
+                if let Some(shell) = held.shells.get(&id) {
+                    let asked = !shell.editor;
+                    let ended = self.end_shell(&mut held, &id);
+                    if asked {
+                        held.unsure.close(&id);
+                    }
+                    ended?;
+                } else if let Some(off) = held.unsure.close(&id) {
+                    return match off {
+                        true => Ok(Answer::Done),
+                        false => stopped(End::Unconfirmed).map(|()| Answer::Done),
+                    };
                 } else {
                     self.opened(&held, &id)?;
                     self.halt(&mut held, &id)?;
@@ -503,15 +515,17 @@ impl AgentCaps {
     }
 
     /// The project shells whose process has not ended, each with its project, save those an
-    /// editor shows, which end with it.
+    /// editor shows, which end with it, and every one whose end could not be confirmed.
     fn running_shells(&self) -> Vec<(String, String)> {
         let held = self.held.look();
-        let running = held
+        let open = held
             .shells
             .iter()
-            .filter(|(_, shell)| !shell.editor && self.shell_runs(shell));
-        running
-            .map(|(id, shell)| (id.clone(), shell.project.clone()))
+            .filter(|(_, shell)| shell.unsure || !shell.editor && self.shell_runs(shell));
+        let gone = held.unsure.all();
+        open.map(|(id, shell)| (id.as_str(), shell.project.as_str()))
+            .chain(gone.filter(|(_, project)| !self.projects.removed(project)))
+            .map(|(id, project)| (id.to_owned(), project.to_owned()))
             .collect()
     }
 
@@ -834,6 +848,10 @@ impl AgentCaps {
         });
         let run = started.map_err(|code| {
             held.unended.ended(&id, code != CLEANUP_UNCONFIRMED);
+            if code == CLEANUP_UNCONFIRMED {
+                held.unsure.add(&id, project);
+                held.unsure.close(&id);
+            }
             unstarted(code)
         })?;
         if self.projects.removed(project) {
@@ -846,6 +864,7 @@ impl AgentCaps {
             began,
             run: (owner, run),
             editor: wanted.editor.is_some(),
+            unsure: false,
             _proxy: reach.proxy,
         };
         held.shells.insert(id.clone(), shell);

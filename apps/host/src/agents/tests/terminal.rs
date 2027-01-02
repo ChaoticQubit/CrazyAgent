@@ -1409,6 +1409,7 @@ mod leftovers;
 mod project_command;
 
 mod shell_apart;
+mod unsure;
 
 #[test]
 fn a_task_worded_like_the_session_is_still_an_agents_task() {

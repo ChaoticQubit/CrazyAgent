@@ -67,10 +67,14 @@ impl AgentCaps {
             .then_some(AtWork::Shell)
     }
 
-    /// Whether a shell is open of a project that `counts`, true when it can't be told.
+    /// Whether a shell is open of a project that `counts`, true when it can't be told. One whose
+    /// end could not be confirmed is, until the owner closed it knowing that.
     pub(super) fn shell_open(&self, held: &mut Turn<'_>, counts: impl Fn(&str) -> bool) -> bool {
-        let open = |shell: &Shell| counts(&shell.project) && self.shell_runs(shell);
-        self.reap(held).is_err() || held.shells.values().any(open)
+        let open =
+            |shell: &Shell| counts(&shell.project) && (shell.unsure || self.shell_runs(shell));
+        self.reap(held).is_err()
+            || held.shells.values().any(open)
+            || held.unsure.all().any(|(_, project)| counts(project))
     }
 
     /// Points every record of a project whose folder was `from` at `to`, so its history,
