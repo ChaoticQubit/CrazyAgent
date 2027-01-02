@@ -8,7 +8,7 @@ use crate::dacl::{ALL_APPLICATION_PACKAGES, entries, reaches, specific};
 use crate::plan::{same, within};
 use disk::{
     AGENTS, Ask, CHILD, Disk, FULL, GUARDED, Map, NOBODY, NONE, PATHS, Told, Values, Way, entry,
-    list, parts, passed, rights,
+    parts, passed, rights,
 };
 use helper::{Act, Ended, Helper, Plan};
 
@@ -117,12 +117,13 @@ struct Actor {
     misses: bool,
 }
 
-/// How many changes the owner has made, and a bit for each of them that came while its folder took nothing from
-/// above.
+/// How many changes the owner has made, a bit for each of them that came while its folder took nothing from
+/// above, and one for each that took an entry off there.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 struct Owner {
     done: u8,
     cut: u8,
+    took: u8,
 }
 
 /// How far what keeps helpers from a folder is.
@@ -449,6 +450,7 @@ impl Orders<'_> {
         {
             let mut next = state;
             next.owner.cut |= u8::from(state.disk.folders[edit.at].1) << done;
+            next.owner.took |= u8::from(self.takes_off(&state, edit)) << done;
             next.owner.done += 1;
             edited(&mut next.disk, &mut self.known.values, edit);
             self.trace.push(format!("the owner does {edit:?}"));
@@ -473,8 +475,13 @@ impl Orders<'_> {
 
     /// Whether the owner can make a change now: what is taken off as it is seen has to be there.
     fn can_be_done(&self, state: &State, edit: Edit) -> bool {
-        let Kind::TakeOffSeen(sid) = edit.kind else {
-            return true;
+        !matches!(edit.kind, Kind::TakeOffSeen(_)) || self.takes_off(state, edit)
+    }
+
+    /// Whether a change takes an entry off its folder now.
+    fn takes_off(&self, state: &State, edit: Edit) -> bool {
+        let Some(sid) = edit.takes_off() else {
+            return false;
         };
         let held = self.known.values.lists.get(state.disk.folders[edit.at].0);
         parts(&held).iter().any(|entry| own_entry_for(entry, sid))
@@ -653,19 +660,33 @@ impl Orders<'_> {
                     && one[1] & !INHERITED == other[1] & !INHERITED
                     && one[2..] == other[2..]
             };
+            let taken = |entry: &[u8]| {
+                let taken = (0..done).filter(|edit| state.owner.took >> edit & 1 == 1);
+                let mut taken = taken.filter_map(|edit| Some((edit, edits[edit]?)));
+                taken.any(|(nth, edit)| {
+                    let after = edits[nth + 1..done].iter().flatten();
+                    edit.at <= at
+                        && edit.takes_off().is_some_and(|sid| entry[8..] == *sid)
+                        && !after.clone().any(|later| later.opens() && later.at <= at)
+                })
+            };
             for entry in &lists[at] {
                 let kept = held[at].iter().any(|held| same(held, entry));
                 assert!(
-                    kept,
+                    kept || taken(entry),
                     "the owner's entry is lost in {path}: {entry:02x?} {held:02x?}"
+                );
+                assert!(
+                    !kept || !taken(entry),
+                    "what the owner took off is in {path} again: {entry:02x?}"
                 );
             }
             for entry in &held[at] {
                 let owners = lists[at].iter().any(|owner| same(owner, entry));
                 assert!(owners, "an entry nobody made is in {path}: {entry:02x?}");
             }
-            let last = edits[done - 1].expect("it is done");
-            if matches!(last.kind, Kind::Open | Kind::Reset) && last.at == at {
+            let last = done.checked_sub(1).and_then(|last| edits[last]);
+            if last.is_some_and(|last| last.opens() && last.at == at) {
                 assert!(
                     !disk.folders[at].1,
                     "{path} is cut though its owner opened it"
@@ -683,6 +704,14 @@ impl Edit {
     /// Whether it has its folder take from above, where that lets an agent do more.
     const fn opens(&self) -> bool {
         matches!(self.kind, Kind::Open | Kind::Reset)
+    }
+
+    /// Whose entries it takes off.
+    const fn takes_off(&self) -> Option<&'static [u8]> {
+        match self.kind {
+            Kind::TakeOff(sid) | Kind::TakeOffSeen(sid) => Some(sid),
+            _ => None,
+        }
     }
 
     /// Whether it lets packaged programs in that an agent may count as.
@@ -738,7 +767,8 @@ fn add(all: &mut Vec<Vec<u8>>, allows: bool, sid: &[u8]) {
     all.insert(at.unwrap_or(all.len()), entry);
 }
 
-/// Does what a program of the owner's does to one folder, which has all below it follow as Windows does.
+/// Does what a program of the owner's does to one folder, which has all below it follow as Windows does. A folder
+/// that takes from above again has what comes from there beside its own entries, also beside equal ones.
 fn edited(disk: &mut Disk, values: &mut Values, edit: Edit) {
     let (held, mut cut) = disk.folders[edit.at];
     let mut all = parts(&values.lists.get(held));
@@ -757,8 +787,8 @@ fn edited(disk: &mut Disk, values: &mut Values, edit: Edit) {
             if edit.kind == Kind::Reset {
                 all.clear();
             }
-            let above = passed(&values.lists.get(disk.folders[edit.at - 1].0));
-            all = parts(&crate::handed::uncut(&list(&all), &above).unwrap().0);
+            let above = values.lists.get(disk.folders[edit.at - 1].0);
+            all.extend(parts(&passed(&above)));
             cut = false;
         }
         Kind::Reset => all.retain(|entry| entry[1] & INHERITED != 0),
